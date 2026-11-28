@@ -1,3 +1,4 @@
 CVE-2026-107325 until=2026-12-07 # go.mongodb.org/mongo-driver@v1.17.10
 CVE-2026-85747 until=2026-11-27 # github.com/distribution/distribution/v3@v3.1.1 since=2026-10-28
 CVE-2026-128100 until=2026-12-18 # github.com/hashicorp/vault/api@v1.23.0 since=2026-11-18
+CVE-2026-129934 until=2026-12-28 # go.mongodb.org/mongo-driver@v1.17.10 since=2026-11-28
