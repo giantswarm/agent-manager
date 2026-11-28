@@ -4,8 +4,11 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net/url"
+	"strings"
 
 	"github.com/giantswarm/mcp-oauth/oauthconfig"
+	oauthserver "github.com/giantswarm/mcp-oauth/server"
 	"github.com/spf13/cobra"
 
 	"github.com/giantswarm/agent-manager/internal/api"
@@ -28,7 +31,7 @@ const defaultPrincipalAudience = "agent-manager"
 
 func (p *principalOptions) addFlags(cmd *cobra.Command) {
 	f := cmd.Flags()
-	f.StringVar(&p.clients, "principal-clients", envOr("AGENT_MANAGER_PRINCIPAL_CLIENTS", ""), "Organization principals served the read-only --principal-tools for their own organization: comma-separated <Dex client ID>=<organization> pairs, the principal's Dex client and the name of its Organization (bumblebee-principal=bumblebee). Empty: no principal is served. Needs --enable-oauth (AGENT_MANAGER_PRINCIPAL_CLIENTS)")
+	f.StringVar(&p.clients, "principal-clients", envOr("AGENT_MANAGER_PRINCIPAL_CLIENTS", ""), "Organization principals served the read-only --principal-tools for their own organization: comma-separated <Dex client ID>=<organization> pairs, the principal's Dex client and the name of its Organization (org-a-principal=org-a). Empty: no principal is served. Needs --enable-oauth (AGENT_MANAGER_PRINCIPAL_CLIENTS)")
 	f.StringVar(&p.issuer, "principal-issuer", envOr("AGENT_MANAGER_PRINCIPAL_ISSUER", ""), "The Dex issuer that signs the principals' tokens; empty: OAUTH_DEX_ISSUER_URL, the Dex people sign in with (AGENT_MANAGER_PRINCIPAL_ISSUER)")
 	f.StringVar(&p.audience, "principal-audience", envOr("AGENT_MANAGER_PRINCIPAL_AUDIENCE", defaultPrincipalAudience), "agent-manager's own Dex client, which lists the principal clients in its trustedPeers: a principal's token must hold it in aud (AGENT_MANAGER_PRINCIPAL_AUDIENCE)")
 	f.StringVar(&p.tools, "principal-tools", envOr("AGENT_MANAGER_PRINCIPAL_TOOLS", api.ToolListOrganizationMembers), "Comma-separated tools a principal is served, for its own organization only; each must be read-only and take an organization, or the server does not start (AGENT_MANAGER_PRINCIPAL_TOOLS)")
@@ -59,16 +62,11 @@ func (p *principalOptions) verifier(oauthEnabled bool, settings oauthconfig.Sett
 	if issuer == "" {
 		return nil, errors.New("--principal-clients needs --principal-issuer or OAUTH_DEX_ISSUER_URL: the Dex that signs the principals' tokens")
 	}
-	opts := []principal.Option{principal.WithLogger(log)}
-	if settings.Server != nil {
-		roots := settings.Server.JWKSRootCAs
-		if roots == nil && settings.RootCAFile != "" {
-			if roots, err = oauthconfig.LoadRootCAs(settings.RootCAFile); err != nil {
-				return nil, fmt.Errorf("organization principals: %w", err)
-			}
-		}
-		opts = append(opts, principal.WithRootCAs(roots), principal.WithPrivateHosts(settings.Server.AllowPrivateIPJWKSHosts))
+	keys, err := principalKeys(issuer, settings)
+	if err != nil {
+		return nil, fmt.Errorf("organization principals: %w", err)
 	}
+	opts := []principal.Option{principal.WithLogger(log), principal.WithKeys(keys)}
 	v, err := principal.NewVerifier(principal.Config{
 		Issuer:   issuer,
 		Audience: p.audience,
@@ -78,6 +76,40 @@ func (p *principalOptions) verifier(oauthEnabled bool, settings oauthconfig.Sett
 	if err != nil {
 		return nil, err
 	}
-	log.Info("organization principals served", "issuer", issuer, "audience", p.audience, "clients", v.Clients(), "tools", v.Tools())
+	log.Info("organization principals served", "issuer", issuer, "audience", p.audience, "clients", v.Clients(), "tools", v.Tools(),
+		"jwks", keys.JwksURL, "privateJWKSHosts", keys.AllowPrivateIPJWKSHosts)
 	return v, nil
+}
+
+// principalKeys is where and how the principals' Dex keys are fetched: the
+// way people's tokens of the same Dex are validated, so both reach Dex with
+// one address policy and one CA. That is the trusted issuer entry for issuer
+// when OAUTH_TRUSTED_ISSUERS has one (the chart renders one for the Dex people
+// sign in with); otherwise the options of mcp-oauth's forwarded-ID-token JWKS
+// client, at Dex's <issuer>/keys: the issuer's host and
+// OAUTH_ALLOW_PRIVATE_IP_JWKS_HOSTS may resolve privately, against
+// OAUTH_DEX_CA_FILE's pool, or the root CA file's when one is set.
+func principalKeys(issuer string, settings oauthconfig.Settings) (oauthserver.TrustedIssuer, error) {
+	for _, entry := range settings.TrustedIssuers {
+		if strings.TrimRight(entry.Issuer, "/") == strings.TrimRight(issuer, "/") {
+			return entry, nil
+		}
+	}
+	keys := oauthserver.TrustedIssuer{Issuer: issuer, JwksURL: strings.TrimRight(issuer, "/") + "/keys"}
+	if u, err := url.Parse(issuer); err == nil && u.Hostname() != "" {
+		keys.AllowPrivateIPJWKSHosts = []string{u.Hostname()}
+	}
+	if s := settings.Server; s != nil {
+		keys.AllowPrivateIPJWKS = s.AllowPrivateIPJWKS //nolint:staticcheck // mirrors mcp-oauth's forwarded-ID-token JWKS client, deprecated setting included
+		keys.AllowPrivateIPJWKSHosts = append(keys.AllowPrivateIPJWKSHosts, s.AllowPrivateIPJWKSHosts...)
+		keys.RootCAs = s.JWKSRootCAs
+	}
+	if settings.RootCAFile != "" {
+		roots, err := oauthconfig.LoadRootCAs(settings.RootCAFile)
+		if err != nil {
+			return oauthserver.TrustedIssuer{}, err
+		}
+		keys.RootCAs = roots
+	}
+	return keys, nil
 }

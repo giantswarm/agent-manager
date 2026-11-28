@@ -16,10 +16,10 @@ set:
       clientID: platform
     principals:
       clients:
-        - clientId: bumblebee-principal
-          organization: bumblebee
-        - clientId: payments-principal
-          organization: payments
+        - clientId: org-a-principal
+          organization: org-a
+        - clientId: org-b-principal
+          organization: org-b
 tests:
   - it: renders nothing and sets nothing without clients
     set:
@@ -48,7 +48,7 @@ tests:
             - apiGroups: [""]
               resources: ["users"]
               verbs: ["impersonate"]
-              resourceNames: ["client:bumblebee-principal", "client:payments-principal"]
+              resourceNames: ["client:org-a-principal", "client:org-b-principal"]
         documentIndex: 0
       - equal:
           path: subjects[0].kind
@@ -62,7 +62,7 @@ tests:
           path: spec.template.spec.containers[0].env
           content:
             name: AGENT_MANAGER_PRINCIPAL_CLIENTS
-            value: bumblebee-principal=bumblebee,payments-principal=payments
+            value: org-a-principal=org-a,org-b-principal=org-b
       - contains:
           path: spec.template.spec.containers[0].env
           content:
@@ -113,6 +113,6 @@ tests:
       oauth:
         principals:
           clients:
-            - clientId: bumblebee-principal
+            - clientId: org-a-principal
     asserts:
       - failedTemplate: {}

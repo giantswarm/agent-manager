@@ -2,28 +2,26 @@ package principal
 
 import (
 	"context"
-	"crypto/x509"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
+	"net"
 	"net/http"
-	"net/url"
 	"slices"
 	"strings"
-	"time"
+	"syscall"
 
 	"github.com/giantswarm/mcp-oauth/providers/oidc"
+	oauthserver "github.com/giantswarm/mcp-oauth/server"
 )
-
-// keysTTL is how long discovery and the JWKS answer from cache. An unknown
-// kid refetches the JWKS sooner, bounded by mcp-oauth's backoff.
-const keysTTL = 10 * time.Minute
 
 // Refusal is a principal token agent-manager does not serve, with the HTTP
 // answer it gets.
 type Refusal struct {
 	// Status is 401 for a token that does not verify, 403 for a verified
-	// token that is no principal's own, 503 when Dex cannot be asked.
+	// token that is no principal's own, 503 when Dex does not answer and 500
+	// when the configuration does not let agent-manager fetch Dex's keys.
 	Status int
 	// Reason says why, in words a caller can act on.
 	Reason string
@@ -46,8 +44,7 @@ func forbidden(reason string) *Refusal {
 // audience against the configured Dex issuer's keys.
 type Verifier struct {
 	cfg       Config
-	discovery *oidc.DiscoveryClient
-	jwks      *oidc.JWKSClient
+	validator *oauthserver.OIDCValidator
 	log       *slog.Logger
 }
 
@@ -55,29 +52,17 @@ type Verifier struct {
 type Option func(*options)
 
 type options struct {
-	httpClient   *http.Client
-	roots        *x509.CertPool
-	privateHosts []string
-	log          *slog.Logger
+	keys oauthserver.TrustedIssuer
+	log  *slog.Logger
 }
 
-// WithHTTPClient fetches discovery and the JWKS with client (tests: a TLS
-// test server's client) instead of mcp-oauth's SSRF-guarded one.
-func WithHTTPClient(client *http.Client) Option {
-	return func(o *options) { o.httpClient = client }
-}
-
-// WithRootCAs verifies the issuer's TLS certificate against roots instead of
-// the system pool (a Dex with a private CA).
-func WithRootCAs(roots *x509.CertPool) Option {
-	return func(o *options) { o.roots = roots }
-}
-
-// WithPrivateHosts lets the listed hosts, besides the issuer's own, resolve
-// to an RFC 1918 or RFC 4193 address for discovery and the JWKS: a jwks_uri
-// on another in-cluster host.
-func WithPrivateHosts(hosts []string) Option {
-	return func(o *options) { o.privateHosts = hosts }
+// WithKeys fetches the issuer's signing keys as keys says: its JwksURL,
+// AllowPrivateIPJWKS, AllowPrivateIPJWKSHosts and RootCAs. Give it the
+// trusted issuer entry people's tokens of the same Dex are validated with,
+// so both paths reach Dex with one address policy and one CA. Its Issuer,
+// audiences and claim rules are not used.
+func WithKeys(keys oauthserver.TrustedIssuer) Option {
+	return func(o *options) { o.keys = keys }
 }
 
 // WithLogger logs refusals to log.
@@ -85,9 +70,10 @@ func WithLogger(log *slog.Logger) Option {
 	return func(o *options) { o.log = log }
 }
 
-// NewVerifier validates cfg and builds its verifier. Discovery and the JWKS
-// keep mcp-oauth's SSRF guard, lifted only for the issuer's own host (an
-// in-cluster Dex) and the hosts WithPrivateHosts lists.
+// NewVerifier validates cfg and builds its verifier. The token is validated
+// by mcp-oauth's trusted-issuer validator, the one people's tokens of a
+// trusted issuer go through, with the key source WithKeys gives; without it,
+// the keys are Dex's <issuer>/keys behind mcp-oauth's SSRF guard.
 func NewVerifier(cfg Config, opts ...Option) (*Verifier, error) {
 	if err := cfg.Validate(); err != nil {
 		return nil, fmt.Errorf("organization principals: %w", err)
@@ -95,30 +81,27 @@ func NewVerifier(cfg Config, opts ...Option) (*Verifier, error) {
 	if err := oidc.ValidateIssuerURL(cfg.Issuer); err != nil {
 		return nil, fmt.Errorf("organization principals: issuer: %w", err)
 	}
-	issuer, err := url.Parse(cfg.Issuer)
-	if err != nil {
-		return nil, fmt.Errorf("organization principals: issuer: %w", err)
-	}
 	o := options{log: slog.Default()}
 	for _, opt := range opts {
 		opt(&o)
 	}
-	hosts := append([]string{issuer.Hostname()}, o.privateHosts...)
-	httpClient := o.httpClient
-	jwksOptions := oidc.JWKSClientOptions{CacheTTL: keysTTL, Logger: o.log, HTTPClient: httpClient,
-		AllowPrivateIPHosts: hosts, RootCAs: o.roots}
-	if httpClient == nil {
-		httpClient = oidc.NewHostScopedPrivateIPHTTPClient(hosts, oidc.DefaultHTTPTimeout, o.roots)
-	} else {
-		// A client of the caller's own reaches the issuer wherever it is.
-		jwksOptions.AllowPrivateIP = true
+	jwksURL := o.keys.JwksURL
+	if jwksURL == "" {
+		jwksURL = strings.TrimRight(cfg.Issuer, "/") + "/keys"
 	}
-	return &Verifier{
-		cfg:       cfg,
-		discovery: oidc.NewDiscoveryClient(httpClient, keysTTL, o.log),
-		jwks:      oidc.NewJWKSClientWithOptions(jwksOptions),
-		log:       o.log,
-	}, nil
+	// Audiences stay unset: aud is checked after the signature, on its own,
+	// for its own answer.
+	validator, err := oauthserver.NewOIDCValidator([]oauthserver.TrustedIssuer{{
+		Issuer:                  cfg.Issuer,
+		JwksURL:                 jwksURL,
+		AllowPrivateIPJWKS:      o.keys.AllowPrivateIPJWKS, //nolint:staticcheck // carries the person path's own entry through unchanged
+		AllowPrivateIPJWKSHosts: o.keys.AllowPrivateIPJWKSHosts,
+		RootCAs:                 o.keys.RootCAs,
+	}})
+	if err != nil {
+		return nil, fmt.Errorf("organization principals: %w", err)
+	}
+	return &Verifier{cfg: cfg, validator: validator, log: o.log}, nil
 }
 
 // Tools are the tools a principal is served.
@@ -167,18 +150,15 @@ func (v *Verifier) Claims(token string) bool {
 // that a person who signed in through the principal's client is refused.
 // The organization is the one the configuration maps azp to.
 func (v *Verifier) Verify(ctx context.Context, token string) (Principal, error) {
-	doc, err := v.discovery.Discover(ctx, v.cfg.Issuer)
-	if err != nil {
-		return Principal{}, &Refusal{Status: http.StatusServiceUnavailable,
-			Reason: "the Dex issuer that signs organization principals' tokens could not be asked for its keys; try again shortly", err: err}
-	}
-	// Audience is checked below, on its own, for its own answer.
-	claims, err := oidc.ValidateIDToken(ctx, token, v.jwks, doc.JWKSUri, v.cfg.Issuer, nil)
+	identity, err := v.validator.Validate(ctx, token, nil)
 	switch {
-	case errors.Is(err, oidc.ErrJWKSFetchFailed):
+	case errors.Is(err, oidc.ErrJWKSFetchFailed) && transient(err):
 		return Principal{}, &Refusal{Status: http.StatusServiceUnavailable,
-			Reason: "the Dex issuer that signs organization principals' tokens could not be asked for its keys; try again shortly", err: err}
-	case errors.Is(err, oidc.ErrIssuerMismatch):
+			Reason: "the Dex issuer that signs organization principals' tokens did not answer for its keys; try again shortly", err: err}
+	case errors.Is(err, oidc.ErrJWKSFetchFailed):
+		return Principal{}, &Refusal{Status: http.StatusInternalServerError,
+			Reason: "agent-manager may not fetch the keys of " + v.cfg.Issuer + " as configured (address policy, CA or JWKS URL); retrying does not help until its configuration changes", err: err}
+	case errors.Is(err, oauthserver.ErrIssuerNotTrusted), errors.Is(err, oidc.ErrIssuerMismatch):
 		return Principal{}, invalid("the token is from another issuer, not "+v.cfg.Issuer, err)
 	case errors.Is(err, oidc.ErrTokenExpired):
 		return Principal{}, invalid("the token has expired", err)
@@ -187,6 +167,7 @@ func (v *Verifier) Verify(ctx context.Context, token string) (Principal, error) 
 	case err != nil:
 		return Principal{}, invalid("the token does not verify against the keys of "+v.cfg.Issuer, err)
 	}
+	claims := identity.Claims
 	if !slices.Contains([]string(claims.Audience), v.cfg.Audience) {
 		return Principal{}, invalid(fmt.Sprintf("the token is for another audience, not %s: an organization's principal calls agent-manager with a token for agent-manager's own Dex client", v.cfg.Audience), nil)
 	}
@@ -202,6 +183,28 @@ func (v *Verifier) Verify(ctx context.Context, token string) (Principal, error) 
 		return Principal{}, forbidden(fmt.Sprintf("the token is not client %s's own: a person who signed in through an organization principal's client is no principal", claims.AuthorizedParty))
 	}
 	return Principal{Client: claims.AuthorizedParty, Organization: organization, Expiry: claims.Expiry.Time()}, nil
+}
+
+// transient reports whether a key fetch failed because Dex did not answer
+// (a 5xx or 429, a refused or reset connection, a timeout, a name lookup that
+// may resolve later), which a retry may get past. Anything else, such as an
+// address the policy refuses, a certificate the CA does not sign or a 404, is
+// configuration.
+func transient(err error) bool {
+	if status, ok := errors.AsType[*oidc.JWKSStatusError](err); ok {
+		return status.StatusCode >= http.StatusInternalServerError || status.StatusCode == http.StatusTooManyRequests
+	}
+	if errors.Is(err, oidc.ErrRestrictedAddress) {
+		return false
+	}
+	if dns, ok := errors.AsType[*net.DNSError](err); ok {
+		return !dns.IsNotFound
+	}
+	if netErr, ok := errors.AsType[net.Error](err); ok && netErr.Timeout() {
+		return true
+	}
+	return errors.Is(err, syscall.ECONNREFUSED) || errors.Is(err, syscall.ECONNRESET) ||
+		errors.Is(err, context.DeadlineExceeded) || errors.Is(err, io.ErrUnexpectedEOF)
 }
 
 func orUnknown(s string) string {
@@ -237,7 +240,13 @@ func (v *Verifier) Route(person, principal http.Handler) http.Handler {
 			if !ok {
 				refusal = invalid("the token does not verify", err)
 			}
-			v.log.WarnContext(r.Context(), "organization principal refused", "status", refusal.Status, "reason", refusal.Reason, "error", refusal.err, "path", r.URL.Path)
+			// A token that does not verify is anyone's to send, unauthenticated
+			// and not rate limited here: it is logged at debug level only.
+			level := slog.LevelWarn
+			if refusal.Status == http.StatusUnauthorized {
+				level = slog.LevelDebug
+			}
+			v.log.Log(r.Context(), level, "organization principal refused", "status", refusal.Status, "reason", refusal.Reason, "error", refusal.err, "path", r.URL.Path)
 			Refuse(w, refusal)
 			return
 		}
@@ -247,7 +256,7 @@ func (v *Verifier) Route(person, principal http.Handler) http.Handler {
 }
 
 // Refuse answers a refusal as RFC 6750 does: invalid_token with 401,
-// insufficient_scope with 403, and no error code with 503.
+// insufficient_scope with 403, and no error code with 500 or 503.
 func Refuse(w http.ResponseWriter, refusal *Refusal) {
 	description := strings.NewReplacer(`"`, "'", `\`, "/").Replace(refusal.Reason)
 	switch refusal.Status {

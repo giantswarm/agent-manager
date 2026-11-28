@@ -8,6 +8,8 @@ import (
 	"net/http/httptest"
 	"testing"
 
+	"github.com/giantswarm/mcp-oauth/handler"
+	"github.com/giantswarm/mcp-oauth/providers"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	kubefake "k8s.io/client-go/kubernetes/fake"
@@ -30,9 +32,9 @@ func TestServerServesAnOrganizationPrincipal(t *testing.T) {
 	dex := principaltest.NewDex(t)
 	principals, err := principal.NewVerifier(principal.Config{
 		Issuer: dex.URL, Audience: "agent-manager",
-		Clients: map[string]string{"bumblebee-principal": "bumblebee"},
+		Clients: map[string]string{"org-a-principal": "org-a"},
 		Tools:   []string{api.ToolListOrganizationMembers},
-	}, principal.WithHTTPClient(dex.Client()), principal.WithLogger(quiet()))
+	}, principal.WithKeys(dex.Keys()), principal.WithLogger(quiet()))
 	require.NoError(t, err)
 
 	dyn := kubetest.NewDynamicClient()
@@ -68,7 +70,7 @@ func TestServerServesAnOrganizationPrincipal(t *testing.T) {
 	}
 	const initialize = `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"muster","version":"test"}}}`
 
-	token := dex.Sign(t, dex.Claims("bumblebee-principal", "agent-manager"))
+	token := dex.Sign(t, dex.Claims("org-a-principal", "agent-manager"))
 	resp := do(http.MethodPost, "/mcp", token, "", initialize)
 	require.Equal(t, http.StatusOK, resp.StatusCode, read(resp))
 	session := resp.Header.Get("Mcp-Session-Id")
@@ -82,7 +84,7 @@ func TestServerServesAnOrganizationPrincipal(t *testing.T) {
 	assert.Equal(t, http.StatusForbidden, resp.StatusCode, "the REST API serves people")
 	assert.Contains(t, resp.Header.Get("WWW-Authenticate"), `error="insufficient_scope"`)
 
-	wrongAudience := dex.Claims("bumblebee-principal", "forge-pro")
+	wrongAudience := dex.Claims("org-a-principal", "forge-pro")
 	resp = do(http.MethodPost, "/mcp", dex.Sign(t, wrongAudience), "", initialize)
 	assert.Equal(t, http.StatusUnauthorized, resp.StatusCode)
 	assert.Contains(t, read(resp), "another audience, not agent-manager")
@@ -90,7 +92,7 @@ func TestServerServesAnOrganizationPrincipal(t *testing.T) {
 	resp = do(http.MethodPost, "/mcp", dex.Sign(t, dex.Claims("forge-devctl", "agent-manager")), "", initialize)
 	assert.Equal(t, http.StatusForbidden, resp.StatusCode, "an azp no organization's principal")
 
-	throughPrincipal := dex.Claims("bumblebee-principal", "agent-manager")
+	throughPrincipal := dex.Claims("org-a-principal", "agent-manager")
 	throughPrincipal["sub"] = principaltest.PersonSubject("alice", "ldap")
 	resp = do(http.MethodPost, "/mcp", dex.Sign(t, throughPrincipal), "", initialize)
 	assert.Equal(t, http.StatusForbidden, resp.StatusCode, "a person through the principal's client")
@@ -107,13 +109,49 @@ func TestPrincipalsNeedOAuth(t *testing.T) {
 	dex := principaltest.NewDex(t)
 	principals, err := principal.NewVerifier(principal.Config{
 		Issuer: dex.URL, Audience: "agent-manager",
-		Clients: map[string]string{"bumblebee-principal": "bumblebee"},
+		Clients: map[string]string{"org-a-principal": "org-a"},
 		Tools:   []string{api.ToolListOrganizationMembers},
-	}, principal.WithHTTPClient(dex.Client()))
+	}, principal.WithKeys(dex.Keys()))
 	require.NoError(t, err)
 	dyn := kubetest.NewDynamicClient()
 	typed := kubefake.NewClientset()
 	svc := agents.New(kube.NewServiceAccountProvider(kube.FromInterfaces(dyn, typed, typed.Discovery())), embeddedChart{}, nil, nil, agents.Config{Version: "test"}, nil)
 	_, err = New(Config{Addr: "127.0.0.1:0", MCPEnabled: true, Principals: principals}, svc, api.NewMCPServer(svc, "test"), quiet())
 	assert.ErrorContains(t, err, "need OAuth")
+}
+
+// The person path refuses a caller whose subject is a Dex client's own,
+// whatever token carried it: a principal's Dex token a trusted issuer
+// accepted, or a token this server issued for it by token exchange. A
+// person's subject, with its connector, is served as before.
+func TestPersonPathRefusesADexClientsOwnIdentity(t *testing.T) {
+	o := &oauthRuntime{log: quiet()}
+	reached := false
+	h := o.refuseClients(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		reached = true
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	serve := func(user *providers.UserInfo) *httptest.ResponseRecorder {
+		reached = false
+		req := httptest.NewRequest(http.MethodPost, "/mcp", nil)
+		req = req.WithContext(handler.ContextWithUserInfo(req.Context(), user))
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		return rec
+	}
+
+	for name, user := range map[string]*providers.UserInfo{
+		"a principal's Dex token, as a trusted issuer accepts it": {Issuer: "https://dex.example.com", ID: principal.DexClientSubject("org-a-principal"), ClientID: "org-a-principal"},
+		"this server's token for it, from token exchange":         {Issuer: "https://agent-manager.example.com", ID: principal.DexClientSubject("org-a-principal")},
+		"a client subject mapped as the username":                 {Issuer: "https://dex.example.com", ID: "x", Username: principal.DexClientSubject("forge-devctl")},
+	} {
+		rec := serve(user)
+		assert.False(t, reached, name)
+		assert.Equal(t, http.StatusForbidden, rec.Code, name)
+		assert.Contains(t, rec.Header().Get("WWW-Authenticate"), `error="insufficient_scope"`, name)
+	}
+
+	rec := serve(&providers.UserInfo{Issuer: "https://dex.example.com", ID: principaltest.PersonSubject("alice", "ldap"), Email: "alice@example.com"})
+	assert.True(t, reached, "a person is served as before")
+	assert.Equal(t, http.StatusNoContent, rec.Code)
 }

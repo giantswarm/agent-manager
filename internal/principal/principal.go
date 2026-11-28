@@ -146,6 +146,13 @@ func DexClientSubject(clientID string) string {
 	return base64.RawURLEncoding.EncodeToString(append(b, clientID...))
 }
 
+// IsClientSubject reports whether sub is a Dex client's own subject, with no
+// connector: a client acting as itself, never a person.
+func IsClientSubject(sub string) bool {
+	_, ok := clientOfSubject(sub)
+	return ok
+}
+
 // clientOfSubject decodes a sub that is a Dex client's own: the client ID,
 // and ok only when the subject holds the user_id alone, no connector. The
 // decoded ID must encode back to sub exactly, so a subject with a conn_id,

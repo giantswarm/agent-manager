@@ -9,12 +9,12 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-const client = "bumblebee-principal"
+const client = "org-a-principal"
 
 func TestDexClientSubject(t *testing.T) {
 	raw, err := base64.RawURLEncoding.DecodeString(DexClientSubject(client))
 	require.NoError(t, err)
-	assert.Equal(t, append([]byte{0x0a, 19}, client...), raw)
+	assert.Equal(t, append([]byte{0x0a, 15}, client...), raw)
 
 	long := strings.Repeat("a", 200)
 	raw, err = base64.RawURLEncoding.DecodeString(DexClientSubject(long))

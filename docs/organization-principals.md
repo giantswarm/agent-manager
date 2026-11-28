@@ -26,7 +26,7 @@ client lists the principal's client in `trustedPeers`. The ID token then has:
 | --- | --- |
 | `iss` | the Dex issuer |
 | `aud` | `[agent-manager, <principal client>]` |
-| `azp` | the principal client, e.g. `bumblebee-principal` |
+| `azp` | the principal client, e.g. `org-a-principal` |
 | `sub` | Dex's encoding of the client itself: base64url, unpadded, of protobuf `{user_id: <client>}` with no `conn_id` |
 | `exp`, `iat` | as Dex sets them |
 
@@ -47,11 +47,11 @@ server's access tokens, takes the person's path unchanged.
 
 The verifier checks, in order:
 
-1. **Signature, `iss`, `exp`, `nbf`.** The signature is checked against the
-   issuer's keys, found through `<issuer>/.well-known/openid-configuration`
-   and its `jwks_uri`. Keys are cached for 10 minutes, and an unknown `kid`
-   refetches them. `exp` and `nbf` allow 30 s of clock skew. Failure answers
-   401 `invalid_token`.
+1. **Signature, `iss`, `exp`, `nbf`.** mcp-oauth's trusted-issuer validator
+   checks them, the same validator people's tokens of a trusted issuer go
+   through. The keys come from the same source too (see *Where the keys come
+   from*). An unknown `kid` refetches them. `exp` and `nbf` allow 30 s of
+   clock skew. Failure answers 401 `invalid_token`.
 2. **`aud` holds agent-manager's own client** (`oauth.principals.audience`).
    Failure answers 401 `invalid_token`, for example on muster's own inbound
    principal token, whose `aud` is the principal's client alone.
@@ -62,9 +62,38 @@ The verifier checks, in order:
    answers 403 `insufficient_scope`.
 
 The organization comes from the configuration, which maps each client to it.
-If Dex does not answer, the request gets 503.
+
+Two failures to fetch the keys get answers of their own:
+
+- **503:** Dex did not answer (a 5xx or 429, a refused connection, a timeout).
+  A retry may get past it.
+- **500:** the configuration does not let agent-manager fetch the keys: an
+  address the policy refuses, a certificate the CA does not sign, or a JWKS
+  URL that answers 404. A retry does not help until the configuration
+  changes.
+
+## Where the keys come from
+
+The principals' keys are fetched the way people's tokens of the same Dex are
+validated, so both paths reach Dex with one address policy and one CA:
+
+- **A trusted issuer entry for the Dex:** when `OAUTH_TRUSTED_ISSUERS` has one
+  (the chart renders one for the Dex people sign in with), its `jwksURI`,
+  `allowPrivateIPJWKSHosts` and CA apply.
+- **Otherwise:** the options of mcp-oauth's forwarded-ID-token JWKS client
+  apply. That is Dex's `<issuer>/keys`; the issuer's host and
+  `OAUTH_ALLOW_PRIVATE_IP_JWKS_HOSTS` may resolve to an RFC 1918 or RFC 4193
+  address, never to loopback; the CA is `OAUTH_DEX_CA_FILE`'s.
 
 The REST API serves people, so it refuses a principal with 403.
+
+The person's path refuses, with 403, any caller whose subject is a Dex
+client's own identity, whether or not principals are configured. A client
+acting as itself is no person. This covers a principal's Dex token that a
+trusted issuer would accept (agent-manager's client lists it in
+`trustedPeers`), and a token agent-manager's own authorization server issued
+for it by token exchange. A principal is served only through its own Dex
+token, which the principal verifier decides.
 
 On the MCP endpoint, each call of a principal passes a gate before any
 other work. The call is refused, as a tool error starting with
@@ -100,7 +129,7 @@ the right, as it would grant a person. An admin of the organization makes the
 user `client:<client ID>` a member:
 
 ```text
-add_organization_member organization=bumblebee role=user user=client:bumblebee-principal
+add_organization_member organization=org-a role=user user=client:org-a-principal
 ```
 
 From agent-platform chart 4.179.0 on, every member role may list the
@@ -116,8 +145,8 @@ oauth:
   enabled: true
   principals:
     clients:
-      - clientId: bumblebee-principal
-        organization: bumblebee
+      - clientId: org-a-principal
+        organization: org-a
     audience: agent-manager      # agent-manager's own Dex client
     issuer: ""                   # empty: authorizationServer.upstream.issuer (Dex)
     tools: [list_organization_members]
@@ -132,10 +161,8 @@ The flags, each with its environment variable:
 | `--principal-issuer` | `AGENT_MANAGER_PRINCIPAL_ISSUER` | `OAUTH_DEX_ISSUER_URL` | the Dex issuer |
 | `--principal-tools` | `AGENT_MANAGER_PRINCIPAL_TOOLS` | `list_organization_members` | the tools a principal is served |
 
-Principals need `--enable-oauth`. Discovery and the JWKS use the CA of the
-Dex people sign in with (`OAUTH_DEX_CA_FILE`). Only the issuer's host and
-the hosts in `OAUTH_ALLOW_PRIVATE_IP_JWKS_HOSTS` may resolve to a private
-address.
+Principals need `--enable-oauth`. The keys are fetched as *Where the keys
+come from* says.
 
 Outside agent-manager, an installation needs:
 

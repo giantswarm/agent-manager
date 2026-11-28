@@ -6,6 +6,7 @@ package principaltest
 import (
 	"crypto/rand"
 	"crypto/rsa"
+	"crypto/x509"
 	"encoding/base64"
 	"encoding/binary"
 	"encoding/json"
@@ -15,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	oauthserver "github.com/giantswarm/mcp-oauth/server"
 	"github.com/go-jose/go-jose/v4"
 	josejwt "github.com/go-jose/go-jose/v4/jwt"
 	"github.com/stretchr/testify/require"
@@ -60,8 +62,24 @@ func NewDex(t *testing.T) *Dex {
 	return d
 }
 
-// Client is an HTTP client that trusts the fake's certificate.
-func (d *Dex) Client() *http.Client { return d.srv.Client() }
+// Keys is the key source of a trusted issuer entry for the fake, as an
+// in-cluster Dex is configured: its JWKS at <issuer>/keys, reached by
+// mcp-oauth's own JWKS client with every address allowed (the fake listens
+// on loopback) and the fake's certificate as the only root.
+func (d *Dex) Keys() oauthserver.TrustedIssuer {
+	// The fake listens on loopback, which only the deprecated switch reaches.
+	return oauthserver.TrustedIssuer{Issuer: d.URL, JwksURL: d.URL + "/keys", AllowPrivateIPJWKS: true, RootCAs: d.RootCAs()} //nolint:staticcheck // see above
+}
+
+// RootCAs trusts the fake's certificate alone.
+func (d *Dex) RootCAs() *x509.CertPool {
+	roots := x509.NewCertPool()
+	roots.AddCert(d.srv.Certificate())
+	return roots
+}
+
+// Close stops the fake: its address refuses connections.
+func (d *Dex) Close() { d.srv.Close() }
 
 // SetDown makes Dex stop (true) or start (false) answering.
 func (d *Dex) SetDown(down bool) { d.down.Store(down) }

@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	oauthserver "github.com/giantswarm/mcp-oauth/server"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -18,8 +19,8 @@ import (
 
 const (
 	audience  = "agent-manager"
-	client    = "bumblebee-principal"
-	otherOrgs = "payments-principal"
+	client    = "org-a-principal"
+	otherOrgs = "org-b-principal"
 )
 
 // verifier verifies d's tokens for agent-manager's audience, with two
@@ -28,9 +29,9 @@ func verifier(t *testing.T, d *principaltest.Dex) *principal.Verifier {
 	t.Helper()
 	v, err := principal.NewVerifier(principal.Config{
 		Issuer: d.URL, Audience: audience,
-		Clients: map[string]string{client: "bumblebee", otherOrgs: "payments"},
+		Clients: map[string]string{client: "org-a", otherOrgs: "org-b"},
 		Tools:   []string{"list_organization_members"},
-	}, principal.WithHTTPClient(d.Client()), principal.WithLogger(slog.New(slog.NewTextHandler(io.Discard, nil))))
+	}, principal.WithKeys(d.Keys()), principal.WithLogger(slog.New(slog.NewTextHandler(io.Discard, nil))))
 	require.NoError(t, err)
 	return v
 }
@@ -40,8 +41,8 @@ func TestVerifyAcceptsThePrincipalsOwnToken(t *testing.T) {
 	p, err := verifier(t, d).Verify(t.Context(), d.Sign(t, d.Claims(client, audience)))
 	require.NoError(t, err)
 	assert.Equal(t, client, p.Client)
-	assert.Equal(t, "bumblebee", p.Organization, "the organization comes from the configuration")
-	assert.Equal(t, "client:bumblebee-principal", p.Subject())
+	assert.Equal(t, "org-a", p.Organization, "the organization comes from the configuration")
+	assert.Equal(t, "client:org-a-principal", p.Subject())
 	assert.WithinDuration(t, time.Now().Add(10*time.Minute), p.Expiry, time.Minute)
 }
 
@@ -81,17 +82,17 @@ func TestVerifyRefuses(t *testing.T) {
 			c["sub"] = principaltest.PersonSubject("alice", "ldap")
 			c["email"] = "alice@example.com"
 			return d.Sign(t, c)
-		}, http.StatusForbidden, "not client bumblebee-principal's own"},
+		}, http.StatusForbidden, "not client org-a-principal's own"},
 		"another principal's subject": {func() string {
 			c := d.Claims(client, audience)
 			c["sub"] = principal.DexClientSubject(otherOrgs)
 			return d.Sign(t, c)
-		}, http.StatusForbidden, "not client bumblebee-principal's own"},
+		}, http.StatusForbidden, "not client org-a-principal's own"},
 		"a delegated token": {func() string {
 			c := d.Claims(client, audience)
 			c["act"] = map[string]any{"sub": "someone"}
 			return d.Sign(t, c)
-		}, http.StatusForbidden, "not client bumblebee-principal's own"},
+		}, http.StatusForbidden, "not client org-a-principal's own"},
 		"an expired token": {func() string {
 			c := d.Claims(client, audience)
 			c["exp"] = time.Now().Add(-time.Minute).Unix()
@@ -120,15 +121,79 @@ func TestVerifyRefuses(t *testing.T) {
 		})
 	}
 
-	t.Run("Dex not answering", func(t *testing.T) {
-		v := verifier(t, d)
-		d.SetDown(true)
-		t.Cleanup(func() { d.SetDown(false) })
-		_, err := v.Verify(t.Context(), d.Sign(t, d.Claims(client, audience)))
-		refusal, ok := errors.AsType[*principal.Refusal](err)
-		require.True(t, ok, "%v", err)
-		assert.Equal(t, http.StatusServiceUnavailable, refusal.Status)
-	})
+}
+
+// The keys are fetched by mcp-oauth's own JWKS client under the key source's
+// address policy and CA, as people's tokens of the same Dex are. Dex not
+// answering is an outage (503) a retry may get past; an address the policy
+// refuses, or a certificate the CA does not sign, is configuration (500).
+func TestVerifyFetchesKeysUnderThePolicy(t *testing.T) {
+	for name, tc := range map[string]struct {
+		keys   func(d *principaltest.Dex) oauthserver.TrustedIssuer
+		dex    func(d *principaltest.Dex)
+		status int
+		reason string
+	}{
+		"the person path's in-cluster posture: the issuer's address allowed": {
+			keys: func(d *principaltest.Dex) oauthserver.TrustedIssuer { return d.Keys() },
+		},
+		"a listed host may resolve privately, never to loopback": {
+			keys: func(d *principaltest.Dex) oauthserver.TrustedIssuer {
+				k := d.Keys()
+				k.AllowPrivateIPJWKS, k.AllowPrivateIPJWKSHosts = false, []string{"127.0.0.1"} //nolint:staticcheck // the fake's loopback address is reached only with the deprecated switch
+				return k
+			},
+			status: http.StatusInternalServerError, reason: "as configured (address policy, CA or JWKS URL)",
+		},
+		"the SSRF guard alone refuses a loopback JWKS": {
+			keys: func(d *principaltest.Dex) oauthserver.TrustedIssuer {
+				k := d.Keys()
+				k.AllowPrivateIPJWKS = false //nolint:staticcheck // the fake's loopback address is reached only with the deprecated switch
+				return k
+			},
+			status: http.StatusInternalServerError, reason: "retrying does not help",
+		},
+		"a certificate the CA does not sign": {
+			keys: func(d *principaltest.Dex) oauthserver.TrustedIssuer {
+				k := d.Keys()
+				k.RootCAs = nil
+				return k
+			},
+			status: http.StatusInternalServerError, reason: "as configured",
+		},
+		"Dex answering 503": {
+			keys:   func(d *principaltest.Dex) oauthserver.TrustedIssuer { return d.Keys() },
+			dex:    func(d *principaltest.Dex) { d.SetDown(true) },
+			status: http.StatusServiceUnavailable, reason: "did not answer",
+		},
+		"Dex refusing connections": {
+			keys:   func(d *principaltest.Dex) oauthserver.TrustedIssuer { return d.Keys() },
+			dex:    func(d *principaltest.Dex) { d.Close() },
+			status: http.StatusServiceUnavailable, reason: "try again shortly",
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			d := principaltest.NewDex(t)
+			v, err := principal.NewVerifier(principal.Config{
+				Issuer: d.URL, Audience: audience, Clients: map[string]string{client: "org-a"}, Tools: []string{"list_organization_members"},
+			}, principal.WithKeys(tc.keys(d)), principal.WithLogger(slog.New(slog.NewTextHandler(io.Discard, nil))))
+			require.NoError(t, err)
+			token := d.Sign(t, d.Claims(client, audience))
+			if tc.dex != nil {
+				tc.dex(d)
+			}
+			p, err := v.Verify(t.Context(), token)
+			if tc.status == 0 {
+				require.NoError(t, err)
+				assert.Equal(t, "org-a", p.Organization)
+				return
+			}
+			refusal, ok := errors.AsType[*principal.Refusal](err)
+			require.True(t, ok, "%v", err)
+			assert.Equal(t, tc.status, refusal.Status, "%v", refusal.Unwrap())
+			assert.Contains(t, refusal.Reason, tc.reason)
+		})
+	}
 }
 
 // A token is a principal's to verify when the configured issuer signed it
@@ -182,7 +247,7 @@ func TestRoute(t *testing.T) {
 
 	do(d.Sign(t, d.Claims(client, audience)))
 	assert.Equal(t, "principal", reached)
-	assert.Equal(t, "bumblebee", got.Organization)
+	assert.Equal(t, "org-a", got.Organization)
 
 	do("")
 	assert.Equal(t, "person", reached, "no bearer: the person's path answers")
@@ -204,29 +269,29 @@ func TestRoute(t *testing.T) {
 }
 
 func TestConfig(t *testing.T) {
-	clients, err := principal.ParseClients(" bumblebee-principal=bumblebee , payments-principal=payments,")
+	clients, err := principal.ParseClients(" org-a-principal=org-a , org-b-principal=org-b,")
 	require.NoError(t, err)
-	assert.Equal(t, map[string]string{client: "bumblebee", otherOrgs: "payments"}, clients)
-	for _, bad := range []string{"bumblebee-principal", "=bumblebee", "a=b,a=c"} {
+	assert.Equal(t, map[string]string{client: "org-a", otherOrgs: "org-b"}, clients)
+	for _, bad := range []string{"org-a-principal", "=org-a", "a=b,a=c"} {
 		_, err := principal.ParseClients(bad)
 		assert.Error(t, err, bad)
 	}
 	assert.Equal(t, []string{"a", "b"}, principal.ParseList(" a, b,,a "))
 
-	valid := principal.Config{Issuer: "https://dex.example.com", Audience: audience, Clients: map[string]string{client: "bumblebee"}, Tools: []string{"t"}}
+	valid := principal.Config{Issuer: "https://dex.example.com", Audience: audience, Clients: map[string]string{client: "org-a"}, Tools: []string{"t"}}
 	require.NoError(t, valid.Validate())
 	for name, mutate := range map[string]func(*principal.Config){
 		"no issuer":                  func(c *principal.Config) { c.Issuer = "" },
 		"no audience":                func(c *principal.Config) { c.Audience = "" },
 		"no client":                  func(c *principal.Config) { c.Clients = nil },
-		"the audience as a client":   func(c *principal.Config) { c.Clients = map[string]string{audience: "bumblebee"} },
-		"no organization name":       func(c *principal.Config) { c.Clients = map[string]string{client: "Bumble Bee"} },
+		"the audience as a client":   func(c *principal.Config) { c.Clients = map[string]string{audience: "org-a"} },
+		"no organization name":       func(c *principal.Config) { c.Clients = map[string]string{client: "Org A"} },
 		"no tool served a principal": func(c *principal.Config) { c.Tools = nil },
 	} {
 		c := valid
 		mutate(&c)
 		assert.Error(t, c.Validate(), name)
 	}
-	_, err = principal.NewVerifier(principal.Config{Issuer: "http://dex.example.com", Audience: audience, Clients: map[string]string{client: "bumblebee"}, Tools: []string{"t"}})
+	_, err = principal.NewVerifier(principal.Config{Issuer: "http://dex.example.com", Audience: audience, Clients: map[string]string{client: "org-a"}, Tools: []string{"t"}})
 	assert.Error(t, err, "the issuer must be https")
 }
