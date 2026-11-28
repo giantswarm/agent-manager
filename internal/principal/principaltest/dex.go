@@ -7,6 +7,7 @@ import (
 	"crypto/rand"
 	"crypto/rsa"
 	"encoding/base64"
+	"encoding/binary"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -105,7 +106,7 @@ func SignWith(t *testing.T, key *rsa.PrivateKey, claims map[string]any) string {
 // PersonSubject is the sub of a person who signed in to Dex through
 // connector: user_id and conn_id.
 func PersonSubject(user, connector string) string {
-	raw := append([]byte{0x0a, byte(len(user))}, user...)
-	raw = append(raw, 0x12, byte(len(connector)))
-	return base64.RawURLEncoding.EncodeToString(append(raw, connector...))
+	raw := append(binary.AppendUvarint([]byte{0x0a}, uint64(len(user))), user...)
+	raw = append(binary.AppendUvarint(append(raw, 0x12), uint64(len(connector))), connector...)
+	return base64.RawURLEncoding.EncodeToString(raw)
 }

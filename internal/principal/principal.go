@@ -147,15 +147,18 @@ func DexClientSubject(clientID string) string {
 }
 
 // clientOfSubject decodes a sub that is a Dex client's own: the client ID,
-// and ok only when the subject holds the user_id alone, no connector.
+// and ok only when the subject holds the user_id alone, no connector. The
+// decoded ID must encode back to sub exactly, so a subject with a conn_id,
+// or any other field, is none.
 func clientOfSubject(sub string) (string, bool) {
 	raw, err := base64.RawURLEncoding.DecodeString(sub)
 	if err != nil || len(raw) < 2 || raw[0] != 0x0a {
 		return "", false
 	}
-	n, read := binary.Uvarint(raw[1:])
-	if read <= 0 || n == 0 || uint64(len(raw)-1-read) != n {
+	_, read := binary.Uvarint(raw[1:])
+	if read <= 0 {
 		return "", false
 	}
-	return string(raw[1+read:]), true
+	id := string(raw[1+read:])
+	return id, id != "" && DexClientSubject(id) == sub
 }
