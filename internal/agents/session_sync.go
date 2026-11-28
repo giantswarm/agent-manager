@@ -11,7 +11,7 @@ import (
 	"k8s.io/client-go/dynamic"
 
 	"github.com/giantswarm/agent-manager/internal/approvalgrants"
-	"github.com/giantswarm/agent-manager/internal/identity"
+	"github.com/giantswarm/agent-manager/internal/idtoken"
 	"github.com/giantswarm/agent-manager/internal/kagent"
 	"github.com/giantswarm/agent-manager/internal/muster"
 )
@@ -79,7 +79,7 @@ func (s *Service) syncSessions(ctx context.Context, tool string, rec approvalgra
 	if !ok || s.cfg.Bindings == nil {
 		return SessionSync{}
 	}
-	token, _ := identity.TokenFromContext(ctx)
+	token, _ := idtoken.FromContext(ctx)
 	keep := keepMarks(rec.Grants)
 	if len(rec.Grants) == 0 {
 		// An agent of that name may have been created again under another

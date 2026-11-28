@@ -10,6 +10,9 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/giantswarm/mcp-oauth/handler"
+	"github.com/giantswarm/mcp-oauth/providers"
+
 	apov1alpha1 "github.com/giantswarm/agent-platform-operator/api/v1alpha1"
 	"github.com/stretchr/testify/require"
 	"go.opentelemetry.io/otel"
@@ -18,6 +21,7 @@ import (
 	authorizationv1 "k8s.io/api/authorization/v1"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	dynamicfake "k8s.io/client-go/dynamic/fake"
@@ -26,7 +30,6 @@ import (
 
 	"github.com/giantswarm/agent-manager/internal/agents"
 	"github.com/giantswarm/agent-manager/internal/api"
-	"github.com/giantswarm/agent-manager/internal/identity"
 	"github.com/giantswarm/agent-manager/internal/kube"
 	"github.com/giantswarm/agent-manager/internal/kube/kubetest"
 	"github.com/giantswarm/agent-manager/internal/organizations"
@@ -46,10 +49,14 @@ func TestTheCredentialBodyIsInNoTraceOrLog(t *testing.T) {
 	}
 	dyn := dynamicfake.NewSimpleDynamicClientWithCustomListKinds(runtime.NewScheme(), map[schema.GroupVersionResource]string{
 		kagent("modelconfigs"): "ModelConfigList", kagent("remotemcpservers"): "RemoteMCPServerList", kagent("egresspolicies"): "EgressPolicyList",
-	})
+	}, &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": "security.giantswarm.io/v1alpha1", "kind": "Organization", "metadata": map[string]any{"name": "payments"},
+		"spec":   map[string]any{"capabilities": map[string]any{"agentPlatform": map[string]any{"enabled": true}}},
+		"status": map[string]any{"namespaces": []any{map[string]any{"name": "agents-payments-x7k2q", "capability": "agentPlatform"}}},
+	}})
 	kubetest.AnswerDryRuns(dyn)
 	typed := kubefake.NewClientset(&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "agents-payments-x7k2q",
-		Labels: map[string]string{apov1alpha1.OrganizationLabel: "payments", apov1alpha1.ParentLabel: "org-acme"}}})
+		Labels: map[string]string{apov1alpha1.OrganizationLabel: "payments"}}})
 	typed.PrependReactor("create", "selfsubjectaccessreviews", func(action k8stesting.Action) (bool, runtime.Object, error) {
 		review := action.(k8stesting.CreateAction).GetObject().(*authorizationv1.SelfSubjectAccessReview)
 		review.Status.Allowed = true
@@ -63,10 +70,10 @@ func TestTheCredentialBodyIsInNoTraceOrLog(t *testing.T) {
 	logs := &bytes.Buffer{}
 	log := slog.New(slog.NewTextHandler(logs, &slog.HandlerOptions{Level: slog.LevelDebug}))
 	orgs := organizations.New(provider, organizations.Config{Namespaces: organizations.NewNamespaces(typed, dyn, "kagent"), CredentialUIURL: "https://credentials.example.com/?operation={operation}", CredentialOperations: organizations.NewCredentialOperations(typed.CoreV1().ConfigMaps("credential-operations"))}, log) // #nosec G101 -- a fixture UI URL and fake ConfigMap store
-	person := &identity.Identity{Issuer: "https://dex.example.com", Subject: "sub-admin", Client: "fixture"}
-	ctx := identity.ContextWith(t.Context(), person)
+	person := &providers.UserInfo{Issuer: "https://dex.example.com", ID: "sub-admin", ClientID: "fixture"}
+	ctx := handler.ContextWithUserInfo(t.Context(), person)
 	ctx = organizations.ContextWithCredentialRequest(ctx, api.ToolSetOrganizationModel, "fixture-arguments", "fixture-client")
-	prepared, err := orgs.SetModel(ctx, organizations.ModelRequest{Namespace: "agents-payments-x7k2q", Name: "claude", Provider: "Anthropic", Model: "claude-sonnet-4-6"})
+	prepared, err := orgs.SetModel(ctx, organizations.ModelRequest{Organization: "payments", Name: "claude", Provider: "Anthropic", Model: "claude-sonnet-4-6"})
 	require.NoError(t, err)
 	confirmation, err := orgs.ReadCredentialOperation(ctx, prepared.CredentialOperation)
 	require.NoError(t, err)
@@ -74,7 +81,7 @@ func TestTheCredentialBodyIsInNoTraceOrLog(t *testing.T) {
 	srv, err := New(Config{Addr: "127.0.0.1:0", Organizations: orgs}, svc, nil, log)
 	require.NoError(t, err)
 	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		srv.Handler().ServeHTTP(w, r.WithContext(identity.ContextWith(r.Context(), person)))
+		srv.Handler().ServeHTTP(w, r.WithContext(handler.ContextWithUserInfo(r.Context(), person)))
 	}))
 	defer ts.Close()
 

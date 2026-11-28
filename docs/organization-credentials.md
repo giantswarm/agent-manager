@@ -10,9 +10,9 @@ Model operations also accept the configured installation namespace, requiring
 cluster-admin authorization again when an operation is read or saved. Its target
 declares `scope: platform`, without a synthetic organization. Connector and egress
 operations remain organization-scoped. Installation models require
-`credentials.uiURL` with a `{namespace}` expression and no `{parent}` or
-`{organization}`: an installation model has neither, so they would leave empty
-path segments in its link. OAuth and downstream authorization are
+`credentials.uiURL` with a `{namespace}` expression and no `{organization}`:
+an installation model has none, so it would leave an empty path segment in
+its link. OAuth and downstream authorization are
 required. Without tenancy the template must be such a template, and the form and
 model tools work for installation models only. Tenant management tools stay
 disabled, and organization discovery is empty.
@@ -80,8 +80,8 @@ exists already is used as it is: it must hold the new provider's key. Or create
 a new model. A change of the
 model id alone, with the same provider, is not affected.
 
-`replace_organization_credential` takes the organization namespace, the Secret
-and the key, and prepares an operation that writes that Secret and no consumer:
+`replace_organization_credential` takes the organization's name (no
+`organization` for an installation model), the Secret and the key, and prepares an operation that writes that Secret and no consumer:
 a rotation resends no model, connector or egress policy. At least one
 ModelConfig, RemoteMCPServer or EgressPolicy of the namespace must read that key
 of the Secret, else it answers `not_found`. An object reading another key of the
@@ -113,8 +113,8 @@ credentials:
 
 The template is an [RFC 6570](https://www.rfc-editor.org/rfc/rfc6570) URI
 template. One `{operation}` expression is required in the path or query
-(`{?operation}` works too). `{parent}`, `{organization}` and `{namespace}` are optional, but installation
-model links need `{namespace}` and no `{parent}` or `{organization}`, and
+(`{?operation}` works too). `{organization}` and `{namespace}` are optional, but installation
+model links need `{namespace}` and no `{organization}`, and
 without tenancy such a template is required; the scheme and host are fixed,
 and no other variable is accepted. The chart refuses the same templates as the
 server. Routes and the
@@ -180,8 +180,11 @@ is empty; the chart mounts the whole Secret. With `clientSecret` instead of
 `existingSecret` the chart renders `<fullname>-github-token-exchange`. An
 optional CA Secret contains `ca.crt`. The endpoint and audience are
 operator-controlled; requests cannot change them. This mode requires
-`github.enabled`, Dex OAuth and downstream authorization. It also supplies
-ordinary agent and organization commits with the person's grant.
+`github.enabled`, OAuth and downstream authorization. With a local authorization
+server, the supported upstream is Dex. In resource-server-only mode, exactly one
+trusted issuer must have `openIDProvider: true`; its issuer identifies the subject
+token to the broker. An active Google upstream is not supported. This also
+supplies ordinary agent and organization commits with the person's grant.
 
 The authorization server must independently validate the subject ID token and
 confidential client, allow that client only the manager App's target audience,
@@ -215,7 +218,7 @@ The chart creates a dedicated namespace, a ConfigMap-only Role and a quota of
 256 ConfigMaps. Records are limited to 128 KiB and expire after 15 minutes, with
 minute-based cleanup. They hold nonsecret intent, verified issuer/subject,
 the SHA-256 digest of the verified email address (see
-[Who owns an operation](#who-owns-an-operation)), authenticated audience and
+[Who owns an operation](#who-owns-an-operation)), the authenticated OAuth client and
 MCP session context, revisions, file hashes and the receipt. Values, ciphertext, ID tokens and App tokens never enter them. The
 manager's ServiceAccount gains no tenant Secret or application ConfigMap access.
 
@@ -288,16 +291,32 @@ to date. When another commit added the identical files and their
 kustomization entries before the change was planned, so that Git already
 carries the whole change, the create is refused the same way, and no branch
 is cut. This holds for every commit-mode create, the organization's own
-object and first admins included (see
+object included (see
 [repository requirements](organizations-commit-mode.md)).
 The receipt's credential state `committed` means a PR exists, not that Flux has
 applied it. See [repository requirements](organizations-commit-mode.md).
 
 ## Who owns an operation
 
-An operation belongs to the person who prepared it, as the token's issuer and
-subject (`sub`) name them. Reads, saves and cancellations of every other caller
-are refused.
+When a validated provider ID token is available, an operation belongs to its
+account, identified by issuer and subject (`sub`). Otherwise ownership remains
+with the validated bearer principal. The same provider account
+can prepare with a manager-issued access token and open its link through the
+portal's forwarded ID token. The bearer issuer in authentication and audit
+records remains unchanged. Reads, saves and cancellations of every other
+account are refused.
+
+### Upgrading with unfinished operations
+
+Operations expire after 15 minutes. Before upgrading, finish or cancel pending
+operations and allow in-flight saves to complete. If an operation is `saving`
+or `uncertain`, inspect its credential consumer, Secret references and commit
+receipt before preparing a replacement. Check whether the write or pull request
+already exists; do not blindly repeat it. Resume the original version when its
+operation record is needed to finish recovery. A pending operation that has
+written nothing can be prepared again after the upgrade.
+
+### Signing in through another connector
 
 Dex gives one person a different subject for each connector. A person who
 prepares an operation from an MCP client signed in through one connector and

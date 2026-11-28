@@ -24,7 +24,6 @@ import (
 
 	"github.com/giantswarm/agent-manager/internal/approvalgrants"
 	"github.com/giantswarm/agent-manager/internal/chart"
-	"github.com/giantswarm/agent-manager/internal/identity"
 	"github.com/giantswarm/agent-manager/internal/kagent"
 	apiv1alpha1 "github.com/giantswarm/agent-manager/internal/kagent/gen/kagent/api/v1alpha1"
 	"github.com/giantswarm/agent-manager/internal/kagent/kagenttest"
@@ -431,7 +430,7 @@ func TestAnAgentsSaveKeepsNoGrant(t *testing.T) {
 	a := newApprovalFixture(t, nil)
 	a.grantMerge()
 	a.admins["muster"] = true
-	ctx := identity.ContextWithAgentCaller(dana(t))
+	ctx := ContextWithAgentCaller(dana(t))
 	res, err := a.svc.UpdateAs(ctx, "update_agent", Update{Name: "alert-review", Description: new("reviews alerts")})
 	require.NoError(t, err)
 	require.Len(t, res.Dropped, 1)

@@ -16,15 +16,17 @@ import (
 
 	apov1alpha1 "github.com/giantswarm/agent-platform-operator/api/v1alpha1"
 	"github.com/giantswarm/gitops-commit/commit"
+	"github.com/giantswarm/mcp-oauth/oauthconfig"
+	"github.com/giantswarm/mcp-oauth/requeststate"
 	"github.com/giantswarm/mcp-toolkit/metrics"
 	"github.com/giantswarm/mcp-toolkit/tracing"
+	"github.com/giantswarm/mcp-toolkit/urlelicitation"
 	"github.com/spf13/cobra"
 
 	"github.com/giantswarm/agent-manager/internal/agents"
 	"github.com/giantswarm/agent-manager/internal/api"
 	"github.com/giantswarm/agent-manager/internal/approvalgrants"
 	"github.com/giantswarm/agent-manager/internal/chart"
-	"github.com/giantswarm/agent-manager/internal/identity"
 	"github.com/giantswarm/agent-manager/internal/kagent"
 	"github.com/giantswarm/agent-manager/internal/kube"
 	"github.com/giantswarm/agent-manager/internal/migrate"
@@ -200,27 +202,27 @@ environment variable named next to it; flags win over the environment.`,
 	f.DurationVar(&o.skillsCacheTTL, "skills-cache-ttl", envDuration("AGENT_MANAGER_SKILLS_CACHE_TTL", 5*time.Minute), "How long a repository's discovered skills are reused (AGENT_MANAGER_SKILLS_CACHE_TTL)")
 	f.StringVar(&o.kagentTarget, "kagent-target", envOr("AGENT_MANAGER_KAGENT_TARGET", ""), "The kagent controller's gRPC target through agentgateway, which list_sessions, get_session, get_session_turn, start_session and delete_session call as the caller: grpc://host:port (h2c, the in-cluster agentgateway Service) or grpcs://host[:port] (TLS). Empty: the session tools answer unsupported. Needs --enable-oauth for a caller token (AGENT_MANAGER_KAGENT_TARGET)")
 	f.BoolVar(&o.multiTenant, "multi-tenant", envBool("AGENT_MANAGER_MULTI_TENANT", false), "Manage the organization namespaces beside the configured ones: those labelled "+apov1alpha1.OrganizationLabel+", which agent-platform-operator keeps (never --kagent-namespace), found by label with the ServiceAccount's read of namespaces; and serve the organization tools, which act as the caller. Needs --downstream-oauth (AGENT_MANAGER_MULTI_TENANT)")
-	f.StringVar(&o.orgsRepository, "organizations-repository", envOr("AGENT_MANAGER_ORGANIZATIONS_REPOSITORY", ""), "The installation's repository (owner/name) the organization tools' mode commit opens its pull requests in, as the person: each organization's object under <objects path>/<parent>/<name>.yaml, its contents in <content prefix>/<parent>/<name>. Empty: mode commit is not offered for organizations. Needs --multi-tenant and --github-token-exchange-endpoint (AGENT_MANAGER_ORGANIZATIONS_REPOSITORY)")
+	f.StringVar(&o.orgsRepository, "organizations-repository", envOr("AGENT_MANAGER_ORGANIZATIONS_REPOSITORY", ""), "The installation's repository (owner/name) the organization tools' mode commit opens its pull requests in, as the person: each organization's Organization in <objects path>/<name>.yaml, its contents in <content prefix>/<name>. Empty: mode commit is not offered for organizations. Needs --multi-tenant and --github-token-exchange-endpoint (AGENT_MANAGER_ORGANIZATIONS_REPOSITORY)")
 	f.StringVar(&o.orgsBranch, "organizations-branch", envOr("AGENT_MANAGER_ORGANIZATIONS_BRANCH", "main"), "The branch of --organizations-repository the pull requests go to (AGENT_MANAGER_ORGANIZATIONS_BRANCH)")
-	f.StringVar(&o.orgsObjectsPath, "organizations-objects-path", envOr("AGENT_MANAGER_ORGANIZATIONS_OBJECTS_PATH", ""), "The directory of --organizations-repository the installation's Kustomization applies the organization objects from, one directory per parent namespace; its kustomization.yaml lists them (AGENT_MANAGER_ORGANIZATIONS_OBJECTS_PATH)")
-	f.StringVar(&o.orgsContentPrefix, "organizations-content-prefix", envOr("AGENT_MANAGER_ORGANIZATIONS_CONTENT_PREFIX", organizations.DefaultContentPrefix), "The directory of --organizations-repository that holds the organizations' content paths, <prefix>/<parent>/<name>: agent-platform-operator's --organization-path without {parent}/{name} (AGENT_MANAGER_ORGANIZATIONS_CONTENT_PREFIX)")
+	f.StringVar(&o.orgsObjectsPath, "organizations-objects-path", envOr("AGENT_MANAGER_ORGANIZATIONS_OBJECTS_PATH", ""), "The directory of --organizations-repository the installation's Kustomization applies the organization objects from, one file per organization; its kustomization.yaml lists them (AGENT_MANAGER_ORGANIZATIONS_OBJECTS_PATH)")
+	f.StringVar(&o.orgsContentPrefix, "organizations-content-prefix", envOr("AGENT_MANAGER_ORGANIZATIONS_CONTENT_PREFIX", organizations.DefaultContentPrefix), "The directory of --organizations-repository that holds the organizations' content paths, <prefix>/<name>: agent-platform-operator's --organization-path without {name} (AGENT_MANAGER_ORGANIZATIONS_CONTENT_PREFIX)")
 	f.StringVar(&o.installation, "installation", envOr("AGENT_MANAGER_INSTALLATION", ""), "The installation's name in the Dev Portal, which get_info reports: a portal agent id is <installation>/<namespace>/<name> (AGENT_MANAGER_INSTALLATION)")
 	f.BoolVar(&o.mcpEnabled, "mcp-enabled", envBool("AGENT_MANAGER_MCP_ENABLED", true), "Serve the MCP streamable-HTTP endpoint (AGENT_MANAGER_MCP_ENABLED)")
 	f.StringVar(&o.mcpPath, "mcp-path", envOr("AGENT_MANAGER_MCP_PATH", "/mcp"), "MCP endpoint path (AGENT_MANAGER_MCP_PATH)")
-	f.BoolVar(&o.oauthEnabled, "enable-oauth", envBool("AGENT_MANAGER_OAUTH_ENABLED", false), "Require an OAuth 2.1 bearer token on the MCP endpoint and the REST API, validated against the platform IdP (mcp-oauth); the caller's identity travels with every request (AGENT_MANAGER_OAUTH_ENABLED)")
-	f.StringVar(&o.oauthBaseURL, "oauth-base-url", envOr("AGENT_MANAGER_OAUTH_BASE_URL", ""), "Public base URL of this server: the issuer of its OAuth metadata, https or loopback http (AGENT_MANAGER_OAUTH_BASE_URL)")
-	f.StringVar(&o.oauthProvider, "oauth-provider", envOr("AGENT_MANAGER_OAUTH_PROVIDER", server.ProviderDex), "Identity provider: dex or google (AGENT_MANAGER_OAUTH_PROVIDER)")
-	f.StringVar(&o.dexIssuerURL, "dex-issuer-url", envOr("DEX_ISSUER_URL", ""), "Dex issuer URL (DEX_ISSUER_URL)")
-	f.StringVar(&o.dexClientID, "dex-client-id", envOr("DEX_CLIENT_ID", ""), "Dex client ID (DEX_CLIENT_ID)")
-	f.StringVar(&o.dexClientSecret, "dex-client-secret", envOr("DEX_CLIENT_SECRET", ""), "Dex client secret; prefer the environment (DEX_CLIENT_SECRET)")
-	f.StringVar(&o.dexCAFile, "dex-ca-file", envOr("DEX_CA_FILE", ""), "PEM CA bundle of a Dex with a private certificate; verifies discovery, token and JWKS calls (DEX_CA_FILE)")
+	f.BoolVar(&o.oauthEnabled, "enable-oauth", envBool("AGENT_MANAGER_OAUTH_ENABLED", false), "Require an OAuth 2.1 bearer token on the MCP endpoint and the REST API (mcp-oauth, configured by the OAUTH_* variables); the caller's identity travels with every request (AGENT_MANAGER_OAUTH_ENABLED)")
+	f.StringVar(&o.oauthBaseURL, "oauth-base-url", envOr("AGENT_MANAGER_OAUTH_BASE_URL", ""), "Deprecated: set OAUTH_ISSUER, the public base URL of this server (AGENT_MANAGER_OAUTH_BASE_URL)")
+	f.StringVar(&o.oauthProvider, "oauth-provider", envOr("AGENT_MANAGER_OAUTH_PROVIDER", ""), "Deprecated: set OAUTH_PROVIDER (dex, the default, or google) (AGENT_MANAGER_OAUTH_PROVIDER)")
+	f.StringVar(&o.dexIssuerURL, "dex-issuer-url", envOr("DEX_ISSUER_URL", ""), "Deprecated: set OAUTH_DEX_ISSUER_URL (DEX_ISSUER_URL)")
+	f.StringVar(&o.dexClientID, "dex-client-id", envOr("DEX_CLIENT_ID", ""), "Deprecated: set OAUTH_DEX_CLIENT_ID (DEX_CLIENT_ID)")
+	f.StringVar(&o.dexClientSecret, "dex-client-secret", envOr("DEX_CLIENT_SECRET", ""), "Deprecated: set OAUTH_DEX_CLIENT_SECRET or OAUTH_DEX_CLIENT_SECRET_FILE (DEX_CLIENT_SECRET)")
+	f.StringVar(&o.dexCAFile, "dex-ca-file", envOr("DEX_CA_FILE", ""), "Deprecated: set OAUTH_DEX_CA_FILE, the PEM CA bundle of a Dex with a private certificate (DEX_CA_FILE)")
 	f.BoolVar(&o.dexAllowPrivateIP, "allow-private-oauth-urls", envBool("AGENT_MANAGER_OAUTH_ALLOW_PRIVATE_URLS", false), "Deprecated, no effect: the Dex client reaches private addresses and follows HTTP_PROXY, HTTPS_PROXY and NO_PROXY without it (AGENT_MANAGER_OAUTH_ALLOW_PRIVATE_URLS)")
-	f.StringVar(&o.googleClientID, "google-client-id", envOr("GOOGLE_CLIENT_ID", ""), "Google OAuth client ID (GOOGLE_CLIENT_ID)")
-	f.StringVar(&o.googleClientSecret, "google-client-secret", envOr("GOOGLE_CLIENT_SECRET", ""), "Google OAuth client secret; prefer the environment (GOOGLE_CLIENT_SECRET)")
-	f.StringVar(&o.oauthTrustedAudiences, "oauth-trusted-audiences", envOr("OAUTH_TRUSTED_AUDIENCES", ""), "Comma-separated OAuth client IDs whose IdP id_tokens are accepted as bearer tokens — the platform client and the audiences the MCPServer requires, which every forwarded token carries (OAUTH_TRUSTED_AUDIENCES)")
+	f.StringVar(&o.googleClientID, "google-client-id", envOr("GOOGLE_CLIENT_ID", ""), "Deprecated: set OAUTH_GOOGLE_CLIENT_ID (GOOGLE_CLIENT_ID)")
+	f.StringVar(&o.googleClientSecret, "google-client-secret", envOr("GOOGLE_CLIENT_SECRET", ""), "Deprecated: set OAUTH_GOOGLE_CLIENT_SECRET or OAUTH_GOOGLE_CLIENT_SECRET_FILE (GOOGLE_CLIENT_SECRET)")
+	f.StringVar(&o.oauthTrustedAudiences, "oauth-trusted-audiences", envOr("OAUTH_TRUSTED_AUDIENCES", ""), "Deprecated flag: set OAUTH_TRUSTED_AUDIENCES, the comma-separated OAuth client IDs whose IdP id_tokens are accepted as bearer tokens")
 	f.BoolVar(&o.ssoAllowPrivateIPs, "sso-allow-private-ips", envBool("SSO_ALLOW_PRIVATE_IPS", false), "Deprecated, no effect: the issuer host of the configured provider may resolve to a private address for its JWKS without it; list any other JWKS host in --sso-allow-private-ip-jwks-hosts (SSO_ALLOW_PRIVATE_IPS)")
-	f.StringVar(&o.ssoAllowPrivateIPJWKSHosts, "sso-allow-private-ip-jwks-hosts", envOr("SSO_ALLOW_PRIVATE_IP_JWKS_HOSTS", ""), "Comma-separated hosts, other than the issuer's own, whose JWKS may resolve to an RFC 1918 or RFC 4193 address: a jwks_uri the IdP's discovery document puts on another host. Loopback and link-local stay refused (SSO_ALLOW_PRIVATE_IP_JWKS_HOSTS)")
-	f.BoolVar(&o.allowPublicClientRegistration, "allow-public-client-registration", envBool("AGENT_MANAGER_OAUTH_ALLOW_PUBLIC_REGISTRATION", false), "Accept unauthenticated dynamic client registration; labs only (AGENT_MANAGER_OAUTH_ALLOW_PUBLIC_REGISTRATION)")
+	f.StringVar(&o.ssoAllowPrivateIPJWKSHosts, "sso-allow-private-ip-jwks-hosts", envOr("SSO_ALLOW_PRIVATE_IP_JWKS_HOSTS", ""), "Deprecated: set OAUTH_ALLOW_PRIVATE_IP_JWKS_HOSTS (SSO_ALLOW_PRIVATE_IP_JWKS_HOSTS)")
+	f.BoolVar(&o.allowPublicClientRegistration, "allow-public-client-registration", envBool("AGENT_MANAGER_OAUTH_ALLOW_PUBLIC_REGISTRATION", false), "Deprecated: set OAUTH_ALLOW_PUBLIC_CLIENT_REGISTRATION (AGENT_MANAGER_OAUTH_ALLOW_PUBLIC_REGISTRATION)")
 	f.BoolVar(&o.downstreamOAuth, "downstream-oauth", envBool("AGENT_MANAGER_DOWNSTREAM_OAUTH", false), "Call the Kubernetes API as the caller, with the caller's IdP token, for everything a request does — the ServiceAccount holds no permissions (the chart renders none) and nothing runs without a caller. Needs --enable-oauth and an apiserver that trusts the IdP (AGENT_MANAGER_DOWNSTREAM_OAUTH)")
 	f.StringVar(&o.githubAPIURL, "github-api-url", envOr("AGENT_MANAGER_GITHUB_API_URL", server.DefaultGitHubAPIURL), "GitHub REST API base URL for GET /user and commit mode (AGENT_MANAGER_GITHUB_API_URL)")
 	f.StringVar(&o.githubExchangeEndpoint, "github-token-exchange-endpoint", envOr("AGENT_MANAGER_GITHUB_TOKEN_EXCHANGE_ENDPOINT", ""), "RFC 8693 endpoint for obtaining the manager App user grant (AGENT_MANAGER_GITHUB_TOKEN_EXCHANGE_ENDPOINT)")
@@ -229,7 +231,7 @@ environment variable named next to it; flags win over the environment.`,
 	f.StringVar(&o.githubExchangeSecretFile, "github-token-exchange-client-secret-file", envOr("AGENT_MANAGER_GITHUB_TOKEN_EXCHANGE_CLIENT_SECRET_FILE", ""), "Mounted confidential client secret file (AGENT_MANAGER_GITHUB_TOKEN_EXCHANGE_CLIENT_SECRET_FILE)")
 	f.StringVar(&o.githubExchangeAudience, "github-token-exchange-audience", envOr("AGENT_MANAGER_GITHUB_TOKEN_EXCHANGE_AUDIENCE", ""), "RFC 8693 audience of the manager App user grant, also the App named in grant_required answers (AGENT_MANAGER_GITHUB_TOKEN_EXCHANGE_AUDIENCE)")
 	f.StringVar(&o.githubExchangeCAFile, "github-token-exchange-ca-file", envOr("AGENT_MANAGER_GITHUB_TOKEN_EXCHANGE_CA_FILE", ""), "Additional CA bundle for token exchange (AGENT_MANAGER_GITHUB_TOKEN_EXCHANGE_CA_FILE)")
-	f.StringVar(&o.credentialUIURL, "credential-ui-url", envOr("AGENT_MANAGER_CREDENTIAL_UI_URL", ""), "HTTPS credential UI URL template containing {operation}, and {namespace} without {parent} or {organization} for installation models; the URL grants no authority (AGENT_MANAGER_CREDENTIAL_UI_URL)")
+	f.StringVar(&o.credentialUIURL, "credential-ui-url", envOr("AGENT_MANAGER_CREDENTIAL_UI_URL", ""), "HTTPS credential UI URL template containing {operation}, and {namespace} without {organization} for installation models; the URL grants no authority (AGENT_MANAGER_CREDENTIAL_UI_URL)")
 	f.StringVar(&o.platformModelsPath, "platform-models-path", envOr("AGENT_MANAGER_PLATFORM_MODELS_PATH", ""), "Trusted repository-relative directory for installation model commits in the configured organizations repository (AGENT_MANAGER_PLATFORM_MODELS_PATH)")
 	f.StringVar(&o.credentialOperationsNamespace, "credential-operations-namespace", envOr("AGENT_MANAGER_CREDENTIAL_OPERATIONS_NAMESPACE", ""), "Dedicated namespace for nonsecret credential operation metadata (AGENT_MANAGER_CREDENTIAL_OPERATIONS_NAMESPACE)")
 	return cmd
@@ -247,7 +249,14 @@ func warnDeprecatedOAuthOptions(o *serveOptions, log *slog.Logger) {
 func runServe(ctx context.Context, o *serveOptions) error {
 	log := slog.Default()
 	warnDeprecatedOAuthOptions(o, log)
-	if err := validateCredentialOptions(o); err != nil {
+	var oauthSettings oauthconfig.Settings
+	if o.oauthEnabled {
+		var err error
+		if oauthSettings, err = loadOAuthSettings(o, log); err != nil {
+			return fmt.Errorf("oauth: %w", err)
+		}
+	}
+	if err := validateCredentialOptions(o, oauthSettings); err != nil {
 		return err
 	}
 	skillsTokens, err := skillsTokenSource(o)
@@ -412,9 +421,13 @@ func runServe(ctx context.Context, o *serveOptions) error {
 	// caller.
 	var orgNamespaces *organizations.Namespaces
 	var orgs *organizations.Service
-	var resolveGitHub func(context.Context) (*identity.GitHub, error)
+	var resolveGitHub func(context.Context) (*agents.GitHubUserAccessToken, error)
 	if o.githubExchangeEndpoint != "" {
-		resolveGitHub, err = server.NewGitHubExchange(server.GitHubExchangeConfig{TokenEndpoint: o.githubExchangeEndpoint, ClientID: o.githubExchangeClient, ClientIDFile: o.githubExchangeClientFile, ClientSecretFile: o.githubExchangeSecretFile, Audience: o.githubExchangeAudience, CAFile: o.githubExchangeCAFile, APIURL: o.githubAPIURL, SubjectIssuer: o.dexIssuerURL, Logger: log})
+		subjectIssuer, err := githubSubjectIssuer(oauthSettings)
+		if err != nil {
+			return err
+		}
+		resolveGitHub, err = server.NewGitHubExchange(server.GitHubExchangeConfig{TokenEndpoint: o.githubExchangeEndpoint, ClientID: o.githubExchangeClient, ClientIDFile: o.githubExchangeClientFile, ClientSecretFile: o.githubExchangeSecretFile, Audience: o.githubExchangeAudience, CAFile: o.githubExchangeCAFile, APIURL: o.githubAPIURL, SubjectIssuer: subjectIssuer, Logger: log})
 		if err != nil {
 			return err
 		}
@@ -556,23 +569,20 @@ func runServe(ctx context.Context, o *serveOptions) error {
 
 	srvCfg := server.Config{Addr: o.listen, MCPEnabled: o.mcpEnabled, MCPPath: o.mcpPath}
 	if o.oauthEnabled {
-		srvCfg.OAuth = &server.OAuthConfig{
-			BaseURL:                       o.oauthBaseURL,
-			Provider:                      o.oauthProvider,
-			DexIssuerURL:                  o.dexIssuerURL,
-			DexClientID:                   o.dexClientID,
-			DexClientSecret:               o.dexClientSecret,
-			DexCAFile:                     o.dexCAFile,
-			GoogleClientID:                o.googleClientID,
-			GoogleClientSecret:            o.googleClientSecret,
-			TrustedAudiences:              splitList(o.oauthTrustedAudiences),
-			AllowPrivateIPJWKSHosts:       splitList(o.ssoAllowPrivateIPJWKSHosts),
-			AllowPublicClientRegistration: o.allowPublicClientRegistration,
-			DownstreamOAuth:               o.downstreamOAuth,
-		}
+		srvCfg.OAuth = &server.OAuthConfig{Settings: oauthSettings, DownstreamOAuth: o.downstreamOAuth}
 	}
 	srvCfg.Organizations = orgs
-	srv, err := server.New(srvCfg, svc, api.NewMCPServer(svc, build.Version, api.WithOrganizations(orgs), api.WithLifecycle(ctx)), log)
+	mcpOptions := []api.Option{api.WithOrganizations(orgs), api.WithLifecycle(ctx)}
+	urlElicitations, err := urlElicitor()
+	if err != nil {
+		return err
+	}
+	if urlElicitations != nil {
+		mcpOptions = append(mcpOptions, api.WithURLElicitationRelay(urlElicitations, log))
+	} else if workspaceManager != nil || toolchainCatalog != nil {
+		log.Info("OAUTH_REQUEST_STATE_KEY is not set: URL interactions requested by muster are answered as tool errors naming their URL, not relayed as URL elicitation")
+	}
+	srv, err := server.New(srvCfg, svc, api.NewMCPServer(svc, build.Version, mcpOptions...), log)
 	if err != nil {
 		return err
 	}
@@ -734,7 +744,7 @@ func organizationToolsEnabled(options *serveOptions) bool {
 	return options.multiTenant || options.credentialUIURL != ""
 }
 
-func validateCredentialOptions(options *serveOptions) error {
+func validateCredentialOptions(options *serveOptions, settings oauthconfig.Settings) error {
 	if options.credentialUIURL != "" {
 		if err := organizations.ValidateCredentialUIURL(options.credentialUIURL); err != nil {
 			return err
@@ -743,19 +753,45 @@ func validateCredentialOptions(options *serveOptions) error {
 			return errors.New("--credential-ui-url requires OAuth, downstream OAuth and a credential operation namespace")
 		}
 		if !options.multiTenant && !organizations.CredentialUIURLServesInstallations(options.credentialUIURL) {
-			return errors.New("--credential-ui-url requires a {namespace} expression and no {parent} or {organization} without --multi-tenant: installation model links name only the namespace")
+			return errors.New("--credential-ui-url requires a {namespace} expression and no {organization} without --multi-tenant: installation model links name only the namespace")
 		}
 	}
 	if options.githubExchangeEndpoint != "" {
-		if !options.oauthEnabled || !options.downstreamOAuth || options.oauthProvider != server.ProviderDex {
-			return errors.New("GitHub token exchange requires Dex OAuth and downstream OAuth")
+		if !options.oauthEnabled || !options.downstreamOAuth {
+			return errors.New("GitHub token exchange requires OAuth and downstream OAuth")
 		}
-		return (server.GitHubExchangeConfig{TokenEndpoint: options.githubExchangeEndpoint, ClientID: options.githubExchangeClient, ClientIDFile: options.githubExchangeClientFile, ClientSecretFile: options.githubExchangeSecretFile, Audience: options.githubExchangeAudience, CAFile: options.githubExchangeCAFile, APIURL: options.githubAPIURL, SubjectIssuer: options.dexIssuerURL}).Validate()
+		subjectIssuer, err := githubSubjectIssuer(settings)
+		if err != nil {
+			return err
+		}
+		return (server.GitHubExchangeConfig{TokenEndpoint: options.githubExchangeEndpoint, ClientID: options.githubExchangeClient, ClientIDFile: options.githubExchangeClientFile, ClientSecretFile: options.githubExchangeSecretFile, Audience: options.githubExchangeAudience, CAFile: options.githubExchangeCAFile, APIURL: options.githubAPIURL, SubjectIssuer: subjectIssuer}).Validate()
 	}
 	if options.githubExchangeClient != "" || options.githubExchangeClientFile != "" || options.githubExchangeSecretFile != "" || options.githubExchangeAudience != "" || options.githubExchangeCAFile != "" {
 		return errors.New("GitHub token exchange options require --github-token-exchange-endpoint")
 	}
 	return nil
+}
+
+func githubSubjectIssuer(settings oauthconfig.Settings) (string, error) {
+	if settings.Dex != nil && settings.Dex.IssuerURL != "" {
+		return settings.Dex.IssuerURL, nil
+	}
+	if settings.Google == nil {
+		issuer := ""
+		for _, trusted := range settings.TrustedIssuers {
+			if !trusted.OpenIDProvider {
+				continue
+			}
+			if issuer != "" {
+				return "", errors.New("GitHub token exchange requires exactly one trusted openIDProvider")
+			}
+			issuer = trusted.Issuer
+		}
+		if issuer != "" {
+			return issuer, nil
+		}
+	}
+	return "", errors.New("GitHub token exchange requires a Dex upstream or exactly one trusted openIDProvider in resource-server-only mode")
 }
 
 // skillsTokenSource is what skills are read with: the skills GitHub App's
@@ -772,4 +808,21 @@ func skillsTokenSource(o *serveOptions) (skills.TokenSource, error) {
 		return nil, fmt.Errorf("--skills-github-app-private-key-file: %w", err)
 	}
 	return skills.NewApp(o.skillsGitHubAPI, o.skillsAppID, o.skillsAppInstall, key, nil)
+}
+
+// urlElicitor relays URL interactions requested by muster to a tool's caller with
+// requestState sealed by OAUTH_REQUEST_STATE_KEY (and, during a rotation,
+// OAUTH_REQUEST_STATE_PREVIOUS_KEY, each also as _FILE); nil when no key is
+// set.
+func urlElicitor() (*api.URLElicitor, error) {
+	sealer, err := oauthconfig.NewRequestStateSealerFromEnv()
+	if err != nil {
+		return nil, fmt.Errorf("request state key: %w", err)
+	}
+	if sealer == nil {
+		return nil, nil
+	}
+	return urlelicitation.New(sealer, urlelicitation.WithExpired(func(err error) bool {
+		return errors.Is(err, requeststate.ErrExpired)
+	}))
 }

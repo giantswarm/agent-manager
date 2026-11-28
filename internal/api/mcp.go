@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -23,6 +24,7 @@ import (
 
 	"github.com/giantswarm/agent-manager/internal/agents"
 	"github.com/giantswarm/agent-manager/internal/kagent"
+	"github.com/giantswarm/agent-manager/internal/organizations"
 	"github.com/giantswarm/agent-manager/internal/tags"
 )
 
@@ -185,18 +187,25 @@ func NewMCPServer(svc *agents.Service, version string, opts ...Option) *mcpserve
 	for _, opt := range opts {
 		opt(&o)
 	}
-	s := mcpserver.NewMCPServer("agent-manager", version,
+	middleware := []mcpserver.ServerOption{
 		mcpserver.WithToolHandlerMiddleware(genAIToolName),
 		mcpserver.WithToolHandlerMiddleware(toolDuration(otel.Meter(tracerName))),
 		mcpserver.WithToolHandlerMiddleware(reportProgress),
+	}
+	log := o.log
+	if log == nil {
+		log = slog.Default()
+	}
+	middleware = append(middleware, mcpserver.WithToolHandlerMiddleware(relayURLElicitations(o.urlElicitations, log)))
+	s := mcpserver.NewMCPServer("agent-manager", version, append(middleware,
 		// The HTTP server span already joined the inbound traceparent, so the
 		// MCP spans nest under it instead of extracting it a second time.
 		mcpotel.WithServerTracingPropagator(otel.Tracer(tracerName), propagation.NewCompositeTextMapPropagator()),
 		brand.WithGiantSwarmIcon(),
 		mcpserver.WithToolCapabilities(false),
-		mcpserver.WithInstructions("Manage the agents of the Agent Platform. An agent is a Flux HelmRelease of the Generic agent chart, which renders a kagent Agent, its Harness reference and the agent's muster RemoteMCPServer carrying its toolset. Call get_info first, and list_model_configs and list_skills before create_agent. Names are DNS-1123 labels the person chooses and confirms. Every agent needs a tool list (tools). update_agent changes what an agent is, update_agent_access what it can reach, set_agent_approval its approval settings. create_agent, update_agent, update_agent_access, set_agent_approval and delete_agent take dryRun and mode: apply writes live as you, commit opens a pull request as you in the repository that owns the namespace. organization and cluster (both or neither) place an agent on a workload cluster and address it in every later call of a tool that takes them. Talk to an agent with start_session and get_session. Organizations: list_organizations lists the organizations you manage or belong to; the *_organization* tools manage organizations, their members, models, connectors and egress policies as you, and never take a secret value."),
-	)
-	t := &tools{svc: svc}
+		mcpserver.WithInstructions("Manage the agents of the Agent Platform. An agent is a Flux HelmRelease of the Generic agent chart, which renders a kagent Agent, its Harness reference and the agent's muster RemoteMCPServer carrying its toolset. Call get_info first, and list_model_configs and list_skills before create_agent. Names are DNS-1123 labels the person chooses and confirms. Every agent needs a tool list (tools). update_agent changes what an agent is, update_agent_access what it can reach, set_agent_approval its approval settings. create_agent, update_agent, update_agent_access, set_agent_approval and delete_agent take dryRun and mode: apply writes live as you, commit opens a pull request as you in the repository that owns the namespace. No tool takes an organization's namespace: organization, the organization's name, addresses an organization's agents, and with cluster an agent on a workload cluster of the organization, in every later call of a tool that takes them; namespace is only for the installation's own platform namespaces and, with cluster, the namespace on the cluster. Talk to an agent with start_session and get_session. Organizations: list_organizations lists the organizations you manage or belong to; the *_organization* tools manage organizations, their members, models, connectors and egress policies as you, and never take a secret value."),
+	)...)
+	t := &tools{svc: svc, orgs: o.orgs}
 
 	skillShape := "{name, path, git: {url, ref | commit}} or {name, oci} entries, pinned at write time"
 	skillDesc := "Skills to mount: " + skillShape + "."
@@ -290,9 +299,10 @@ func NewMCPServer(svc *agents.Service, version string, opts ...Option) *mcpserve
 	connectorsReplaceProp := mcp.WithArray(argConnectors, mcp.Description("Replaces the connectors ([] removes them): "+connectorsShape+"."), mcp.Items(stringSchema))
 	harnessDesc := "Harness that runs the agent; omit for the platform Harness. A coding Harness (claude, codex, …) fixes egress, refuses extra bindings."
 	maxBytesProp := mcp.WithNumber(argMaxBytes, mcp.Description(fmt.Sprintf("Max answer size in bytes, %d-%d, default %d", agents.MinSessionMaxBytes, agents.MaxSessionMaxBytes, agents.DefaultSessionMaxBytes)))
-	nsProp := mcp.WithString(argNamespace, mcp.Description("Namespace of the agent; default: the installation's kagent namespace (get_info lists the managed ones)."))
-	orgProp := mcp.WithString(argOrganization, mcp.Description("With cluster: the organization owning the workload cluster the agent runs on. Omit both for the installation's own cluster."))
+	nsProp := mcp.WithString(argNamespace, mcp.Description("Installation platform namespace (default kagent); with cluster, the namespace on the workload cluster. Never an organization's: use organization."))
+	orgProp := mcp.WithString(argOrganization, mcp.Description("The organization's name (list_organizations): its agents, in the namespace agent-manager finds. With cluster: on that workload cluster of it."))
 	clusterProp := mcp.WithString(argCluster, mcp.Description("With organization: the workload cluster the agent runs on; its HelmRelease stays on the installation. namespace is on the cluster."))
+	sessionOrgProp := mcp.WithString(argOrganization, mcp.Description("The organization's name (list_organizations) whose agent it is; omit for the installation's own agents."))
 	modeProp := mcp.WithString(argMode, mcp.Enum(agents.ModeApply, agents.ModeCommit), mcp.Description("apply (default): write live as you; a release applied from git is refused with gitops_owned. commit: open a pull request as you."))
 	dryRunProp := mcp.WithBoolean(argDryRun, mcp.Description("Return what the write would do, the manifests and with mode commit the pull request's files, and write nothing (default false)."))
 	repositoryProp := mcp.WithString(argRepository, mcp.Description("mode commit: the repository (owner/name) to commit to where no Flux Kustomization owns the namespace yet. Needs branch."))
@@ -450,8 +460,9 @@ func NewMCPServer(svc *agents.Service, version string, opts ...Option) *mcpserve
 
 	s.AddTool(mcp.NewTool(ToolListApprovalGrants,
 		tooldesc.Describe("List approval grants: which agents may run a connector's asking tools without asking, granted by whom.",
-			"Each grant names the agent and its display name, the entry (or default), the connector, the tools it covers, who granted it and when. Read as you: without namespace every managed namespace incl. organizations you may list HelmReleases in (unreadable names configured ones you may not, unreadableCount counts failed organizations); with it that namespace."),
-		mcp.WithString(argNamespace, mcp.Description("Only this namespace of agents; omit for every managed namespace you may read")),
+			"Each grant names the agent and its display name, the entry (or default), the connector, the tools it covers, who granted it and when. Read as you: without namespace every managed namespace incl. organizations you may list HelmReleases in (unreadable names configured ones you may not, unreadableCount counts failed organizations); with namespace or organization, those agents."),
+		mcp.WithString(argNamespace, mcp.Description("Only this installation platform namespace of agents; omit for every managed namespace you may read. Never an organization's: use organization")),
+		mcp.WithString(argOrganization, mcp.Description("Only this organization's agents: its name (list_organizations)")),
 		mcp.WithString(argServer, mcp.Description("Only grants on this connector: its muster server key")),
 		mcp.WithReadOnlyHintAnnotation(true),
 		mcp.WithDestructiveHintAnnotation(false),
@@ -567,6 +578,7 @@ func NewMCPServer(svc *agents.Service, version string, opts ...Option) *mcpserve
 			fmt.Sprintf("Read through agentgateway as you. allCreators includes every person's sessions, when the controller authorizes you for it. At most %d sessions are answered at a time; nextPageToken says more follow: list again with it as pageToken.", kagent.MaxListedSessions)),
 		mcp.WithString(argName, mcp.Required(), mcp.Description("Agent name")),
 		nsProp,
+		sessionOrgProp,
 		mcp.WithBoolean(argAllCreators, mcp.Description("Include every person's sessions of the agent, when the controller authorizes the caller for it (default false)")),
 		mcp.WithString(argPageToken, mcp.MaxLength(agents.MaxPageTokenLength), mcp.Description("nextPageToken of the previous answer, with the same name, namespace and allCreators; empty lists from the start")),
 		mcp.WithReadOnlyHintAnnotation(true),
@@ -608,6 +620,7 @@ func NewMCPServer(svc *agents.Service, version string, opts ...Option) *mcpserve
 			"Refused with conflict while the agent has no ready revision (get_agent_status). With message it answers once the agent accepted the turn; the agent keeps working. Without it, send the first message yourself over A2A (tenant <namespace>/<name>, the session's contextId). The agent runs its tools as you, within toolset (the answer's: bound to the session; update_agent applies to new sessions). Pass a requestId and reuse it on a retry: it never starts a second turn."),
 		mcp.WithString(argName, mcp.Required(), mcp.Description("Agent name")),
 		nsProp,
+		sessionOrgProp,
 		mcp.WithString(argMessage, mcp.Description(fmt.Sprintf("The first user message, text only, at most %d characters; omit it to send the first message yourself.", agents.MaxSessionMessageLength))),
 		mcp.WithString(argRequestID, mcp.Description("Idempotency key (max 128 chars): reuse it on a retry after a lost answer, else a second session starts; a refused start spends it: use a new one.")),
 		mcp.WithString(argSessionName, mcp.Description("Display name of the conversation (at most 200 characters); default: unnamed")),
@@ -660,6 +673,9 @@ func (t *tools) toolchainUsers(ctx context.Context, req mcp.CallToolRequest) (*m
 
 type tools struct {
 	svc *agents.Service
+	// orgs resolves an organization's name to its namespace; nil without
+	// the organization tools.
+	orgs *organizations.Service
 }
 
 // schemaProp is a JSON-schema leaf with a description.
@@ -679,14 +695,18 @@ func (t *tools) listAgents(ctx context.Context, req mcp.CallToolRequest) (*mcp.C
 	if err != nil {
 		return errResult(err), nil
 	}
-	list, err := t.svc.List(ctx, locationFromArgs(req), filter)
+	loc, org, err := t.place(ctx, req, true)
+	if err != nil {
+		return errResult(err), nil
+	}
+	list, err := t.svc.List(ctx, loc, filter)
 	if err != nil {
 		return errResult(err), nil
 	}
 	if req.GetBool(argDetails, false) {
-		return jsonResult(map[string]any{"agents": list})
+		return jsonResultIn(map[string]any{"agents": list}, org)
 	}
-	return jsonResult(map[string]any{"agents": agents.Summaries(list)})
+	return jsonResultIn(map[string]any{"agents": agents.Summaries(list)}, org)
 }
 
 func (t *tools) getAgent(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
@@ -694,19 +714,15 @@ func (t *tools) getAgent(ctx context.Context, req mcp.CallToolRequest) (*mcp.Cal
 	if err != nil {
 		return errResult(fmt.Errorf("%w: %v", agents.ErrInvalid, err)), nil
 	}
-	a, err := t.svc.Get(ctx, locationFromArgs(req), name)
+	loc, org, err := t.place(ctx, req, true)
 	if err != nil {
 		return errResult(err), nil
 	}
-	return jsonResult(a)
-}
-
-// locationFromArgs reads namespace, organization and cluster.
-func locationFromArgs(req mcp.CallToolRequest) agents.Location {
-	return agents.Location{
-		Namespace: req.GetString(argNamespace, ""),
-		Target:    agents.Target{Organization: req.GetString(argOrganization, ""), Cluster: req.GetString(argCluster, "")},
+	a, err := t.svc.Get(ctx, loc, name)
+	if err != nil {
+		return errResult(err), nil
 	}
+	return jsonResultIn(a, org)
 }
 
 // specFromArgs binds the flat tool arguments to a Spec.
@@ -723,11 +739,15 @@ func (t *tools) createAgent(ctx context.Context, req mcp.CallToolRequest) (*mcp.
 	if err != nil {
 		return errResult(err), nil
 	}
+	var org string
+	if s.Location, org, err = t.place(ctx, req, true); err != nil {
+		return errResult(err), nil
+	}
 	res, err := t.svc.Create(ctx, s)
 	if err != nil {
 		return errResult(err), nil
 	}
-	return jsonResult(res)
+	return jsonResultIn(res, org)
 }
 
 // The fields each update tool takes: update_agent what the agent is,
@@ -824,11 +844,16 @@ func (t *tools) update(ctx context.Context, tool string, req mcp.CallToolRequest
 	if err != nil {
 		return errResult(err), nil
 	}
+	loc, org, err := t.place(ctx, req, true)
+	if err != nil {
+		return errResult(err), nil
+	}
+	upd.Location = loc
 	res, err := t.svc.UpdateAs(ctx, tool, upd)
 	if err != nil {
 		return errResult(err), nil
 	}
-	return jsonResult(res)
+	return jsonResultIn(res, org)
 }
 
 func (t *tools) setAgentApproval(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
@@ -844,19 +869,35 @@ func (t *tools) setAgentApproval(ctx context.Context, req mcp.CallToolRequest) (
 	if err := req.BindArguments(&in); err != nil {
 		return errResult(fmt.Errorf("%w: %v", agents.ErrInvalid, err)), nil
 	}
+	loc, org, err := t.place(ctx, req, true)
+	if err != nil {
+		return errResult(err), nil
+	}
+	in.Location = loc
 	res, err := t.svc.SetApproval(ctx, in)
 	if err != nil {
 		return errResult(err), nil
 	}
-	return jsonResult(res)
+	return jsonResultIn(res, org)
 }
 
 func (t *tools) listApprovalGrants(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-	grants, err := t.svc.ListApprovalGrants(ctx, req.GetString(argNamespace, ""), req.GetString(argServer, ""))
+	var (
+		ns, org string
+		err     error
+	)
+	if req.GetString(argNamespace, "") != "" || req.GetString(argOrganization, "") != "" {
+		var loc agents.Location
+		if loc, org, err = t.place(ctx, req, false); err != nil {
+			return errResult(err), nil
+		}
+		ns = loc.Namespace
+	}
+	grants, err := t.svc.ListApprovalGrants(ctx, ns, req.GetString(argServer, ""))
 	if err != nil {
 		return errResult(err), nil
 	}
-	return jsonResult(grants)
+	return jsonResultIn(grants, org)
 }
 
 func (t *tools) deleteAgent(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
@@ -868,11 +909,15 @@ func (t *tools) deleteAgent(ctx context.Context, req mcp.CallToolRequest) (*mcp.
 	if err := req.BindArguments(&w); err != nil {
 		return errResult(fmt.Errorf("%w: %v", agents.ErrInvalid, err)), nil
 	}
-	res, err := t.svc.Delete(ctx, locationFromArgs(req), name, req.GetBool(argForce, false), w)
+	loc, org, err := t.place(ctx, req, true)
 	if err != nil {
 		return errResult(err), nil
 	}
-	return jsonResult(res)
+	res, err := t.svc.Delete(ctx, loc, name, req.GetBool(argForce, false), w)
+	if err != nil {
+		return errResult(err), nil
+	}
+	return jsonResultIn(res, org)
 }
 
 func (t *tools) getAgentStatus(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
@@ -880,51 +925,66 @@ func (t *tools) getAgentStatus(ctx context.Context, req mcp.CallToolRequest) (*m
 	if err != nil {
 		return errResult(fmt.Errorf("%w: %v", agents.ErrInvalid, err)), nil
 	}
-	st, err := t.svc.Status(ctx, locationFromArgs(req), name)
+	loc, org, err := t.place(ctx, req, true)
 	if err != nil {
 		return errResult(err), nil
 	}
-	return jsonResult(st)
+	st, err := t.svc.Status(ctx, loc, name)
+	if err != nil {
+		return errResult(err), nil
+	}
+	return jsonResultIn(st, org)
 }
 
 func (t *tools) validateAgent(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-	var (
-		res *agents.ValidateResult
-		err error
-	)
+	loc, org, err := t.place(ctx, req, true)
+	if err != nil {
+		return errResult(err), nil
+	}
+	var res *agents.ValidateResult
 	if req.GetBool(argUpdate, false) {
 		var upd agents.Update
 		if err := req.BindArguments(&upd); err != nil {
 			return errResult(fmt.Errorf("%w: %v", agents.ErrInvalid, err)), nil
 		}
+		upd.Location = loc
 		res, err = t.svc.ValidateUpdateAs(ctx, ToolUpdateAgentAccess, upd)
 	} else {
 		s, specErr := specFromArgs(req)
 		if specErr != nil {
 			return errResult(specErr), nil
 		}
+		s.Location = loc
 		res, err = t.svc.ValidateCreate(ctx, s)
 	}
 	if err != nil {
 		return errResult(err), nil
 	}
-	return jsonResult(res)
+	return jsonResultIn(res, org)
 }
 
 func (t *tools) listModelConfigs(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-	list, err := t.svc.ListModelConfigs(ctx, locationFromArgs(req))
+	loc, org, err := t.place(ctx, req, true)
 	if err != nil {
 		return errResult(err), nil
 	}
-	return jsonResult(map[string]any{"modelConfigs": list})
+	list, err := t.svc.ListModelConfigs(ctx, loc)
+	if err != nil {
+		return errResult(err), nil
+	}
+	return jsonResultIn(map[string]any{"modelConfigs": list}, org)
 }
 
 func (t *tools) listEgressPolicies(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-	list, err := t.svc.ListEgressPolicies(ctx, locationFromArgs(req))
+	loc, org, err := t.place(ctx, req, true)
 	if err != nil {
 		return errResult(err), nil
 	}
-	return jsonResult(map[string]any{"egressPolicies": list})
+	list, err := t.svc.ListEgressPolicies(ctx, loc)
+	if err != nil {
+		return errResult(err), nil
+	}
+	return jsonResultIn(map[string]any{"egressPolicies": list}, org)
 }
 
 func (t *tools) listSkills(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
@@ -944,11 +1004,15 @@ func (t *tools) listSessions(ctx context.Context, req mcp.CallToolRequest) (*mcp
 	if err != nil {
 		return errResult(fmt.Errorf("%w: %v", agents.ErrInvalid, err)), nil
 	}
-	res, err := t.svc.ListSessions(ctx, req.GetString(argNamespace, ""), name, req.GetBool(argAllCreators, false), req.GetString(argPageToken, ""))
+	loc, org, err := t.place(ctx, req, false)
 	if err != nil {
 		return errResult(err), nil
 	}
-	return jsonResult(res)
+	res, err := t.svc.ListSessions(ctx, loc.Namespace, name, req.GetBool(argAllCreators, false), req.GetString(argPageToken, ""))
+	if err != nil {
+		return errResult(err), nil
+	}
+	return jsonResultIn(res, org)
 }
 
 func (t *tools) getSession(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
@@ -992,11 +1056,16 @@ func (t *tools) startSession(ctx context.Context, req mcp.CallToolRequest) (*mcp
 	if err := req.BindArguments(&in); err != nil {
 		return errResult(fmt.Errorf("%w: %v", agents.ErrInvalid, err)), nil
 	}
+	loc, org, err := t.place(ctx, req, false)
+	if err != nil {
+		return errResult(err), nil
+	}
+	in.Namespace = loc.Namespace
 	res, err := t.svc.StartSession(ctx, in)
 	if err != nil {
 		return errResult(err), nil
 	}
-	return jsonResult(res)
+	return jsonResultIn(res, org)
 }
 
 func jsonResult(v any) (*mcp.CallToolResult, error) {

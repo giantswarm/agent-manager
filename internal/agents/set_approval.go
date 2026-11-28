@@ -7,7 +7,6 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 
 	"github.com/giantswarm/agent-manager/internal/approvalgrants"
-	"github.com/giantswarm/agent-manager/internal/identity"
 )
 
 // SetApproval is set_agent_approval: new settings for entries of the agent's
@@ -145,7 +144,7 @@ func (s *Service) SetApproval(ctx context.Context, in SetApproval) (*SetApproval
 
 		SessionSync: res.SessionSync,
 
-		RequestedBy:  identity.Caller(ctx),
+		RequestedBy:  RequestedBy(ctx),
 		WriteOutcome: res.WriteOutcome,
 	}
 	if out.Grants == nil {

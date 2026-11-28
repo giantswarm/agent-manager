@@ -16,7 +16,7 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 
 	"github.com/giantswarm/agent-manager/internal/approvalgrants"
-	"github.com/giantswarm/agent-manager/internal/identity"
+	"github.com/giantswarm/agent-manager/internal/idtoken"
 	"github.com/giantswarm/agent-manager/internal/kube"
 	"github.com/giantswarm/agent-manager/internal/muster"
 )
@@ -166,7 +166,7 @@ func (s *Service) grantNeeds(ctx context.Context, l ToolList, def string, entrie
 	if s.cfg.Approvals == nil {
 		return nil, fmt.Errorf("%w: an Allow in the agent's tool list needs muster's word on what it selects, and this agent-manager has no muster MCP endpoint (--muster-mcp-url)", ErrApprovalUnavailable)
 	}
-	token, ok := identity.TokenFromContext(ctx)
+	token, ok := idtoken.FromContext(ctx)
 	if !ok {
 		return nil, fmt.Errorf("%w: an Allow in the agent's tool list is checked against muster as you, and the request carries no identity token", ErrApprovalUnavailable)
 	}
@@ -380,7 +380,7 @@ func isNew(save grantSave, g GrantView) bool {
 
 // nextGrants is settleGrants' decision over the stored grants.
 func (s *Service) nextGrants(ctx context.Context, save grantSave, current []approvalgrants.Grant) ([]approvalgrants.Grant, []GrantView, []DroppedGrant, error) {
-	saver := identity.VerifiedCaller(ctx)
+	saver := VerifiedRequestedBy(ctx)
 	now := time.Now().UTC().Truncate(time.Second)
 	allow := allowEntries(save.tools, save.def)
 	memo := &adminMemo{s: s}
@@ -401,7 +401,7 @@ func (s *Service) nextGrants(ctx context.Context, save grantSave, current []appr
 			reason = "entry removed or no longer Allow"
 		case save.commit:
 			reason = "release managed in git (mode commit)"
-		case identity.IsAgentCaller(ctx):
+		case IsAgentCaller(ctx):
 			reason = "saved by an agent"
 		default:
 			admin, err := memo.admin(ctx, g.ConnectorNamespace)
@@ -409,7 +409,7 @@ func (s *Service) nextGrants(ctx context.Context, save grantSave, current []appr
 				return nil, nil, nil, err
 			}
 			if !admin {
-				reason = fmt.Sprintf("saved by %s, not a connector admin of %s", orDefault(identity.Caller(ctx), "an unknown caller"), g.Server)
+				reason = fmt.Sprintf("saved by %s, not a connector admin of %s", orDefault(RequestedBy(ctx), "an unknown caller"), g.Server)
 			}
 		}
 		if reason != "" {
@@ -433,7 +433,7 @@ func (s *Service) nextGrants(ctx context.Context, save grantSave, current []appr
 
 // approvalLogAttrs are the fields every approval log line carries.
 func (s *Service) approvalLogAttrs(ctx context.Context, tool, agent string) []any {
-	return []any{"agent", agent, "tool", tool, "savedBy", identity.Caller(ctx), "callerKind", identity.CallerKind(ctx)}
+	return []any{"agent", agent, "tool", tool, "savedBy", RequestedBy(ctx), "callerKind", CallerKind(ctx)}
 }
 
 // liveGrants are the agent's grants that hold for generation, the release's

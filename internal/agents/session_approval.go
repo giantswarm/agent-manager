@@ -14,7 +14,6 @@ import (
 	"k8s.io/client-go/dynamic"
 
 	"github.com/giantswarm/agent-manager/internal/approvalgrants"
-	"github.com/giantswarm/agent-manager/internal/identity"
 	"github.com/giantswarm/agent-manager/internal/kagent"
 	"github.com/giantswarm/agent-manager/internal/muster"
 )
@@ -95,7 +94,7 @@ func (s *Service) sessionApproval(ctx context.Context, ref kagent.Ref, liveTools
 	var unreadable *releaseUnreadableError
 	switch {
 	case errors.As(err, &unreadable) && !sends:
-		s.log.WarnContext(ctx, "the agent's renderer may not be read; the session starts without checking for tool approval settings", identity.LogAttr(ctx), "agent", ref.Tenant(), "object", unreadable.what)
+		s.log.WarnContext(ctx, "the agent's renderer may not be read; the session starts without checking for tool approval settings", UserAttr(ctx), "agent", ref.Tenant(), "object", unreadable.what)
 		return liveToolset, nil, nil
 	case errors.As(err, &unreadable):
 		return nil, nil, forbiddenf("%s, which says where agent %s's tool approval settings are, may be read neither by agent-manager's ServiceAccount nor by you (get %s); a session without them would drop the agent's Ask and Block", unreadable.what, ref.Tenant(), unreadable.resource)
@@ -300,7 +299,7 @@ func (s *Service) bindWithApproval(ctx context.Context, token string, binding *m
 		if approval.hasSettings() {
 			return approvalUnavailablef("muster does not take an agent's tool approval settings with a session (it refused them as unknown fields), and agent %s carries some; it needs %s", binding.Agent, MusterApprovalVersionHint)
 		}
-		s.log.InfoContext(ctx, "muster takes no agent with a session binding; bound without it", identity.LogAttr(ctx), "agent", binding.Agent)
+		s.log.InfoContext(ctx, "muster takes no agent with a session binding; bound without it", UserAttr(ctx), "agent", binding.Agent)
 		binding.Agent, binding.AgentDisplayName, binding.Approval = "", "", nil
 		res, err = s.cfg.Bindings.Bind(ctx, token, *binding)
 	}
@@ -309,7 +308,7 @@ func (s *Service) bindWithApproval(ctx context.Context, token string, binding *m
 	}
 	if approval.hasSettings() && res.Settings != muster.SettingsBound {
 		if unbindErr := s.cfg.Bindings.Unbind(ctx, token, binding.Actor); unbindErr != nil {
-			s.log.WarnContext(ctx, "session bound without its approval settings could not be unbound", identity.LogAttr(ctx), "actor", binding.Actor, "error", unbindErr.Error())
+			s.log.WarnContext(ctx, "session bound without its approval settings could not be unbound", UserAttr(ctx), "actor", binding.Actor, "error", unbindErr.Error())
 		}
 		answer := res.Settings
 		if answer == "" {

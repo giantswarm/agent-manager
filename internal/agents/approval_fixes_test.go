@@ -10,8 +10,11 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 
+	"github.com/giantswarm/mcp-oauth/handler"
+	"github.com/giantswarm/mcp-oauth/providers"
+
 	"github.com/giantswarm/agent-manager/internal/approvalgrants"
-	"github.com/giantswarm/agent-manager/internal/identity"
+	"github.com/giantswarm/agent-manager/internal/idtoken"
 	apiv1alpha1 "github.com/giantswarm/agent-manager/internal/kagent/gen/kagent/api/v1alpha1"
 	"github.com/giantswarm/agent-manager/internal/kube"
 	"github.com/giantswarm/agent-manager/internal/muster"
@@ -314,7 +317,7 @@ func TestCredentialsInGitURLsAreRefusedAndRedacted(t *testing.T) {
 func TestGrantedByIsAVerifiedEmailOrTheSubject(t *testing.T) {
 	a := newApprovalFixture(t, nil)
 	a.admins["muster"] = true
-	ctx := identity.ContextWithToken(identity.ContextWith(t.Context(), &identity.Identity{Subject: "dex-mallory", Email: "ceo@example.com"}), callerToken)
+	ctx := idtoken.ContextWith(handler.ContextWithUserInfo(t.Context(), &providers.UserInfo{ID: "dex-mallory", Email: "ceo@example.com"}), callerToken)
 	res, err := a.svc.SetApproval(ctx, SetApproval{Name: "alert-review", Settings: map[string]string{"tool:x_github_merge_pull_request": "Allow"}})
 	require.NoError(t, err)
 	require.Len(t, res.Grants, 1)
