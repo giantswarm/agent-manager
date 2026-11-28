@@ -806,6 +806,10 @@ replacement rules, trust policy and recovery behavior.
 [URL elicitation](docs/url-elicitation.md) for caller consent, sealed retries
 and the `oauth.requestStateSecret` configuration.
 
+An organization's principal, the Dex client muster acts as for an
+organization, is served `list_organization_members` of its own organization
+and nothing else: see [Organization principals](docs/organization-principals.md).
+
 A muster toolset preset excludes them all with the rule
 `pattern: x_agent-manager_*organization*`: the curated
 `agent-manager-assistant` carries the agent tools and not these.

@@ -1,0 +1,118 @@
+# oauth.principals: an organization's principal served the read-only tools of
+# its own organization, read as the ServiceAccount impersonating
+# client:<clientId>, which may impersonate exactly those users.
+#
+# Run with: make helm-test (helm unittest helm/agent-manager)
+suite: principals
+templates:
+  - templates/principals-rbac.yaml
+  - templates/deployment.yaml
+set:
+  oauth:
+    enabled: true
+    baseURL: https://agent-manager.example.com
+    dex:
+      issuerURL: https://dex.example.com
+      clientID: platform
+    principals:
+      clients:
+        - clientId: bumblebee-principal
+          organization: bumblebee
+        - clientId: payments-principal
+          organization: payments
+tests:
+  - it: renders nothing and sets nothing without clients
+    set:
+      oauth:
+        principals:
+          clients: []
+    asserts:
+      - hasDocuments:
+          count: 0
+        template: templates/principals-rbac.yaml
+      - notContains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: AGENT_MANAGER_PRINCIPAL_CLIENTS
+          any: true
+        template: templates/deployment.yaml
+
+  - it: lets the ServiceAccount impersonate exactly the principals' users
+    template: templates/principals-rbac.yaml
+    asserts:
+      - hasDocuments:
+          count: 2
+      - equal:
+          path: rules
+          value:
+            - apiGroups: [""]
+              resources: ["users"]
+              verbs: ["impersonate"]
+              resourceNames: ["client:bumblebee-principal", "client:payments-principal"]
+        documentIndex: 0
+      - equal:
+          path: subjects[0].kind
+          value: ServiceAccount
+        documentIndex: 1
+
+  - it: passes the clients, the audience, the Dex issuer and the tools
+    template: templates/deployment.yaml
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: AGENT_MANAGER_PRINCIPAL_CLIENTS
+            value: bumblebee-principal=bumblebee,payments-principal=payments
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: AGENT_MANAGER_PRINCIPAL_AUDIENCE
+            value: agent-manager
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: AGENT_MANAGER_PRINCIPAL_ISSUER
+            value: https://dex.example.com
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: AGENT_MANAGER_PRINCIPAL_TOOLS
+            value: list_organization_members
+
+  - it: takes another issuer and audience
+    template: templates/deployment.yaml
+    set:
+      oauth:
+        principals:
+          issuer: https://dex.other.example.com
+          audience: am-lab
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: AGENT_MANAGER_PRINCIPAL_ISSUER
+            value: https://dex.other.example.com
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: AGENT_MANAGER_PRINCIPAL_AUDIENCE
+            value: am-lab
+
+  - it: refuses principals without OAuth
+    template: templates/deployment.yaml
+    set:
+      oauth:
+        enabled: false
+    asserts:
+      - failedTemplate:
+          errorPattern: oauth.principals.clients needs oauth.enabled
+
+  - it: refuses a client without an organization
+    template: templates/deployment.yaml
+    set:
+      oauth:
+        principals:
+          clients:
+            - clientId: bumblebee-principal
+    asserts:
+      - failedTemplate: {}

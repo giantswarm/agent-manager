@@ -264,6 +264,21 @@ spec:
             {{- end }}
             {{- end }}
             {{- end }}
+            {{- /* The organization principals (docs/organization-principals.md). */}}
+            {{- with .Values.oauth.principals }}
+            {{- if .clients }}
+            - name: AGENT_MANAGER_PRINCIPAL_CLIENTS
+              value: {{ $pairs := list }}{{ range .clients }}{{ $pairs = append $pairs (printf "%s=%s" .clientId .organization) }}{{ end }}{{ join "," $pairs | quote }}
+            - name: AGENT_MANAGER_PRINCIPAL_AUDIENCE
+              value: {{ required "oauth.principals.audience, agent-manager's own Dex client, is required with oauth.principals.clients" .audience | quote }}
+            - name: AGENT_MANAGER_PRINCIPAL_ISSUER
+              value: {{ required "oauth.principals.issuer is required with oauth.principals.clients when people do not sign in with Dex" (.issuer | default (eq $oauth.provider "dex" | ternary $oauth.upstreamIssuer "")) | quote }}
+            - name: AGENT_MANAGER_PRINCIPAL_TOOLS
+              value: {{ required "oauth.principals.tools is required with oauth.principals.clients" (join "," .tools) | quote }}
+            {{- end }}
+            {{- end }}
+            {{- else if .Values.oauth.principals.clients }}
+            {{- fail "oauth.principals.clients needs oauth.enabled: a principal is told from a person only where callers are authenticated" }}
             {{- end }}
             {{- with .Values.oauth.requestStateSecret }}
             {{- if .name }}
