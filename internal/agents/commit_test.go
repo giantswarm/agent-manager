@@ -212,9 +212,11 @@ func TestCommitNeedsTheGitHubGrantAndATarget(t *testing.T) {
 
 // An organization's first agent goes to the organization's content path, where
 // the organization tools commit its contents: no chart source, agent release or
-// Namespace of its namespace is applied from git yet. A repository the caller
-// names wins over the content path, and so does the Kustomization that applies
-// the namespace's chart source.
+// Namespace of its namespace is applied from git yet. The organization's
+// Kustomization cannot apply a chart source, so the namespace must have
+// agent-platform-operator's live one. A repository the caller names wins over
+// the content path, and so does the Kustomization that applies the
+// namespace's chart source.
 func TestCommitCreatePutsAnOrganizationsFirstAgentInItsContentPath(t *testing.T) {
 	f, fake, ctx := gitOpsFixture(t, true)
 	const orgNS = "agents-pay-x7k2q"
@@ -227,6 +229,11 @@ func TestCommitCreatePutsAnOrganizationsFirstAgentInItsContentPath(t *testing.T)
 	}
 	spec := Spec{Location: In(orgNS), Name: "sre", ModelConfig: "own", Toolset: []string{"preset:read-only"}, WriteOptions: WriteOptions{Mode: ModeCommit, DryRun: true}}
 
+	_, err := f.svc.Create(ctx, spec)
+	require.ErrorIs(t, err, ErrConflict, "no chart source of agent-platform-operator yet")
+	assert.Contains(t, err.Error(), "agent-platform-operator")
+	mustCreate(t, f, ociGVR, ociRepository(orgNS, "2.x"))
+
 	dry, err := f.svc.Create(ctx, spec)
 	require.NoError(t, err)
 	assert.Equal(t, "giantswarm/mc-config", dry.Commit.Repository)
@@ -234,7 +241,7 @@ func TestCommitCreatePutsAnOrganizationsFirstAgentInItsContentPath(t *testing.T)
 	assert.Equal(t, "agent-platform/organizations/pay/agent-manager", dry.Commit.Directory)
 	files := filesByPath(dry.Commit)
 	assert.Equal(t, "add", files["agent-platform/organizations/pay/agent-manager/sre.yaml"].Action)
-	assert.Equal(t, "add", files["agent-platform/organizations/pay/agent-manager/agent.yaml"].Action, "the namespace's first agent brings the chart source")
+	assert.NotContains(t, files, "agent-platform/organizations/pay/agent-manager/agent.yaml", "the content path takes no chart source")
 	assert.Equal(t, "update", files["agent-platform/organizations/pay/kustomization.yaml"].Action)
 	assert.Contains(t, files["agent-platform/organizations/pay/kustomization.yaml"].Content, "agent-manager", "the content path lists the agent's directory")
 	assert.Empty(t, fake.PullRequests(), "a dry run opens nothing")
@@ -255,9 +262,11 @@ func TestCommitCreatePutsAnOrganizationsFirstAgentInItsContentPath(t *testing.T)
 	assert.Equal(t, "giantswarm/fleet", dry.Commit.Repository, "the caller's target wins")
 	assert.Equal(t, "tenants/agent-manager", dry.Commit.Directory)
 
-	src := ociRepository(orgNS, "2.x")
+	src, err := f.dyn.Resource(ociGVR).Namespace(orgNS).Get(ctx, "agent", metav1.GetOptions{})
+	require.NoError(t, err)
 	src.SetLabels(map[string]string{KustomizationNameLabel: "agents", KustomizationNamespaceLabel: "flux-system"})
-	mustCreate(t, f, ociGVR, src)
+	_, err = f.dyn.Resource(ociGVR).Namespace(orgNS).Update(ctx, src, metav1.UpdateOptions{})
+	require.NoError(t, err)
 	spec.Repository, spec.Branch, spec.Path = "", "", ""
 	dry, err = f.svc.Create(ctx, spec)
 	require.NoError(t, err)

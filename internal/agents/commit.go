@@ -97,6 +97,11 @@ type commitLocation struct {
 	provenance.Location
 	kustomization string
 	prune         bool
+	// liveChartSource marks an organization's content path: the
+	// organization's Kustomization applies no chart source (its
+	// ServiceAccount has no right on OCIRepositories), and
+	// agent-platform-operator keeps the namespace's chart source live.
+	liveChartSource bool
 }
 
 func (l commitLocation) directory() layout.Directory {
@@ -234,7 +239,7 @@ func (s *Service) organizationContent(ctx context.Context, st *site) (commitLoca
 	if err != nil || !ok {
 		return commitLocation{}, false, err
 	}
-	return commitLocation{Location: loc}, true, nil
+	return commitLocation{Location: loc, liveChartSource: true}, true, nil
 }
 
 // releaseLocation is where an existing agent's release lives in git.
