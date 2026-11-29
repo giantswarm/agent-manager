@@ -512,14 +512,14 @@ func runServe(ctx context.Context, o *serveOptions) error {
 		HarnessEgress:    harnessEgress,
 		Toolchains:       toolchains,
 		Tenants:          tenantSetOrNil(orgNamespaces),
-		// An organization's first agent in commit mode goes where the
-		// organization tools commit its contents.
-		OrganizationContent: organizationContentOrNil(orgs),
-		SkillManager:        skillManager,
-		Installation:        o.installation,
+		SkillManager:     skillManager,
+		Installation:     o.installation,
 		// Every listing reports the default agent: read it once per
 		// caller and quarter minute, not per call.
 		DefaultAgentTTL: 15 * time.Second,
+		// An organization's first agent in commit mode goes where the
+		// organization tools commit its contents.
+		OrganizationContent: organizationContentOrNil(orgs),
 	}, log)
 
 	srvCfg := server.Config{Addr: o.listen, MCPEnabled: o.mcpEnabled, MCPPath: o.mcpPath}
