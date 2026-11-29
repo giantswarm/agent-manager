@@ -109,7 +109,7 @@ func Key(t *testing.T) *rsa.PrivateKey {
 	return key
 }
 
-// SignWith signs claims with key under Dex's kid: a forgery when key is not
+// SignWith signs claims with key under Dex's kid: a counterfeit when key is not
 // Dex's.
 func SignWith(t *testing.T, key *rsa.PrivateKey, claims map[string]any) string {
 	t.Helper()

@@ -84,12 +84,12 @@ func TestServerServesAnOrganizationPrincipal(t *testing.T) {
 	assert.Equal(t, http.StatusForbidden, resp.StatusCode, "the REST API serves people")
 	assert.Contains(t, resp.Header.Get("WWW-Authenticate"), `error="insufficient_scope"`)
 
-	wrongAudience := dex.Claims("org-a-principal", "forge-pro")
+	wrongAudience := dex.Claims("org-a-principal", "pro")
 	resp = do(http.MethodPost, "/mcp", dex.Sign(t, wrongAudience), "", initialize)
 	assert.Equal(t, http.StatusUnauthorized, resp.StatusCode)
 	assert.Contains(t, read(resp), "another audience, not agent-manager")
 
-	resp = do(http.MethodPost, "/mcp", dex.Sign(t, dex.Claims("forge-devctl", "agent-manager")), "", initialize)
+	resp = do(http.MethodPost, "/mcp", dex.Sign(t, dex.Claims("devctl", "agent-manager")), "", initialize)
 	assert.Equal(t, http.StatusForbidden, resp.StatusCode, "an azp no organization's principal")
 
 	throughPrincipal := dex.Claims("org-a-principal", "agent-manager")
@@ -143,7 +143,7 @@ func TestPersonPathRefusesADexClientsOwnIdentity(t *testing.T) {
 	for name, user := range map[string]*providers.UserInfo{
 		"a principal's Dex token, as a trusted issuer accepts it": {Issuer: "https://dex.example.com", ID: principal.DexClientSubject("org-a-principal"), ClientID: "org-a-principal"},
 		"this server's token for it, from token exchange":         {Issuer: "https://agent-manager.example.com", ID: principal.DexClientSubject("org-a-principal")},
-		"a client subject mapped as the username":                 {Issuer: "https://dex.example.com", ID: "x", Username: principal.DexClientSubject("forge-devctl")},
+		"a client subject mapped as the username":                 {Issuer: "https://dex.example.com", ID: "x", Username: principal.DexClientSubject("devctl")},
 	} {
 		rec := serve(user)
 		assert.False(t, reached, name)

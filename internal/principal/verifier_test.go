@@ -59,7 +59,7 @@ func TestVerifyRefuses(t *testing.T) {
 	}{
 		"a token for another audience": {func() string {
 			c := d.Claims(client, audience)
-			c["aud"] = []string{"forge-pro", client}
+			c["aud"] = []string{"pro", client}
 			return d.Sign(t, c)
 		}, http.StatusUnauthorized, "another audience, not agent-manager"},
 		"muster's inbound principal token, for the principal's client alone": {func() string {
@@ -69,8 +69,8 @@ func TestVerifyRefuses(t *testing.T) {
 			return d.Sign(t, c)
 		}, http.StatusUnauthorized, "another audience"},
 		"an azp no organization's principal": {func() string {
-			return d.Sign(t, d.Claims("forge-devctl", audience))
-		}, http.StatusForbidden, "client forge-devctl's, which is no organization's principal"},
+			return d.Sign(t, d.Claims("devctl", audience))
+		}, http.StatusForbidden, "client devctl's, which is no organization's principal"},
 		"agent-manager's own client token": {func() string {
 			c := d.Claims(audience, audience)
 			c["aud"] = audience
@@ -203,7 +203,7 @@ func TestClaims(t *testing.T) {
 	d := principaltest.NewDex(t)
 	v := verifier(t, d)
 	assert.True(t, v.Claims(d.Sign(t, d.Claims(client, audience))))
-	assert.True(t, v.Claims(d.Sign(t, d.Claims("forge-devctl", audience))), "any Dex client's own token")
+	assert.True(t, v.Claims(d.Sign(t, d.Claims("devctl", audience))), "any Dex client's own token")
 
 	person := d.Claims("muster", audience)
 	person["sub"] = principaltest.PersonSubject("alice", "ldap")
@@ -255,13 +255,13 @@ func TestRoute(t *testing.T) {
 	assert.Equal(t, "person", reached, "this server's own access token: the person's path")
 
 	wrongAudience := d.Claims(client, audience)
-	wrongAudience["aud"] = []string{"forge-pro", client}
+	wrongAudience["aud"] = []string{"pro", client}
 	rec := do(d.Sign(t, wrongAudience))
 	assert.Empty(t, reached, "refused before anything is served")
 	assert.Equal(t, http.StatusUnauthorized, rec.Code)
 	assert.Contains(t, rec.Header().Get("WWW-Authenticate"), `error="invalid_token"`)
 
-	rec = do(d.Sign(t, d.Claims("forge-devctl", audience)))
+	rec = do(d.Sign(t, d.Claims("devctl", audience)))
 	assert.Empty(t, reached)
 	assert.Equal(t, http.StatusForbidden, rec.Code)
 	assert.Contains(t, rec.Header().Get("WWW-Authenticate"), `error="insufficient_scope"`)
