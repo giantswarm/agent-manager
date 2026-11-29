@@ -180,14 +180,17 @@ func NewMCPServer(svc *agents.Service, version string, opts ...Option) *mcpserve
 	for _, opt := range opts {
 		opt(&o)
 	}
-	middleware := []mcpserver.ServerOption{
-		mcpserver.WithToolHandlerMiddleware(genAIToolName),
-		mcpserver.WithToolHandlerMiddleware(toolDuration(otel.Meter(tracerName))),
-		mcpserver.WithToolHandlerMiddleware(reportProgress),
-	}
 	log := o.log
 	if log == nil {
 		log = slog.Default()
+	}
+	// The principal gate refuses a principal's call before any other
+	// middleware works on it; the telemetry around it counts refusals too.
+	middleware := []mcpserver.ServerOption{
+		mcpserver.WithToolHandlerMiddleware(genAIToolName),
+		mcpserver.WithToolHandlerMiddleware(toolDuration(otel.Meter(tracerName))),
+		mcpserver.WithToolHandlerMiddleware(principalGate(o.principalTools, log)),
+		mcpserver.WithToolHandlerMiddleware(reportProgress),
 	}
 	middleware = append(middleware, mcpserver.WithToolHandlerMiddleware(relayURLElicitations(o.urlElicitations, log)))
 	s := mcpserver.NewMCPServer("agent-manager", version, append(middleware,

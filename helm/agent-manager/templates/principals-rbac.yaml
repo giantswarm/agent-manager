@@ -1,0 +1,44 @@
+{{- /*
+What an organization's principal needs besides the RBAC of its organization.
+
+agent-manager serves a principal (oauth.principals) as its ServiceAccount
+impersonating the Kubernetes user client:<clientId>, so the RoleBindings of the
+organization's namespace decide what the principal reads, and the API server's
+audit log names it. The ServiceAccount may impersonate exactly those users:
+no group, no other user, no ServiceAccount. A principal reads its
+organization's members once an admin of the organization makes the user
+client:<clientId> a member (add_organization_member, role user).
+*/}}
+{{- if and .Values.oauth.enabled .Values.oauth.principals.clients }}
+{{- $sa := include "agent-manager.serviceAccountName" . }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: {{ include "agent-manager.fullname" . }}-principals
+  labels:
+    {{- include "agent-manager.labels" . | nindent 4 }}
+rules:
+  - apiGroups: [""]
+    resources: ["users"]
+    verbs: ["impersonate"]
+    resourceNames:
+      {{- range .Values.oauth.principals.clients }}
+      - {{ printf "client:%s" .clientId | quote }}
+      {{- end }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: {{ include "agent-manager.fullname" . }}-principals
+  labels:
+    {{- include "agent-manager.labels" . | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: {{ include "agent-manager.fullname" . }}-principals
+subjects:
+  - kind: ServiceAccount
+    name: {{ $sa }}
+    namespace: {{ .Release.Namespace }}
+{{- end }}

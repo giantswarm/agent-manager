@@ -17,6 +17,7 @@ import (
 
 	"github.com/giantswarm/agent-manager/internal/api"
 	"github.com/giantswarm/agent-manager/internal/idtoken"
+	"github.com/giantswarm/agent-manager/internal/principal"
 )
 
 // OAuthConfig makes agent-manager an OAuth 2.1 resource server (mcp-oauth)
@@ -135,7 +136,27 @@ func (o *oauthRuntime) protect(next http.Handler) http.Handler {
 	if o.downstreamOAuth {
 		protected = o.handler.RequireProviderIDToken(protected)
 	}
-	return o.handler.ValidateToken(protected)
+	return o.handler.ValidateToken(o.refuseClients(protected))
+}
+
+// refuseClients refuses a caller mcp-oauth validated whose subject is a Dex
+// client's own identity: a client acting as itself is no person, whether it
+// presents its Dex token (a trusted issuer accepts it when agent-manager's
+// client lists it in trustedPeers) or a token this server's authorization
+// server issued for it by token exchange. An organization's principal is
+// served only through its own Dex token, which the principal verifier
+// decides before this path; with no principal configured, none is served.
+func (o *oauthRuntime) refuseClients(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if user, ok := handler.UserInfoFromContext(r.Context()); ok && user != nil &&
+			(principal.IsClientSubject(user.ID) || principal.IsClientSubject(user.Username)) {
+			o.log.WarnContext(r.Context(), "a Dex client's own identity refused on the person path", "issuer", user.Issuer, "client", user.ClientID, "path", r.URL.Path)
+			principal.Refuse(w, &principal.Refusal{Status: http.StatusForbidden,
+				Reason: "the token names a Dex client acting as itself, which is no person: an organization's principal is served only with its own Dex token for agent-manager's audience"})
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
 }
 
 // logUser logs at debug level who a request authenticated as and how

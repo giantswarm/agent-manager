@@ -21,6 +21,7 @@ import (
 	"github.com/giantswarm/agent-manager/internal/agents"
 	"github.com/giantswarm/agent-manager/internal/api"
 	"github.com/giantswarm/agent-manager/internal/organizations"
+	"github.com/giantswarm/agent-manager/internal/principal"
 )
 
 // Config configures the listener.
@@ -37,13 +38,19 @@ type Config struct {
 	// Organizations serves the REST API's credential route; nil: it
 	// answers unsupported.
 	Organizations *organizations.Service
+	// Principals, with OAuth, serves the MCP endpoint to an organization's
+	// principal: a bearer that is a principal's is verified by it alone and
+	// never by the person's OAuth path, and the REST API refuses it. nil
+	// serves no principal.
+	Principals *principal.Verifier
 }
 
 // Server is the assembled HTTP server.
 type Server struct {
-	http  *http.Server
-	oauth *oauthRuntime
-	log   *slog.Logger
+	http       *http.Server
+	oauth      *oauthRuntime
+	principals *principal.Verifier
+	log        *slog.Logger
 }
 
 // New builds the server.
@@ -68,7 +75,10 @@ func New(cfg Config, svc *agents.Service, mcpSrv *mcpserver.MCPServer, log *slog
 		_, _ = w.Write([]byte("ok"))
 	})
 
-	s := &Server{log: log}
+	s := &Server{log: log, principals: cfg.Principals}
+	if cfg.Principals != nil && cfg.OAuth == nil {
+		return nil, errors.New("organization principals need OAuth: without it the server authenticates no caller")
+	}
 	if cfg.OAuth != nil {
 		o, err := newOAuth(*cfg.OAuth, cfg.MCPPath, log)
 		if err != nil {
@@ -82,14 +92,14 @@ func New(cfg Config, svc *agents.Service, mcpSrv *mcpserver.MCPServer, log *slog
 	// health endpoints above and the OAuth metadata stay open.
 	rest := http.NewServeMux()
 	api.NewREST(svc, log, api.WithOrganizations(cfg.Organizations)).Register(rest)
-	mux.Handle(api.Prefix+"/", s.guard(rest))
+	mux.Handle(api.Prefix+"/", s.guard(rest, refusePrincipal))
 
 	if cfg.MCPEnabled && mcpSrv != nil {
 		// mcp-go reads a POST body whole before validating it
 		// (CVE-2026-108859); the bound keeps that read to what the REST API
 		// accepts.
 		mcpHandler := mcpserver.NewStreamableHTTPServer(mcpSrv, mcpserver.WithEndpointPath(cfg.MCPPath))
-		mux.Handle(cfg.MCPPath, http.MaxBytesHandler(s.guard(mcpHandler), maxMCPBodyBytes))
+		mux.Handle(cfg.MCPPath, http.MaxBytesHandler(s.guard(mcpHandler, mcpHandler), maxMCPBodyBytes))
 	}
 	s.http = &http.Server{
 		Addr:              cfg.Addr,
@@ -122,13 +132,26 @@ func traced(mux *http.ServeMux) http.Handler {
 	)
 }
 
-// guard requires an authenticated caller when OAuth is on.
-func (s *Server) guard(next http.Handler) http.Handler {
+// guard requires an authenticated caller when OAuth is on: a person through
+// mcp-oauth, and with principals configured an organization's principal,
+// whose verified request goes to forPrincipal instead.
+func (s *Server) guard(next, forPrincipal http.Handler) http.Handler {
 	if s.oauth == nil {
 		return next
 	}
-	return s.oauth.protect(next)
+	person := s.oauth.protect(next)
+	if s.principals == nil {
+		return person
+	}
+	return s.principals.Route(person, forPrincipal)
 }
+
+// refusePrincipal answers an organization principal on the REST API, which
+// serves people: a principal is served MCP tools only.
+var refusePrincipal = http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	principal.Refuse(w, &principal.Refusal{Status: http.StatusForbidden,
+		Reason: "the REST API serves people: an organization's principal is served the read-only MCP tools of its own organization only"})
+})
 
 // maxMCPBodyBytes bounds an MCP request body, as the REST API bounds its own.
 const maxMCPBodyBytes = 1 << 20
