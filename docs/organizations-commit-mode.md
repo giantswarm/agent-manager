@@ -27,6 +27,7 @@ Secret. Commits, over MCP and REST, use the configured RFC 8693 manager App gran
 | The `Organization` (`security.giantswarm.io`, with `spec.capabilities.agentPlatform` and the admins in `spec.admins`) | `<objectsPath>/<name>.yaml` | the installation's Kustomization (`deletionPolicy: Orphan`) |
 | A model, connector, egress policy or member binding (`editor`, `user`) | `<contentPrefix>/<name>/<kind>-<object>.yaml` (`modelconfig-claude.yaml`, `rolebinding-organization-editors.yaml`) | the organization's own Kustomization, which agent-platform-operator creates |
 | A credential Secret | `<contentPrefix>/<name>/<secret>-secret.enc.yaml` | the organization's own Kustomization, decrypted with the installation's SOPS key |
+| An agent (`create_agent` with `organization` and `mode: commit`) | `<contentPrefix>/<name>/agent-manager/<agent>.yaml`, with the agent chart source `agent.yaml` beside it, listed by the content path's `kustomization.yaml` | the organization's own Kustomization |
 
 - `objectsPath` (`--organizations-objects-path`) is a directory that the installation's
   Kustomization builds. Its `kustomization.yaml` lists one file per organization. It
@@ -40,6 +41,12 @@ Secret. Commits, over MCP and REST, use the configured RFC 8693 manager App gran
   without its `{name}`. The installation's Kustomization must never include it,
   so the two directories may not contain each other (agent-manager refuses to start
   with such a configuration).
+- `create_agent` writes into the content path only when nothing else names the
+  target: a `repository` that the caller names comes first, then the Flux Kustomization
+  that applies the namespace's agent chart source, one of its agent releases or the
+  Namespace. So the content path is the target of an organization's first agent; after
+  the merge, the organization's Kustomization applies the agent's files, and its labels
+  on them name the same directory for the next agents.
 - The admins are not a file of the content path: they are `spec.admins` of the
   organization's file, and agent-platform-operator binds them to `agent-platform:admin`
   in the organization namespace.

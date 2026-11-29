@@ -291,7 +291,7 @@ func NewMCPServer(svc *agents.Service, version string, opts ...Option) *mcpserve
 	sessionOrgProp := mcp.WithString(argOrganization, mcp.Description("The organization's name (list_organizations) whose agent it is; omit for the installation's own agents."))
 	modeProp := mcp.WithString(argMode, mcp.Enum(agents.ModeApply, agents.ModeCommit), mcp.Description("apply (default): write live as you; a release applied from git is refused with gitops_owned. commit: open a pull request as you."))
 	dryRunProp := mcp.WithBoolean(argDryRun, mcp.Description("Return what the write would do, the manifests and with mode commit the pull request's files, and write nothing (default false)."))
-	repositoryProp := mcp.WithString(argRepository, mcp.Description("mode commit: the repository (owner/name) to commit to where no Flux Kustomization owns the namespace yet. Needs branch."))
+	repositoryProp := mcp.WithString(argRepository, mcp.Description("mode commit: the repository (owner/name) where no Flux Kustomization owns the namespace yet (an organization: its content path). Needs branch."))
 	branchProp := mcp.WithString(argBranch, mcp.Description("mode commit with repository: the base branch the pull request goes to."))
 	pathProp := mcp.WithString(argPath, mcp.Description("mode commit with repository: the directory a Flux Kustomization builds from; files go into its agent-manager/ subdirectory."))
 

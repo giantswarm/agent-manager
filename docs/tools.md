@@ -252,7 +252,7 @@ name is the DNS-1123 name the person chose, never derived from displayName. mode
       "type": "array"
     },
     "repository": {
-      "description": "mode commit: the repository (owner/name) to commit to where no Flux Kustomization owns the namespace yet. Needs branch.",
+      "description": "mode commit: the repository (owner/name) where no Flux Kustomization owns the namespace yet (an organization: its content path). Needs branch.",
       "type": "string"
     },
     "skills": {
@@ -440,7 +440,7 @@ The chart's shared OCIRepository goes too when nothing else in the namespace use
       "type": "string"
     },
     "repository": {
-      "description": "mode commit: the repository (owner/name) to commit to where no Flux Kustomization owns the namespace yet. Needs branch.",
+      "description": "mode commit: the repository (owner/name) where no Flux Kustomization owns the namespace yet (an organization: its content path). Needs branch.",
       "type": "string"
     }
   },
@@ -1609,7 +1609,7 @@ Lists are skills, plugins, egress and toolset. "" clears a text field back to th
       "type": "boolean"
     },
     "repository": {
-      "description": "mode commit: the repository (owner/name) to commit to where no Flux Kustomization owns the namespace yet. Needs branch.",
+      "description": "mode commit: the repository (owner/name) where no Flux Kustomization owns the namespace yet (an organization: its content path). Needs branch.",
       "type": "string"
     },
     "skills": {
