@@ -16,6 +16,7 @@ import (
 
 	apov1alpha1 "github.com/giantswarm/agent-platform-operator/api/v1alpha1"
 	"github.com/giantswarm/gitops-commit/commit"
+	"github.com/giantswarm/gitops-commit/provenance"
 	"github.com/giantswarm/mcp-oauth/oauthconfig"
 	"github.com/giantswarm/mcp-oauth/requeststate"
 	"github.com/giantswarm/mcp-toolkit/metrics"
@@ -516,6 +517,9 @@ func runServe(ctx context.Context, o *serveOptions) error {
 		// Every listing reports the default agent: read it once per
 		// caller and quarter minute, not per call.
 		DefaultAgentTTL: 15 * time.Second,
+		// An organization's first agent in commit mode goes where the
+		// organization tools commit its contents.
+		OrganizationContent: organizationContentOrNil(orgs),
 	}, log)
 
 	srvCfg := server.Config{Addr: o.listen, MCPEnabled: o.mcpEnabled, MCPPath: o.mcpPath}
@@ -639,6 +643,15 @@ func tenantSetOrNil(r *organizations.Namespaces) agents.TenantSet {
 		return nil
 	}
 	return r
+}
+
+// organizationContentOrNil is the content path finder of the organization
+// tools, nil without them.
+func organizationContentOrNil(orgs *organizations.Service) func(context.Context, string) (provenance.Location, bool, error) {
+	if orgs == nil {
+		return nil
+	}
+	return orgs.ContentLocation
 }
 
 func splitList(s string) []string {

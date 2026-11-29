@@ -252,7 +252,7 @@ name is the DNS-1123 name the person chose, never derived from displayName. mode
       "type": "array"
     },
     "repository": {
-      "description": "mode commit: the repository (owner/name) to commit to where no Flux Kustomization owns the namespace yet. Needs branch.",
+      "description": "mode commit: the repository (owner/name). Omit it for the namespace's Flux Kustomization or, for an organization, its content path. Needs branch.",
       "type": "string"
     },
     "skills": {

@@ -69,7 +69,7 @@ type CommitResult struct {
 	Directory string `json:"directory"`
 	// Kustomization is the Flux Kustomization (namespace/name) that lands
 	// the files after the merge, and Prune its spec.prune. Empty for a target
-	// the caller named.
+	// the caller named, and for an organization's content path.
 	Kustomization string `json:"kustomization,omitempty"`
 	Prune         bool   `json:"prune"`
 	// Branch is the pull request's head branch.
@@ -97,6 +97,11 @@ type commitLocation struct {
 	provenance.Location
 	kustomization string
 	prune         bool
+	// liveChartSource marks an organization's content path: the
+	// organization's Kustomization applies no chart source (its
+	// ServiceAccount has no right on OCIRepositories), and
+	// agent-platform-operator keeps the namespace's chart source live.
+	liveChartSource bool
 }
 
 func (l commitLocation) directory() layout.Directory {
@@ -183,7 +188,8 @@ func explicitLocation(w WriteOptions) (commitLocation, error) {
 
 // namespaceLocation is where a new agent of the site goes: the caller's target, else
 // the repository that owns the namespace's agents — the shared chart source,
-// then any agent release applied from git, then the Namespace itself.
+// then any agent release applied from git, then the Namespace itself — else,
+// in an organization namespace, the organization's content path.
 func (s *Service) namespaceLocation(ctx context.Context, st *site, w WriteOptions) (commitLocation, error) {
 	if w.Repository != "" {
 		return explicitLocation(w)
@@ -212,7 +218,28 @@ func (s *Service) namespaceLocation(ctx context.Context, st *site, w WriteOption
 		}
 		return loc, err
 	}
+	if loc, ok, err := s.organizationContent(ctx, st); err != nil || ok {
+		return loc, err
+	}
 	return commitLocation{}, invalidf("no Flux Kustomization owns the agents of namespace %s (neither its agent chart source, an agent release nor the Namespace carries %s): name the target with repository, branch and path, or use mode apply", ns, KustomizationNameLabel)
+}
+
+// organizationContent is the content path of the organization whose
+// namespace the site is, where the organization tools commit its contents:
+// the target of its first agent, which no Flux object of the namespace names
+// yet. The organization's Kustomization applies the content path into the
+// namespace, and the agent's directory beside its other files. None on a
+// workload cluster: the site's namespace there holds the organization's
+// clusters, not its contents.
+func (s *Service) organizationContent(ctx context.Context, st *site) (commitLocation, bool, error) {
+	if st.loc.IsSet() || s.cfg.OrganizationContent == nil {
+		return commitLocation{}, false, nil
+	}
+	loc, ok, err := s.cfg.OrganizationContent(ctx, st.fluxNS)
+	if err != nil || !ok {
+		return commitLocation{}, false, err
+	}
+	return commitLocation{Location: loc, liveChartSource: true}, true, nil
 }
 
 // releaseLocation is where an existing agent's release lives in git.
