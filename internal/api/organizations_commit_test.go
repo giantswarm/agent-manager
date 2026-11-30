@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"errors"
+	"fmt"
 	"maps"
 	"net/http"
 	"slices"
@@ -1046,8 +1047,18 @@ func TestEveryContentToolCommits(t *testing.T) {
 
 // The removal of the last object of an organization's content path keeps
 // its kustomization.yaml, with an empty list: the organization's
-// Kustomization builds that path, and would fail on one that does not exist.
+// Kustomization builds that path, and would fail on one that does not exist,
+// pruning nothing. A content path whose kustomization Flux generates gets
+// that file for the same reason: git keeps no empty directory.
 func TestRemovingTheLastContentObjectKeepsTheContentPath(t *testing.T) {
+	for _, generated := range []bool{false, true} {
+		t.Run(fmt.Sprintf("generated=%v", generated), func(t *testing.T) {
+			testRemovingTheLastContentObject(t, generated)
+		})
+	}
+}
+
+func testRemovingTheLastContentObject(t *testing.T, generated bool) {
 	editors := &unstructured.Unstructured{Object: map[string]any{
 		"apiVersion": "rbac.authorization.k8s.io/v1", "kind": "RoleBinding",
 		"metadata": map[string]any{"name": "organization-editors"},
@@ -1059,10 +1070,11 @@ func TestRemovingTheLastContentObjectKeepsTheContentPath(t *testing.T) {
 	live := editors.DeepCopy()
 	live.SetNamespace(orgNS)
 	live.SetLabels(fromGitLabels("agents-payments-x7k2q"))
-	f, fake := commitFixture(t, map[string][]byte{
-		paymentsPath + "/kustomization.yaml":                    []byte("resources:\n  - rolebinding-organization-editors.yaml\n"),
-		paymentsPath + "/rolebinding-organization-editors.yaml": file,
-	}, live)
+	base := map[string][]byte{paymentsPath + "/rolebinding-organization-editors.yaml": file}
+	if !generated {
+		base[contentKustomization] = []byte("resources:\n  - rolebinding-organization-editors.yaml\n")
+	}
+	f, fake := commitFixture(t, base, live)
 
 	text, isErr := f.call(t, ToolRemoveOrganizationMember, map[string]any{"organization": "payments", "group": "payments-team", "mode": "commit"})
 	require.False(t, isErr, text)
@@ -1134,10 +1146,12 @@ func TestAnOrganizationWriteAfterItsFirstAgentKeepsTheAgent(t *testing.T) {
 // A content path without a kustomization.yaml whose agent an older
 // agent-manager merged: every organization write in mode commit leaves it to
 // Flux's generated kustomization. A dry run names no content-path
-// kustomization.yaml, a write that only removes a file creates none, and a
+// kustomization.yaml, a write that only removes a file creates none, a
 // content path with a kustomization.yml gets no second kustomization file,
-// which Kustomize refuses.
+// which Kustomize refuses, and a kustomization above the content path does
+// not list it, nor loses its entry.
 func TestOrganizationWritesLeaveAContentPathWithoutKustomizationToFlux(t *testing.T) {
+	const above = "agent-platform/organizations/kustomization.yaml"
 	claude := model("claude", true)
 	claude.SetLabels(fromGitLabels(orgNS))
 	claudeFile := model("claude", true)
@@ -1155,6 +1169,8 @@ func TestOrganizationWritesLeaveAContentPathWithoutKustomizationToFlux(t *testin
 		{"a dry run", nil, ToolSetOrganizationEgress, map[string]any{"organization": "payments", "name": "github", "destinations": egress["destinations"], "mode": "commit", "dryRun": true}},
 		{"a write that only removes a file", nil, ToolDeleteOrganizationObject, map[string]any{"organization": "payments", "kind": "model", "name": "claude", "mode": "commit"}},
 		{"a content path with a kustomization.yml", map[string][]byte{paymentsPath + "/kustomization.yml": []byte("resources:\n  - agent-manager\n  - modelconfig-claude.yaml\n")}, ToolSetOrganizationEgress, egress},
+		{"a kustomization above that does not list it", map[string][]byte{above: []byte("resources:\n  - billing\n")}, ToolSetOrganizationEgress, egress},
+		{"a removal under a kustomization above that lists it", map[string][]byte{above: []byte("resources:\n  - payments\n")}, ToolDeleteOrganizationObject, map[string]any{"organization": "payments", "kind": "model", "name": "claude", "mode": "commit"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			base := map[string][]byte{
@@ -1171,6 +1187,7 @@ func TestOrganizationWritesLeaveAContentPathWithoutKustomizationToFlux(t *testin
 				head := fake.Files(mcRepo, pr.Head)
 				assert.NotContains(t, slices.Collect(maps.Keys(head)), contentKustomization)
 				assert.Equal(t, agent, head[paymentsPath+"/agent-manager/sre.yaml"])
+				assert.Equal(t, string(base[above]), string(head[above]), "the kustomization above the content path stays")
 			}
 		})
 	}

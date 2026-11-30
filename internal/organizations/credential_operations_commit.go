@@ -196,7 +196,9 @@ func (s *Service) prepareCredentialCommit(ctx context.Context, operation *creden
 	}
 	landed, files := plan.Change(), plan.Files
 	if change.content {
-		files = leaveToFlux(change.dir, &landed, files)
+		if files, err = writer.commit.leaveToFlux(ctx, change.dir, &landed, files); err != nil {
+			return nil, err
+		}
 	}
 	for _, credential := range operation.Credentials {
 		file := contentFile(writer.dir, kindSecret, credential.Secret)

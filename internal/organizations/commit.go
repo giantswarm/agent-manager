@@ -352,7 +352,9 @@ func (c *orgCommit) open(ctx context.Context, changes []fileChange, object, titl
 			change = plan.Change()
 			files := plan.Files
 			if ch.content {
-				files = leaveToFlux(ch.dir, &change, files)
+				if files, err = c.leaveToFlux(ctx, ch.dir, &change, files); err != nil {
+					return nil, err
+				}
 			}
 			for _, f := range files {
 				file := agents.CommitFile{Path: f.Path, Action: string(f.Action)}
@@ -480,22 +482,45 @@ func (c *orgCommit) keepKustomization(ctx context.Context, dir layout.Directory,
 // kustomization from its files: agent-manager's directory of the agent tools
 // and every other file (giantswarm/agent-manager#498). A kustomization.yaml
 // of the write's own files would leave them out, and the organization's
-// Kustomization would prune them. The same holds for a content path with a
-// kustomization.yml or Kustomization, where a second kustomization file
-// would break the build. Build decides the directory's kustomization.yaml on
-// every write, so a plan that does not create it either changes the one the
-// base carries, which stays as planned, or finds none and writes none. With
-// no kustomization.yaml in the content path, the kustomization above it does
-// not list the directory either.
-func leaveToFlux(dir layout.Directory, change *commit.Change, files []layout.File) []layout.File {
+// Kustomization would prune them. A content path with a kustomization.yml
+// or Kustomization gets no second kustomization file either, which Kustomize
+// refuses. Build decides the directory's kustomization.yaml on every write,
+// so a plan that does not create it either changes the one the base carries,
+// which stays as planned, or finds none and writes none. With no
+// kustomization.yaml in the content path, the kustomization above it does
+// not list the directory either. A write that removes the content path's last
+// file writes its kustomization.yaml with an empty list instead: git keeps no
+// empty directory, and the organization's Kustomization, which builds the
+// path, would fail on a path that does not exist and prune nothing.
+func (c *orgCommit) leaveToFlux(ctx context.Context, dir layout.Directory, change *commit.Change, files []layout.File) ([]layout.File, error) {
 	own := path.Join(dir.Path(), layout.KustomizationFile)
 	if i := slices.IndexFunc(files, func(f layout.File) bool { return f.Path == own }); i >= 0 && files[i].Action != layout.Add {
-		return files
+		return files, nil
 	}
 	above := path.Join(dir.Directory, layout.KustomizationFile)
 	delete(change.Files, own)
 	delete(change.Files, above)
-	return slices.DeleteFunc(slices.Clone(files), func(f layout.File) bool { return f.Path == own || f.Path == above })
+	files = slices.DeleteFunc(slices.Clone(files), func(f layout.File) bool { return f.Path == own || f.Path == above })
+	if !slices.ContainsFunc(files, func(f layout.File) bool { return f.Action == layout.Remove }) {
+		return files, nil
+	}
+	left, err := c.list(ctx, dir.Path())
+	if err != nil {
+		return nil, err
+	}
+	for p, content := range change.Files {
+		if content != nil && strings.HasPrefix(p, dir.Path()+"/") {
+			return files, nil
+		}
+	}
+	for _, p := range left {
+		if content, changed := change.Files[p]; !changed || content != nil {
+			return files, nil
+		}
+	}
+	empty := []byte("resources: []\n")
+	change.Files[own] = empty
+	return append(files, layout.File{Path: own, Action: layout.Add, Content: empty}), nil
 }
 
 // land is commit.Open for the one repository and base of c, with the files

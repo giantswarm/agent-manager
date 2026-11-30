@@ -64,10 +64,14 @@ Secret. Commits, over MCP and REST, use the configured RFC 8693 manager App gran
   list the content path in a `kustomization.yaml` above it. A dry run shows no such file
   in `commit.files`. Flux continues to generate the list, with the agents and every
   other file. A `kustomization.yaml` of the write's own objects would leave them out,
-  and the organization's Kustomization would prune them. The same applies to a content
-  path with a `kustomization.yml` or `Kustomization`: Kustomize refuses a directory with
-  two kustomization files. Where the content path has a `kustomization.yaml`, the write
-  lists its objects there, as before.
+  and the organization's Kustomization would prune them. Only a write that removes the
+  last file of the content path writes its `kustomization.yaml`, with `resources: []`:
+  git keeps no empty directory, and the organization's Kustomization would fail on a
+  path that does not exist and prune nothing. A content path with a `kustomization.yml`
+  or `Kustomization` also gets no `kustomization.yaml`, because Kustomize refuses a
+  directory with two kustomization files; but no write lists its objects in that file,
+  so Flux does not apply them. Where the content path has a `kustomization.yaml`, the
+  write lists its objects there, as before.
 - The admins are not a file of the content path: they are `spec.admins` of the
   organization's file, and agent-platform-operator binds them to `agent-platform:admin`
   in the organization namespace.
