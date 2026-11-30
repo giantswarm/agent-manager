@@ -18,9 +18,9 @@ import (
 	"github.com/giantswarm/gitops-commit/commit"
 	"github.com/giantswarm/mcp-oauth/oauthconfig"
 	"github.com/giantswarm/mcp-oauth/requeststate"
-	"github.com/giantswarm/mcp-toolkit/metrics"
-	"github.com/giantswarm/mcp-toolkit/tracing"
-	"github.com/giantswarm/mcp-toolkit/urlelicitation"
+	"github.com/giantswarm/mcp-toolkit/telemetry/metrics"
+	"github.com/giantswarm/mcp-toolkit/telemetry/tracing"
+	urlelicitationmcpgo "github.com/giantswarm/mcp-toolkit/urlelicitation/mcpgo"
 	"github.com/spf13/cobra"
 
 	"github.com/giantswarm/agent-manager/internal/agents"
@@ -591,7 +591,7 @@ func runServe(ctx context.Context, o *serveOptions) error {
 	if principals != nil {
 		mcpOptions = append(mcpOptions, api.WithPrincipalTools(principals.Tools()))
 	}
-	urlElicitations, err := urlElicitor()
+	urlElicitations, err := urlElicitor(log)
 	if err != nil {
 		return err
 	}
@@ -847,7 +847,7 @@ func skillsTokenSource(o *serveOptions) (skills.TokenSource, error) {
 // requestState sealed by OAUTH_REQUEST_STATE_KEY (and, during a rotation,
 // OAUTH_REQUEST_STATE_PREVIOUS_KEY, each also as _FILE); nil when no key is
 // set.
-func urlElicitor() (*api.URLElicitor, error) {
+func urlElicitor(log *slog.Logger) (*api.URLElicitor, error) {
 	sealer, err := oauthconfig.NewRequestStateSealerFromEnv()
 	if err != nil {
 		return nil, fmt.Errorf("request state key: %w", err)
@@ -855,7 +855,8 @@ func urlElicitor() (*api.URLElicitor, error) {
 	if sealer == nil {
 		return nil, nil
 	}
-	return urlelicitation.New(sealer, urlelicitation.WithExpired(func(err error) bool {
-		return errors.Is(err, requeststate.ErrExpired)
-	}))
+	return urlelicitationmcpgo.New(sealer,
+		urlelicitationmcpgo.WithExpired(func(err error) bool { return errors.Is(err, requeststate.ErrExpired) }),
+		urlelicitationmcpgo.WithLogger(log),
+	)
 }

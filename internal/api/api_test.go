@@ -11,7 +11,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/giantswarm/mcp-toolkit/brand"
+	brandmcpgo "github.com/giantswarm/mcp-toolkit/brand/mcpgo"
 	"github.com/mark3labs/mcp-go/mcp"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -767,7 +767,7 @@ func TestNewMCPServer_AdvertisesTheGiantSwarmIcon(t *testing.T) {
 	}
 	require.NoError(t, json.Unmarshal(raw, &resp), string(raw))
 	assert.Equal(t, "agent-manager", resp.Result.ServerInfo.Name)
-	assert.Equal(t, []mcp.Icon{brand.GiantSwarmIcon()}, resp.Result.ServerInfo.Icons)
+	assert.Equal(t, []mcp.Icon{brandmcpgo.GiantSwarmIcon()}, resp.Result.ServerInfo.Icons)
 }
 
 func TestToolsetMaxItemsUsesTheServerLifecycle(t *testing.T) {

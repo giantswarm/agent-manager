@@ -5,7 +5,6 @@ import (
 	"crypto/rand"
 	"encoding/json"
 	"errors"
-	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"sync"
@@ -16,7 +15,7 @@ import (
 	"github.com/giantswarm/mcp-oauth/providers"
 	"github.com/giantswarm/mcp-oauth/requeststate"
 	"github.com/giantswarm/mcp-oauth/security"
-	"github.com/giantswarm/mcp-toolkit/urlelicitation"
+	urlelicitationmcpgo "github.com/giantswarm/mcp-toolkit/urlelicitation/mcpgo"
 	mcpclient "github.com/mark3labs/mcp-go/client"
 	"github.com/mark3labs/mcp-go/client/transport"
 	"github.com/mark3labs/mcp-go/mcp"
@@ -114,7 +113,7 @@ func relayServer(t *testing.T, musterURL string, elicitor *URLElicitor) string {
 	t.Helper()
 	muster, err := mustermcp.New(musterURL, "x_workspace-manager_", "test", "workspace-manager")
 	require.NoError(t, err)
-	opts := []mcpserver.ServerOption{mcpserver.WithToolHandlerMiddleware(relayURLElicitations(elicitor, slog.New(slog.DiscardHandler)))}
+	opts := []mcpserver.ServerOption{mcpserver.WithToolHandlerMiddleware(relayURLElicitations(elicitor))}
 	s := mcpserver.NewMCPServer("agent-manager", "test", opts...)
 	s.AddTool(mcp.NewTool(relayTool, mcp.WithString("workspace")), func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 		res, err := muster.Call(ctx, "id-token", musterTarget, map[string]any{"workspace": req.GetString("workspace", "")})
@@ -145,7 +144,7 @@ func newElicitor(t *testing.T) *URLElicitor {
 	require.NoError(t, err)
 	sealer, err := requeststate.New(ring)
 	require.NoError(t, err)
-	elicitor, err := urlelicitation.New(sealer, urlelicitation.WithExpired(func(err error) bool {
+	elicitor, err := urlelicitationmcpgo.New(sealer, urlelicitationmcpgo.WithExpired(func(err error) bool {
 		return errors.Is(err, requeststate.ErrExpired)
 	}))
 	require.NoError(t, err)
@@ -186,10 +185,22 @@ func callRelayTool(t *testing.T, client *mcpclient.Client, roundTrip mcp.MultiRo
 	return client.CallTool(t.Context(), req)
 }
 
-func answer(state string, action mcp.ElicitationResponseAction) mcp.MultiRoundTripParams {
+// onlyKey is the key of the one input request in res.
+func onlyKey(t *testing.T, res *mcp.CallToolResult) string {
+	t.Helper()
+	require.Len(t, res.InputRequests, 1)
+	for key := range res.InputRequests {
+		return key
+	}
+	return ""
+}
+
+// answer answers the one input request of pending with action.
+func answer(t *testing.T, pending *mcp.CallToolResult, action mcp.ElicitationResponseAction) mcp.MultiRoundTripParams {
+	t.Helper()
 	return mcp.MultiRoundTripParams{
-		RequestState: state,
-		InputResponses: mcp.InputResponses{urlelicitation.RelayKey: mcp.NewElicitationInputResponse(mcp.ElicitationResult{
+		RequestState: pending.RequestState,
+		InputResponses: mcp.InputResponses{onlyKey(t, pending): mcp.NewElicitationInputResponse(mcp.ElicitationResult{
 			ElicitationResponse: mcp.ElicitationResponse{Action: action},
 		})},
 	}
@@ -213,15 +224,14 @@ func TestMusterSignInIsRelayedAndAcceptRetriesMustersCall(t *testing.T) {
 	res, err := callRelayTool(t, client, mcp.MultiRoundTripParams{})
 	require.NoError(t, err)
 	require.True(t, res.NeedsInput())
-	require.Len(t, res.InputRequests, 1)
-	asked := res.InputRequests[urlelicitation.RelayKey].Elicitation
+	asked := res.InputRequests[onlyKey(t, res)].Elicitation
 	require.NotNil(t, asked)
 	require.Equal(t, mcp.ElicitationModeURL, asked.Mode)
 	require.Equal(t, musterSignInAt, asked.URL)
 	require.NotEmpty(t, res.RequestState)
 	require.NotEqual(t, musterState, res.RequestState)
 
-	res, err = callRelayTool(t, client, answer(res.RequestState, mcp.ElicitationResponseActionAccept))
+	res, err = callRelayTool(t, client, answer(t, res, mcp.ElicitationResponseActionAccept))
 	require.NoError(t, err)
 	require.False(t, res.IsError, textOfResult(res))
 	require.Equal(t, "granted", textOfResult(res))
@@ -247,7 +257,7 @@ func TestDeclinedSignInRunsNothing(t *testing.T) {
 			require.NoError(t, err)
 			require.True(t, res.NeedsInput())
 
-			res, err = callRelayTool(t, client, answer(res.RequestState, action))
+			res, err = callRelayTool(t, client, answer(t, res, action))
 			require.NoError(t, err)
 			require.True(t, res.IsError)
 			require.Contains(t, textOfResult(res), "did not run")
@@ -265,28 +275,33 @@ func TestRequestStateIsBoundToTheCaller(t *testing.T) {
 	require.NoError(t, err)
 	require.True(t, res.NeedsInput())
 	state := res.RequestState
+	withState := func(state string) mcp.MultiRoundTripParams {
+		p := answer(t, res, mcp.ElicitationResponseActionAccept)
+		p.RequestState = state
+		return p
+	}
 
 	t.Run("tampered", func(t *testing.T) {
-		_, err := callRelayTool(t, alice, answer(tamper(state), mcp.ElicitationResponseActionAccept))
+		_, err := callRelayTool(t, alice, withState(tamper(state)))
 		require.ErrorContains(t, err, "invalid requestState")
 	})
 	t.Run("another user", func(t *testing.T) {
 		bob := caller{user: "bob", url: true, protocol: mcp.LATEST_PROTOCOL_VERSION}.connect(t, endpoint)
-		_, err := callRelayTool(t, bob, answer(state, mcp.ElicitationResponseActionAccept))
+		_, err := callRelayTool(t, bob, withState(state))
 		require.ErrorContains(t, err, "invalid requestState")
 	})
 	t.Run("different arguments", func(t *testing.T) {
 		request := mcp.CallToolRequest{}
 		request.Params.Name = relayTool
 		request.Params.Arguments = map[string]any{}
-		request.Params.MultiRoundTripParams = answer(state, mcp.ElicitationResponseActionAccept)
+		request.Params.MultiRoundTripParams = withState(state)
 		_, err := alice.CallTool(t.Context(), request)
 		require.ErrorContains(t, err, "invalid requestState")
 	})
 	require.Len(t, muster.Calls(), 1)
 }
 
-func TestCallerWithoutURLElicitationGetsTheSignInAsAToolError(t *testing.T) {
+func TestCallerWithoutURLElicitationGetsMustersAuthRequired(t *testing.T) {
 	muster := &fakeMuster{}
 	endpoint := relayServer(t, muster.start(t), newElicitor(t))
 	client := caller{user: "alice", protocol: mcp.LATEST_PROTOCOL_VERSION}.connect(t, endpoint)
@@ -295,7 +310,10 @@ func TestCallerWithoutURLElicitationGetsTheSignInAsAToolError(t *testing.T) {
 	require.NoError(t, err)
 	require.False(t, res.NeedsInput())
 	require.True(t, res.IsError)
-	require.Contains(t, textOfResult(res), "Open "+musterSignInAt+" and then retry.")
+	require.Contains(t, textOfResult(res), "auth_required: muster needs your sign-in to workspace-manager: "+musterSignInAt)
+	calls := muster.Calls()
+	require.Len(t, calls, 1)
+	require.False(t, calls[0].DeclaredURL)
 }
 
 func TestLegacyCallerWithURLElicitationGetsURLElicitationRequired(t *testing.T) {
@@ -350,7 +368,7 @@ func (failingSealer) Open(*providers.UserInfo, string, string) ([]byte, error) {
 }
 
 func TestSealingFailureFailsCall(t *testing.T) {
-	elicitor, err := urlelicitation.New(failingSealer{})
+	elicitor, err := urlelicitationmcpgo.New(failingSealer{})
 	require.NoError(t, err)
 	backend := &fakeMuster{}
 	endpoint := relayServer(t, backend.start(t), elicitor)
@@ -375,7 +393,7 @@ func TestGenericURLInteractionPreservesProducerMessage(t *testing.T) {
 	result, err := callRelayTool(t, client, mcp.MultiRoundTripParams{})
 	require.NoError(t, err)
 	require.True(t, result.NeedsInput())
-	require.Contains(t, result.InputRequests[urlelicitation.RelayKey].Elicitation.Message, backend.message)
+	require.Contains(t, result.InputRequests[onlyKey(t, result)].Elicitation.Message, backend.message)
 }
 
 func TestRetryWithoutIdentityFailsBeforeHandler(t *testing.T) {
@@ -387,7 +405,7 @@ func TestRetryWithoutIdentityFailsBeforeHandler(t *testing.T) {
 	request := mcp.CallToolRequest{}
 	request.Params.Name = relayTool
 	request.Params.RequestState = "state-without-a-caller"
-	result, err := relayURLElicitations(newElicitor(t), slog.Default())(next)(t.Context(), request)
+	result, err := relayURLElicitations(newElicitor(t))(next)(t.Context(), request)
 	require.Error(t, err)
 	require.Nil(t, result)
 	require.False(t, called)
@@ -406,8 +424,8 @@ func TestDisabledRelayRejectsContinuation(t *testing.T) {
 	require.True(t, pending.NeedsInput())
 	withoutKey := relayServer(t, musterURL, nil)
 	callerWithoutKey := (caller{user: "alice", url: true, protocol: mcp.LATEST_PROTOCOL_VERSION}).connect(t, withoutKey)
-	result, err := callRelayTool(t, callerWithoutKey, answer(pending.RequestState, mcp.ElicitationResponseActionDecline))
-	require.ErrorContains(t, err, "requestState cannot be verified")
+	result, err := callRelayTool(t, callerWithoutKey, answer(t, pending, mcp.ElicitationResponseActionDecline))
+	require.ErrorContains(t, err, "URL elicitation is disabled")
 	require.Nil(t, result)
 	require.Len(t, backend.Calls(), 1)
 }
