@@ -197,8 +197,8 @@ github.com/getsops/gopgagent v0.0.0-20241224165529-7044f28e491e h1:y/1nzrdF+RPds
 github.com/getsops/gopgagent v0.0.0-20241224165529-7044f28e491e/go.mod h1:awFzISqLJoZLm+i9QQ4SgMNHDqljH6jWV0B36V5MrUM=
 github.com/getsops/sops/v3 v3.13.3 h1:saYczbT88kD1saNChe1cAbFQe5mrRhTIfEw3TaEcmK0=
 github.com/getsops/sops/v3 v3.13.3/go.mod h1:3mUuUtKnJ63IzIvU4LQoDXdp0ZvorY5s2hEc7UVNfx8=
-github.com/giantswarm/agent-platform-operator v0.5.0-rc.3 h1:Gt5ioqMNjbrvZ2K5P3tqTQYfuUPbrcbVwPFnrcW/2io=
-github.com/giantswarm/agent-platform-operator v0.5.0-rc.3/go.mod h1:F3c9M05X4TiIbYk+7ey6VJhlvuqRnsa37FAwxrL1nkA=
+github.com/giantswarm/agent-platform-operator v0.5.0 h1:q3mhBPkt0dS9V3rnqHHlB0v3sMp3cHpc0lMTIn5oQ8U=
+github.com/giantswarm/agent-platform-operator v0.5.0/go.mod h1:F3c9M05X4TiIbYk+7ey6VJhlvuqRnsa37FAwxrL1nkA=
 github.com/giantswarm/gitops-commit v0.12.0-rc.10 h1:TgKpDPVdld/gWAE5iUNm/p41zKAGlhASmElhOVq38cY=
 github.com/giantswarm/gitops-commit v0.12.0-rc.10/go.mod h1:vFt36EZxKq1YNowCWlDVyutRMtY3keoeVu9XxDKBtsw=
 github.com/giantswarm/mcp-oauth v1.24.0 h1:xLP86BZkVkmMj4a2wu+HeBCeHMvntOd+fS4tZSXnMrI=
