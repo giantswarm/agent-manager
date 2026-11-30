@@ -48,6 +48,14 @@ Secret. Commits, over MCP and REST, use the configured RFC 8693 manager App gran
   agent chart source is never a file there: the organization's Kustomization cannot
   apply an `OCIRepository`, and agent-platform-operator keeps one in each organization
   namespace. Until it exists, `create_agent` refuses.
+- Once the first agent is merged, its release carries the Flux labels of the
+  organization's own Kustomization. agent-platform-operator keeps that Kustomization in
+  its Flux namespace and names it after the organization namespace, and an organization's
+  members may not read it. When the labels name that Kustomization and the caller's read
+  of it is refused, `create_agent`, `update_agent` and `delete_agent` in mode commit use
+  the content path, as for the first agent. The answer then names no Kustomization, and
+  a delete asks for no step by hand: the organization's Kustomization prunes. A refused
+  read of a Kustomization of another name stays an error.
 - The admins are not a file of the content path: they are `spec.admins` of the
   organization's file, and agent-platform-operator binds them to `agent-platform:admin`
   in the organization namespace.

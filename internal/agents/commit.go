@@ -140,15 +140,32 @@ var errNotFromGit = errors.New("not reconciled from git")
 // locationFromLabels follows the Flux Kustomization labels of obj to the
 // repository and directory it is built from. Read as the caller.
 func locationFromLabels(ctx context.Context, dyn dynamic.Interface, obj *unstructured.Unstructured) (commitLocation, error) {
+	ks, err := labelledKustomization(ctx, dyn, obj)
+	if err != nil {
+		return commitLocation{}, err
+	}
+	return kustomizationLocation(ctx, dyn, ks)
+}
+
+// labelledKustomization is the Flux Kustomization whose labels obj carries,
+// read as the caller; errNotFromGit when it carries none.
+func labelledKustomization(ctx context.Context, dyn dynamic.Interface, obj *unstructured.Unstructured) (*unstructured.Unstructured, error) {
 	ksName := obj.GetLabels()[KustomizationNameLabel]
 	if ksName == "" {
-		return commitLocation{}, errNotFromGit
+		return nil, errNotFromGit
 	}
 	ksNamespace := orDefault(obj.GetLabels()[KustomizationNamespaceLabel], obj.GetNamespace())
 	ks, err := dyn.Resource(kustomizationGVR).Namespace(ksNamespace).Get(ctx, ksName, metav1.GetOptions{})
 	if err != nil {
-		return commitLocation{}, wrapKube(err, fmt.Sprintf("get Kustomization %s/%s", ksNamespace, ksName))
+		return nil, wrapKube(err, fmt.Sprintf("get Kustomization %s/%s", ksNamespace, ksName))
 	}
+	return ks, nil
+}
+
+// kustomizationLocation is the repository and directory the Kustomization ks
+// builds from. Its source is read as the caller.
+func kustomizationLocation(ctx context.Context, dyn dynamic.Interface, ks *unstructured.Unstructured) (commitLocation, error) {
+	ksNamespace, ksName := ks.GetNamespace(), ks.GetName()
 	nested := func(o *unstructured.Unstructured, path ...string) string {
 		v, _, _ := unstructured.NestedString(o.Object, path...)
 		return v
@@ -186,10 +203,32 @@ func explicitLocation(w WriteOptions) (commitLocation, error) {
 	return commitLocation{Location: loc}, nil
 }
 
+// ownerLocation is where obj, an object of the site, lives in git: the target
+// of the Flux Kustomization its labels name (locationFromLabels), read as the
+// caller. An organization's members may not read the organization's own
+// Kustomization, which agent-platform-operator keeps in its Flux namespace and
+// names after the organization namespace. When the labels name that
+// Kustomization and the caller's read of it is refused, the location is the
+// organization's content path (organizationContent), which that Kustomization
+// builds from: the target of the organization's first agent.
+func (s *Service) ownerLocation(ctx context.Context, st *site, obj *unstructured.Unstructured) (commitLocation, error) {
+	ks, err := labelledKustomization(ctx, st.flux, obj)
+	if errors.Is(err, ErrForbidden) && obj.GetLabels()[KustomizationNameLabel] == st.fluxNS {
+		if loc, ok, orgErr := s.organizationContent(ctx, st); orgErr != nil || ok {
+			return loc, orgErr
+		}
+	}
+	if err != nil {
+		return commitLocation{}, err
+	}
+	return kustomizationLocation(ctx, st.flux, ks)
+}
+
 // namespaceLocation is where a new agent of the site goes: the caller's target, else
 // the repository that owns the namespace's agents — the shared chart source,
-// then any agent release applied from git, then the Namespace itself — else,
-// in an organization namespace, the organization's content path.
+// then any agent release applied from git, then the Namespace itself, each
+// followed by ownerLocation — else, in an organization namespace, the
+// organization's content path.
 func (s *Service) namespaceLocation(ctx context.Context, st *site, w WriteOptions) (commitLocation, error) {
 	if w.Repository != "" {
 		return explicitLocation(w)
@@ -212,7 +251,7 @@ func (s *Service) namespaceLocation(ctx context.Context, st *site, w WriteOption
 		candidates = append(candidates, nsObj)
 	}
 	for _, obj := range candidates {
-		loc, err := locationFromLabels(ctx, dyn, obj)
+		loc, err := s.ownerLocation(ctx, st, obj)
 		if errors.Is(err, errNotFromGit) {
 			continue
 		}
@@ -242,12 +281,13 @@ func (s *Service) organizationContent(ctx context.Context, st *site) (commitLoca
 	return commitLocation{Location: loc, liveChartSource: true}, true, nil
 }
 
-// releaseLocation is where an existing agent's release lives in git.
-func (s *Service) releaseLocation(ctx context.Context, dyn dynamic.Interface, hr *unstructured.Unstructured, w WriteOptions) (commitLocation, error) {
+// releaseLocation is where an existing agent's release of the site lives in
+// git (ownerLocation).
+func (s *Service) releaseLocation(ctx context.Context, st *site, hr *unstructured.Unstructured, w WriteOptions) (commitLocation, error) {
 	if w.Repository != "" {
 		return explicitLocation(w)
 	}
-	loc, err := locationFromLabels(ctx, dyn, hr)
+	loc, err := s.ownerLocation(ctx, st, hr)
 	if errors.Is(err, errNotFromGit) {
 		return loc, conflictf("HelmRelease %s/%s is not applied from git: use mode apply", hr.GetNamespace(), hr.GetName())
 	}

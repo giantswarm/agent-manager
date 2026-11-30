@@ -1995,7 +1995,7 @@ func (s *Service) update(ctx context.Context, st *site, upd Update) (*UpdateResu
 // refused. Nothing is written live.
 func (s *Service) updateCommit(ctx context.Context, st *site, upd Update, hr *unstructured.Unstructured, res *UpdateResult) (*UpdateResult, error) {
 	ns := st.ns()
-	loc, err := s.releaseLocation(ctx, st.flux, hr, upd.WriteOptions)
+	loc, err := s.releaseLocation(ctx, st, hr, upd.WriteOptions)
 	if err != nil {
 		return nil, err
 	}
@@ -2092,7 +2092,7 @@ func (s *Service) Delete(ctx context.Context, loc Location, name string, force b
 		return nil, err
 	}
 	if mode == ModeCommit {
-		return s.deleteCommit(ctx, dyn, hr, w, res)
+		return s.deleteCommit(ctx, st, hr, w, res)
 	}
 	suspended, _, _ := unstructured.NestedBool(hr.Object, "spec", "suspend")
 	if !w.DryRun {
@@ -2168,8 +2168,9 @@ func (s *Service) sourceToRemove(ctx context.Context, dyn dynamic.Interface, hr 
 // release references it, in one pull request as the caller. Nothing is
 // deleted live; a Kustomization that does not prune leaves the release after
 // the merge, which the answer names.
-func (s *Service) deleteCommit(ctx context.Context, dyn dynamic.Interface, hr *unstructured.Unstructured, w WriteOptions, res *DeleteResult) (*DeleteResult, error) {
-	loc, err := s.releaseLocation(ctx, dyn, hr, w)
+func (s *Service) deleteCommit(ctx context.Context, st *site, hr *unstructured.Unstructured, w WriteOptions, res *DeleteResult) (*DeleteResult, error) {
+	dyn := st.flux
+	loc, err := s.releaseLocation(ctx, st, hr, w)
 	if err != nil {
 		return nil, err
 	}
