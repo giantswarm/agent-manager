@@ -45,6 +45,10 @@ func (b *boundApproval) hasSettings() bool {
 	return b != nil && b.binding != nil && (len(b.binding.Entries) > 0 || b.binding.Default != "" || len(b.binding.Grants) > 0)
 }
 
+// MusterApprovalBinderRole is the Role in muster's namespace that lets
+// agent-manager's ServiceAccount send approval settings with a binding.
+const MusterApprovalBinderRole = "muster-approval-binder"
+
 func approvalUnavailablef(format string, args ...any) error {
 	return fmt.Errorf("%w: %s", ErrApprovalUnavailable, fmt.Sprintf(format, args...))
 }
@@ -302,6 +306,13 @@ func (s *Service) bindWithApproval(ctx context.Context, token string, binding *m
 		s.log.InfoContext(ctx, "muster takes no agent with a session binding; bound without it", UserAttr(ctx), "agent", binding.Agent)
 		binding.Agent, binding.AgentDisplayName, binding.Approval = "", "", nil
 		res, err = s.cfg.Bindings.Bind(ctx, token, *binding)
+	}
+	if errors.Is(err, muster.ErrSenderRefused) {
+		// The sender goes on every bind, so a muster that refuses it starts no
+		// Session at all. Never bound without it: the start fails, naming the
+		// missing Role, and the caller abandons the Session.
+		s.log.ErrorContext(ctx, "muster refused agent-manager's approval sender token: no session starts until its ServiceAccount is bound to muster-approval-binder or tool approval is turned off", UserAttr(ctx), "agent", binding.Agent, "error", err.Error())
+		return approvalUnavailablef("muster refused agent-manager's approval sender token, so the session was not started: agent-manager's ServiceAccount is not bound to muster's %s Role (the agent-platform chart binds it from 4.188.0). Bind it, or turn muster.toolApproval.enabled off where the platform does not (%v)", MusterApprovalBinderRole, err)
 	}
 	if err != nil {
 		return err

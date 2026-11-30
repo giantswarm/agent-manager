@@ -27,7 +27,10 @@ default: Ask
   refused `unsupported`.
 - Settings are refused `unsupported` while this installation does not bind
   them (`muster.toolApproval.enabled` off, or no bindings endpoint or sender
-  token). The chart enables it by default.
+  token). The chart leaves it off by default; the agent-platform chart turns
+  it on where muster binds `muster-approval-binder` to agent-manager's
+  ServiceAccount. A muster that refuses the sender token (403) starts no
+  Session: the start fails `approval_unavailable`, naming the Role.
 - `toolset` stays accepted (a list without settings).
 - `get_agent`/`list_agents` report `toolSettings`, `defaultApproval`, `grants`,
   `approvalSettings` and `approvalEnforcement`: `enforced`, `not-enforced`

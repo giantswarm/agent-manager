@@ -235,3 +235,50 @@ func TestTheBindingsClientTrustsTheConfiguredCA(t *testing.T) {
 	_, err = trusting.WithCAFile(bad)
 	require.Error(t, err)
 }
+
+// Without the sender token (muster.toolApproval.enabled off, the chart
+// default) a bind carries no sender header: muster takes it as it did before
+// per-agent tool approval.
+func TestABindWithoutToolApprovalSendsNoSenderToken(t *testing.T) {
+	var got []recorded
+	srv := recorder(t, &got)
+	c, err := New(srv.URL+"/session-bindings", nil)
+	require.NoError(t, err)
+	assert.False(t, c.SendsApproval())
+
+	_, err = c.Bind(t.Context(), "id-token", Binding{Actor: actor, Session: "kagent/0199", Providers: []string{"muster"}, Toolset: []string{"preset:read-only"}})
+	require.NoError(t, err)
+	require.NoError(t, c.Unbind(t.Context(), "id-token", actor))
+
+	require.Len(t, got, 2)
+	for _, call := range got {
+		assert.Empty(t, call.sender, "%s carries no sender token", call.method)
+		assert.Equal(t, "Bearer id-token", call.auth)
+	}
+	assert.NotContains(t, got[0].body, "agent")
+	assert.NotContains(t, got[0].body, "approval")
+}
+
+// muster answers 403 when agent-manager's sender token fails its review (its
+// ServiceAccount is not bound to muster-approval-binder): the client tells
+// that apart from an actor bound to another person.
+func TestASenderTokenMusterRefusesIsItsOwnSentinel(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		http.Error(w, "Forbidden: the sender of approval settings did not pass the review", http.StatusForbidden)
+	}))
+	t.Cleanup(srv.Close)
+	token := filepath.Join(t.TempDir(), "token")
+	require.NoError(t, os.WriteFile(token, []byte("sa-token"), 0o600))
+	c, err := New(srv.URL+"/session-bindings", nil)
+	require.NoError(t, err)
+
+	_, err = c.WithSenderTokenFile(token).Bind(t.Context(), "id-token", Binding{Actor: actor, Providers: []string{"muster"}})
+	require.ErrorIs(t, err, ErrSenderRefused)
+	assert.NotErrorIs(t, err, ErrForbidden, "not another person's actor")
+	assert.NotContains(t, err.Error(), "sa-token")
+
+	plain, err := New(srv.URL+"/session-bindings", nil)
+	require.NoError(t, err)
+	_, err = plain.Bind(t.Context(), "id-token", Binding{Actor: actor, Providers: []string{"muster"}})
+	require.ErrorIs(t, err, ErrForbidden, "without a sender token the refusal cannot be the sender's")
+}

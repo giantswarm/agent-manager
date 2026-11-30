@@ -154,7 +154,14 @@ var (
 	// ErrConflict: muster refused to replace a binding another sender (or
 	// agent-manager with its settings) wrote.
 	ErrConflict = errors.New("muster refused to replace the binding")
+	// ErrSenderRefused: muster refused agent-manager's approval sender token
+	// (403): its ServiceAccount is not bound to muster's
+	// muster-approval-binder Role.
+	ErrSenderRefused = errors.New("muster refused agent-manager's approval sender token")
 )
+
+// senderRefusal is muster's own words when the sender token fails its review.
+const senderRefusal = "did not pass the review"
 
 const (
 	callTimeout   = 10 * time.Second
@@ -381,6 +388,9 @@ func (c *Client) do(ctx context.Context, method, target, token string, body []by
 	switch resp.StatusCode {
 	case http.StatusForbidden:
 		sentinel = ErrForbidden
+		if c.senderToken != nil && strings.Contains(detail, senderRefusal) {
+			sentinel = ErrSenderRefused
+		}
 	case http.StatusConflict:
 		sentinel = ErrConflict
 	case http.StatusBadRequest, http.StatusUnprocessableEntity:
