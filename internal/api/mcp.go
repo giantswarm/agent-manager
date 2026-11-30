@@ -187,14 +187,17 @@ func NewMCPServer(svc *agents.Service, version string, opts ...Option) *mcpserve
 	for _, opt := range opts {
 		opt(&o)
 	}
-	middleware := []mcpserver.ServerOption{
-		mcpserver.WithToolHandlerMiddleware(genAIToolName),
-		mcpserver.WithToolHandlerMiddleware(toolDuration(otel.Meter(tracerName))),
-		mcpserver.WithToolHandlerMiddleware(reportProgress),
-	}
 	log := o.log
 	if log == nil {
 		log = slog.Default()
+	}
+	// The principal gate refuses a principal's call before any other
+	// middleware works on it; the telemetry around it counts refusals too.
+	middleware := []mcpserver.ServerOption{
+		mcpserver.WithToolHandlerMiddleware(genAIToolName),
+		mcpserver.WithToolHandlerMiddleware(toolDuration(otel.Meter(tracerName))),
+		mcpserver.WithToolHandlerMiddleware(principalGate(o.principalTools, log)),
+		mcpserver.WithToolHandlerMiddleware(reportProgress),
 	}
 	middleware = append(middleware, mcpserver.WithToolHandlerMiddleware(relayURLElicitations(o.urlElicitations, log)))
 	s := mcpserver.NewMCPServer("agent-manager", version, append(middleware,
@@ -306,6 +309,7 @@ func NewMCPServer(svc *agents.Service, version string, opts ...Option) *mcpserve
 	modeProp := mcp.WithString(argMode, mcp.Enum(agents.ModeApply, agents.ModeCommit), mcp.Description("apply (default): write live as you; a release applied from git is refused with gitops_owned. commit: open a pull request as you."))
 	dryRunProp := mcp.WithBoolean(argDryRun, mcp.Description("Return what the write would do, the manifests and with mode commit the pull request's files, and write nothing (default false)."))
 	repositoryProp := mcp.WithString(argRepository, mcp.Description("mode commit: the repository (owner/name) to commit to where no Flux Kustomization owns the namespace yet. Needs branch."))
+	createRepositoryProp := mcp.WithString(argRepository, mcp.Description("mode commit: the repository (owner/name). Omit it for the namespace's Flux Kustomization or, for an organization, its content path. Needs branch."))
 	branchProp := mcp.WithString(argBranch, mcp.Description("mode commit with repository: the base branch the pull request goes to."))
 	pathProp := mcp.WithString(argPath, mcp.Description("mode commit with repository: the directory a Flux Kustomization builds from; files go into its agent-manager/ subdirectory."))
 
@@ -376,7 +380,7 @@ func NewMCPServer(svc *agents.Service, version string, opts ...Option) *mcpserve
 		nsProp,
 		orgProp,
 		clusterProp,
-		modeProp, dryRunProp, repositoryProp, branchProp, pathProp,
+		modeProp, dryRunProp, createRepositoryProp, branchProp, pathProp,
 		mcp.WithReadOnlyHintAnnotation(false),
 		mcp.WithDestructiveHintAnnotation(false),
 		mcp.WithIdempotentHintAnnotation(false),

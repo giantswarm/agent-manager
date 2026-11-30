@@ -16,6 +16,7 @@ import (
 
 	apov1alpha1 "github.com/giantswarm/agent-platform-operator/api/v1alpha1"
 	"github.com/giantswarm/gitops-commit/commit"
+	"github.com/giantswarm/gitops-commit/provenance"
 	"github.com/giantswarm/mcp-oauth/oauthconfig"
 	"github.com/giantswarm/mcp-oauth/requeststate"
 	"github.com/giantswarm/mcp-toolkit/metrics"
@@ -142,6 +143,7 @@ type serveOptions struct {
 	credentialUIURL               string
 	platformModelsPath            string
 	credentialOperationsNamespace string
+	principals                    principalOptions
 }
 
 func newServeCmd() *cobra.Command {
@@ -234,6 +236,7 @@ environment variable named next to it; flags win over the environment.`,
 	f.StringVar(&o.credentialUIURL, "credential-ui-url", envOr("AGENT_MANAGER_CREDENTIAL_UI_URL", ""), "HTTPS credential UI URL template containing {operation}, and {namespace} without {organization} for installation models; the URL grants no authority (AGENT_MANAGER_CREDENTIAL_UI_URL)")
 	f.StringVar(&o.platformModelsPath, "platform-models-path", envOr("AGENT_MANAGER_PLATFORM_MODELS_PATH", ""), "Trusted repository-relative directory for installation model commits in the configured organizations repository (AGENT_MANAGER_PLATFORM_MODELS_PATH)")
 	f.StringVar(&o.credentialOperationsNamespace, "credential-operations-namespace", envOr("AGENT_MANAGER_CREDENTIAL_OPERATIONS_NAMESPACE", ""), "Dedicated namespace for nonsecret credential operation metadata (AGENT_MANAGER_CREDENTIAL_OPERATIONS_NAMESPACE)")
+	o.principals.addFlags(cmd)
 	return cmd
 }
 
@@ -257,6 +260,10 @@ func runServe(ctx context.Context, o *serveOptions) error {
 		}
 	}
 	if err := validateCredentialOptions(o, oauthSettings); err != nil {
+		return err
+	}
+	principals, err := o.principals.verifier(o.oauthEnabled, oauthSettings, log)
+	if err != nil {
 		return err
 	}
 	skillsTokens, err := skillsTokenSource(o)
@@ -331,6 +338,11 @@ func runServe(ctx context.Context, o *serveOptions) error {
 	var provider kube.Provider = kube.NewServiceAccountProvider(clients)
 	if o.downstreamOAuth {
 		provider = kube.NewCallerProvider(clients, log)
+	}
+	if principals != nil {
+		// A principal's request runs as the ServiceAccount impersonating
+		// the principal, never as a person or as the ServiceAccount itself.
+		provider = kube.WithPrincipals(provider, clients)
 	}
 
 	kagentVersion := strings.TrimPrefix(o.kagentAPIVersion, agents.KagentAPIGroup+"/")
@@ -565,6 +577,9 @@ func runServe(ctx context.Context, o *serveOptions) error {
 		// Every listing reports the default agent: read it once per
 		// caller and quarter minute, not per call.
 		DefaultAgentTTL: 15 * time.Second,
+		// An organization's first agent in commit mode goes where the
+		// organization tools commit its contents.
+		OrganizationContent: organizationContentOrNil(orgs),
 	}, log)
 
 	srvCfg := server.Config{Addr: o.listen, MCPEnabled: o.mcpEnabled, MCPPath: o.mcpPath}
@@ -572,7 +587,11 @@ func runServe(ctx context.Context, o *serveOptions) error {
 		srvCfg.OAuth = &server.OAuthConfig{Settings: oauthSettings, DownstreamOAuth: o.downstreamOAuth}
 	}
 	srvCfg.Organizations = orgs
+	srvCfg.Principals = principals
 	mcpOptions := []api.Option{api.WithOrganizations(orgs), api.WithLifecycle(ctx)}
+	if principals != nil {
+		mcpOptions = append(mcpOptions, api.WithPrincipalTools(principals.Tools()))
+	}
 	urlElicitations, err := urlElicitor()
 	if err != nil {
 		return err
@@ -582,7 +601,13 @@ func runServe(ctx context.Context, o *serveOptions) error {
 	} else if workspaceManager != nil || toolchainCatalog != nil {
 		log.Info("OAUTH_REQUEST_STATE_KEY is not set: URL interactions requested by muster are answered as tool errors naming their URL, not relayed as URL elicitation")
 	}
-	srv, err := server.New(srvCfg, svc, api.NewMCPServer(svc, build.Version, mcpOptions...), log)
+	mcpSrv := api.NewMCPServer(svc, build.Version, mcpOptions...)
+	if principals != nil {
+		if err := api.CheckPrincipalTools(mcpSrv, principals.Tools()); err != nil {
+			return fmt.Errorf("--principal-tools: %w", err)
+		}
+	}
+	srv, err := server.New(srvCfg, svc, mcpSrv, log)
 	if err != nil {
 		return err
 	}
@@ -682,6 +707,15 @@ func tenantSetOrNil(r *organizations.Namespaces) agents.TenantSet {
 		return nil
 	}
 	return r
+}
+
+// organizationContentOrNil is the content path finder of the organization
+// tools, nil without them.
+func organizationContentOrNil(orgs *organizations.Service) func(context.Context, string) (provenance.Location, bool, error) {
+	if orgs == nil {
+		return nil
+	}
+	return orgs.ContentLocation
 }
 
 func splitList(s string) []string {

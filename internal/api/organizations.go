@@ -110,6 +110,7 @@ type serverOptions struct {
 	orgs            *organizations.Service
 	lifecycle       context.Context
 	urlElicitations *URLElicitor
+	principalTools  []string
 	log             *slog.Logger
 }
 

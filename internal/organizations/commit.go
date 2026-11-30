@@ -214,10 +214,35 @@ func (c *CommitConfig) objectFile(name string) string {
 }
 
 // contentDir is the content path of the organization name.
-func (c *orgCommit) contentDir(name string) layout.Directory {
-	loc := c.cfg.Objects
-	loc.Directory = c.cfg.ContentPrefix
+func (c *orgCommit) contentDir(name string) layout.Directory { return c.cfg.contentDir(name) }
+
+// contentDir is the content path of the organization name,
+// <ContentPrefix>/<name> in the installation's repository and branch.
+func (c *CommitConfig) contentDir(name string) layout.Directory {
+	loc := c.Objects
+	loc.Directory = c.ContentPrefix
 	return layout.Directory{Location: loc, Name: name}
+}
+
+// ContentLocation is where commit mode writes the contents of the
+// organization whose namespace ns is: the installation's repository, its
+// branch and the organization's content path, as the organization tools
+// write them. ok is false without the organizations commit mode, and for a
+// namespace that is no organization namespace or does not name its
+// organization. The agent tools write an organization's first agent there
+// (agents.Config.OrganizationContent).
+func (s *Service) ContentLocation(ctx context.Context, ns string) (provenance.Location, bool, error) {
+	if s.cfg.Commit == nil || s.cfg.Namespaces == nil {
+		return provenance.Location{}, false, nil
+	}
+	org, ok, err := s.cfg.Namespaces.Get(ctx, ns)
+	if err != nil || !ok || org.Organization == "" {
+		return provenance.Location{}, false, err
+	}
+	dir := s.cfg.Commit.contentDir(org.Organization)
+	loc := dir.Location
+	loc.Directory = dir.Path()
+	return loc, true, nil
 }
 
 // contentFile is an object's file in a content path: a Secret in a secret

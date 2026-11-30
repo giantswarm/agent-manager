@@ -27,6 +27,7 @@ Secret. Commits, over MCP and REST, use the configured RFC 8693 manager App gran
 | The `Organization` (`security.giantswarm.io`, with `spec.capabilities.agentPlatform` and the admins in `spec.admins`) | `<objectsPath>/<name>.yaml` | the installation's Kustomization (`deletionPolicy: Orphan`) |
 | A model, connector, egress policy or member binding (`editor`, `user`) | `<contentPrefix>/<name>/<kind>-<object>.yaml` (`modelconfig-claude.yaml`, `rolebinding-organization-editors.yaml`) | the organization's own Kustomization, which agent-platform-operator creates |
 | A credential Secret | `<contentPrefix>/<name>/<secret>-secret.enc.yaml` | the organization's own Kustomization, decrypted with the installation's SOPS key |
+| An agent's HelmRelease (`create_agent` with `organization` and `mode: commit`) | `<contentPrefix>/<name>/agent-manager/<agent>.yaml`, listed by the content path's `kustomization.yaml` | the organization's own Kustomization |
 
 - `objectsPath` (`--organizations-objects-path`) is a directory that the installation's
   Kustomization builds. Its `kustomization.yaml` lists one file per organization. It
@@ -40,6 +41,21 @@ Secret. Commits, over MCP and REST, use the configured RFC 8693 manager App gran
   without its `{name}`. The installation's Kustomization must never include it,
   so the two directories may not contain each other (agent-manager refuses to start
   with such a configuration).
+- `create_agent` writes into the content path only when nothing else names the
+  target: a `repository` that the caller names comes first, then the Flux Kustomization
+  that applies the namespace's agent chart source, one of its agent releases or the
+  Namespace. So the content path is the target of an organization's first agent. The
+  agent chart source is never a file there: the organization's Kustomization cannot
+  apply an `OCIRepository`, and agent-platform-operator keeps one in each organization
+  namespace. Until it exists, `create_agent` refuses.
+- Once the first agent is merged, its release carries the Flux labels of the
+  organization's own Kustomization. agent-platform-operator keeps that Kustomization in
+  its Flux namespace and names it after the organization namespace, and an organization's
+  members may not read it. When the labels name that Kustomization and the caller's read
+  of it is refused, `create_agent`, `update_agent` and `delete_agent` in mode commit use
+  the content path, as for the first agent. The answer then names no Kustomization, and
+  a delete asks for no step by hand: the organization's Kustomization prunes. A refused
+  read of a Kustomization of another name stays an error.
 - The admins are not a file of the content path: they are `spec.admins` of the
   organization's file, and agent-platform-operator binds them to `agent-platform:admin`
   in the organization namespace.

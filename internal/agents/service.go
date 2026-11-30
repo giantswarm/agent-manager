@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/giantswarm/gitops-commit/provenance"
 	"golang.org/x/sync/errgroup"
 	authenticationv1 "k8s.io/api/authentication/v1"
 	authorizationv1 "k8s.io/api/authorization/v1"
@@ -93,6 +94,13 @@ type Config struct {
 	// Tenants finds the organization namespaces, managed beside
 	// ManagedNamespaces. Nil: none.
 	Tenants TenantSet
+	// OrganizationContent is where the organization tools commit the
+	// contents of the organization whose namespace ns is: the organizations
+	// repository, its branch and the organization's content path. Commit
+	// mode writes an organization's first agent there, when no Flux object of
+	// its namespace names a target. Nil, or ok false: no such target (no
+	// organizations commit mode, or ns is no organization namespace).
+	OrganizationContent func(ctx context.Context, ns string) (loc provenance.Location, ok bool, err error)
 	// Tags is the agent chart's tag rule, loaded from the embedded chart
 	// (chart.EmbeddedSchema().Tags). Nil: the chart takes no tags; agents
 	// are read without them and capabilities.tags is false.
@@ -1681,8 +1689,9 @@ func (s *Service) Create(ctx context.Context, spec Spec) (*CreateResult, error) 
 // createCommit is Create in commit mode: the HelmRelease as a file of
 // agent-manager's directory in the repository that owns the namespace, with
 // the shared chart source beside it when the namespace has none yet (or the
-// directory carries it already), in one pull request as the caller. Nothing
-// is written live.
+// directory carries it already), in one pull request as the caller. An
+// organization's content path never takes the chart source: the namespace
+// must have agent-platform-operator's. Nothing is written live.
 func (s *Service) createCommit(ctx context.Context, st *site, spec Spec, values map[string]any, res *CreateResult) (*CreateResult, error) {
 	ns, dyn := st.fluxNS, st.flux
 	if err := s.requireOwnFile(st.releaseName(spec.Name)); err != nil {
@@ -1692,22 +1701,27 @@ func (s *Service) createCommit(ctx context.Context, st *site, spec Spec, values 
 	if err != nil {
 		return nil, err
 	}
+	source, err := s.getObject(ctx, dyn, s.ociRepositoryGVR(), ns, s.cfg.Compose.ChartName, "ocirepository")
+	if err != nil {
+		return nil, err
+	}
+	if loc.liveChartSource && source == nil {
+		return nil, conflictf("namespace %s has no agent chart source (OCIRepository %s) yet: agent-platform-operator creates it in each organization namespace, and the organization's Kustomization cannot apply one from git; call again once it exists", ns, s.cfg.Compose.ChartName)
+	}
 	c, err := s.newCommit(ctx, loc)
 	if err != nil {
 		return nil, err
 	}
 	write := map[string][]byte{c.file("HelmRelease", st.releaseName(spec.Name)): []byte(res.Manifests.HelmRelease)}
-	source, err := s.getObject(ctx, dyn, s.ociRepositoryGVR(), ns, s.cfg.Compose.ChartName, "ocirepository")
-	if err != nil {
-		return nil, err
-	}
-	sourceFile := c.file(kindOCIRepository, s.cfg.Compose.ChartName)
-	inDirectory, err := c.exists(ctx, sourceFile)
-	if err != nil {
-		return nil, err
-	}
-	if source == nil || inDirectory {
-		write[sourceFile] = []byte(res.Manifests.OCIRepository)
+	if !loc.liveChartSource {
+		sourceFile := c.file(kindOCIRepository, s.cfg.Compose.ChartName)
+		inDirectory, err := c.exists(ctx, sourceFile)
+		if err != nil {
+			return nil, err
+		}
+		if source == nil || inDirectory {
+			write[sourceFile] = []byte(res.Manifests.OCIRepository)
+		}
 	}
 	res.Created.OCIRepository = source == nil
 	res.Created.HelmRelease = true
@@ -2102,7 +2116,7 @@ func (s *Service) update(ctx context.Context, st *site, upd Update) (*UpdateResu
 // refused. Nothing is written live.
 func (s *Service) updateCommit(ctx context.Context, st *site, upd Update, hr *unstructured.Unstructured, res *UpdateResult) (*UpdateResult, error) {
 	ns := st.ns()
-	loc, err := s.releaseLocation(ctx, st.flux, hr, upd.WriteOptions)
+	loc, err := s.releaseLocation(ctx, st, hr, upd.WriteOptions)
 	if err != nil {
 		return nil, err
 	}
@@ -2206,7 +2220,7 @@ func (s *Service) Delete(ctx context.Context, loc Location, name string, force b
 		return nil, err
 	}
 	if mode == ModeCommit {
-		return s.deleteCommit(ctx, dyn, hr, w, res)
+		return s.deleteCommit(ctx, st, hr, w, res)
 	}
 	suspended, _, _ := unstructured.NestedBool(hr.Object, "spec", "suspend")
 	if !w.DryRun {
@@ -2285,8 +2299,9 @@ func (s *Service) sourceToRemove(ctx context.Context, dyn dynamic.Interface, hr 
 // release references it, in one pull request as the caller. Nothing is
 // deleted live; a Kustomization that does not prune leaves the release after
 // the merge, which the answer names.
-func (s *Service) deleteCommit(ctx context.Context, dyn dynamic.Interface, hr *unstructured.Unstructured, w WriteOptions, res *DeleteResult) (*DeleteResult, error) {
-	loc, err := s.releaseLocation(ctx, dyn, hr, w)
+func (s *Service) deleteCommit(ctx context.Context, st *site, hr *unstructured.Unstructured, w WriteOptions, res *DeleteResult) (*DeleteResult, error) {
+	dyn := st.flux
+	loc, err := s.releaseLocation(ctx, st, hr, w)
 	if err != nil {
 		return nil, err
 	}
