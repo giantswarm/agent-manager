@@ -56,6 +56,24 @@ Secret. Commits, over MCP and REST, use the configured RFC 8693 manager App gran
   the content path, as for the first agent. The answer then names no Kustomization, and
   a delete asks for no step by hand: the organization's Kustomization prunes. A refused
   read of a Kustomization of another name stays an error.
+- A content path can have no `kustomization.yaml`: git did not get it from
+  `create_organization` in mode commit, for example for an organization created in mode
+  apply. Flux then generates its kustomization from the files there, with `agent-manager/`
+  of the agent tools. An organization write in mode commit into such a content path does
+  not create a `kustomization.yaml` there, also when it only removes a file, and does not
+  list the content path in a `kustomization.yaml` above it. A dry run shows no such file
+  in `commit.files`. Flux continues to generate the list, with the agents and every
+  other file. A `kustomization.yaml` of the write's own objects would leave them out,
+  and the organization's Kustomization would prune them. A write that removes a file
+  adds `<contentPrefix>/<name>/.gitkeep` when git does not have it: git keeps no empty
+  directory, and the organization's Kustomization would fail on a path that does not
+  exist and prune nothing. Flux's generator lists YAML files only, so the `.gitkeep`
+  changes nothing that Flux applies, and a delete of the organization removes it with the
+  rest of the content path. A content path with a `kustomization.yml`
+  or `Kustomization` also gets no `kustomization.yaml`, because Kustomize refuses a
+  directory with two kustomization files; but no write lists its objects in that file,
+  so Flux does not apply them. Where the content path has a `kustomization.yaml`, the
+  write lists its objects there, as before.
 - The admins are not a file of the content path: they are `spec.admins` of the
   organization's file, and agent-platform-operator binds them to `agent-platform:admin`
   in the organization namespace.

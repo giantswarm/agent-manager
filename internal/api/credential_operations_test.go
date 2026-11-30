@@ -403,6 +403,8 @@ func TestCredentialOperationCommitsConsumerAndEncryptedSecretTogether(t *testing
 	files := forge.Files(mcRepo, forge.PullRequests()[0].Head)
 	require.Contains(t, files, paymentsPath+"/modelconfig-claude.yaml")
 	require.Contains(t, string(files[paymentsPath+"/tenant-credential-claude-secret.enc.yaml"]), "ENC[AES256_GCM,")
+	_, created := files[contentKustomization]
+	require.False(t, created, "a content path without kustomization.yaml stays Flux's to generate")
 	for _, raw := range files {
 		require.NotContains(t, string(raw), "synthetic-credential")
 		require.NotContains(t, string(raw), "c3ludGhldGljLWNyZWRlbnRpYWw=")

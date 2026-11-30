@@ -165,7 +165,7 @@ func (s *Service) prepareCredentialCommit(ctx context.Context, operation *creden
 	if !maps.Equal(current, operation.GitFiles) {
 		return nil, gitInputsChanged{fmt.Errorf("%w: Git files or encryption policy changed; prepare the credential operation again", agents.ErrConflict)}
 	}
-	change := fileChange{dir: writer.dir, write: map[string][]byte{}}
+	change := fileChange{dir: writer.dir, write: map[string][]byte{}, content: writer.org.Scope != scopePlatform}
 	isSecret, err := writer.commit.secretFiles(ctx)
 	if err != nil {
 		return nil, err
@@ -194,7 +194,12 @@ func (s *Service) prepareCredentialCommit(ctx context.Context, operation *creden
 	if err != nil {
 		return nil, commitError(writer.commit.gh, err)
 	}
-	landed := plan.Change()
+	landed, files := plan.Change(), plan.Files
+	if change.content {
+		if files, err = writer.commit.leaveToFlux(ctx, change.dir, &landed, files); err != nil {
+			return nil, err
+		}
+	}
 	for _, credential := range operation.Credentials {
 		file := contentFile(writer.dir, kindSecret, credential.Secret)
 		var encrypted struct {
@@ -211,7 +216,7 @@ func (s *Service) prepareCredentialCommit(ctx context.Context, operation *creden
 	}
 	prepared := &credentialCommit{files: landed.Files, written: map[string]string{}}
 	prepared.result = &CommitResult{Repository: writer.commit.cfg.Objects.Repository.String(), Base: writer.commit.cfg.Objects.Branch, Branch: "agent-manager/credential-" + operation.ElicitationID, Author: writer.commit.gh.Login, Review: reviewNote, Files: []agents.CommitFile{}}
-	for _, file := range plan.Files {
+	for _, file := range files {
 		prepared.result.Files = append(prepared.result.Files, agents.CommitFile{Path: file.Path, Action: string(file.Action)})
 		if raw, ok := landed.Files[file.Path]; ok {
 			prepared.written[file.Path] = fileDigest(raw)
