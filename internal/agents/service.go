@@ -10,7 +10,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/giantswarm/gitops-commit/provenance"
 	"golang.org/x/sync/errgroup"
 	authenticationv1 "k8s.io/api/authentication/v1"
 	authorizationv1 "k8s.io/api/authorization/v1"
@@ -95,11 +94,12 @@ type Config struct {
 	Tenants TenantSet
 	// OrganizationContent is where the organization tools commit the
 	// contents of the organization whose namespace ns is: the organizations
-	// repository, its branch and the organization's content path. Commit
-	// mode writes an organization's first agent there, when no Flux object of
-	// its namespace names a target. Nil, or ok false: no such target (no
-	// organizations commit mode, or ns is no organization namespace).
-	OrganizationContent func(ctx context.Context, ns string) (loc provenance.Location, ok bool, err error)
+	// repository, its branch and the organization's content path, with the
+	// Flux labels of the Namespace. Commit mode writes an organization's first
+	// agent there, when no Flux object of its namespace names a target. Nil,
+	// or ok false: no such target (no organizations commit mode, or ns is no
+	// organization namespace).
+	OrganizationContent func(ctx context.Context, ns string) (org OrganizationNamespace, ok bool, err error)
 	// Tags is the agent chart's tag rule, loaded from the embedded chart
 	// (chart.EmbeddedSchema().Tags). Nil: the chart takes no tags; agents
 	// are read without them and capabilities.tags is false.

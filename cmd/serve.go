@@ -16,7 +16,6 @@ import (
 
 	apov1alpha1 "github.com/giantswarm/agent-platform-operator/api/v1alpha1"
 	"github.com/giantswarm/gitops-commit/commit"
-	"github.com/giantswarm/gitops-commit/provenance"
 	"github.com/giantswarm/mcp-oauth/oauthconfig"
 	"github.com/giantswarm/mcp-oauth/requeststate"
 	"github.com/giantswarm/mcp-toolkit/metrics"
@@ -647,7 +646,7 @@ func tenantSetOrNil(r *organizations.Namespaces) agents.TenantSet {
 
 // organizationContentOrNil is the content path finder of the organization
 // tools, nil without them.
-func organizationContentOrNil(orgs *organizations.Service) func(context.Context, string) (provenance.Location, bool, error) {
+func organizationContentOrNil(orgs *organizations.Service) func(context.Context, string) (agents.OrganizationNamespace, bool, error) {
 	if orgs == nil {
 		return nil
 	}

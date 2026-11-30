@@ -48,6 +48,15 @@ Secret. Commits, over MCP and REST, use the configured RFC 8693 manager App gran
   agent chart source is never a file there: the organization's Kustomization cannot
   apply an `OCIRepository`, and agent-platform-operator keeps one in each organization
   namespace. Until it exists, `create_agent` refuses.
+- An organization's members may not read the organization Namespace, which is
+  cluster-scoped. When the caller's read of it is refused, `create_agent` uses the Flux
+  labels that agent-manager's ServiceAccount reads on the Namespace, and no other label:
+  labels to a Kustomization give that Kustomization's target, read as the caller, as
+  for a caller who can read the Namespace. A caller who may not read that Kustomization
+  gets an error that names it, not the content path, unless it is the organization's own
+  Kustomization (see the next item). A Namespace without the labels
+  leaves the target to the content path. A read of the Namespace that fails for another
+  reason is an error.
 - Once the first agent is merged, its release carries the Flux labels of the
   organization's own Kustomization. agent-platform-operator keeps that Kustomization in
   its Flux namespace and names it after the organization namespace, and an organization's

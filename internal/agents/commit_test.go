@@ -229,8 +229,8 @@ func organizationFixture(t *testing.T) (*fixture, *commit.Fake, context.Context)
 	f, fake, ctx := gitOpsFixture(t, true)
 	withTenants(f, &fakeTenants{namespaces: []string{orgNS}, owners: map[string]string{orgNS: "pay"}})
 	mustCreate(t, f, mcGVR, modelConfig(orgNS, "own", "Anthropic", "claude-sonnet-4-6"))
-	f.svc.cfg.OrganizationContent = func(_ context.Context, ns string) (provenance.Location, bool, error) {
-		return provenance.Location{Repository: orgRepo, Branch: "main", Directory: orgContent}, ns == orgNS, nil
+	f.svc.cfg.OrganizationContent = func(_ context.Context, ns string) (OrganizationNamespace, bool, error) {
+		return OrganizationNamespace{Content: provenance.Location{Repository: orgRepo, Branch: "main", Directory: orgContent}}, ns == orgNS, nil
 	}
 	return f, fake, ctx
 }

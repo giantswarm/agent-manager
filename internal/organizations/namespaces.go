@@ -16,6 +16,8 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/dynamic"
 	"k8s.io/client-go/kubernetes"
+
+	"github.com/giantswarm/agent-manager/internal/agents"
 )
 
 // listTTL is how long a list of the organization namespaces answers again: a
@@ -43,6 +45,9 @@ type Namespace struct {
 	// prepared marks the target a credential operation recorded: its
 	// Organization must still exist with OrganizationUID when it is saved.
 	prepared bool
+	// fluxLabels are the Namespace's Flux Kustomization labels, nil when it
+	// carries none (agents.OrganizationNamespace).
+	fluxLabels map[string]string
 }
 
 // Namespaces finds the organization namespaces and the Organizations with
@@ -191,7 +196,16 @@ func (n *Namespaces) of(obj *corev1.Namespace) (Namespace, bool) {
 	if !ok || obj.Name == n.platform || obj.DeletionTimestamp != nil || obj.Status.Phase == corev1.NamespaceTerminating {
 		return Namespace{}, false
 	}
-	return Namespace{Name: obj.Name, Organization: org, OrganizationUID: obj.Labels[apov1alpha1.OrganizationUIDLabel]}, true
+	ns := Namespace{Name: obj.Name, Organization: org, OrganizationUID: obj.Labels[apov1alpha1.OrganizationUIDLabel]}
+	for _, label := range []string{agents.KustomizationNameLabel, agents.KustomizationNamespaceLabel} {
+		if v, ok := obj.Labels[label]; ok {
+			if ns.fluxLabels == nil {
+				ns.fluxLabels = map[string]string{}
+			}
+			ns.fluxLabels[label] = v
+		}
+	}
+	return ns, true
 }
 
 // Names are the organization namespaces' names: what the agent tools manage
