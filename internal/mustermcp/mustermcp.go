@@ -12,10 +12,9 @@ import (
 	"fmt"
 	"net/url"
 	"strings"
-	"sync"
 	"time"
 
-	"github.com/giantswarm/mcp-toolkit/urlelicitation"
+	urlelicitationmcpgo "github.com/giantswarm/mcp-toolkit/urlelicitation/mcpgo"
 	mcpclient "github.com/mark3labs/mcp-go/client"
 	"github.com/mark3labs/mcp-go/client/transport"
 	"github.com/mark3labs/mcp-go/mcp"
@@ -189,8 +188,8 @@ func (c *Client) MetaCall(ctx context.Context, bearer, tool string, args map[str
 	return &Result{Text: textOf(res), Structured: structuredOf(res)}, nil
 }
 
-// meta opens one MCP session as the caller and calls a meta-tool, relaying
-// a URL input request muster answers with (relayFrom). label names the call
+// meta opens one MCP session as the caller and calls a meta-tool through
+// RelayCall, so a URL input request muster answers with is relayed. label names the call
 // in errors: the tool call_tool runs, else the meta-tool.
 func (c *Client) meta(ctx context.Context, bearer, label, tool string, args map[string]any) (*mcp.CallToolResult, error) {
 	ctx, cancel := context.WithTimeout(ctx, callTimeout)
@@ -218,28 +217,9 @@ func (c *Client) meta(ctx context.Context, bearer, label, tool string, args map[
 	req := mcp.CallToolRequest{}
 	req.Params.Name = tool
 	req.Params.Arguments = args
-	relay := relayFrom(ctx)
-	target, err := urlelicitation.RequestBinding(req)
-	if err != nil {
-		return nil, err
-	}
-	if relay != nil {
-		ctx = mcpclient.WithRequestClientCapabilities(ctx, urlElicitation)
-		req.Params.MultiRoundTripParams = relay.answer(target)
-	}
-	outer, err := client.CallTool(ctx, req)
+	outer, err := urlelicitationmcpgo.RelayCall(ctx, req, client.CallTool)
 	if err != nil {
 		return nil, fmt.Errorf("muster (%s): call %s: %w", host, label, err)
-	}
-	if outer.NeedsInput() {
-		relayed, err := urlelicitation.FromInputRequired(outer)
-		if err != nil {
-			return nil, fmt.Errorf("muster (%s): call %s: %w", host, label, err)
-		}
-		if relay != nil {
-			relay.record(target, relayed)
-		}
-		return nil, fmt.Errorf("muster requires URL input: %s Open %s and then retry", relayed.Message, relayed.URL)
 	}
 	return outer, nil
 }
@@ -304,64 +284,4 @@ func authChallenge(r *mcp.CallToolResult) *AuthRequiredError {
 		return &AuthRequiredError{}
 	}
 	return nil
-}
-
-// urlElicitation is what a call on a context from WithRelay declares to
-// muster.
-var urlElicitation = mcp.ClientCapabilities{Elicitation: &mcp.ElicitationCapability{URL: &struct{}{}}}
-
-// Relay binds the first URL elicitation to its originating call and sends
-// the caller's answer only to that call, once per handler invocation.
-type Relay struct {
-	mu          sync.Mutex
-	retry       *urlelicitation.Retry
-	answered    bool
-	elicitation *Elicitation
-}
-
-// Elicitation is a URL interaction requested by muster.
-type Elicitation struct {
-	// Target names the call: the tool and a digest of its arguments.
-	Target string
-	// Relayed is muster's URL elicitation and requestState.
-	Relayed *urlelicitation.Relayed
-}
-
-type relayKey struct{}
-
-// WithRelay records URL elicitations and forwards a matching retry once.
-func WithRelay(ctx context.Context, retry *urlelicitation.Retry) (context.Context, *Relay) {
-	r := &Relay{retry: retry}
-	return context.WithValue(ctx, relayKey{}, r), r
-}
-
-func relayFrom(ctx context.Context) *Relay {
-	r, _ := ctx.Value(relayKey{}).(*Relay)
-	return r
-}
-
-// Elicitation returns the first pending URL interaction, or nil.
-func (r *Relay) Elicitation() *Elicitation {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	return r.elicitation
-}
-
-// answer is the caller's answer for the call target, once.
-func (r *Relay) answer(target string) mcp.MultiRoundTripParams {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	if r.retry == nil || r.answered || r.retry.Target != target {
-		return mcp.MultiRoundTripParams{}
-	}
-	r.answered = true
-	return r.retry.Params
-}
-
-func (r *Relay) record(target string, relayed *urlelicitation.Relayed) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	if r.elicitation == nil {
-		r.elicitation = &Elicitation{Target: target, Relayed: relayed}
-	}
 }

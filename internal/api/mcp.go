@@ -12,8 +12,11 @@ import (
 	"time"
 
 	apov1alpha1 "github.com/giantswarm/agent-platform-operator/api/v1alpha1"
-	"github.com/giantswarm/mcp-toolkit/brand"
-	"github.com/giantswarm/mcp-toolkit/tooldesc"
+	"github.com/giantswarm/mcp-oauth/handler"
+	"github.com/giantswarm/mcp-oauth/providers"
+	brandmcpgo "github.com/giantswarm/mcp-toolkit/brand/mcpgo"
+	tooldescmcpgo "github.com/giantswarm/mcp-toolkit/tooldesc/mcpgo"
+	urlelicitationmcpgo "github.com/giantswarm/mcp-toolkit/urlelicitation/mcpgo"
 	"github.com/mark3labs/mcp-go/mcp"
 	mcpotel "github.com/mark3labs/mcp-go/otel"
 	mcpserver "github.com/mark3labs/mcp-go/server"
@@ -160,6 +163,20 @@ func reportProgress(next mcpserver.ToolHandlerFunc) mcpserver.ToolHandlerFunc {
 	}
 }
 
+// URLElicitor relays URL elicitations with state bound to a validated caller.
+type URLElicitor = urlelicitationmcpgo.Elicitor[*providers.UserInfo]
+
+// WithURLElicitationRelay relays URL input requests and caller-bound retries.
+func WithURLElicitationRelay(elicitor *URLElicitor, log *slog.Logger) Option {
+	return func(o *serverOptions) { o.urlElicitations, o.log = elicitor, log }
+}
+
+// relayURLElicitations passes URL interactions muster requests on to the
+// tool's caller, with requestState sealed for the user mcp-oauth validated.
+func relayURLElicitations(elicitor *URLElicitor) mcpserver.ToolHandlerMiddleware {
+	return urlelicitationmcpgo.RelayMiddleware(elicitor, handler.UserInfoFromContext)
+}
+
 // NewMCPServer builds an MCP server exposing the same operations as the REST
 // API as tools. Results are JSON text with the same shapes as the REST bodies.
 // toolsetSchemaTimeout bounds the chart resolution behind the toolset's
@@ -199,12 +216,12 @@ func NewMCPServer(svc *agents.Service, version string, opts ...Option) *mcpserve
 		mcpserver.WithToolHandlerMiddleware(principalGate(o.principalTools, log)),
 		mcpserver.WithToolHandlerMiddleware(reportProgress),
 	}
-	middleware = append(middleware, mcpserver.WithToolHandlerMiddleware(relayURLElicitations(o.urlElicitations, log)))
+	middleware = append(middleware, mcpserver.WithToolHandlerMiddleware(relayURLElicitations(o.urlElicitations)))
 	s := mcpserver.NewMCPServer("agent-manager", version, append(middleware,
 		// The HTTP server span already joined the inbound traceparent, so the
 		// MCP spans nest under it instead of extracting it a second time.
 		mcpotel.WithServerTracingPropagator(otel.Tracer(tracerName), propagation.NewCompositeTextMapPropagator()),
-		brand.WithGiantSwarmIcon(),
+		brandmcpgo.WithGiantSwarmIcon(),
 		mcpserver.WithToolCapabilities(false),
 		mcpserver.WithInstructions("Manage the agents of the Agent Platform. An agent is a Flux HelmRelease of the Generic agent chart, which renders a kagent Agent, its Harness reference and the agent's muster RemoteMCPServer carrying its toolset. Call get_info first, and list_model_configs and list_skills before create_agent. Names are DNS-1123 labels the person chooses and confirms. Every agent needs a tool list (tools). update_agent changes what an agent is, update_agent_access what it can reach, set_agent_approval its approval settings. create_agent, update_agent, update_agent_access, set_agent_approval and delete_agent take dryRun and mode: apply writes live as you, commit opens a pull request as you in the repository that owns the namespace. No tool takes an organization's namespace: organization, the organization's name, addresses an organization's agents, and with cluster an agent on a workload cluster of the organization, in every later call of a tool that takes them; namespace is only for the installation's own platform namespaces and, with cluster, the namespace on the cluster. Talk to an agent with start_session and get_session. Organizations: list_organizations lists the organizations you manage or belong to; the *_organization* tools manage organizations, their members, models, connectors and egress policies as you, and never take a secret value."),
 	)...)
@@ -318,7 +335,7 @@ func NewMCPServer(svc *agents.Service, version string, opts ...Option) *mcpserve
 	// where a caller-named GitHub repository or OCI reference is resolved, false
 	// for the tools that only read and write this installation's own resources.
 	s.AddTool(mcp.NewTool(ToolGetInfo,
-		tooldesc.Describe("Where you can create agents and what this installation offers: managed namespaces, chart, Harness, capabilities.",
+		tooldescmcpgo.Describe("Where you can create agents and what this installation offers: managed namespaces, chart, Harness, capabilities.",
 			"Call it first: capabilities says whether this installation offers mode commit, the session tools and workload clusters; defaultAgent (namespace/name) is the agent to preselect when starting a session; a portal agent id is <installation>/<namespace>/<name>. Also the service version, the served API versions, the muster URL and Flux settings composed into every agent, and how writes are authenticated."),
 		mcp.WithReadOnlyHintAnnotation(true),
 		mcp.WithDestructiveHintAnnotation(false),
@@ -327,7 +344,7 @@ func NewMCPServer(svc *agents.Service, version string, opts ...Option) *mcpserve
 	), t.getInfo)
 
 	s.AddTool(mcp.NewTool(ToolListAgents,
-		tooldesc.Describe("List the agents of a namespace, one summary each: model, Harness, toolset, readiness and how it is managed.",
+		tooldescmcpgo.Describe("List the agents of a namespace, one summary each: model, Harness, toolset, readiness and how it is managed.",
 			"managed: helmrelease is writable here; gitops needs mode commit; platform is read-only; none is a bare Agent; unknown means Flux unreadable and ownership unknown (releaseWithheld explains). default: true marks the default agent to preselect. implicitFullAccess: true means every gateway tool is visible and a toolset is still needed (update_agent). toolsetBound: true binds the toolset at session start; else the runtime declares it. Prompt, skills, plugins and values come from get_agent."),
 		nsProp,
 		orgProp,
@@ -341,7 +358,7 @@ func NewMCPServer(svc *agents.Service, version string, opts ...Option) *mcpserve
 	), t.listAgents)
 
 	s.AddTool(mcp.NewTool(ToolGetAgent,
-		tooldesc.Describe("Get one agent: its HelmRelease values, Harness, pinned skills and plugins, toolset and Agent status.",
+		tooldescmcpgo.Describe("Get one agent: its HelmRelease values, Harness, pinned skills and plugins, toolset and Agent status.",
 			"default: true is the installation's default agent, to preselect when starting a session. connectors are the organization's RemoteMCPServers the agent's values bind (extraTools). If you may not read the agent's HelmRelease, you get the Agent alone with releaseWithheld explaining the denial; managed is unknown unless its platform label establishes ownership."),
 		mcp.WithString(argName, mcp.Required(), mcp.Description("Agent name")),
 		nsProp,
@@ -354,7 +371,7 @@ func NewMCPServer(svc *agents.Service, version string, opts ...Option) *mcpserve
 	), t.getAgent)
 
 	s.AddTool(mcp.NewTool(ToolCreateAgent,
-		tooldesc.Describe("Create an agent: a HelmRelease of the Generic agent chart. It needs a tool list; confirm its name with the person.",
+		tooldescmcpgo.Describe("Create an agent: a HelmRelease of the Generic agent chart. It needs a tool list; confirm its name with the person.",
 			"name is the DNS-1123 name the person chose, never derived from displayName. modelConfig must exist (list_model_configs); omitted, the namespace default is written and reported. Skills and plugins are pinned at write time (list_skills) the values pass the chart schema and the API server's dry-run of the rendered objects; a failure writes nothing. "+presetsSentence+" Poll get_agent_status until ready."),
 		mcp.WithString(argName, mcp.Required(), mcp.Description("DNS-1123 technical name (max 63 chars): the HelmRelease and Agent name")),
 		mcp.WithString(argModelConfig, mcp.Description("Name of an existing kagent ModelConfig in the namespace (list_model_configs); omit for the namespace default")),
@@ -389,7 +406,7 @@ func NewMCPServer(svc *agents.Service, version string, opts ...Option) *mcpserve
 
 	expectedGenProp := mcp.WithNumber(argExpectedGen, mcp.Description("The generation get_agent reported: the write is refused with conflict when the agent changed since (omit to write regardless)"))
 	addStrict(s, mcp.NewTool(ToolUpdateAgent,
-		tooldesc.Describe("Change what an agent is: name, description, prompt, model, tags, labels, annotations; only fields passed change.",
+		tooldescmcpgo.Describe("Change what an agent is: name, description, prompt, model, tags, labels, annotations; only fields passed change.",
 			"\"\" clears a text field to the chart default; tags, labels, annotations replace the whole value. Reach changes with update_agent_access, approval settings with set_agent_approval. Returns values before and after. A suspended release needs force; GitOps-owned mode commit; platform is refused. Saving drops approval grants of connectors you are not connector admin of."),
 		mcp.WithString(argName, mcp.Required(), mcp.Description("Agent name")),
 		expectedGenProp,
@@ -414,7 +431,7 @@ func NewMCPServer(svc *agents.Service, version string, opts ...Option) *mcpserve
 	), t.updateAgent)
 
 	addStrict(s, mcp.NewTool(ToolUpdateAgentAccess,
-		tooldesc.Describe("Change what an agent can reach: tool list, skills, plugins, egress, connectors, Harness, workspace, toolchains.",
+		tooldescmcpgo.Describe("Change what an agent can reach: tool list, skills, plugins, egress, connectors, Harness, workspace, toolchains.",
 			"Only fields passed change; a list replaces the whole value. "+presetsSentence+" refreshSkills re-pins git skills and plugins. tools keeps carried-over settings; a new Allow over a connector's Ask is refused (set_agent_approval grants it). Saving drops grants of connectors you are not connector admin of. Returns values before and after, grants kept and dropped."),
 		mcp.WithString(argName, mcp.Required(), mcp.Description("Agent name")),
 		expectedGenProp,
@@ -443,7 +460,7 @@ func NewMCPServer(svc *agents.Service, version string, opts ...Option) *mcpserve
 	), t.updateAgentAccess)
 
 	addStrict(s, mcp.NewTool(ToolSetAgentApproval,
-		tooldesc.Describe("Set an agent's approval settings: Allow, Ask or Block per tool list entry, and the default.",
+		tooldescmcpgo.Describe("Set an agent's approval settings: Allow, Ask or Block per tool list entry, and the default.",
 			"settings names entries of the agent's tools ({\"tool:x\": \"Allow\"}; \"\" removes a setting); default the list's default. The only way to let an agent skip a connector's Ask: such an Allow needs you to be its connector admin (update mcpservers in its namespace), is recorded as a grant, mode apply only. Saving drops other grants of connectors you are not admin of. An agent calling it is asked first."),
 		mcp.WithString(argName, mcp.Required(), mcp.Description("Agent name")),
 		expectedGenProp,
@@ -463,7 +480,7 @@ func NewMCPServer(svc *agents.Service, version string, opts ...Option) *mcpserve
 	), t.setAgentApproval)
 
 	s.AddTool(mcp.NewTool(ToolListApprovalGrants,
-		tooldesc.Describe("List approval grants: which agents may run a connector's asking tools without asking, granted by whom.",
+		tooldescmcpgo.Describe("List approval grants: which agents may run a connector's asking tools without asking, granted by whom.",
 			"Each grant names the agent and its display name, the entry (or default), the connector, the tools it covers, who granted it and when. Read as you: without namespace every managed namespace incl. organizations you may list HelmReleases in (unreadable names configured ones you may not, unreadableCount counts failed organizations); with namespace or organization, those agents."),
 		mcp.WithString(argNamespace, mcp.Description("Only this installation platform namespace of agents; omit for every managed namespace you may read. Never an organization's: use organization")),
 		mcp.WithString(argOrganization, mcp.Description("Only this organization's agents: its name (list_organizations)")),
@@ -475,7 +492,7 @@ func NewMCPServer(svc *agents.Service, version string, opts ...Option) *mcpserve
 	), t.listApprovalGrants)
 
 	s.AddTool(mcp.NewTool(ToolDeleteAgent,
-		tooldesc.Describe("Delete an agent: its HelmRelease, which removes the Agent and its muster RemoteMCPServer.",
+		tooldescmcpgo.Describe("Delete an agent: its HelmRelease, which removes the Agent and its muster RemoteMCPServer.",
 			"The chart's shared OCIRepository goes too when nothing else in the namespace uses it; the answer says why it was kept. A bare Agent or a suspended release is refused unless force is true; a GitOps-owned one needs mode commit; a platform one (managed: platform) is refused."),
 		mcp.WithString(argName, mcp.Required(), mcp.Description("Agent name")),
 		mcp.WithBoolean(argForce, mcp.Description("Also delete bare Agent objects and suspended releases (default false). A GitOps-owned release is never deleted live: use mode commit")),
@@ -490,7 +507,7 @@ func NewMCPServer(svc *agents.Service, version string, opts ...Option) *mcpserve
 	), t.deleteAgent)
 
 	s.AddTool(mcp.NewTool(ToolGetAgentStatus,
-		tooldesc.Describe("One readiness verdict for an agent: ready, progressing, failed or unknown, with a one-line summary.",
+		tooldescmcpgo.Describe("One readiness verdict for an agent: ready, progressing, failed or unknown, with a one-line summary.",
 			"From the Agent's conditions and warnings, the HelmRelease's conditions and history, and recent Warning events. Poll it after a create or update until ready. No Deployment or pod is involved: agents run as Substrate actors. If you may not read the agent's HelmRelease, the verdict comes from the Agent alone and releaseWithheld says why."),
 		mcp.WithString(argName, mcp.Required(), mcp.Description("Agent name")),
 		nsProp,
@@ -503,7 +520,7 @@ func NewMCPServer(svc *agents.Service, version string, opts ...Option) *mcpserve
 	), t.getAgentStatus)
 
 	addStrict(s, mcp.NewTool(ToolValidateAgent,
-		tooldesc.Describe("Dry run of create_agent, or of update_agent with update: true: the manifests and every violation. Writes nothing.",
+		tooldescmcpgo.Describe("Dry run of create_agent, or of update_agent with update: true: the manifests and every violation. Writes nothing.",
 			"Checks the name, modelConfig (omitted: the default), egressPolicyRefs, connectors, harness and toolset (required for a create), pins the skills and plugins, validates the values against the chart schema and has the API server dry-run the rendered Agent and RemoteMCPServer (its field errors are the errors; an object the caller may not write is a note). mode answers as the write would. With update: true, lists, labels and annotations replace the whole value, as in update_agent."),
 		mcp.WithString(argName, mcp.Required(), mcp.Description("Agent name")),
 		mcp.WithString(argModelConfig, mcp.Description("ModelConfig name; omitted on a create, the namespace default. The result names the one a create writes, with a note when it is not ResolvedRefs=True")),
@@ -541,7 +558,7 @@ func NewMCPServer(svc *agents.Service, version string, opts ...Option) *mcpserve
 	), t.validateAgent)
 
 	s.AddTool(mcp.NewTool(ToolListModelConfigs,
-		tooldesc.Describe("List the ModelConfigs of a namespace: the values create_agent accepts for modelConfig.",
+		tooldescmcpgo.Describe("List the ModelConfigs of a namespace: the values create_agent accepts for modelConfig.",
 			"Each with provider, model, its Accepted and ResolvedRefs conditions, who manages it, and default: the one create_agent writes when modelConfig is omitted (the single ModelConfig annotated "+apov1alpha1.DefaultModelConfigAnnotation+"=true; none or several is no default), and its settings: displayName, maxTokens, promptCaching (with cacheTTL while on; omitted for a provider without it), credentialSecret/credentialKey of its key (names only). Organization admins write them with set_organization_model."),
 		nsProp,
 		orgProp,
@@ -553,7 +570,7 @@ func NewMCPServer(svc *agents.Service, version string, opts ...Option) *mcpserve
 	), t.listModelConfigs)
 
 	s.AddTool(mcp.NewTool(ToolListEgressPolicies,
-		tooldesc.Describe("List the EgressPolicies of a namespace: the names create_agent and update_agent accept for egressPolicyRefs.",
+		tooldescmcpgo.Describe("List the EgressPolicies of a namespace: the names create_agent and update_agent accept for egressPolicyRefs.",
 			"Each with its origins and, where the egress gateway adds a credential, credentialHeader, credentialSecret and credentialKey: names only, never a value. Read as you; organization admins write them with set_organization_egress_policy. A change to a policy reaches every agent that picks it from its next Session on."),
 		nsProp,
 		orgProp,
@@ -565,7 +582,7 @@ func NewMCPServer(svc *agents.Service, version string, opts ...Option) *mcpserve
 	), t.listEgressPolicies)
 
 	s.AddTool(mcp.NewTool(ToolListSkills,
-		tooldesc.Describe("Deprecated, use skill-manager's list_skills: the skills agents can mount, per repository with its head commit.",
+		tooldescmcpgo.Describe("Deprecated, use skill-manager's list_skills: the skills agents can mount, per repository with its head commit.",
 			"Per repository: the ref read, the commit it resolved to (what a skills entry pins) and each SKILL.md's name, description, path and tags (metadata.tags). Cached briefly; refresh re-reads GitHub. With skill-manager (get_info skillManager) this is its list_skills, as you."),
 		mcp.WithString(argRepository, mcp.Description("Only this repository (https://github.com/<owner>/<repo>); default: every configured one")),
 		mcp.WithString(argRef, mcp.Description("Git ref to read; default: the default branch (the ref refreshSkills follows). Refused with skill-manager")),
@@ -578,7 +595,7 @@ func NewMCPServer(svc *agents.Service, version string, opts ...Option) *mcpserve
 	), t.listSkills)
 
 	s.AddTool(mcp.NewTool(ToolListSessions,
-		tooldesc.Describe("List your conversations with one agent: id, name, state, failure and timestamps.",
+		tooldescmcpgo.Describe("List your conversations with one agent: id, name, state, failure and timestamps.",
 			fmt.Sprintf("Read through agentgateway as you. allCreators includes every person's sessions, when the controller authorizes you for it. At most %d sessions are answered at a time; nextPageToken says more follow: list again with it as pageToken.", kagent.MaxListedSessions)),
 		mcp.WithString(argName, mcp.Required(), mcp.Description("Agent name")),
 		nsProp,
@@ -592,7 +609,7 @@ func NewMCPServer(svc *agents.Service, version string, opts ...Option) *mcpserve
 	), t.listSessions)
 
 	s.AddTool(mcp.NewTool(ToolGetSession,
-		tooldesc.Describe("Read a conversation's turns, oldest first. To poll, use lastTurns: 1 until the last turn's state is final.",
+		tooldescmcpgo.Describe("Read a conversation's turns, oldest first. To poll, use lastTurns: 1 until the last turn's state is final.",
 			fmt.Sprintf("Final states: COMPLETED, FAILED, CANCELED, REJECTED, INPUT_REQUIRED. Oldest turns are dropped to fit maxBytes (default %d; omittedTurns counts them); summary and transcript answer at most %d turns. One turn or tool call whole: get_session_turn. detail full with a large maxBytes answers the whole session, one GetTask call per turn, far beyond a context window: write it to a file (muster call <tool> --output json, after muster auth login). It holds all the agent saw: customer data.", agents.DefaultSessionMaxBytes, agents.MaxSummaryTurns)),
 		mcp.WithString(argSessionID, mcp.Required(), mcp.Description("Session id (from start_session or list_sessions)")),
 		mcp.WithString(argDetail, mcp.Enum(agents.DetailSummary, agents.DetailTranscript, agents.DetailFull), mcp.Description("summary (default): per turn messages, state, a stub per tool call; transcript: every message and artifact, tool results as stubs; full: raw A2A tasks")),
@@ -605,7 +622,7 @@ func NewMCPServer(svc *agents.Service, version string, opts ...Option) *mcpserve
 	), t.getSession)
 
 	s.AddTool(mcp.NewTool(ToolGetSessionTurn,
-		tooldesc.Describe("Read one turn of a conversation, or with toolCall one tool call's arguments and full response.",
+		tooldescmcpgo.Describe("Read one turn of a conversation, or with toolCall one tool call's arguments and full response.",
 			"detail: transcript (default) clips tool arguments and gives tool results as stubs (read one with toolCall); full gives the raw A2A objects. If the answer is cut to fit maxBytes, call again with fromMessage set to nextMessage. A large maxBytes can answer more than a context window holds: write it to a file. It holds all the agent saw: customer data."),
 		mcp.WithString(argSessionID, mcp.Required(), mcp.Description("Session id")),
 		mcp.WithString(argTurn, mcp.Required(), mcp.Description("taskId, index (from 0) or last")),
@@ -620,7 +637,7 @@ func NewMCPServer(svc *agents.Service, version string, opts ...Option) *mcpserve
 	), t.getSessionTurn)
 
 	s.AddTool(mcp.NewTool(ToolStartSession,
-		tooldesc.Describe("Start a conversation with an agent as you, optionally sending the first message. Read replies with get_session.",
+		tooldescmcpgo.Describe("Start a conversation with an agent as you, optionally sending the first message. Read replies with get_session.",
 			"Refused with conflict while the agent has no ready revision (get_agent_status). With message it answers once the agent accepted the turn; the agent keeps working. Without it, send the first message yourself over A2A (tenant <namespace>/<name>, the session's contextId). The agent runs its tools as you, within toolset (the answer's: bound to the session; update_agent applies to new sessions). Pass a requestId and reuse it on a retry: it never starts a second turn."),
 		mcp.WithString(argName, mcp.Required(), mcp.Description("Agent name")),
 		nsProp,
@@ -639,7 +656,7 @@ func NewMCPServer(svc *agents.Service, version string, opts ...Option) *mcpserve
 	), t.startSession)
 
 	s.AddTool(mcp.NewTool(ToolDeleteSession,
-		tooldesc.Describe("Delete one of your conversations and its state for good; it cannot be read back.",
+		tooldescmcpgo.Describe("Delete one of your conversations and its state for good; it cannot be read back.",
 			"Another person's session is refused as not_found. While another operation on it runs, it is refused with conflict: retry shortly. A session bound in muster is unbound; warning says when that failed."),
 		mcp.WithString(argSessionID, mcp.Required(), mcp.Description("Session id (a UUID, from start_session or list_sessions)")),
 		mcp.WithReadOnlyHintAnnotation(false),
@@ -649,7 +666,7 @@ func NewMCPServer(svc *agents.Service, version string, opts ...Option) *mcpserve
 	), t.deleteSession)
 
 	s.AddTool(mcp.NewTool(ToolToolchainUsers,
-		tooldesc.Describe("Name who uses a toolchain: the agents whose defaultToolchains name it and the sessions that mount it.",
+		tooldescmcpgo.Describe("Name who uses a toolchain: the agents whose defaultToolchains name it and the sessions that mount it.",
 			"Read as you in every managed namespace, every person's sessions where the controller lets you; what you cannot read is under unreadable. With version only the agents naming that version and the sessions holding its digest. The toolchain-manager's deprecate_toolchain asks it first."),
 		mcp.WithString(argName, mcp.Required(), mcp.Description("Toolchain name")),
 		mcp.WithString(argVersion, mcp.Description("One version, vX.Y.Z or its image tag X.Y.Z; default every version")),
