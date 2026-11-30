@@ -157,6 +157,28 @@ func TestAFailedBindOfASessionWithoutAWorkspaceLeavesNoSession(t *testing.T) {
 	assert.Empty(t, list.Sessions, "the session was deleted again")
 }
 
+// With tool approval on but agent-manager's ServiceAccount not bound to
+// muster-approval-binder (an agent-platform chart before 4.188.0), muster
+// refuses every bind: the start fails closed, naming the missing Role, and
+// leaves no Session behind.
+func TestABindMusterRefusesForTheSenderTokenFailsTheStartNamingTheRole(t *testing.T) {
+	svc, ctrl, bindings := newBoundSessionFixture(t)
+	ctrl.ActorJWTProviders = []*apiv1alpha1.SessionProvider{musterProvider()}
+	bindings.BindErr = fmt.Errorf("%w (403 Forbidden): Forbidden: the sender of approval settings did not pass the review", muster.ErrSenderRefused)
+	ctx := asPerson(t.Context(), "admin@lab.local")
+
+	_, err := svc.StartSession(ctx, StartSession{Name: "sre", Message: "hello"})
+	require.ErrorIs(t, err, ErrApprovalUnavailable)
+	assert.Contains(t, err.Error(), "was not started")
+	assert.Contains(t, err.Error(), MusterApprovalBinderRole)
+	assert.Contains(t, err.Error(), "muster.toolApproval.enabled")
+	assert.NotContains(t, calledMethods(ctrl), "SendStreamingMessage", "no turn ran unbound")
+	assert.Contains(t, calledMethods(ctrl), "DeleteSession")
+	list, err := svc.ListSessions(ctx, "", "sre", false, "")
+	require.NoError(t, err)
+	assert.Empty(t, list.Sessions, "the session was deleted again")
+}
+
 // Without muster's bindings configured, a Session without a workspace starts
 // as before: there is no bind to make.
 func TestASessionWithoutAWorkspaceStartsWithoutMustersBindings(t *testing.T) {

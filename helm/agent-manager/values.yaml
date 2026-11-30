@@ -551,11 +551,15 @@ muster:
     # ServiceAccount token (audience `audience`) that muster reviews.
     # `set_agent_approval` checks an Allow over a connector's Ask against
     # muster's `filter_tools` at `mcpUrl` and keeps the grant in the grants
-    # namespace. While off, settings and `default` are refused and sessions of
-    # agents that carry them do not start. Needs a muster with per-agent tool
+    # namespace. Off by default: the agent-platform chart turns it on where
+    # muster binds its `muster-approval-binder` Role to agent-manager's
+    # ServiceAccount (chart 4.188.0 and later); on without that binding, muster
+    # refuses the sender token and no session starts. While off, binds carry no
+    # sender token, settings and `default` are refused and sessions of agents
+    # that carry them do not start. Needs a muster with per-agent tool
     # approval. Needs the session tools (`oauth.enabled`,
     # `kagent.controllerTarget`) and `bindingsUrl`.
-    enabled: true
+    enabled: false
     # -- Audience of the projected ServiceAccount token muster reviews.
     audience: muster
     # -- Lifetime of the projected token; the kubelet rotates it.
