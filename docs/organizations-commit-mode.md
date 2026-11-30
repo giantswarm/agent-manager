@@ -64,10 +64,12 @@ Secret. Commits, over MCP and REST, use the configured RFC 8693 manager App gran
   list the content path in a `kustomization.yaml` above it. A dry run shows no such file
   in `commit.files`. Flux continues to generate the list, with the agents and every
   other file. A `kustomization.yaml` of the write's own objects would leave them out,
-  and the organization's Kustomization would prune them. Only a write that removes the
-  last file of the content path writes its `kustomization.yaml`, with `resources: []`:
-  git keeps no empty directory, and the organization's Kustomization would fail on a
-  path that does not exist and prune nothing. A content path with a `kustomization.yml`
+  and the organization's Kustomization would prune them. A write that removes a file
+  adds `<contentPrefix>/<name>/.gitkeep` when git does not have it: git keeps no empty
+  directory, and the organization's Kustomization would fail on a path that does not
+  exist and prune nothing. Flux's generator lists YAML files only, so the `.gitkeep`
+  changes nothing that Flux applies, and a delete of the organization removes it with the
+  rest of the content path. A content path with a `kustomization.yml`
   or `Kustomization` also gets no `kustomization.yaml`, because Kustomize refuses a
   directory with two kustomization files; but no write lists its objects in that file,
   so Flux does not apply them. Where the content path has a `kustomization.yaml`, the
