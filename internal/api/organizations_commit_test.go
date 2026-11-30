@@ -3,7 +3,9 @@ package api
 import (
 	"context"
 	"errors"
+	"maps"
 	"net/http"
+	"slices"
 	"strings"
 	"testing"
 
@@ -22,6 +24,7 @@ import (
 
 	"github.com/giantswarm/agent-manager/internal/agents"
 	"github.com/giantswarm/agent-manager/internal/organizations"
+	"github.com/giantswarm/agent-manager/internal/tags/tagstest"
 )
 
 var mcRepo = commit.Repository{Owner: "giantswarm", Name: "gazelle-config"}
@@ -1067,6 +1070,110 @@ func TestRemovingTheLastContentObjectKeepsTheContentPath(t *testing.T) {
 	head := fake.Files(mcRepo, fake.PullRequests()[0].Head)
 	assert.NotContains(t, head, paymentsPath+"/rolebinding-organization-editors.yaml")
 	assert.Equal(t, "resources: []\n", string(head[paymentsPath+"/kustomization.yaml"]))
+}
+
+// contentKustomization is the content path's own kustomization.yaml.
+const contentKustomization = paymentsPath + "/kustomization.yaml"
+
+// commitFiles are the paths of the files a tool's answer names in
+// commit.files.
+func commitFiles(t *testing.T, text string) []string {
+	t.Helper()
+	var out []string
+	for _, file := range decode(t, text)["commit"].(map[string]any)["files"].([]any) {
+		out = append(out, file.(map[string]any)["path"].(string))
+	}
+	return out
+}
+
+// An organization that git did not get from create_organization in mode
+// commit, one created in mode apply, has no kustomization.yaml in its content
+// path: Flux generates one from the path's files, with agent-manager's
+// directory of its first agent. An organization write in mode commit after
+// that agent's merge creates no kustomization.yaml there, so Flux goes on
+// building agent-manager's directory beside the new file; one of the write's
+// own file alone would drop the agent (giantswarm/agent-manager#498).
+func TestAnOrganizationWriteAfterItsFirstAgentKeepsTheAgent(t *testing.T) {
+	chartSource := &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": "source.toolkit.fluxcd.io/v1", "kind": "OCIRepository",
+		"metadata": map[string]any{"name": "agent", "namespace": orgNS},
+		"spec":     map[string]any{"interval": "30m", "url": agents.DefaultChartOCIURL, "ref": map[string]any{"semver": agents.DefaultChartSemver}},
+	}}
+	f, fake := commitFixture(t, nil, ownModel(), chartSource)
+	svc := agents.New(f.provider, embeddedChart{}, nil, agents.InProcessPinner(pinner{}), agents.Config{
+		DefaultNamespace: "kagent", Version: "test", Tags: tagstest.Rule(), Tenants: f.cfg.Namespaces,
+		OrganizationContent: f.orgs.ContentLocation,
+		GitHub:              func(string) (agents.GitHubRemote, error) { return fake, nil },
+		GitHubUser:          f.cfg.Commit.User,
+	}, nil)
+	f.srv = NewMCPServer(svc, "test", WithOrganizations(f.orgs), WithLifecycle(t.Context()))
+
+	text, isErr := f.call(t, ToolCreateAgent, map[string]any{"organization": "payments", "name": "sre", "modelConfig": "own", "toolset": []string{"preset:read-only"}, "mode": "commit"})
+	require.False(t, isErr, text)
+	require.Len(t, fake.PullRequests(), 1)
+	require.NoError(t, fake.Merge(t.Context(), fake.PullRequests()[0].PullRequest))
+
+	merged := fake.Files(mcRepo, "main")
+	require.Contains(t, slices.Collect(maps.Keys(merged)), paymentsPath+"/agent-manager/kustomization.yaml")
+	require.NotContains(t, slices.Collect(maps.Keys(merged)), contentKustomization, "Flux generates the content path's kustomization")
+
+	text, isErr = f.call(t, ToolSetOrganizationEgress, map[string]any{"organization": "payments", "name": "github", "destinations": []any{map[string]any{"origin": "https://api.github.com"}}, "mode": "commit"})
+	require.False(t, isErr, text)
+	require.Len(t, fake.PullRequests(), 2)
+	assert.NotContains(t, commitFiles(t, text), contentKustomization)
+	head := fake.Files(mcRepo, fake.PullRequests()[1].Head)
+	assert.NotContains(t, slices.Collect(maps.Keys(head)), contentKustomization, "Flux goes on generating the content path's kustomization")
+	assert.Contains(t, slices.Collect(maps.Keys(head)), paymentsPath+"/egresspolicy-github.yaml")
+	for p, content := range merged {
+		if strings.HasPrefix(p, paymentsPath+"/agent-manager/") {
+			assert.Equal(t, string(content), string(head[p]), "the agent stays as merged")
+		}
+	}
+}
+
+// A content path without a kustomization.yaml whose agent an older
+// agent-manager merged: every organization write in mode commit leaves it to
+// Flux's generated kustomization. A dry run names no content-path
+// kustomization.yaml, a write that only removes a file creates none, and a
+// content path with a kustomization.yml gets no second kustomization file,
+// which Kustomize refuses.
+func TestOrganizationWritesLeaveAContentPathWithoutKustomizationToFlux(t *testing.T) {
+	claude := model("claude", true)
+	claude.SetLabels(fromGitLabels(orgNS))
+	claudeFile := model("claude", true)
+	claudeFile.SetNamespace("")
+	claudeYAML, err := yaml.Marshal(claudeFile.Object)
+	require.NoError(t, err)
+	agent := []byte("apiVersion: helm.toolkit.fluxcd.io/v2\nkind: HelmRelease\nmetadata:\n  name: sre\n")
+	egress := map[string]any{"organization": "payments", "name": "github", "destinations": []any{map[string]any{"origin": "https://api.github.com"}}, "mode": "commit"}
+	for _, tc := range []struct {
+		name string
+		more map[string][]byte
+		tool string
+		args map[string]any
+	}{
+		{"a dry run", nil, ToolSetOrganizationEgress, map[string]any{"organization": "payments", "name": "github", "destinations": egress["destinations"], "mode": "commit", "dryRun": true}},
+		{"a write that only removes a file", nil, ToolDeleteOrganizationObject, map[string]any{"organization": "payments", "kind": "model", "name": "claude", "mode": "commit"}},
+		{"a content path with a kustomization.yml", map[string][]byte{paymentsPath + "/kustomization.yml": []byte("resources:\n  - agent-manager\n  - modelconfig-claude.yaml\n")}, ToolSetOrganizationEgress, egress},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			base := map[string][]byte{
+				paymentsPath + "/agent-manager/kustomization.yaml": []byte("resources:\n  - sre.yaml\n"),
+				paymentsPath + "/agent-manager/sre.yaml":           agent,
+				paymentsPath + "/modelconfig-claude.yaml":          claudeYAML,
+			}
+			maps.Copy(base, tc.more)
+			f, fake := commitFixture(t, base, claude.DeepCopy())
+			text, isErr := f.call(t, tc.tool, tc.args)
+			require.False(t, isErr, text)
+			assert.NotContains(t, commitFiles(t, text), contentKustomization)
+			for _, pr := range fake.PullRequests() {
+				head := fake.Files(mcRepo, pr.Head)
+				assert.NotContains(t, slices.Collect(maps.Keys(head)), contentKustomization)
+				assert.Equal(t, agent, head[paymentsPath+"/agent-manager/sre.yaml"])
+			}
+		})
+	}
 }
 
 // A .sops.yaml rule that makes a plain object's file secret is refused:

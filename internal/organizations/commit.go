@@ -317,10 +317,12 @@ type fileChange struct {
 	// add are files added beside layout.Build, which takes object files
 	// only: the empty kustomization.yaml of a new content path.
 	add map[string][]byte
-	// keep keeps the directory's own kustomization.yaml, with an empty
-	// list, when its last object goes: a Flux Kustomization builds the
-	// directory, and would fail on a path that does not exist.
-	keep bool
+	// content marks an organization's content path. Its own
+	// kustomization.yaml stays, with an empty list, when its last object
+	// goes: a Flux Kustomization builds the directory, and would fail on a
+	// path that does not exist. A content path without one is left to Flux's
+	// generated kustomization (leaveToFlux).
+	content bool
 	// objects marks the objects path: it is kept, and the kustomization
 	// above it, outside the objects path, is never changed.
 	objects bool
@@ -347,21 +349,25 @@ func (c *orgCommit) open(ctx context.Context, changes []fileChange, object, titl
 			if err != nil {
 				return nil, commitError(c.gh, err)
 			}
-			for _, f := range plan.Files {
+			change = plan.Change()
+			files := plan.Files
+			if ch.content {
+				files = leaveToFlux(ch.dir, &change, files)
+			}
+			for _, f := range files {
 				file := agents.CommitFile{Path: f.Path, Action: string(f.Action)}
 				if dryRun {
 					file.Content = string(f.Content)
 				}
 				out.Files = append(out.Files, file)
 			}
-			change = plan.Change()
 		}
 		if ch.objects {
 			above := path.Join(ch.dir.Directory, layout.KustomizationFile)
 			delete(change.Files, above)
 			out.Files = slices.DeleteFunc(out.Files, func(f agents.CommitFile) bool { return f.Path == above })
 		}
-		if ch.keep || ch.objects {
+		if ch.content || ch.objects {
 			if err := c.keepKustomization(ctx, ch.dir, &change, out, dryRun); err != nil {
 				return nil, err
 			}
@@ -465,6 +471,31 @@ func (c *orgCommit) keepKustomization(ctx context.Context, dir layout.Directory,
 		}
 	}
 	return nil
+}
+
+// leaveToFlux takes out of change, the plan layout.Build made for dir, an
+// organization's content path, the content path's kustomization.yaml that
+// the plan creates, and returns files, the plan's files, without it. Without
+// a kustomization.yaml on the base branch, Flux generates the content path's
+// kustomization from its files: agent-manager's directory of the agent tools
+// and every other file (giantswarm/agent-manager#498). A kustomization.yaml
+// of the write's own files would leave them out, and the organization's
+// Kustomization would prune them. The same holds for a content path with a
+// kustomization.yml or Kustomization, where a second kustomization file
+// would break the build. Build decides the directory's kustomization.yaml on
+// every write, so a plan that does not create it either changes the one the
+// base carries, which stays as planned, or finds none and writes none. With
+// no kustomization.yaml in the content path, the kustomization above it does
+// not list the directory either.
+func leaveToFlux(dir layout.Directory, change *commit.Change, files []layout.File) []layout.File {
+	own := path.Join(dir.Path(), layout.KustomizationFile)
+	if i := slices.IndexFunc(files, func(f layout.File) bool { return f.Path == own }); i >= 0 && files[i].Action != layout.Add {
+		return files
+	}
+	above := path.Join(dir.Directory, layout.KustomizationFile)
+	delete(change.Files, own)
+	delete(change.Files, above)
+	return slices.DeleteFunc(slices.Clone(files), func(f layout.File) bool { return f.Path == own || f.Path == above })
 }
 
 // land is commit.Open for the one repository and base of c, with the files
@@ -823,7 +854,7 @@ func (w *contentWriter) land(ctx context.Context, s *Service, writes []write, dr
 	if err != nil {
 		return nil, err
 	}
-	ch := fileChange{dir: w.dir, write: map[string][]byte{}, keep: w.org.Scope != scopePlatform}
+	ch := fileChange{dir: w.dir, write: map[string][]byte{}, content: w.org.Scope != scopePlatform}
 	for _, wr := range writes {
 		if err := segment(wr.kind+" name", wr.name); err != nil {
 			return nil, err
