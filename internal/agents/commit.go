@@ -226,16 +226,14 @@ func (s *Service) ownerLocation(ctx context.Context, st *site, obj *unstructured
 
 // namespaceLocation is where a new agent of the site goes: the caller's target, else
 // the repository that owns the namespace's agents — the shared chart source,
-// then any agent release applied from git, then the Namespace itself, each
-// followed by ownerLocation — else, in an organization namespace, the
-// organization's content path.
+// then any agent release applied from git, each followed by ownerLocation —
+// else the Namespace's (namespaceTarget).
 func (s *Service) namespaceLocation(ctx context.Context, st *site, w WriteOptions) (commitLocation, error) {
 	if w.Repository != "" {
 		return explicitLocation(w)
 	}
-	dyn, ns := st.flux, st.fluxNS
 	var candidates []*unstructured.Unstructured
-	if src, err := s.getObject(ctx, dyn, s.ociRepositoryGVR(), ns, s.cfg.Compose.ChartName, "ocirepository"); err != nil {
+	if src, err := s.getObject(ctx, st.flux, s.ociRepositoryGVR(), st.fluxNS, s.cfg.Compose.ChartName, "ocirepository"); err != nil {
 		return commitLocation{}, err
 	} else if src != nil {
 		candidates = append(candidates, src)
@@ -247,9 +245,6 @@ func (s *Service) namespaceLocation(ctx context.Context, st *site, w WriteOption
 	for _, name := range sortedKeys(hrs) {
 		candidates = append(candidates, hrs[name])
 	}
-	if nsObj, err := dyn.Resource(namespaceGVR).Get(ctx, ns, metav1.GetOptions{}); err == nil {
-		candidates = append(candidates, nsObj)
-	}
 	for _, obj := range candidates {
 		loc, err := s.ownerLocation(ctx, st, obj)
 		if errors.Is(err, errNotFromGit) {
@@ -257,28 +252,92 @@ func (s *Service) namespaceLocation(ctx context.Context, st *site, w WriteOption
 		}
 		return loc, err
 	}
-	if loc, ok, err := s.organizationContent(ctx, st); err != nil || ok {
-		return loc, err
+	return s.namespaceTarget(ctx, st)
+}
+
+// namespaceTarget is where a new agent of the site goes when no agent object
+// of the namespace names a target: the target of the Kustomization the
+// Namespace's Flux labels name (ownerLocation), else, in an organization
+// namespace, the organization's content path.
+//
+// The Namespace is read as the caller. It is cluster-scoped, and an
+// organization's members may not get it. In an organization namespace a
+// forbidden read then follows the Flux labels that agent-manager's own
+// ServiceAccount reads on it (OrganizationNamespace), so the content path never
+// takes the place of the target those labels name; the Kustomization and its
+// source are still read as the caller. A read that fails there for another
+// reason is an error. Elsewhere a failed read leaves the Namespace out.
+func (s *Service) namespaceTarget(ctx context.Context, st *site) (commitLocation, error) {
+	nsObj, readErr := st.flux.Resource(namespaceGVR).Get(ctx, st.fluxNS, metav1.GetOptions{})
+	if readErr == nil {
+		if loc, err := s.ownerLocation(ctx, st, nsObj); !errors.Is(err, errNotFromGit) {
+			return loc, err
+		}
 	}
-	return commitLocation{}, invalidf("no Flux Kustomization owns the agents of namespace %s (neither its agent chart source, an agent release nor the Namespace carries %s): name the target with repository, branch and path, or use mode apply", ns, KustomizationNameLabel)
+	org, ok, err := s.organizationNamespace(ctx, st)
+	if err != nil {
+		return commitLocation{}, err
+	}
+	if !ok {
+		return commitLocation{}, invalidf("no Flux Kustomization owns the agents of namespace %s (neither its agent chart source, an agent release nor the Namespace carries %s): name the target with repository, branch and path, or use mode apply", st.fluxNS, KustomizationNameLabel)
+	}
+	switch {
+	case readErr == nil, apierrors.IsNotFound(readErr):
+	case apierrors.IsForbidden(readErr):
+		labelled := &unstructured.Unstructured{}
+		labelled.SetAPIVersion("v1")
+		labelled.SetKind("Namespace")
+		labelled.SetName(st.fluxNS)
+		labelled.SetLabels(org.NamespaceLabels)
+		if loc, err := s.ownerLocation(ctx, st, labelled); !errors.Is(err, errNotFromGit) {
+			return loc, err
+		}
+	default:
+		return commitLocation{}, wrapKube(readErr, "get Namespace "+st.fluxNS)
+	}
+	return contentLocation(org), nil
+}
+
+// OrganizationNamespace is an organization namespace as agent-manager's own
+// ServiceAccount reads it (Config.OrganizationContent).
+type OrganizationNamespace struct {
+	// Content is where the organization tools commit the organization's
+	// contents: the organizations repository, its branch and the
+	// organization's content path.
+	Content provenance.Location
+	// NamespaceLabels are the Flux Kustomization labels of the Namespace
+	// (KustomizationNameLabel and KustomizationNamespaceLabel), nil when it
+	// carries none. Commit mode follows them when the caller may not read the
+	// Namespace; it reads no other label of it this way.
+	NamespaceLabels map[string]string
+}
+
+// organizationNamespace is the organization namespace the site is, as
+// agent-manager's ServiceAccount reads it. None on a workload cluster: the
+// site's namespace there holds the organization's clusters, not its contents.
+func (s *Service) organizationNamespace(ctx context.Context, st *site) (OrganizationNamespace, bool, error) {
+	if st.loc.IsSet() || s.cfg.OrganizationContent == nil {
+		return OrganizationNamespace{}, false, nil
+	}
+	return s.cfg.OrganizationContent(ctx, st.fluxNS)
 }
 
 // organizationContent is the content path of the organization whose
 // namespace the site is, where the organization tools commit its contents:
 // the target of its first agent, which no Flux object of the namespace names
 // yet. The organization's Kustomization applies the content path into the
-// namespace, and the agent's directory beside its other files. None on a
-// workload cluster: the site's namespace there holds the organization's
-// clusters, not its contents.
+// namespace, and the agent's directory beside its other files.
 func (s *Service) organizationContent(ctx context.Context, st *site) (commitLocation, bool, error) {
-	if st.loc.IsSet() || s.cfg.OrganizationContent == nil {
-		return commitLocation{}, false, nil
-	}
-	loc, ok, err := s.cfg.OrganizationContent(ctx, st.fluxNS)
+	org, ok, err := s.organizationNamespace(ctx, st)
 	if err != nil || !ok {
 		return commitLocation{}, false, err
 	}
-	return commitLocation{Location: loc, liveChartSource: true}, true, nil
+	return contentLocation(org), true, nil
+}
+
+// contentLocation is the commit target of org's content path.
+func contentLocation(org OrganizationNamespace) commitLocation {
+	return commitLocation{Location: org.Content, liveChartSource: true}
 }
 
 // releaseLocation is where an existing agent's release of the site lives in

@@ -26,10 +26,10 @@ func TestContentLocationIsTheOrganizationsContentPath(t *testing.T) {
 	require.NoError(t, err)
 	svc := &Service{cfg: Config{Namespaces: finder, Commit: commit}}
 
-	loc, ok, err := svc.ContentLocation(t.Context(), "agents-payments-x7k2q")
+	org, ok, err := svc.ContentLocation(t.Context(), "agents-payments-x7k2q")
 	require.NoError(t, err)
 	require.True(t, ok)
-	assert.Equal(t, provenance.Location{Repository: provenance.Repository{Owner: "giantswarm", Name: "gazelle-config"}, Branch: "main", Directory: "agent-platform/organizations/payments"}, loc)
+	assert.Equal(t, provenance.Location{Repository: provenance.Repository{Owner: "giantswarm", Name: "gazelle-config"}, Branch: "main", Directory: "agent-platform/organizations/payments"}, org.Content)
 
 	for _, ns := range []string{"agents-unnamed-a1b2c", "org-acme", "kagent", "missing"} {
 		_, ok, err = svc.ContentLocation(t.Context(), ns)

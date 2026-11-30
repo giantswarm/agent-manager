@@ -227,22 +227,23 @@ func (c *CommitConfig) contentDir(name string) layout.Directory {
 // ContentLocation is where commit mode writes the contents of the
 // organization whose namespace ns is: the installation's repository, its
 // branch and the organization's content path, as the organization tools
-// write them. ok is false without the organizations commit mode, and for a
-// namespace that is no organization namespace or does not name its
-// organization. The agent tools write an organization's first agent there
-// (agents.Config.OrganizationContent).
-func (s *Service) ContentLocation(ctx context.Context, ns string) (provenance.Location, bool, error) {
+// write them, with the Flux labels of the Namespace, read with
+// agent-manager's ServiceAccount. ok is false without the organizations
+// commit mode, and for a namespace that is no organization namespace or does
+// not name its organization. The agent tools write an organization's first
+// agent there (agents.Config.OrganizationContent).
+func (s *Service) ContentLocation(ctx context.Context, ns string) (agents.OrganizationNamespace, bool, error) {
 	if s.cfg.Commit == nil || s.cfg.Namespaces == nil {
-		return provenance.Location{}, false, nil
+		return agents.OrganizationNamespace{}, false, nil
 	}
 	org, ok, err := s.cfg.Namespaces.Get(ctx, ns)
 	if err != nil || !ok || org.Organization == "" {
-		return provenance.Location{}, false, err
+		return agents.OrganizationNamespace{}, false, err
 	}
 	dir := s.cfg.Commit.contentDir(org.Organization)
 	loc := dir.Location
 	loc.Directory = dir.Path()
-	return loc, true, nil
+	return agents.OrganizationNamespace{Content: loc, NamespaceLabels: org.fluxLabels}, true, nil
 }
 
 // contentFile is an object's file in a content path: a Secret in a secret

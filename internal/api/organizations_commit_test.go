@@ -1127,19 +1127,8 @@ func commitFiles(t *testing.T, text string) []string {
 // building agent-manager's directory beside the new file; one of the write's
 // own file alone would drop the agent (giantswarm/agent-manager#498).
 func TestAnOrganizationWriteAfterItsFirstAgentKeepsTheAgent(t *testing.T) {
-	chartSource := &unstructured.Unstructured{Object: map[string]any{
-		"apiVersion": "source.toolkit.fluxcd.io/v1", "kind": "OCIRepository",
-		"metadata": map[string]any{"name": "agent", "namespace": orgNS},
-		"spec":     map[string]any{"interval": "30m", "url": agents.DefaultChartOCIURL, "ref": map[string]any{"semver": agents.DefaultChartSemver}},
-	}}
-	f, fake := commitFixture(t, nil, ownModel(), chartSource)
-	svc := agents.New(f.provider, embeddedChart{}, nil, agents.InProcessPinner(pinner{}), agents.Config{
-		DefaultNamespace: "kagent", Version: "test", Tags: tagstest.Rule(), Tenants: f.cfg.Namespaces,
-		OrganizationContent: f.orgs.ContentLocation,
-		GitHub:              func(string) (agents.GitHubRemote, error) { return fake, nil },
-		GitHubUser:          f.cfg.Commit.User,
-	}, nil)
-	f.srv = NewMCPServer(svc, "test", WithOrganizations(f.orgs), WithLifecycle(t.Context()))
+	f, fake := commitFixture(t, nil, ownModel(), orgChartSource())
+	withCommittingAgentTools(t, f, fake)
 
 	text, isErr := f.call(t, ToolCreateAgent, map[string]any{"organization": "payments", "name": "sre", "modelConfig": "own", "toolset": []string{"preset:read-only"}, "mode": "commit"})
 	require.False(t, isErr, text)
@@ -1162,6 +1151,103 @@ func TestAnOrganizationWriteAfterItsFirstAgentKeepsTheAgent(t *testing.T) {
 			assert.Equal(t, string(content), string(head[p]), "the agent stays as merged")
 		}
 	}
+}
+
+// orgChartSource is the agent chart source agent-platform-operator keeps live
+// in the organization namespace, applied from no git.
+func orgChartSource() *unstructured.Unstructured {
+	return &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": "source.toolkit.fluxcd.io/v1", "kind": "OCIRepository",
+		"metadata": map[string]any{"name": "agent", "namespace": orgNS},
+		"spec":     map[string]any{"interval": "30m", "url": agents.DefaultChartOCIURL, "ref": map[string]any{"semver": agents.DefaultChartSemver}},
+	}}
+}
+
+// withCommittingAgentTools serves the agent tools beside the organization
+// tools, with mode commit over fake and the organizations commit mode's
+// content paths.
+func withCommittingAgentTools(t *testing.T, f *orgFixture, fake *commit.Fake) {
+	t.Helper()
+	svc := agents.New(f.provider, embeddedChart{}, nil, agents.InProcessPinner(pinner{}), agents.Config{
+		DefaultNamespace: "kagent", Version: "test", Tags: tagstest.Rule(), Tenants: f.cfg.Namespaces,
+		OrganizationContent: f.orgs.ContentLocation,
+		GitHub:              func(string) (agents.GitHubRemote, error) { return fake, nil },
+		GitHubUser:          f.cfg.Commit.User,
+	}, nil)
+	f.srv = NewMCPServer(svc, "test", WithOrganizations(f.orgs), WithLifecycle(t.Context()))
+}
+
+// An organization Namespace that a Flux Kustomization applies carries its
+// labels, and that Kustomization's target is where the namespace's agents go
+// when no agent object names one. The caller here may not get the Namespace,
+// which is cluster-scoped, as an organization's members may not: commit mode
+// follows the labels that agent-manager's ServiceAccount reads on it, and reads
+// the Kustomization as the caller. A caller who may not read it gets an error,
+// not the content path; when the labels name the organization's own
+// Kustomization, the content path, as for an agent release. A Namespace without
+// the labels leaves the first agent to the content path, and a read of the
+// Namespace that fails otherwise is an error (giantswarm/agent-manager#498).
+func TestCommitFollowsTheFluxLabelsOfAnOrganizationNamespaceTheCallerCannotRead(t *testing.T) {
+	fleet := commit.Repository{Owner: "giantswarm", Name: "fleet"}
+	tenants := &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": "kustomize.toolkit.fluxcd.io/v1", "kind": "Kustomization",
+		"metadata": map[string]any{"name": "tenants", "namespace": "flux-giantswarm"},
+		"spec":     map[string]any{"path": "./tenants/payments", "prune": true, "sourceRef": map[string]any{"kind": "GitRepository", "name": "fleet"}},
+	}}
+	source := &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": "source.toolkit.fluxcd.io/v1", "kind": "GitRepository",
+		"metadata": map[string]any{"name": "fleet", "namespace": "flux-giantswarm"},
+		"spec":     map[string]any{"url": "https://github.com/giantswarm/fleet", "ref": map[string]any{"branch": "main"}},
+	}}
+	f, fake := commitFixture(t, nil, ownModel(), orgChartSource(), tenants, source)
+	fake.AddBranch(fleet, "main", map[string][]byte{"tenants/payments/kustomization.yaml": []byte("resources: []\n")})
+	withCommittingAgentTools(t, f, fake)
+	refuseGet := func(resource string, err error) {
+		f.dyn.PrependReactor("get", resource, func(k8stesting.Action) (bool, runtime.Object, error) { return true, nil, err })
+	}
+	refuseGet("namespaces", apierrors.NewForbidden(schema.GroupResource{Resource: "namespaces"}, orgNS, errors.New("RBAC: access denied")))
+	labelNamespace := func(labels map[string]string) {
+		ns, err := f.sa.CoreV1().Namespaces().Get(t.Context(), orgNS, metav1.GetOptions{})
+		require.NoError(t, err)
+		maps.Copy(ns.Labels, labels)
+		_, err = f.sa.CoreV1().Namespaces().Update(t.Context(), ns, metav1.UpdateOptions{})
+		require.NoError(t, err)
+	}
+	create := func() (string, bool) {
+		return f.call(t, ToolCreateAgent, map[string]any{"organization": "payments", "name": "sre", "modelConfig": "own", "toolset": []string{"preset:read-only"}, "mode": "commit", "dryRun": true})
+	}
+	target := func() map[string]any {
+		t.Helper()
+		text, isErr := create()
+		require.False(t, isErr, text)
+		return decode(t, text)["commit"].(map[string]any)
+	}
+
+	got := target()
+	assert.Equal(t, mcRepo.String(), got["repository"], "a Namespace without Flux labels leaves the first agent to the content path")
+	assert.Equal(t, paymentsPath+"/agent-manager", got["directory"])
+
+	labelNamespace(fromGitLabels("tenants"))
+	got = target()
+	assert.Equal(t, fleet.String(), got["repository"])
+	assert.Equal(t, "tenants/payments/agent-manager", got["directory"])
+	assert.Equal(t, "flux-giantswarm/tenants", got["kustomization"])
+
+	refuseGet("kustomizations", apierrors.NewForbidden(schema.GroupResource{Group: "kustomize.toolkit.fluxcd.io", Resource: "kustomizations"}, "tenants", errors.New("RBAC: access denied")))
+	text, isErr := create()
+	require.True(t, isErr, text)
+	assert.True(t, strings.HasPrefix(text, "forbidden: get Kustomization flux-giantswarm/tenants"), text)
+
+	labelNamespace(fromGitLabels(orgNS))
+	got = target()
+	assert.Equal(t, mcRepo.String(), got["repository"], "the organization's own Kustomization, which its members may not read, builds the content path")
+	assert.Equal(t, paymentsPath+"/agent-manager", got["directory"])
+
+	refuseGet("namespaces", apierrors.NewInternalError(errors.New("etcd unavailable")))
+	text, isErr = create()
+	require.True(t, isErr, text)
+	assert.Contains(t, text, "get Namespace "+orgNS)
+	assert.Contains(t, text, "etcd unavailable")
 }
 
 // A content path without a kustomization.yaml whose agent an older
