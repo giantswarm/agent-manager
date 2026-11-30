@@ -27,7 +27,7 @@ import (
 // asPerson is the caller as the OAuth layer attaches them: the identity the
 // grant must name and the IdP token the session operations present.
 func asPerson(ctx context.Context, email string) context.Context {
-	return idtoken.ContextWith(handler.ContextWithUserInfo(ctx, &providers.UserInfo{ID: "dex-" + email, Email: email}), callerToken)
+	return idtoken.ContextWith(handler.ContextWithUserInfo(ctx, &providers.UserInfo{ID: "dex-" + email, Email: email, EmailVerified: true}), callerToken)
 }
 
 // platformVolume is the volume source the workspace grant of

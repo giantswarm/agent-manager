@@ -15,6 +15,7 @@ import (
 	"github.com/giantswarm/mcp-oauth/security"
 	oauthserver "github.com/giantswarm/mcp-oauth/server"
 
+	"github.com/giantswarm/agent-manager/internal/agents"
 	"github.com/giantswarm/agent-manager/internal/api"
 	"github.com/giantswarm/agent-manager/internal/idtoken"
 	"github.com/giantswarm/agent-manager/internal/principal"
@@ -132,7 +133,7 @@ func (o *oauthRuntime) register(mux *http.ServeMux) {
 // is refused (RequireProviderIDToken): the ServiceAccount holds no
 // permissions, so there is nothing else to run it as.
 func (o *oauthRuntime) protect(next http.Handler) http.Handler {
-	protected := o.logUser(attachIDToken(next))
+	protected := o.logUser(attachIDToken(attachCallerKind(next)))
 	if o.downstreamOAuth {
 		protected = o.handler.RequireProviderIDToken(protected)
 	}
@@ -183,6 +184,18 @@ func attachIDToken(next http.Handler) http.Handler {
 			return
 		}
 		next.ServeHTTP(w, r.WithContext(idtoken.ContextWith(r.Context(), token)))
+	})
+}
+
+// attachCallerKind marks a request muster made for an agent
+// (agents.CallerKindHeader: agent). muster forwards the person's identity
+// for both, so the header is the only way to tell them apart.
+func attachCallerKind(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.EqualFold(strings.TrimSpace(r.Header.Get(agents.CallerKindHeader)), agents.CallerKindAgent) {
+			r = r.WithContext(agents.ContextWithAgentCaller(r.Context()))
+		}
+		next.ServeHTTP(w, r)
 	})
 }
 

@@ -57,6 +57,17 @@ func New(endpoint, prefix, version, what string) (*Client, error) {
 	return &Client{endpoint: endpoint, prefix: prefix, version: version}, nil
 }
 
+// NewMeta is a client of muster's own meta-tools alone (MetaCall), with no
+// server prefix.
+func NewMeta(endpoint, version string) (*Client, error) {
+	c, err := New(endpoint, "x_muster_", version, "muster")
+	if err != nil {
+		return nil, err
+	}
+	c.prefix = ""
+	return c, nil
+}
+
 // Tool is the server's tool name as muster aggregates it.
 func (c *Client) Tool(name string) string { return c.prefix + name }
 
@@ -144,6 +155,44 @@ func (c *Client) Call(ctx context.Context, bearer, tool string, args map[string]
 	if bearer == "" {
 		return nil, errors.New("muster: the request carries no identity token")
 	}
+	outer, err := c.meta(ctx, bearer, tool, MetaCallTool, map[string]any{"name": tool, "arguments": args})
+	if err != nil {
+		return nil, err
+	}
+	inner, dispatched := unwrap(outer)
+	if !inner.IsError {
+		return &Result{Text: textOf(inner), Structured: structuredOf(inner)}, nil
+	}
+	if challenge := authChallenge(inner); challenge != nil {
+		if challenge.Server == "" {
+			challenge.Server = c.server()
+		}
+		return nil, challenge
+	}
+	return nil, &ToolError{Tool: tool, Message: textOf(inner), Dispatched: dispatched}
+}
+
+// MetaCall runs one of muster's own meta-tools (filter_tools, describe_tool)
+// as the caller and returns its result: an error result is a ToolError, not
+// dispatched.
+func (c *Client) MetaCall(ctx context.Context, bearer, tool string, args map[string]any) (*Result, error) {
+	if bearer == "" {
+		return nil, errors.New("muster: the request carries no identity token")
+	}
+	res, err := c.meta(ctx, bearer, tool, tool, args)
+	if err != nil {
+		return nil, err
+	}
+	if res.IsError {
+		return nil, &ToolError{Tool: tool, Message: textOf(res)}
+	}
+	return &Result{Text: textOf(res), Structured: structuredOf(res)}, nil
+}
+
+// meta opens one MCP session as the caller and calls a meta-tool, relaying
+// a URL input request muster answers with (relayFrom). label names the call
+// in errors: the tool call_tool runs, else the meta-tool.
+func (c *Client) meta(ctx context.Context, bearer, label, tool string, args map[string]any) (*mcp.CallToolResult, error) {
 	ctx, cancel := context.WithTimeout(ctx, callTimeout)
 	defer cancel()
 	t, err := transport.NewStreamableHTTP(c.endpoint,
@@ -167,8 +216,8 @@ func (c *Client) Call(ctx context.Context, bearer, tool string, args map[string]
 		return nil, fmt.Errorf("muster (%s): initialize: %w", host, err)
 	}
 	req := mcp.CallToolRequest{}
-	req.Params.Name = MetaCallTool
-	req.Params.Arguments = map[string]any{"name": tool, "arguments": args}
+	req.Params.Name = tool
+	req.Params.Arguments = args
 	relay := relayFrom(ctx)
 	target, err := urlelicitation.RequestBinding(req)
 	if err != nil {
@@ -180,29 +229,19 @@ func (c *Client) Call(ctx context.Context, bearer, tool string, args map[string]
 	}
 	outer, err := client.CallTool(ctx, req)
 	if err != nil {
-		return nil, fmt.Errorf("muster (%s): call %s: %w", host, tool, err)
+		return nil, fmt.Errorf("muster (%s): call %s: %w", host, label, err)
 	}
 	if outer.NeedsInput() {
 		relayed, err := urlelicitation.FromInputRequired(outer)
 		if err != nil {
-			return nil, fmt.Errorf("muster (%s): call %s: %w", host, tool, err)
+			return nil, fmt.Errorf("muster (%s): call %s: %w", host, label, err)
 		}
 		if relay != nil {
 			relay.record(target, relayed)
 		}
 		return nil, fmt.Errorf("muster requires URL input: %s Open %s and then retry", relayed.Message, relayed.URL)
 	}
-	inner, dispatched := unwrap(outer)
-	if !inner.IsError {
-		return &Result{Text: textOf(inner), Structured: structuredOf(inner)}, nil
-	}
-	if challenge := authChallenge(inner); challenge != nil {
-		if challenge.Server == "" {
-			challenge.Server = c.server()
-		}
-		return nil, challenge
-	}
-	return nil, &ToolError{Tool: tool, Message: textOf(inner), Dispatched: dispatched}
+	return outer, nil
 }
 
 // server is the muster server the prefix names.

@@ -39,6 +39,54 @@ func RequestedBy(ctx context.Context) string {
 	}
 }
 
+// VerifiedRequestedBy is the user's email where the issuer verified it, else
+// the subject: what a record that someone relies on later names (an approval
+// grant's grantedBy).
+func VerifiedRequestedBy(ctx context.Context) string {
+	user := User(ctx)
+	switch {
+	case user == nil:
+		return ""
+	case user.Email != "" && user.EmailVerified:
+		return user.Email
+	default:
+		return user.ID
+	}
+}
+
+// CallerKindHeader is the header muster adds to the calls an agent makes (an
+// actor JWT or a delegated caller) to the servers its governance
+// configuration names, and strips from what clients send. agent-manager
+// cannot tell an agent from its person otherwise: muster forwards the
+// person's identity for both.
+const CallerKindHeader = "X-Muster-Caller-Kind"
+
+// CallerKindAgent is CallerKindHeader's value for an agent caller.
+const CallerKindAgent = "agent"
+
+type agentCallerKey struct{}
+
+// ContextWithAgentCaller marks the request as an agent's (CallerKindHeader).
+// The mark only ever takes rights away (an agent's save keeps no approval
+// grant), so a client sending the header itself gains nothing.
+func ContextWithAgentCaller(ctx context.Context) context.Context {
+	return context.WithValue(ctx, agentCallerKey{}, true)
+}
+
+// IsAgentCaller reports whether the request carried CallerKindHeader: agent.
+func IsAgentCaller(ctx context.Context) bool {
+	agent, _ := ctx.Value(agentCallerKey{}).(bool)
+	return agent
+}
+
+// CallerKind is "agent" for an agent caller, else "person", for the logs.
+func CallerKind(ctx context.Context) string {
+	if IsAgentCaller(ctx) {
+		return CallerKindAgent
+	}
+	return "person"
+}
+
 // UserName is the user's display name, or "" without one. For display only:
 // RequestedBy is the identifier.
 func UserName(ctx context.Context) string {
