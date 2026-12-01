@@ -133,6 +133,11 @@ type Config struct {
 	// the only other release than agent-manager's own that may carry an
 	// agent's approval settings (PlatformRelease).
 	PlatformReleases []PlatformRelease
+	// ReleaseNamespaces are namespaces whose HelmReleases may carry the
+	// approval settings of any agent they render (an installation's own
+	// GitOps namespace): writing a release there is trusted like listing it
+	// in PlatformReleases. The release must still render the very Agent.
+	ReleaseNamespaces []string
 	// DefaultAgentTTL is how long a caller's default agent is reused
 	// (get_info, list_agents and get_agent each report it); zero reads it
 	// on every call.

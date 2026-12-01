@@ -122,4 +122,41 @@ subjects:
     name: {{ include "agent-manager.serviceAccountName" $ }}
     namespace: {{ $.Release.Namespace }}
 {{- end }}
+{{- /* Trusted release namespaces (muster.toolApproval.releaseNamespaces): get
+and list on the HelmReleases there, the renderers of the agents an
+installation deploys through its own GitOps (list: a start is refused when
+two releases there render the same Agent). */}}
+{{- range $ns := .Values.muster.toolApproval.releaseNamespaces | default list | uniq | sortAlpha }}
+{{- if not $ns }}
+{{- fail "muster.toolApproval.releaseNamespaces: an entry is empty; name a namespace" }}
+{{- end }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ include "agent-manager.fullname" $ }}-approval-release-namespace
+  namespace: {{ $ns }}
+  labels:
+    {{- include "agent-manager.labels" $ | nindent 4 }}
+rules:
+  - apiGroups: ["helm.toolkit.fluxcd.io"]
+    resources: ["helmreleases"]
+    verbs: ["get", "list"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ include "agent-manager.fullname" $ }}-approval-release-namespace
+  namespace: {{ $ns }}
+  labels:
+    {{- include "agent-manager.labels" $ | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: {{ include "agent-manager.fullname" $ }}-approval-release-namespace
+subjects:
+  - kind: ServiceAccount
+    name: {{ include "agent-manager.serviceAccountName" $ }}
+    namespace: {{ $.Release.Namespace }}
+{{- end }}
 {{- end }}

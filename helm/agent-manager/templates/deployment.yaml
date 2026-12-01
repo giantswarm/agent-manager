@@ -183,6 +183,9 @@ spec:
             {{- end }}
             - {{ printf "--approval-platform-releases=%s" (toJson .) | quote }}
             {{- end }}
+            {{- with $.Values.muster.toolApproval.releaseNamespaces }}
+            - {{ printf "--approval-release-namespaces=%s" (join "," (uniq .)) | quote }}
+            {{- end }}
             {{- if $workspaces }}
             - --workspaces-tools-prefix={{ $.Values.muster.workspacesToolsPrefix }}
             {{- end }}

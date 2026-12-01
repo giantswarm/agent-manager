@@ -264,3 +264,90 @@ func TestParsePlatformReleases(t *testing.T) {
 		assert.Error(t, err, name)
 	}
 }
+
+// A trusted release namespace (muster.toolApproval.releaseNamespaces, an
+// installation's own GitOps namespace): a release there carries the settings
+// of the agent it renders, without being listed one by one; it must still
+// render this very Agent, and a platform-listed agent still binds only
+// through its own release.
+func TestATrustedReleaseNamespaceCarriesTheSettingsOfTheAgentsItRenders(t *testing.T) {
+	targetingKagent := func(hr *unstructured.Unstructured) {
+		_ = unstructured.SetNestedField(hr.Object, "kagent", "spec", "targetNamespace")
+		_ = unstructured.SetNestedField(hr.Object, "alert-review", "spec", "releaseName")
+	}
+	t.Run("a release there that renders the agent binds its settings", func(t *testing.T) {
+		a := newApprovalFixture(t, nil)
+		a.renderedBy(t, "flux-gitops", "alert-review", askingValues(), targetingKagent)
+		a.svc.cfg.ReleaseNamespaces = []string{"flux-gitops"}
+		b := a.start(t)
+		require.NotNil(t, b.Approval)
+		assert.Equal(t, []muster.ApprovalEntry{{Entry: "server:github", Setting: "Ask"}, {Entry: "tool:x_github_merge_pull_request", Setting: "Block"}}, b.Approval.Entries)
+	})
+	t.Run("a release there without settings binds with none", func(t *testing.T) {
+		a := newApprovalFixture(t, nil)
+		a.renderedBy(t, "flux-gitops", "alert-review", map[string]any{"modelConfig": map[string]any{"name": "default-model-config"}, "toolset": []any{"server:github"}}, targetingKagent)
+		a.svc.cfg.ReleaseNamespaces = []string{"flux-gitops"}
+		b := a.start(t)
+		require.NotNil(t, b.Approval)
+		assert.Empty(t, b.Approval.Entries)
+	})
+	t.Run("not trusted: refused", func(t *testing.T) {
+		a := newApprovalFixture(t, nil)
+		a.renderedBy(t, "flux-gitops", "alert-review", askingValues(), targetingKagent)
+		a.svc.cfg.ReleaseNamespaces = []string{"another"}
+		err := a.startErr(t)
+		require.ErrorIs(t, err, ErrApprovalUnavailable)
+		assert.Contains(t, err.Error(), "which agent-manager does not accept")
+		assert.Empty(t, a.bindings.Bound, "nothing bound")
+	})
+	t.Run("a release there that renders another agent: refused", func(t *testing.T) {
+		a := newApprovalFixture(t, nil)
+		a.renderedBy(t, "flux-gitops", "alert-review", askingValues(), func(hr *unstructured.Unstructured) {
+			_ = unstructured.SetNestedField(hr.Object, "kagent", "spec", "targetNamespace")
+			_ = unstructured.SetNestedField(hr.Object, "other", "spec", "releaseName")
+		})
+		a.svc.cfg.ReleaseNamespaces = []string{"flux-gitops"}
+		err := a.startErr(t)
+		require.ErrorIs(t, err, ErrApprovalUnavailable)
+		assert.Contains(t, err.Error(), "which renders the Agent kagent/other instead")
+		assert.Empty(t, a.bindings.Bound, "nothing bound")
+	})
+	t.Run("a platform agent relabelled to a trusted namespace: refused", func(t *testing.T) {
+		a := newApprovalFixture(t, nil)
+		a.renderedBy(t, "agent-platform", "alert-review", askingValues(), targetingKagent)
+		a.listed("agent-platform", "alert-review")
+		mustCreate(t, a.fixture, hrGVR, func() *unstructured.Unstructured {
+			hr := helmRelease("flux-gitops", "decoy", map[string]any{"agent": map[string]any{"name": "alert-review"}, "tools": []any{"server:github"}}, true, nil)
+			_ = unstructured.SetNestedField(hr.Object, "kagent", "spec", "targetNamespace")
+			return hr
+		}())
+		a.svc.cfg.ReleaseNamespaces = []string{"flux-gitops"}
+		a.relabel(t, "flux-gitops", "decoy")
+		err := a.startErr(t)
+		require.ErrorIs(t, err, ErrApprovalUnavailable)
+		assert.Contains(t, err.Error(), "rendered by the platform's HelmRelease agent-platform/alert-review")
+		assert.Empty(t, a.bindings.Bound, "nothing bound")
+	})
+}
+
+// Two releases of a trusted release namespace rendering the same Agent (one
+// stale, with weaker settings): the Agent's labels, which its editors may
+// change, must not choose between them.
+func TestASecondRendererInATrustedReleaseNamespaceRefusesTheStart(t *testing.T) {
+	a := newApprovalFixture(t, nil)
+	a.renderedBy(t, "flux-gitops", "alert-review", askingValues(), func(hr *unstructured.Unstructured) {
+		_ = unstructured.SetNestedField(hr.Object, "kagent", "spec", "targetNamespace")
+		_ = unstructured.SetNestedField(hr.Object, "alert-review", "spec", "releaseName")
+	})
+	stale := helmRelease("flux-gitops", "alert-review-old", map[string]any{"agent": map[string]any{"name": "alert-review"}, "tools": []any{"server:github"}}, true, nil)
+	_ = unstructured.SetNestedField(stale.Object, "kagent", "spec", "targetNamespace")
+	mustCreate(t, a.fixture, hrGVR, stale)
+	a.svc.cfg.ReleaseNamespaces = []string{"flux-gitops"}
+	for _, label := range []string{"alert-review", "alert-review-old"} {
+		a.relabel(t, "flux-gitops", label)
+		err := a.startErr(t)
+		require.ErrorIs(t, err, ErrApprovalUnavailable, label)
+		assert.Contains(t, err.Error(), "rendered by more than one HelmRelease in the trusted release namespace flux-gitops")
+		assert.Empty(t, a.bindings.Bound, "nothing bound")
+	}
+}

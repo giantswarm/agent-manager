@@ -578,6 +578,14 @@ muster:
     # any other agent from the release agent-manager created for it. The
     # ServiceAccount gets `get` on exactly these releases.
     platformReleases: []  # @schema item: object ; itemProperties: {namespace: {type: string, minLength: 1}, name: {type: string, minLength: 1}, agent: {type: object, required: [namespace, name], properties: {namespace: {type: string, minLength: 1}, name: {type: string, minLength: 1}}}}
+    # -- Namespaces whose HelmReleases may carry the tool approval settings of
+    # any agent they render, named by the Agent's Flux labels: an
+    # installation's own GitOps namespace. Whoever may write a release there
+    # is trusted like a release listed in `platformReleases`; the release must
+    # still render that very Agent, and be the only release there that does.
+    # The ServiceAccount gets `get` and `list` on HelmReleases in each. Empty:
+    # only agent-manager's own releases and `platformReleases`.
+    releaseNamespaces: []  # @schema item: string ; uniqueItems: true
     # -- Agents whose HelmRelease is on another cluster, with that release's
     # approval values, `{namespace, name, release: {namespace, name}, values}`
     # each; the agent-platform chart sets the default agent's for a remote

@@ -77,10 +77,13 @@ type serveOptions struct {
 	// approvalPlatformReleases are the releases the platform renders agents
 	// with on this cluster (JSON, agents.PlatformRelease).
 	approvalPlatformReleases string
-	workspacesPrefix         string
-	toolchainsPrefix         string
-	helmReleaseAPI           string
-	ociRepositoryAPI         string
+	// approvalReleaseNamespaces are the namespaces whose HelmReleases may
+	// carry the settings of the agents they render (comma-separated).
+	approvalReleaseNamespaces string
+	workspacesPrefix          string
+	toolchainsPrefix          string
+	helmReleaseAPI            string
+	ociRepositoryAPI          string
 
 	chartOCIURL           string
 	chartSemver           string
@@ -176,6 +179,7 @@ environment variable named next to it; flags win over the environment.`,
 	f.StringVar(&o.approvalSenderTokenFile, "muster-approval-sender-token-file", envOr("AGENT_MANAGER_MUSTER_APPROVAL_SENDER_TOKEN_FILE", ""), "agent-manager's projected ServiceAccount token (audience muster), re-read per call: sent with every bind so muster takes the agent's tool approval settings and grants, and with every grant drop. Empty: sessions are bound without approval settings. Needs --muster-bindings-url, --muster-mcp-url and --approval-grants-namespace (AGENT_MANAGER_MUSTER_APPROVAL_SENDER_TOKEN_FILE)")
 	f.StringVar(&o.approvalPlatformAgents, "approval-platform-agents", envOr("AGENT_MANAGER_APPROVAL_PLATFORM_AGENTS", ""), "JSON list of agents rendered by a HelmRelease agent-manager cannot read (on another cluster), each {namespace, name, release: {namespace, name}, values: {tools, toolset, default, muster}} with that release's approval values: a session of one binds these values, refused unless the Agent's Flux labels name the release and its X-Muster-Tool-Approval header, where rendered, matches (AGENT_MANAGER_APPROVAL_PLATFORM_AGENTS)")
 	f.StringVar(&o.approvalPlatformReleases, "approval-platform-releases", envOr("AGENT_MANAGER_APPROVAL_PLATFORM_RELEASES", ""), "JSON list of the HelmReleases the platform renders agents with on this cluster, each {namespace, name, agent: {namespace, name}}: the only release other than the one agent-manager creates for an agent (in its namespace, named after it) whose settings a session binds, and an agent listed here is refused unless its Flux labels name that release (AGENT_MANAGER_APPROVAL_PLATFORM_RELEASES)")
+	f.StringVar(&o.approvalReleaseNamespaces, "approval-release-namespaces", envOr("AGENT_MANAGER_APPROVAL_RELEASE_NAMESPACES", ""), "Comma-separated namespaces whose HelmReleases may carry the tool approval settings of any agent they render, named by the Agent's Flux labels (an installation's own GitOps namespace): whoever may write a release there is trusted like a release listed in --approval-platform-releases; the release must render that very Agent (AGENT_MANAGER_APPROVAL_RELEASE_NAMESPACES)")
 	f.StringVar(&o.approvalGrantsNamespace, "approval-grants-namespace", envOr("AGENT_MANAGER_APPROVAL_GRANTS_NAMESPACE", ""), "agent-manager's own namespace, where it keeps the agents' approval grants (ConfigMaps approval-grants-<agent uid>, written with its ServiceAccount). Empty: no grant is recorded and set_agent_approval refuses one (AGENT_MANAGER_APPROVAL_GRANTS_NAMESPACE)")
 	f.StringVar(&o.workspacesPrefix, "workspaces-tools-prefix", envOr("AGENT_MANAGER_WORKSPACES_TOOLS_PREFIX", ""), "The workspace-manager's tool prefix in muster (x_workspace-manager_). Empty: a start_session on an agent with a default workspace that names no workspace is refused. Needs --muster-mcp-url and --muster-bindings-url (AGENT_MANAGER_WORKSPACES_TOOLS_PREFIX)")
 	f.StringVar(&o.toolchainsPrefix, "toolchains-tools-prefix", envOr("AGENT_MANAGER_TOOLCHAINS_TOOLS_PREFIX", ""), "The toolchain-manager's tool prefix in muster (x_toolchain-manager_): start_session asks its list_toolchains, as the caller, and starts a toolchain only at a version it lists, the newest listed when none is named. Empty: any version the registry carries starts. Needs --muster-mcp-url and --toolchain-repository (AGENT_MANAGER_TOOLCHAINS_TOOLS_PREFIX)")
@@ -553,26 +557,27 @@ func runServe(ctx context.Context, o *serveOptions) error {
 			SkillsGitAuthSecretName:          o.skillsGitAuth,
 			SkillsGitAuthPreviousSecretNames: splitList(o.skillsGitAuthPrev),
 		},
-		SkillsBootSecret: bootSecret,
-		KagentAPIVersion: kagentVersion,
-		Version:          build.Version,
-		GitHub:           gitHubRemote(resolveGitHub != nil, o.githubAPIURL),
-		GitHubUser:       resolveGitHub,
-		Sessions:         sessions,
-		Bindings:         bindings,
-		Workspaces:       workspaceManager,
-		ToolchainCatalog: toolchainCatalog,
-		ToolsetBound:     o.musterActorBearer,
-		HarnessEgress:    harnessEgress,
-		Toolchains:       toolchains,
-		Tenants:          tenantSetOrNil(orgNamespaces),
-		SkillManager:     skillManager,
-		Installation:     o.installation,
-		Approvals:        approvals,
-		Grants:           grants,
-		ApprovalReader:   approvalReader,
-		PlatformAgents:   platformAgents,
-		PlatformReleases: platformReleases,
+		SkillsBootSecret:  bootSecret,
+		KagentAPIVersion:  kagentVersion,
+		Version:           build.Version,
+		GitHub:            gitHubRemote(resolveGitHub != nil, o.githubAPIURL),
+		GitHubUser:        resolveGitHub,
+		Sessions:          sessions,
+		Bindings:          bindings,
+		Workspaces:        workspaceManager,
+		ToolchainCatalog:  toolchainCatalog,
+		ToolsetBound:      o.musterActorBearer,
+		HarnessEgress:     harnessEgress,
+		Toolchains:        toolchains,
+		Tenants:           tenantSetOrNil(orgNamespaces),
+		SkillManager:      skillManager,
+		Installation:      o.installation,
+		Approvals:         approvals,
+		Grants:            grants,
+		ApprovalReader:    approvalReader,
+		PlatformAgents:    platformAgents,
+		PlatformReleases:  platformReleases,
+		ReleaseNamespaces: splitList(o.approvalReleaseNamespaces),
 		// Every listing reports the default agent: read it once per
 		// caller and quarter minute, not per call.
 		DefaultAgentTTL: 15 * time.Second,
