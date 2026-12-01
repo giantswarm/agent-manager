@@ -873,6 +873,9 @@ and without the caller's token a session operation is `401 unauthenticated`.
   created, and when its first turn already carries the first message (the
   message id is derived from the `requestId`) it answers that turn's latest
   state and sends nothing, so a retry after a lost answer starts no second turn.
+  The first-message A2A call requests kagent's HITL extension, so an approval
+  or URL interaction can pause that turn for the person. The portal resumes
+  the same task after the person's answer; activating HITL grants no approval.
   A start refused after kagent created its session deletes it again, which
   spends the `requestId`: a retry with it is refused `conflict`; use a new one
   (reuse one only when no answer came back).
