@@ -64,13 +64,6 @@ func (s *Service) createCommit(ctx context.Context, c kube.Client, req CreateReq
 	if err := apply(ctx, c.Dynamic(), []write{{gvr: GVR, kind: orgKind, op: opCreate, obj: obj.Object, name: req.Name, what: what, reason: way}}, true); err != nil {
 		return nil, err
 	}
-	isSecret, err := cm.secretFiles(ctx)
-	if err != nil {
-		return nil, err
-	}
-	if err := refusePlainAsSecret(isSecret, objFile, orgKind, req.Name); err != nil {
-		return nil, err
-	}
 
 	// The organization's own Kustomization applies the content path from the
 	// operator's first reconcile on: an empty kustomization.yaml makes it a
@@ -134,13 +127,6 @@ func (s *Service) updateCommit(ctx context.Context, c kube.Client, u *unstructur
 		return nil, err
 	}
 	setAnnotation(file, PruneAnnotation, PruneDisabled)
-	isSecret, err := cm.secretFiles(ctx)
-	if err != nil {
-		return nil, err
-	}
-	if err := refusePlainAsSecret(isSecret, p, orgKind, req.Name); err != nil {
-		return nil, err
-	}
 	// The dry run is of what the file will say, on the live object; the
 	// answer is the live object with the change.
 	next := file.DeepCopy()
