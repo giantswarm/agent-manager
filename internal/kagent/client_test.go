@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/a2aproject/a2a-go/v2/a2a"
 	a2apb "github.com/a2aproject/a2a-go/v2/a2apb/v1"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -238,6 +239,13 @@ func TestCreateSessionAndSendMessage(t *testing.T) {
 
 	calls := ctrl.Calls()
 	assertCallerOnly(t, calls)
+	for _, call := range calls {
+		if call.Method == "SendStreamingMessage" {
+			assert.Equal(t, []string{"https://kagent.dev/extensions/hitl/v1"}, call.Metadata.Get(a2a.SvcParamExtensions))
+		} else {
+			assert.Empty(t, call.Metadata.Get(a2a.SvcParamExtensions), call.Method)
+		}
+	}
 	send := calls[len(calls)-1].Request.(*a2apb.SendMessageRequest)
 	assert.Equal(t, "kagent/sre", send.GetTenant())
 	assert.Equal(t, s.GetId(), send.GetMessage().GetContextId(), "the session is the message's context")

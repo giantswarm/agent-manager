@@ -44,6 +44,8 @@ const (
 	SchemeTLS       = "grpcs"
 )
 
+const hitlExtensionURI = "https://kagent.dev/extensions/hitl/v1"
+
 const (
 	// pageSize is the controller's cap for ListSessions and ListTasks.
 	pageSize = 100
@@ -365,6 +367,7 @@ func (c *Client) SendMessage(ctx context.Context, token string, agent Ref, conte
 	if err != nil {
 		return nil, err
 	}
+	ctx = metadata.AppendToOutgoingContext(ctx, a2a.SvcParamExtensions, hitlExtensionURI)
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	stream, err := c.a2a.SendStreamingMessage(ctx, &a2apb.SendMessageRequest{
