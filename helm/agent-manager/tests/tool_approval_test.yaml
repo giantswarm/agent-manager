@@ -196,6 +196,43 @@ tests:
           path: spec.template.spec.containers[0].args
           content: '--approval-platform-releases=[{"agent":{"name":"default-agent","namespace":"kagent"},"name":"default-agent","namespace":"agent-platform"}]'
 
+  - it: passes the trusted release namespaces
+    template: templates/deployment.yaml
+    set:
+      muster.toolApproval.releaseNamespaces: [flux-giantswarm, flux-gitops]
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].args
+          content: "--approval-release-namespaces=flux-giantswarm,flux-gitops"
+
+  - it: grants get on every HelmRelease of each trusted release namespace
+    template: templates/tool-approval-rbac.yaml
+    release:
+      namespace: agent-platform
+    set:
+      muster.toolApproval.enabled: true
+      oauth.downstream.enabled: false
+      muster.toolApproval.releaseNamespaces: [flux-giantswarm]
+    asserts:
+      - equal:
+          path: rules
+          value:
+            - apiGroups: ["helm.toolkit.fluxcd.io"]
+              resources: ["helmreleases"]
+              verbs: ["get"]
+        documentIndex: 3
+      - equal:
+          path: metadata.namespace
+          value: flux-giantswarm
+        documentIndex: 3
+      - equal:
+          path: subjects[0]
+          value:
+            kind: ServiceAccount
+            name: RELEASE-NAME-agent-manager
+            namespace: agent-platform
+        documentIndex: 4
+
   - it: refuses a platform release without the agent it renders
     template: templates/deployment.yaml
     set:

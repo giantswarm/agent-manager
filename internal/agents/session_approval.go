@@ -258,8 +258,11 @@ func (s *Service) platformRelease(ref kagent.Ref) (PlatformRelease, bool) {
 // (muster.toolApproval.platformReleases) is bound only through the release
 // configured for it, and any other agent only through the release agent-manager
 // itself creates for it (create_agent: in the agent's namespace, named after
-// the agent). Anything else refuses the start; for a platform agent so does an
-// Agent whose labels are missing.
+// the agent), or through a release in one of the trusted release namespaces
+// (muster.toolApproval.releaseNamespaces), whose writers the installation
+// trusts like its platform list; agentRelease then checks that the release
+// renders this very Agent. Anything else refuses the start; for a platform
+// agent so does an Agent whose labels are missing.
 func (s *Service) acceptRelease(ref kagent.Ref, haveAgent bool, labelName, hrNs string) error {
 	if pr, ok := s.platformRelease(ref); ok {
 		if haveAgent && labelName == pr.Name && hrNs == pr.Namespace {
@@ -267,10 +270,10 @@ func (s *Service) acceptRelease(ref kagent.Ref, haveAgent bool, labelName, hrNs 
 		}
 		return approvalUnavailablef("agent %s is rendered by the platform's HelmRelease %s/%s (agent-manager's muster.toolApproval.platformReleases), but its %s and %s labels name %q/%q, so its tool approval settings are unknown; a session without them would drop the agent's Ask and Block", ref.Tenant(), pr.Namespace, pr.Name, HelmReleaseNamespaceLabel, HelmReleaseNameLabel, hrNs, labelName)
 	}
-	if labelName == "" || (labelName == ref.Name && hrNs == ref.Namespace) {
+	if labelName == "" || (labelName == ref.Name && hrNs == ref.Namespace) || slices.Contains(s.cfg.ReleaseNamespaces, hrNs) {
 		return nil
 	}
-	return approvalUnavailablef("agent %s names HelmRelease %s/%s as its renderer (its %s and %s labels), which agent-manager does not accept: only the release it creates for the agent (%s/%s), or one the platform configures for it (muster.toolApproval.platformReleases), carries an agent's tool approval settings, so they are unknown; a session without them would drop the agent's Ask and Block", ref.Tenant(), hrNs, labelName, HelmReleaseNamespaceLabel, HelmReleaseNameLabel, ref.Namespace, ref.Name)
+	return approvalUnavailablef("agent %s names HelmRelease %s/%s as its renderer (its %s and %s labels), which agent-manager does not accept: only the release it creates for the agent (%s/%s), one the platform configures for it (muster.toolApproval.platformReleases), or one in a trusted release namespace (muster.toolApproval.releaseNamespaces) carries an agent's tool approval settings, so they are unknown; a session without them would drop the agent's Ask and Block", ref.Tenant(), hrNs, labelName, HelmReleaseNamespaceLabel, HelmReleaseNameLabel, ref.Namespace, ref.Name)
 }
 
 // readFirst gets an object with the first reader not refused; an object all

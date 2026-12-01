@@ -119,8 +119,10 @@ muster reviews. `delete_session` unbinds with the same token.
   Agents listed in `muster.toolApproval.platformReleases` (the default agent)
   are bound by that release only; the start is refused when their labels name
   another. Any other agent is bound by the release `create_agent` made
-  (agent's namespace, agent's name); a label naming another release is refused.
-  The release must render that very Agent. Reads use agent-manager's
+  (agent's namespace, agent's name), or by a release in a namespace listed in
+  `muster.toolApproval.releaseNamespaces` (an installation's own GitOps
+  namespace, whose writers it trusts); a label naming another release is
+  refused. The release must render that very Agent. Reads use agent-manager's
   ServiceAccount, else the person starting the Session.
 - **Release on another cluster**: `muster.toolApproval.platformAgents` carries
   the release's `tools`, `default` and `muster.requireApproval`, bound without
