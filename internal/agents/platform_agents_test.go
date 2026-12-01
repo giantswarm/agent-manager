@@ -12,7 +12,6 @@ import (
 	k8stesting "k8s.io/client-go/testing"
 
 	"github.com/giantswarm/agent-manager/internal/kagent"
-	"github.com/giantswarm/agent-manager/internal/kube/kubetest"
 	"github.com/giantswarm/agent-manager/internal/muster"
 )
 
@@ -149,16 +148,7 @@ func TestAPlatformAgentStartIsRefusedWhenItsObjectsAreUnreadable(t *testing.T) {
 		t.Run(resource, func(t *testing.T) {
 			a := newApprovalFixture(t, nil)
 			p := a.onRemoteTarget(t, remoteAskingValues())
-			client, err := a.svc.kube.Client(dana(t))
-			require.NoError(t, err)
-			denied := kubetest.NewDynamicClient()
-			denied.PrependReactor("get", "*", func(act k8stesting.Action) (bool, runtime.Object, error) {
-				obj, err := client.Dynamic().Resource(act.GetResource()).Namespace(act.GetNamespace()).Get(t.Context(), act.(k8stesting.GetAction).GetName(), metav1.GetOptions{})
-				return true, obj, err
-			})
-			denied.PrependReactor("get", resource, func(k8stesting.Action) (bool, runtime.Object, error) {
-				return true, nil, forbiddenErr(resource)
-			})
+			denied := readerRefusing(t, a, resource)
 			_, bound, err := a.svc.platformAgentApproval(dana(t), []dynamic.Interface{denied, denied}, kagent.Ref{Namespace: "kagent", Name: "alert-review"}, p, true, nil)
 			require.ErrorIs(t, err, ErrForbidden)
 			assert.Contains(t, err.Error(), "neither by agent-manager's ServiceAccount nor by you (get "+resource+")")

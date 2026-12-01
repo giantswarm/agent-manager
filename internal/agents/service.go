@@ -119,10 +119,11 @@ type Config struct {
 	// Grants keeps the approval grants (internal/approvalgrants). Nil: no
 	// grant is recorded, and set_agent_approval refuses one.
 	Grants approvalgrants.Store
-	// ApprovalReader reads an agent's HelmRelease for its Session binding
-	// when the caller may not: agent-manager's own ServiceAccount client,
-	// granted get on helmreleases where it binds approval settings. Nil: the
-	// caller's own read.
+	// ApprovalReader is the first reader of each object a Session start
+	// checks for its agent's approval settings (the Agent, the release, the
+	// agent's RemoteMCPServer): agent-manager's own ServiceAccount client,
+	// granted get on helmreleases where it binds approval settings; the
+	// caller's client reads what it may not. Nil: the caller's own read.
 	ApprovalReader kube.Client
 	// PlatformAgents are agents rendered by a release on another cluster,
 	// with that release's approval values (PlatformAgent): a Session of one
