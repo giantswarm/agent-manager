@@ -553,11 +553,13 @@ func (c *agentCommit) open(ctx context.Context, write map[string][]byte, remove 
 // before it prunes the agent's release. This holds for every target: an
 // organization's content path, the path of the Kustomization that applies
 // the agent, and a path the caller names. A path with a kustomization.yaml
-// stays: layout.Build takes agent-manager out of its list. The organization
-// tools keep a content path the same way (organizations' leaveToFlux).
+// stays: layout.Build takes agent-manager out of its list. So does the
+// repository's root, a target with no directory, which no merge removes. The
+// organization tools keep a content path the same way (organizations'
+// leaveToFlux).
 func (c *agentCommit) keepTargetPath(ctx context.Context, change *commit.Change, files []layout.File) ([]layout.File, error) {
 	own := path.Join(c.loc.directory().Path(), layout.KustomizationFile)
-	if !slices.ContainsFunc(files, func(f layout.File) bool { return f.Path == own && f.Action == layout.Remove }) {
+	if c.loc.Directory == "" || !slices.ContainsFunc(files, func(f layout.File) bool { return f.Path == own && f.Action == layout.Remove }) {
 		return files, nil
 	}
 	marker := path.Join(c.loc.Directory, KeepFile)
