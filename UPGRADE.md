@@ -7,7 +7,7 @@ A section is headed with the version that ships it (`## 4.1.0 — <title>`).
 A pull request that adds notes heads them `## Next — <title>`; the release
 renames each `Next` to its version.
 
-## Next — tool approval per agent
+## 4.1.0 — tool approval per agent
 
 - **Tool approval is off by default.** `muster.toolApproval.enabled` defaults
   to `false`. The agent-platform chart turns it on from 4.188.0, where muster
