@@ -123,7 +123,7 @@ func (s *Service) recreatedAgentGrants(ctx context.Context, agent approvalgrants
 		}
 		reader = client
 	}
-	hr, _, err := s.agentRelease(ctx, []dynamic.Interface{reader.Dynamic()}, kagent.Ref{Namespace: agent.Namespace, Name: agent.Name})
+	hr, err := s.agentRelease(ctx, []dynamic.Interface{reader.Dynamic()}, kagent.Ref{Namespace: agent.Namespace, Name: agent.Name})
 	if err != nil || hr == nil || string(hr.GetUID()) == agent.UID {
 		return nil, false
 	}

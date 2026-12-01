@@ -122,18 +122,30 @@ muster reviews. `delete_session` unbinds with the same token.
   (agent's namespace, agent's name), or by a release in a namespace listed in
   `muster.toolApproval.releaseNamespaces` (an installation's own GitOps
   namespace, whose writers it trusts); a label naming another release is
-  refused. The release must render that very Agent. Reads use agent-manager's
-  ServiceAccount, else the person starting the Session.
+  refused. The release must render that very Agent.
+- **Who reads**: each object the start checks (the Agent, the release, the
+  agent's RemoteMCPServer) is read by the first reader that may:
+  agent-manager's ServiceAccount, else the person starting the Session. The
+  ServiceAccount gets HelmReleases where this chart grants it (the managed
+  namespaces, `platformReleases`, `releaseNamespaces`) and, with tool approval
+  on, in every organization namespace, through the binding
+  agent-platform-operator keeps there (`get` on HelmReleases only). It reads no
+  other kind there: the Agent and the RemoteMCPServer are read as the person.
 - **Release on another cluster**: `muster.toolApproval.platformAgents` carries
   the release's `tools`, `default` and `muster.requireApproval`, bound without
   grants. The start is refused when the Agent is unreadable, its labels name
   another release, or its RemoteMCPServer's `X-Muster-Tool-Approval` differs.
 - **Refused** (`approval_unavailable`) rather than run without the agent's
-  `Ask` and `Block`: the release is unreadable; a Flux-rendered agent has no
-  release or one rendering another Agent; the release takes `spec.valuesFrom`
-  with settings (only inline values are bound); this installation does not bind
-  settings; muster did not take them (`X-Muster-Approval-Settings` not
+  `Ask` and `Block`: a Flux-rendered agent has no release or one rendering
+  another Agent; the release takes `spec.valuesFrom` with settings, inline or
+  in the `X-Muster-Tool-Approval` header of the agent's RemoteMCPServer (only
+  inline values are bound; also with tool approval off); this installation does
+  not bind settings; muster did not take them (`X-Muster-Approval-Settings` not
   `bound`; the binding is removed again).
+- **Refused** (`forbidden`) when no reader may read an object the start
+  checks: the Agent or the release, or, for a release with `spec.valuesFrom`
+  and no inline settings, the agent's RemoteMCPServer (also with tool approval
+  off). Any other error of these reads fails the start.
 - A muster without per-agent settings refuses the bind's new fields: agents
   without settings still bind, agents with settings are refused.
 - The bindings URL defaults to muster's in-cluster Service over http (a log

@@ -14,6 +14,7 @@ import (
 	k8stesting "k8s.io/client-go/testing"
 
 	"github.com/giantswarm/agent-manager/internal/approvalgrants"
+	"github.com/giantswarm/agent-manager/internal/kagent"
 	apiv1alpha1 "github.com/giantswarm/agent-manager/internal/kagent/gen/kagent/api/v1alpha1"
 	"github.com/giantswarm/agent-manager/internal/kube"
 	"github.com/giantswarm/agent-manager/internal/kube/kubetest"
@@ -40,6 +41,34 @@ func forbiddenServiceAccountReader(t *testing.T, a *approvalFixture) saReader {
 		return true, nil, forbiddenErr("helmreleases")
 	})
 	return saReader{Client: base, dyn: dyn}
+}
+
+// readerRefusing is a reader that gets what the caller may get, except the
+// resource named, whose gets it is refused.
+func readerRefusing(t *testing.T, a *approvalFixture, resource string) dynamic.Interface {
+	t.Helper()
+	client, err := a.svc.kube.Client(dana(t))
+	require.NoError(t, err)
+	dyn := kubetest.NewDynamicClient()
+	dyn.PrependReactor("get", "*", func(act k8stesting.Action) (bool, runtime.Object, error) {
+		if act.GetResource().Resource == resource {
+			return true, nil, forbiddenErr(resource)
+		}
+		obj, err := client.Dynamic().Resource(act.GetResource()).Namespace(act.GetNamespace()).Get(t.Context(), act.(k8stesting.GetAction).GetName(), metav1.GetOptions{})
+		return true, obj, err
+	})
+	return dyn
+}
+
+// takeValuesFrom makes alert-review's release take values from a ConfigMap
+// too (spec.valuesFrom), which agent-manager does not read.
+func (a *approvalFixture) takeValuesFrom(t *testing.T) {
+	t.Helper()
+	hr, err := a.dyn.Resource(hrGVR).Namespace("kagent").Get(t.Context(), "alert-review", metav1.GetOptions{})
+	require.NoError(t, err)
+	require.NoError(t, unstructured.SetNestedSlice(hr.Object, []any{map[string]any{"kind": "ConfigMap", "name": "more"}}, "spec", "valuesFrom"))
+	_, err = a.dyn.Resource(hrGVR).Namespace("kagent").Update(t.Context(), hr, metav1.UpdateOptions{})
+	require.NoError(t, err)
 }
 
 // where the ServiceAccount may not read the release, it is read as the
@@ -164,23 +193,79 @@ func TestValuesFromWithSettingsOnlyInTheRenderedHeaderRefusesAStart(t *testing.T
 		"agent": map[string]any{"name": "alert-review"}, "modelConfig": map[string]any{"name": "default-model-config"},
 		"tools": []any{"server:github"},
 	})
-	hr, err := a.dyn.Resource(hrGVR).Namespace("kagent").Get(t.Context(), "alert-review", metav1.GetOptions{})
-	require.NoError(t, err)
-	require.NoError(t, unstructured.SetNestedSlice(hr.Object, []any{map[string]any{"kind": "ConfigMap", "name": "more"}}, "spec", "valuesFrom"))
-	_, err = a.dyn.Resource(hrGVR).Namespace("kagent").Update(t.Context(), hr, metav1.UpdateOptions{})
-	require.NoError(t, err)
+	a.takeValuesFrom(t)
 	require.NoError(t, a.startErr(t), "valuesFrom without settings starts")
 
-	server, err := a.dyn.Resource(serverGVR).Namespace("kagent").Get(t.Context(), "alert-review", metav1.GetOptions{})
-	require.NoError(t, err)
-	headers, _, _ := unstructured.NestedSlice(server.Object, "spec", "headersFrom")
-	headers = append(headers, map[string]any{"name": ToolApprovalHeader, "value": "server:github=Block"})
-	require.NoError(t, unstructured.SetNestedSlice(server.Object, headers, "spec", "headersFrom"))
-	_, err = a.dyn.Resource(serverGVR).Namespace("kagent").Update(t.Context(), server, metav1.UpdateOptions{})
-	require.NoError(t, err)
-	err = a.startErr(t)
+	a.setApprovalHeader(t, "server:github=Block")
+	err := a.startErr(t)
 	require.ErrorIs(t, err, ErrApprovalUnavailable)
 	assert.Contains(t, err.Error(), "valuesFrom")
+}
+
+// On a release with valuesFrom and no inline settings, the agent's
+// RemoteMCPServer is read by the first reader that may, not by the one that
+// read the release: in an organization namespace agent-manager's
+// ServiceAccount may get the release but not the RemoteMCPServer. A
+// RemoteMCPServer no reader may get, or whose read fails, refuses the start;
+// an absent one carries no header. Called below the start, whose live
+// toolset reads the RemoteMCPServer as the caller first.
+func TestValuesFromReadsTheRemoteMCPServerWithTheFirstReaderThatMay(t *testing.T) {
+	for name, tc := range map[string]struct {
+		caller func(t *testing.T, a *approvalFixture)
+		is     error
+		want   string
+	}{
+		"the ServiceAccount may not, the caller may: its header refuses": {
+			caller: func(t *testing.T, a *approvalFixture) { a.setApprovalHeader(t, "server:github=Block") },
+			is:     ErrApprovalUnavailable,
+			want:   "takes values from spec.valuesFrom and carries tool approval settings",
+		},
+		"no reader may: refused": {
+			caller: func(t *testing.T, a *approvalFixture) {
+				a.dyn.PrependReactor("get", "remotemcpservers", func(k8stesting.Action) (bool, runtime.Object, error) {
+					return true, nil, forbiddenErr("remotemcpservers")
+				})
+			},
+			is:   ErrForbidden,
+			want: "RemoteMCPServer kagent/alert-review, which agent-manager checks before binding agent kagent/alert-review's tool approval settings, may be read neither by agent-manager's ServiceAccount nor by you (get remotemcpservers)",
+		},
+		"the read fails otherwise: the start fails with it": {
+			caller: func(t *testing.T, a *approvalFixture) {
+				a.dyn.PrependReactor("get", "remotemcpservers", func(k8stesting.Action) (bool, runtime.Object, error) {
+					return true, nil, errors.New("etcd unavailable")
+				})
+			},
+			want: "etcd unavailable",
+		},
+		"absent: no header, the start goes on": {
+			caller: func(t *testing.T, a *approvalFixture) {
+				require.NoError(t, a.dyn.Resource(serverGVR).Namespace("kagent").Delete(t.Context(), "alert-review", metav1.DeleteOptions{}))
+			},
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			a := newApprovalFixture(t, map[string]any{
+				"agent": map[string]any{"name": "alert-review"}, "modelConfig": map[string]any{"name": "default-model-config"},
+				"tools": []any{"server:github"},
+			})
+			a.takeValuesFrom(t)
+			base, err := a.svc.kube.Client(dana(t))
+			require.NoError(t, err)
+			a.svc.cfg.ApprovalReader = saReader{Client: base, dyn: readerRefusing(t, a, "remotemcpservers")}
+			tc.caller(t, a)
+
+			_, _, err = a.svc.sessionApproval(dana(t), kagent.Ref{Namespace: "kagent", Name: "alert-review"}, []string{"server:github"})
+			if tc.want == "" {
+				require.NoError(t, err)
+				return
+			}
+			require.Error(t, err)
+			if tc.is != nil {
+				require.ErrorIs(t, err, tc.is)
+			}
+			assert.Contains(t, err.Error(), tc.want)
+		})
+	}
 }
 
 // get_agent and list_agents send a pending sync again.
