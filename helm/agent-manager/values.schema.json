@@ -607,8 +607,7 @@
                             "type": "array",
                             "description": "Namespaces whose HelmReleases may carry the tool approval settings of any agent they render, named by the Agent's Flux labels: an installation's own GitOps namespace. Whoever may write a release there is trusted like a release listed in `platformReleases`; the release must still render that very Agent, and be the only release there that does. The ServiceAccount gets `get` and `list` on HelmReleases in each. Empty: only agent-manager's own releases and `platformReleases`.",
                             "items": {
-                                "type": "string",
-                                "minLength": 1
+                                "type": "string"
                             },
                             "uniqueItems": true
                         }
