@@ -88,9 +88,9 @@ Secret. Commits, over MCP and REST, use the configured RFC 8693 manager App gran
   have it. Without it, the merge removes `agent-manager/` and with it the content path,
   and the organization's Kustomization fails on a path that does not exist before it
   prunes the agent's HelmRelease. With it, Flux builds the path as an empty
-  kustomization and prunes the HelmRelease. This holds whether the agent tools found the
-  content path themselves or through the organization's own Kustomization, which builds
-  it. A dry run shows the `.gitkeep` in `commit.files`.
+  kustomization and prunes the HelmRelease. This holds for every target of the agent
+  tools, not only a content path (see "Write modes" in the README). A dry run shows the
+  `.gitkeep` in `commit.files`.
 - The admins are not a file of the content path: they are `spec.admins` of the
   organization's file, and agent-platform-operator binds them to `agent-platform:admin`
   in the organization namespace.

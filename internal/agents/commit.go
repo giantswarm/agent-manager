@@ -40,17 +40,18 @@ const KustomizationNamespaceLabel = "kustomize.toolkit.fluxcd.io/namespace"
 // layout, the one cluster-manager and model-manager write theirs to).
 const CommitDirectory = "agent-manager"
 
-// KeepFile keeps an organization's content path that has no
-// kustomization.yaml in git when a write in mode commit removes its last
+// KeepFile keeps a path that a Flux Kustomization builds, and that has no
+// kustomization.yaml in git, when a write in mode commit removes its last
 // file: Flux generates the path's kustomization, git keeps no empty
-// directory, and the organization's Kustomization, which builds the path,
-// would fail on a path that does not exist and prune nothing. Flux's
-// generator lists YAML files only, so the marker changes nothing of what it
-// builds. The organization tools and the agent tools write it.
+// directory, and the Kustomization would fail on a path that does not exist
+// and prune nothing. Flux's generator lists YAML files only, so the marker
+// changes nothing of what it builds. The organization tools write it in an
+// organization's content path, the agent tools above agent-manager's
+// directory of any target.
 const KeepFile = ".gitkeep"
 
 // KeepContent is KeepFile's content: why it is there.
-const KeepContent = "# Keeps this organization's content path in git when it has no other file: Flux generates its kustomization and prunes what left it.\n"
+const KeepContent = "# Keeps this path in git when it has no other file: Flux generates its kustomization and prunes what left it.\n"
 
 // GitHubRemote is what commit mode needs of GitHub: the pull request seams,
 // the reads of the base (at a branch, or at one commit its head resolves to)
@@ -115,11 +116,6 @@ type commitLocation struct {
 	// ServiceAccount has no right on OCIRepositories), and
 	// agent-platform-operator keeps the namespace's chart source live.
 	liveChartSource bool
-	// content marks the target as an organization's content path, found
-	// through organizationContent or through the organization's own
-	// Kustomization, which builds it: a write that empties agent-manager's
-	// directory there keeps the path (keepContentPath).
-	content bool
 }
 
 func (l commitLocation) directory() layout.Directory {
@@ -228,13 +224,10 @@ func explicitLocation(w WriteOptions) (commitLocation, error) {
 // names after the organization namespace. When the labels name that
 // Kustomization and the caller's read of it is refused, the location is the
 // organization's content path (organizationContent), which that Kustomization
-// builds from: the target of the organization's first agent. A target the
-// caller reads through that Kustomization is marked as the content path when
-// it is the same repository, branch and directory.
+// builds from: the target of the organization's first agent.
 func (s *Service) ownerLocation(ctx context.Context, st *site, obj *unstructured.Unstructured) (commitLocation, error) {
 	ks, err := labelledKustomization(ctx, st.flux, obj)
-	own := obj.GetLabels()[KustomizationNameLabel] == st.fluxNS
-	if errors.Is(err, ErrForbidden) && own {
+	if errors.Is(err, ErrForbidden) && obj.GetLabels()[KustomizationNameLabel] == st.fluxNS {
 		if loc, ok, orgErr := s.organizationContent(ctx, st); orgErr != nil || ok {
 			return loc, orgErr
 		}
@@ -242,23 +235,7 @@ func (s *Service) ownerLocation(ctx context.Context, st *site, obj *unstructured
 	if err != nil {
 		return commitLocation{}, err
 	}
-	loc, err := kustomizationLocation(ctx, st.flux, ks)
-	if err != nil || !own {
-		return loc, err
-	}
-	org, ok, err := s.organizationNamespace(ctx, st)
-	if err != nil {
-		return commitLocation{}, err
-	}
-	loc.content = ok && sameLocation(loc.Location, org.Content)
-	return loc, nil
-}
-
-// sameLocation reports whether a and b are the same directory on the same
-// branch of the same repository; GitHub ignores the case of owner and name.
-func sameLocation(a, b provenance.Location) bool {
-	return strings.EqualFold(a.Repository.Owner, b.Repository.Owner) && strings.EqualFold(a.Repository.Name, b.Repository.Name) &&
-		a.Branch == b.Branch && a.Directory == b.Directory
+	return kustomizationLocation(ctx, st.flux, ks)
 }
 
 // namespaceLocation is where a new agent of the site goes: the caller's target, else
@@ -374,7 +351,7 @@ func (s *Service) organizationContent(ctx context.Context, st *site) (commitLoca
 
 // contentLocation is the commit target of org's content path.
 func contentLocation(org OrganizationNamespace) commitLocation {
-	return commitLocation{Location: org.Content, liveChartSource: true, content: true}
+	return commitLocation{Location: org.Content, liveChartSource: true}
 }
 
 // releaseLocation is where an existing agent's release of the site lives in
@@ -508,19 +485,18 @@ func (c *agentCommit) requireReleaseFile(ctx context.Context, hr *unstructured.U
 // a pull request of it is open, the write adds its commit to that pull
 // request, as when every write of the object shared one head; otherwise the
 // write cuts a head branch of its own (Head) from the base, so no file of an
-// earlier, closed or merged, pull request of the agent rides along. In an
-// organization's content path, a write that empties agent-manager's
-// directory keeps the path (keepContentPath).
+// earlier, closed or merged, pull request of the agent rides along. A write
+// that empties agent-manager's directory keeps the target's path
+// (keepTargetPath).
 func (c *agentCommit) open(ctx context.Context, write map[string][]byte, remove []string, object, title, body string, dryRun bool) (*CommitResult, error) {
 	plan, err := layout.Build(ctx, c.remote, c.loc.directory(), write, remove)
 	if err != nil {
 		return nil, commitError(c.gh, err)
 	}
-	change, files := plan.Change(), plan.Files
-	if c.loc.content {
-		if files, err = c.keepContentPath(ctx, &change, files); err != nil {
-			return nil, err
-		}
+	change := plan.Change()
+	files, err := c.keepTargetPath(ctx, &change, plan.Files)
+	if err != nil {
+		return nil, err
 	}
 	out := &CommitResult{
 		Repository: c.loc.Repository.String(), Base: c.loc.Branch, Directory: c.loc.directory().Path(),
@@ -567,18 +543,19 @@ func (c *agentCommit) open(ctx context.Context, write map[string][]byte, remove 
 	return out, nil
 }
 
-// keepContentPath adds KeepFile to change, the plan layout.Build made for
-// agent-manager's directory in an organization's content path, and returns
-// files, the plan's files, with it. It does so when the plan empties the
-// directory (it removes the directory's kustomization.yaml with its last
-// file) and the base branch carries neither the content path's
-// kustomization.yaml nor KeepFile: Flux generates the content path's
-// kustomization, and the merge would otherwise remove the path, so the
-// organization's Kustomization would fail before it prunes the agent's
-// release. A content path with a kustomization.yaml stays: layout.Build takes
-// agent-manager out of its list. The organization tools keep the path the
-// same way (organizations' leaveToFlux).
-func (c *agentCommit) keepContentPath(ctx context.Context, change *commit.Change, files []layout.File) ([]layout.File, error) {
+// keepTargetPath adds KeepFile to change, the plan layout.Build made for
+// agent-manager's directory, and returns files, the plan's files, with it.
+// It does so when the plan empties the directory (it removes the directory's
+// kustomization.yaml with its last file) and the base branch carries neither
+// a kustomization.yaml nor KeepFile in the target's path, the directory
+// above: Flux generates that path's kustomization, and the merge could
+// otherwise remove the path, so the Kustomization that builds it would fail
+// before it prunes the agent's release. This holds for every target: an
+// organization's content path, the path of the Kustomization that applies
+// the agent, and a path the caller names. A path with a kustomization.yaml
+// stays: layout.Build takes agent-manager out of its list. The organization
+// tools keep a content path the same way (organizations' leaveToFlux).
+func (c *agentCommit) keepTargetPath(ctx context.Context, change *commit.Change, files []layout.File) ([]layout.File, error) {
 	own := path.Join(c.loc.directory().Path(), layout.KustomizationFile)
 	if !slices.ContainsFunc(files, func(f layout.File) bool { return f.Path == own && f.Action == layout.Remove }) {
 		return files, nil
