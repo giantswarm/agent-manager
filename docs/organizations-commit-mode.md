@@ -116,7 +116,8 @@ Secret. Commits, over MCP and REST, use the configured RFC 8693 manager App gran
    ```
 
    Do not write a rule that matches every file of the content path. gitops-commit then
-   treats each file as secret: it encrypts it once and never updates it again.
+   treats each file as secret and refuses every write of an object that is not a Secret,
+   since it would encrypt the file once and never update it again.
 
 2. **CODEOWNERS for the organization paths**, naming the platform team, and branch
    protection that requires a code owner's review:

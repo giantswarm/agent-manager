@@ -419,7 +419,9 @@ func GitHubRefusal(gh *GitHubUserAccessToken, auth *commit.AuthError) error {
 	return fmt.Errorf("%w: GitHub refused %s (status %d) with your grant of the GitHub App %s: the App must be installed on the repository and your account allowed to push to it", ErrForbidden, auth.Op, auth.Status, gh.App)
 }
 
-// commitError answers a token GitHub refused with what renews it.
+// commitError answers a token GitHub refused with what renews it, a secret
+// file the repository cannot encrypt with what it lacks, and an object
+// other than a Secret at a secret file's path with how to avoid it.
 func commitError(gh *GitHubUserAccessToken, err error) error {
 	var auth *commit.AuthError
 	if errors.As(err, &auth) {
@@ -428,6 +430,9 @@ func commitError(gh *GitHubUserAccessToken, err error) error {
 	var secret *layout.SecretError
 	if errors.As(err, &secret) {
 		return invalidf("%s: the repository encrypts these paths and %s", strings.Join(secret.Paths, ", "), secret.Reason)
+	}
+	if errors.Is(err, layout.ErrNotSecret) {
+		return invalidf("%v: gitops-commit would encrypt the file once and never update it: pick another name, or narrow the creation rule to the -secret.enc.yaml files", err)
 	}
 	return fmt.Errorf("commit: %w", err)
 }

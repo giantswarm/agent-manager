@@ -658,3 +658,15 @@ func TestCommitResolvesProviderAuthorizationWithoutAnMCPProviderBearer(t *testin
 		})
 	}
 }
+
+// An agent whose file name makes it a secret file is refused: gitops-commit
+// would encrypt it once and never update it.
+func TestCommitRefusesAnAgentWhoseFileWouldBeEncrypted(t *testing.T) {
+	f, fake, ctx := gitOpsFixture(t, true)
+	spec := Spec{Name: "secret-sre", ModelConfig: "default-model-config", Toolset: []string{"preset:read-only"}, WriteOptions: WriteOptions{Mode: ModeCommit}}
+	_, err := f.svc.Create(ctx, spec)
+	require.ErrorIs(t, err, ErrInvalid)
+	assert.Contains(t, err.Error(), "agents/agent-manager/secret-sre.yaml")
+	assert.Contains(t, err.Error(), "pick another name")
+	assert.Empty(t, fake.PullRequests())
+}
