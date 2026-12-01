@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"maps"
 	"net/http"
+	"path"
 	"slices"
 	"strings"
 	"testing"
@@ -364,8 +365,9 @@ func TestCommitInAnOrganizationGoesToItsContentPathWhenItsKustomizationCannotBeR
 // organization's Kustomization and when that Kustomization, which the caller
 // reads, builds it; the path of another Kustomization that applies the agent;
 // and a path the caller names. A path with a kustomization.yaml, a .gitkeep
-// that git carries already, and an agent-manager directory that keeps another
-// agent get no new .gitkeep.
+// that git carries already, an agent-manager directory that keeps another
+// agent, and the repository's root, which no merge removes, get no new
+// .gitkeep.
 func TestCommitDeleteOfTheLastAgentKeepsItsTargetPath(t *testing.T) {
 	const otherPath = "clusters/other"
 	const contentDir = orgContent + "/agent-manager"
@@ -374,8 +376,9 @@ func TestCommitDeleteOfTheLastAgentKeepsItsTargetPath(t *testing.T) {
 		// target is how the delete finds its target: "refused", the
 		// organization's Kustomization, which the caller may not read (its
 		// content path); "own", that Kustomization, read; "other", another
-		// Kustomization, read, which builds otherPath; "named", the content
-		// path, which the caller names.
+		// Kustomization, read, which builds otherPath; "root", another
+		// Kustomization, read, which builds the repository's root; "named", the
+		// content path, which the caller names.
 		target string
 		more   map[string][]byte
 		added  bool
@@ -384,6 +387,7 @@ func TestCommitDeleteOfTheLastAgentKeepsItsTargetPath(t *testing.T) {
 		{"content path, its Kustomization read", "own", nil, true},
 		{"another Kustomization's path", "other", nil, true},
 		{"a path the caller names", "named", nil, true},
+		{"the repository's root, which no merge removes", "root", map[string][]byte{"README.md": []byte("fleet\n")}, false},
 		{"content path with a kustomization.yaml", "refused", map[string][]byte{orgContent + "/kustomization.yaml": []byte("resources:\n  - agent-manager\n")}, false},
 		{"content path with a .gitkeep", "refused", map[string][]byte{orgContent + "/.gitkeep": []byte("\n")}, false},
 		{"content path with another agent", "refused", map[string][]byte{
@@ -393,10 +397,13 @@ func TestCommitDeleteOfTheLastAgentKeepsItsTargetPath(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			target, ks := orgContent, orgNS
-			if tc.target == "other" {
+			switch tc.target {
+			case "other":
 				target, ks = otherPath, "other"
+			case "root":
+				target, ks = "", "root"
 			}
-			dir, marker := target+"/agent-manager", target+"/.gitkeep"
+			dir, marker := path.Join(target, "agent-manager"), path.Join(target, ".gitkeep")
 			f, fake, ctx := organizationFixture(t)
 			values := map[string]any{"agent": map[string]any{"name": "first"}, "modelConfig": map[string]any{"name": "own"}, ToolsetValuesKey: []any{"preset:read-only"}}
 			base := map[string][]byte{
@@ -408,7 +415,7 @@ func TestCommitDeleteOfTheLastAgentKeepsItsTargetPath(t *testing.T) {
 			mustCreate(t, f, ociGVR, ociRepository(orgNS, "2.x"))
 			mustCreate(t, f, hrGVR, helmRelease(orgNS, "first", values, true, map[string]any{KustomizationNameLabel: ks, KustomizationNamespaceLabel: "flux-giantswarm"}))
 			switch tc.target {
-			case "own", "other":
+			case "own", "other", "root":
 				mustCreate(t, f, gitRepoGVR, &unstructured.Unstructured{Object: map[string]any{
 					"apiVersion": "source.toolkit.fluxcd.io/v1", "kind": "GitRepository",
 					"metadata": map[string]any{"name": "mc-config", "namespace": "flux-giantswarm"},
@@ -432,7 +439,7 @@ func TestCommitDeleteOfTheLastAgentKeepsItsTargetPath(t *testing.T) {
 			dry, err := f.svc.Delete(ctx, In(orgNS), "first", false, dryRun)
 			require.NoError(t, err)
 			assert.Equal(t, dir, dry.Commit.Directory, "the target is the case's path")
-			assert.Equal(t, tc.target == "own" || tc.target == "other", dry.Commit.Kustomization != "", "the target is found as the case says")
+			assert.Equal(t, tc.target != "refused" && tc.target != "named", dry.Commit.Kustomization != "", "the target is found as the case says")
 			assert.Equal(t, "remove", filesByPath(dry.Commit)[dir+"/first.yaml"].Action)
 			_, dryMarker := filesByPath(dry.Commit)[marker]
 			assert.Equal(t, tc.added, dryMarker, "a dry run shows the .gitkeep the pull request adds")
@@ -443,7 +450,7 @@ func TestCommitDeleteOfTheLastAgentKeepsItsTargetPath(t *testing.T) {
 			head := fake.Files(orgRepo, fake.PullRequests()[0].Head)
 			_, kept := head[dir+"/first.yaml"]
 			assert.False(t, kept, "the agent's file goes")
-			assert.True(t, slices.ContainsFunc(slices.Collect(maps.Keys(head)), func(p string) bool { return strings.HasPrefix(p, target+"/") }), "the target's path stays in git")
+			assert.True(t, slices.ContainsFunc(slices.Collect(maps.Keys(head)), func(p string) bool { return target == "" || strings.HasPrefix(p, target+"/") }), "the target's path stays in git")
 			_, added := filesByPath(res.Commit)[marker]
 			assert.Equal(t, tc.added, added, "the .gitkeep is added only when the path would go and git lacks it")
 			if tc.added {

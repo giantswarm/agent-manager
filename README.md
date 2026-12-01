@@ -575,8 +575,9 @@ standard manifests a kubectl or GitOps user would apply, returns them on
   release's file and a delete removes it (and the chart source's when no
   other release uses it); a release defined elsewhere in the repository is
   refused. A delete that removes the last file of `agent-manager/` also adds
-  `.gitkeep` to the path above it when that path has no `kustomization.yaml`
-  and no `.gitkeep` in git: git keeps no empty directory, and the Kustomization
+  `.gitkeep` to the path above it when that path is not the repository's root
+  and has no `kustomization.yaml` and no `.gitkeep` in git: git keeps no empty
+  directory, and the Kustomization
   would fail on a path that does not exist before it prunes the release; Flux
   builds a path with no YAML file as an empty kustomization. A Kustomization
   that does not prune leaves a removed release in
