@@ -1288,6 +1288,8 @@ Optional, off by default: `muster.mcpServer.enabled` (renders an
 `mcpservers.muster.giantswarm.io` CR), `httpRoute.enabled`,
 `networkPolicy.enabled`.
 
+Upgrading: see [UPGRADE.md](UPGRADE.md) for what each release asks of an operator.
+
 ## Development
 
 See [docs/development.md](docs/development.md).

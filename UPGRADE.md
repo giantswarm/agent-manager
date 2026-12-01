@@ -1,0 +1,102 @@
+# Upgrade notes
+
+What an operator has to do or decide when upgrading, newest first. The
+release notes on GitHub list every change; this file covers the actions.
+
+A section is headed with the version that ships it (`## 4.1.0 — <title>`).
+A pull request that adds notes heads them `## Next — <title>`; the release
+renames each `Next` to its version.
+
+## Next — tool approval per agent
+
+- **Tool approval is off by default.** `muster.toolApproval.enabled` defaults
+  to `false`. The agent-platform chart turns it on from 4.188.0, where muster
+  binds its `muster-approval-binder` Role to agent-manager's ServiceAccount.
+  Turning it on without that binding makes muster refuse every session start
+  (`approval_unavailable`). While it is off, an agent that carries tool
+  settings or a `default` does not start sessions.
+- **Agents deployed by your own GitOps.** With tool approval on, a session
+  binds an agent's settings only from the release agent-manager created for it
+  or one listed in `muster.toolApproval.platformReleases`. If your agents'
+  HelmReleases live in a Flux namespace of your own, list it in
+  `muster.toolApproval.releaseNamespaces`; otherwise their sessions are
+  refused with `approval_unavailable`. The ServiceAccount gets `get` and
+  `list` on HelmReleases there.
+- **The muster MCPServer carries `spec.approval`.** The chart renders
+  `muster.mcpServer.approval` with every tool `Allow`, the same effect as
+  before. Set `muster.mcpServer.approval: null` to render none; `{}` does not
+  clear it.
+- **Agent chart 3.0.** Before an installation's agents move to the agent chart
+  3.x, run `agent-manager migrate` with `--agent-chart-semver '>=3.0.0 <4.0.0'`.
+  It rewrites `muster.requireApproval: true` to `default: Ask`. Move a chart
+  source to 3.x only once its organization is marked ready. See
+  [Migrating an installation](README.md#migrating-an-installation-agent-manager-migrate).
+
+## 4.0.0 — Organization kind and chart values on mcp-oauth's layout
+
+**Breaking.** The organization tools work on the KaaS `Organization`
+(`security.giantswarm.io/v1alpha1`) and take the organization's name instead
+of a namespace. Take this major only with the agent-platform chart that ships
+giantswarm/agent-platform#1489, not through a version range.
+
+- **Credential UI template.** `credentials.uiURL` takes `{operation}`,
+  `{organization}` and `{namespace}`. A template with `{parent}` is refused.
+- **Pending credential operations.** Operations prepared before the upgrade get
+  new IDs. Finish or cancel them before upgrading; see
+  [Upgrading with unfinished operations](docs/organization-credentials.md#upgrading-with-unfinished-operations).
+- **Renamed values.** The chart takes mcp-oauth's layout
+  (`oauth.resourceServer`, `oauth.authorizationServer`). The old names keep
+  working, deprecated, and the install notes name each one that is set. Move
+  to the new names before the release that removes the old ones.
+
+  | Old | New |
+  |---|---|
+  | `oauth.baseURL` | `oauth.authorizationServer.issuer` |
+  | `oauth.provider` | `oauth.authorizationServer.upstream.type` |
+  | `oauth.dex.issuerURL` | `oauth.authorizationServer.upstream.issuer` |
+  | `oauth.dex.clientID` | `oauth.authorizationServer.upstream.client.id` |
+  | `oauth.dex.clientSecret` | `oauth.authorizationServer.upstream.client.secretKeyRef` |
+  | `oauth.dex.caSecret` | `oauth.authorizationServer.upstream.certificateAuthority.secretKeyRef` |
+  | `oauth.google.clientID` | `oauth.authorizationServer.upstream.client.id` |
+  | `oauth.google.clientSecret` | `oauth.authorizationServer.upstream.client.secretKeyRef` |
+  | `oauth.existingSecret` | `oauth.authorizationServer.upstream.client.secretKeyRef` |
+  | `oauth.trustedAudiences` | the `audiences` of an `oauth.resourceServer.trustedIssuers` entry |
+  | `oauth.sso.allowPrivateIPJWKSHosts` | the `allowPrivateIPJWKSHosts` of an `oauth.resourceServer.trustedIssuers` entry |
+  | `oauth.allowPublicClientRegistration` | nothing: MCP clients register with client ID metadata documents |
+  | `oauth.dex.allowPrivateURLs` | nothing: it has no effect |
+  | `oauth.sso.allowPrivateIPs` | nothing: it has no effect |
+
+- **Flags and variables.** Outside the chart, the server reads mcp-oauth's
+  `OAUTH_*` variables. `--oauth-base-url`, `--oauth-provider`, `--dex-*`,
+  `--google-*`, `--oauth-trusted-audiences`,
+  `--sso-allow-private-ip-jwks-hosts`, `--allow-public-client-registration` and
+  their variables still work, deprecated, and log the replacement; an `OAUTH_*`
+  variable wins over them. `OAUTH_PROVIDER=github` is refused at startup.
+- **URL prompts (optional).** To relay muster's URL elicitations to the
+  caller, set `oauth.requestStateSecret` to a Secret with a 32-byte key.
+  Without it a URL interaction is answered as a tool error naming its URL.
+
+## 3.5.0 — private JWKS hosts
+
+`oauth.sso.allowPrivateIPs` has no effect: the issuer host of the configured
+Dex may resolve to a private address without it. A JWKS on another private
+host must be listed in `oauth.sso.allowPrivateIPJWKSHosts`. A private token
+exchange endpoint given as an IP literal is refused.
+
+## 3.4.0 — no GitHub App pin
+
+`github.authorizationServer` is gone. `github.enabled` needs
+`github.tokenExchange`, or the chart fails to render.
+
+## 3.2.0 — obsolete private-URL settings
+
+`oauth.dex.allowPrivateURLs` has no effect and logs a warning. Remove it: the
+Dex client reaches private addresses and follows `HTTP_PROXY`, `HTTPS_PROXY`
+and `NO_PROXY` without it.
+
+## 3.0.0 — GitHub token exchange values
+
+**Breaking values.** Move top-level `githubTokenExchange` to
+`github.tokenExchange`: `endpoint` becomes `tokenEndpoint`, `secretName`
+becomes `existingSecret`, `grantApp` is dropped and `audience` names the
+muster provider App. `github.tokenExchange` needs `github.enabled: true`.
