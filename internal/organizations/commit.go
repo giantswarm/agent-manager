@@ -14,7 +14,6 @@ import (
 	"github.com/giantswarm/gitops-commit/commit"
 	"github.com/giantswarm/gitops-commit/layout"
 	"github.com/giantswarm/gitops-commit/provenance"
-	"github.com/giantswarm/gitops-commit/sopsenc"
 	orgv1alpha1 "github.com/giantswarm/organization-operator/api/v1alpha1"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -181,8 +180,9 @@ func (s *Service) newCommit(ctx context.Context) (*orgCommit, error) {
 	return &orgCommit{cfg: s.cfg.Commit, remote: remote, gh: gh, log: s.log}, nil
 }
 
-// commitError answers a token GitHub refused with what renews it, and
-// a secret file the repository cannot encrypt with what it lacks.
+// commitError answers a token GitHub refused with what renews it, a
+// secret file the repository cannot encrypt with what it lacks, and an
+// object other than a Secret at a secret file's path with how to avoid it.
 func commitError(gh *agents.GitHubUserAccessToken, err error) error {
 	var auth *commit.AuthError
 	if errors.As(err, &auth) {
@@ -191,6 +191,9 @@ func commitError(gh *agents.GitHubUserAccessToken, err error) error {
 	var secret *layout.SecretError
 	if errors.As(err, &secret) {
 		return invalidf("%s: the repository encrypts these paths and %s; a Secret is never committed in plaintext: add a creation rule for the organization paths to its .sops.yaml (docs/organizations-commit-mode.md)", strings.Join(secret.Paths, ", "), secret.Reason)
+	}
+	if errors.Is(err, layout.ErrNotSecret) {
+		return invalidf("%v: gitops-commit would encrypt the file once and never update it: pick another name, or narrow the creation rule to the -secret.enc.yaml files", err)
 	}
 	return fmt.Errorf("commit: %w", err)
 }
@@ -828,32 +831,6 @@ func withLive(file, live *unstructured.Unstructured) {
 	file.SetLabels(labels)
 }
 
-// secretFiles is how the repository's .sops.yaml decides which files
-// gitops-commit encrypts: by name, and by any creation rule's path_regex.
-func (c *orgCommit) secretFiles(ctx context.Context) (func(string) bool, error) {
-	raw, err := c.remote.ReadFile(ctx, c.cfg.Objects.Repository, c.cfg.Objects.Branch, layout.SOPSConfigFile)
-	if errors.Is(err, commit.ErrFileNotFound) {
-		return sopsenc.IsSecretFile, nil
-	}
-	if err != nil {
-		return nil, commitError(c.gh, err)
-	}
-	enc, err := sopsenc.New(raw)
-	if err != nil {
-		return sopsenc.IsSecretFile, nil
-	}
-	return enc.IsSecretFile, nil
-}
-
-// refusePlainAsSecret refuses a file of an object that is no Secret where
-// gitops-commit would encrypt it: it would never be updated again.
-func refusePlainAsSecret(isSecret func(string) bool, p, kind, name string) error {
-	if isSecret(p) {
-		return invalidf("%s %s: its file %s is a secret file in git (by its name, or a .sops.yaml path_regex), which gitops-commit encrypts once and never updates: pick another name, or narrow the creation rule to the -secret.enc.yaml files", kind, name, p)
-	}
-	return nil
-}
-
 // land dry-runs every write as the caller, then applies them in apply mode,
 // or commits them as files of the content path in commit mode. Nothing lands
 // when any dry run is refused.
@@ -868,21 +845,12 @@ func (w *contentWriter) land(ctx context.Context, s *Service, writes []write, dr
 	if err := apply(ctx, c.Dynamic(), writes, true); err != nil {
 		return nil, err
 	}
-	isSecret, err := w.commit.secretFiles(ctx)
-	if err != nil {
-		return nil, err
-	}
 	ch := fileChange{dir: w.dir, write: map[string][]byte{}, content: w.org.Scope != scopePlatform}
 	for _, wr := range writes {
 		if err := segment(wr.kind+" name", wr.name); err != nil {
 			return nil, err
 		}
 		p := contentFile(w.dir, wr.kind, wr.name)
-		if wr.op != opDelete {
-			if err := refusePlainAsSecret(isSecret, p, wr.kind, wr.name); err != nil {
-				return nil, err
-			}
-		}
 		switch wr.op {
 		case opDelete:
 			ch.remove = append(ch.remove, p)
