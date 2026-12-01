@@ -494,8 +494,9 @@ func runServe(ctx context.Context, o *serveOptions) error {
 	}
 	// Tool approval per agent: muster's filter_tools says whether an Allow
 	// is over a connector's Ask; grants are kept with the ServiceAccount in
-	// agent-manager's own namespace, which also reads an agent's release for
-	// its Session binding where the starter may not.
+	// agent-manager's own namespace, which also reads first, for a Session
+	// binding, the objects that carry an agent's approval settings; the
+	// starter reads what it may not.
 	var approvals agents.ApprovalReporter
 	if o.musterMCPURL != "" {
 		client, err := mustermcp.NewMeta(o.musterMCPURL, build.Version)

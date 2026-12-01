@@ -83,8 +83,8 @@ func (s *Service) sessionApproval(ctx context.Context, ref kagent.Ref, liveTools
 	// Each object is read by the first reader that may (readFirst); the
 	// start is refused only when neither can. agent-manager's ServiceAccount
 	// gets HelmReleases where it is granted to: the namespaces its chart
-	// configures and, with tool approval on, every organization namespace,
-	// where agent-platform-operator binds it to get on HelmReleases only.
+	// configures and, with tool approval on, an organization namespace
+	// where agent-platform-operator binds it (get on HelmReleases only).
 	// It may not read every Agent or RemoteMCPServer (with downstream OAuth
 	// it holds no such right, and none in an organization namespace); the
 	// person starting the Session usually may.

@@ -128,9 +128,9 @@ muster reviews. `delete_session` unbinds with the same token.
   agent-manager's ServiceAccount, else the person starting the Session. The
   ServiceAccount gets HelmReleases where this chart grants it (the managed
   namespaces, `platformReleases`, `releaseNamespaces`) and, with tool approval
-  on, in every organization namespace, through the binding
-  agent-platform-operator keeps there (`get` on HelmReleases only). It reads no
-  other kind there: the Agent and the RemoteMCPServer are read as the person.
+  on, in an organization namespace where agent-platform-operator binds it
+  (`get` on HelmReleases only). It reads no other kind there: the Agent and the
+  RemoteMCPServer are read as the person.
 - **Release on another cluster**: `muster.toolApproval.platformAgents` carries
   the release's `tools`, `default` and `muster.requireApproval`, bound without
   grants. The start is refused when the Agent is unreadable, its labels name
