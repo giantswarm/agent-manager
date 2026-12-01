@@ -83,6 +83,14 @@ Secret. Commits, over MCP and REST, use the configured RFC 8693 manager App gran
   directory with two kustomization files; but no write lists its objects in that file,
   so Flux does not apply them. Where the content path has a `kustomization.yaml`, the
   write lists its objects there, as before.
+- `delete_agent` in mode commit of the last agent in such a content path (one with no
+  `kustomization.yaml`) also adds `<contentPrefix>/<name>/.gitkeep` when git does not
+  have it. Without it, the merge removes `agent-manager/` and with it the content path,
+  and the organization's Kustomization fails on a path that does not exist before it
+  prunes the agent's HelmRelease. With it, Flux builds the path as an empty
+  kustomization and prunes the HelmRelease. This holds whether the agent tools found the
+  content path themselves or through the organization's own Kustomization, which builds
+  it. A dry run shows the `.gitkeep` in `commit.files`.
 - The admins are not a file of the content path: they are `spec.admins` of the
   organization's file, and agent-platform-operator binds them to `agent-platform:admin`
   in the organization namespace.

@@ -490,7 +490,7 @@ func (c *orgCommit) keepKustomization(ctx context.Context, dir layout.Directory,
 // which stays as planned, or finds none and writes none. With no
 // kustomization.yaml in the content path, the kustomization above it does
 // not list the directory either. A write that removes a file adds the
-// content path's keepFile when the base has none: git keeps no empty
+// content path's agents.KeepFile when the base has none: git keeps no empty
 // directory, and the organization's Kustomization, which builds the path,
 // would fail on a path that does not exist and prune nothing. Flux's
 // generator lists YAML files only, so the marker changes nothing of what it
@@ -507,20 +507,14 @@ func (c *orgCommit) leaveToFlux(ctx context.Context, dir layout.Directory, chang
 	if !slices.ContainsFunc(files, func(f layout.File) bool { return f.Action == layout.Remove }) {
 		return files, nil
 	}
-	marker := path.Join(dir.Path(), keepFile)
+	marker := path.Join(dir.Path(), agents.KeepFile)
 	if has, err := c.exists(ctx, marker); err != nil || has {
 		return files, err
 	}
-	change.Files[marker] = keepContent
-	return append(files, layout.File{Path: marker, Action: layout.Add, Content: keepContent}), nil
+	content := []byte(agents.KeepContent)
+	change.Files[marker] = content
+	return append(files, layout.File{Path: marker, Action: layout.Add, Content: content}), nil
 }
-
-// keepFile keeps a content path without kustomization.yaml in git when a
-// write removes its last file (leaveToFlux).
-const keepFile = ".gitkeep"
-
-// keepContent says why keepFile is there.
-var keepContent = []byte("# Keeps this organization's content path in git when it has no other file: Flux generates its kustomization and prunes what left it.\n")
 
 // land is commit.Open for the one repository and base of c, with the files
 // creates must still be absent from the base once the branch is cut: a file
