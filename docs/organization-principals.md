@@ -2,10 +2,11 @@
 
 An organization's principal is the machine identity muster holds for an
 organization: a Dex client that acts as itself with `client_credentials`,
-never as a person (giantswarm/muster#1730). muster's durable runs act as it,
-so a run's software development lifecycle reads the organization's members
-with `list_organization_members` as the organization, not as whoever applied
-the run.
+never as a person (giantswarm/muster#1730). Work muster does for the
+organization without a person, such as its software development lifecycle
+on muster Workflows, acts as it. So that lifecycle reads the organization's
+members with `list_organization_members` as the organization, not as
+whoever started the workflow.
 
 agent-manager serves a principal next to people. It serves only the
 read-only tools in `oauth.principals.tools`, `list_organization_members` by
