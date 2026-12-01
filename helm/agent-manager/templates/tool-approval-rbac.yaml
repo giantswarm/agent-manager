@@ -123,8 +123,9 @@ subjects:
     namespace: {{ $.Release.Namespace }}
 {{- end }}
 {{- /* Trusted release namespaces (muster.toolApproval.releaseNamespaces): get
-on every HelmRelease there, the renderers of the agents an installation
-deploys through its own GitOps. */}}
+and list on the HelmReleases there, the renderers of the agents an
+installation deploys through its own GitOps (list: a start is refused when
+two releases there render the same Agent). */}}
 {{- range $ns := .Values.muster.toolApproval.releaseNamespaces | default list | uniq | sortAlpha }}
 ---
 apiVersion: rbac.authorization.k8s.io/v1
@@ -137,7 +138,7 @@ metadata:
 rules:
   - apiGroups: ["helm.toolkit.fluxcd.io"]
     resources: ["helmreleases"]
-    verbs: ["get"]
+    verbs: ["get", "list"]
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: RoleBinding

@@ -237,8 +237,48 @@ func (s *Service) agentRelease(ctx context.Context, readers []dynamic.Interface,
 			}
 			return nil, nil, approvalUnavailablef("agent %s names HelmRelease %s/%s as its renderer, which renders the Agent %s instead, so the agent's tool approval settings are unknown; a session without them would drop the agent's Ask and Block", ref.Tenant(), hrNs, hrName, where)
 		}
+		if s.viaReleaseNamespace(ref, hrNs, hrName) {
+			if err := s.soleRenderer(ctx, dyn, ref, hrNs, hrName); err != nil {
+				return nil, nil, err
+			}
+		}
 	}
 	return hr, dyn, nil
+}
+
+// viaReleaseNamespace says whether the release hrNs/hrName is accepted only
+// because its namespace is a trusted release namespace: neither the
+// agent's platform release nor the one agent-manager creates for it.
+func (s *Service) viaReleaseNamespace(ref kagent.Ref, hrNs, hrName string) bool {
+	if _, ok := s.platformRelease(ref); ok {
+		return false
+	}
+	return slices.Contains(s.cfg.ReleaseNamespaces, hrNs) && (hrNs != ref.Namespace || hrName != ref.Name)
+}
+
+// soleRenderer refuses a release of a trusted release namespace that is not
+// the only one there rendering the Agent: the Agent's labels, which its
+// editors may change, would otherwise choose between them (a stale or
+// suspended release with weaker settings). Listed with the reader that read
+// the release.
+func (s *Service) soleRenderer(ctx context.Context, dyn dynamic.Interface, ref kagent.Ref, hrNs, hrName string) error {
+	list, err := dyn.Resource(s.helmReleaseGVR()).Namespace(hrNs).List(ctx, metav1.ListOptions{})
+	if err != nil {
+		if apierrors.IsForbidden(err) {
+			return forbiddenf("the HelmReleases of %s, the trusted release namespace whose release %s renders agent %s, may not be listed, so another release there could render it too (list helmreleases); a session without knowing would drop the agent's Ask and Block", hrNs, hrName, ref.Tenant())
+		}
+		return wrapKube(err, "list HelmReleases in "+hrNs)
+	}
+	for i := range list.Items {
+		other := &list.Items[i]
+		if other.GetName() == hrName {
+			continue
+		}
+		if secret, ns, name := renderedAgent(other); secret == "" && ns == ref.Namespace && name == ref.Name {
+			return approvalUnavailablef("agent %s is rendered by more than one HelmRelease in the trusted release namespace %s (%s and %s), so which one carries its tool approval settings is unknown; a session without them would drop the agent's Ask and Block", ref.Tenant(), hrNs, hrName, other.GetName())
+		}
+	}
+	return nil
 }
 
 // platformRelease is the configured PlatformRelease rendering ref, if any.

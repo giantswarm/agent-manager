@@ -329,3 +329,25 @@ func TestATrustedReleaseNamespaceCarriesTheSettingsOfTheAgentsItRenders(t *testi
 		assert.Empty(t, a.bindings.Bound, "nothing bound")
 	})
 }
+
+// Two releases of a trusted release namespace rendering the same Agent (one
+// stale, with weaker settings): the Agent's labels, which its editors may
+// change, must not choose between them.
+func TestASecondRendererInATrustedReleaseNamespaceRefusesTheStart(t *testing.T) {
+	a := newApprovalFixture(t, nil)
+	a.renderedBy(t, "flux-gitops", "alert-review", askingValues(), func(hr *unstructured.Unstructured) {
+		_ = unstructured.SetNestedField(hr.Object, "kagent", "spec", "targetNamespace")
+		_ = unstructured.SetNestedField(hr.Object, "alert-review", "spec", "releaseName")
+	})
+	stale := helmRelease("flux-gitops", "alert-review-old", map[string]any{"agent": map[string]any{"name": "alert-review"}, "tools": []any{"server:github"}}, true, nil)
+	_ = unstructured.SetNestedField(stale.Object, "kagent", "spec", "targetNamespace")
+	mustCreate(t, a.fixture, hrGVR, stale)
+	a.svc.cfg.ReleaseNamespaces = []string{"flux-gitops"}
+	for _, label := range []string{"alert-review", "alert-review-old"} {
+		a.relabel(t, "flux-gitops", label)
+		err := a.startErr(t)
+		require.ErrorIs(t, err, ErrApprovalUnavailable, label)
+		assert.Contains(t, err.Error(), "rendered by more than one HelmRelease in the trusted release namespace flux-gitops")
+		assert.Empty(t, a.bindings.Bound, "nothing bound")
+	}
+}
