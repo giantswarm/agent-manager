@@ -9,6 +9,10 @@ renames each `Next` to its version.
 
 ## 4.1.0 — tool approval per agent
 
+- **Initial messages can pause.** `start_session` with `message` requests
+  kagent's HITL extension. Clients must present any request for input and
+  resume the same A2A task after the person's answer. Starting a session or
+  accepting a URL interaction does not authorize the pending operation.
 - **Tool approval is off by default.** `muster.toolApproval.enabled` defaults
   to `false`. The agent-platform chart turns it on from 4.188.0, where muster
   binds its `muster-approval-binder` Role to agent-manager's ServiceAccount.
