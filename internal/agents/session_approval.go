@@ -37,6 +37,9 @@ type boundApproval struct {
 	// or no reader could read the Agent (the prompt then names the agent
 	// technically).
 	displayName string
+	// release is the HelmRelease the settings were read from, by the first
+	// reader that may; nil for a platform agent's.
+	release *unstructured.Unstructured
 }
 
 // hasSettings reports whether the binding carries anything muster must
@@ -80,11 +83,14 @@ func (s *Service) sessionApproval(ctx context.Context, ref kagent.Ref, liveTools
 		}
 		reader = client
 	}
-	// agent-manager's ServiceAccount may not read every object (an
-	// organization's releases: the chart grants the reader Role in the
-	// configured namespaces only; Agents: with downstream OAuth it holds no
-	// such right); the person starting the Session usually may. Each object
-	// is read by the first that may; refused only when neither can.
+	// Each object is read by the first reader that may (readFirst); the
+	// start is refused only when neither can. agent-manager's ServiceAccount
+	// gets HelmReleases where it is granted to: the namespaces its chart
+	// configures and, with tool approval on, an organization namespace
+	// where agent-platform-operator binds it (get on HelmReleases only).
+	// It may not read every Agent or RemoteMCPServer (with downstream OAuth
+	// it holds no such right, and none in an organization namespace); the
+	// person starting the Session usually may.
 	readers := []dynamic.Interface{reader.Dynamic()}
 	if s.cfg.ApprovalReader != nil {
 		if caller, callerErr := s.kube.Client(ctx); callerErr == nil {
@@ -94,7 +100,7 @@ func (s *Service) sessionApproval(ctx context.Context, ref kagent.Ref, liveTools
 	if p, ok := s.platformAgent(ref); ok {
 		return s.platformAgentApproval(ctx, readers, ref, p, sends, liveToolset)
 	}
-	hr, dyn, err := s.agentRelease(ctx, readers, ref)
+	hr, err := s.agentRelease(ctx, readers, ref)
 	var unreadable *releaseUnreadableError
 	switch {
 	case errors.As(err, &unreadable) && !sends:
@@ -111,8 +117,15 @@ func (s *Service) sessionApproval(ctx context.Context, ref kagent.Ref, liveTools
 	list, def := toolListFromValues(values)
 	inline := list.HasSettings() || def != ""
 	if from, _, _ := unstructured.NestedSlice(hr.Object, "spec", "valuesFrom"); len(from) > 0 {
-		server, _ := s.getMCPServer(ctx, dyn, ref.Namespace, ref.Name)
-		if inline || (server != nil && headerOf(server, ToolApprovalHeader) != "") {
+		// Without inline settings, only the header the chart renders shows
+		// settings that the values agent-manager does not read may bring.
+		header := ""
+		if !inline {
+			if header, err = s.renderedApprovalHeader(ctx, readers, ref); err != nil {
+				return nil, nil, err
+			}
+		}
+		if inline || header != "" {
 			return nil, nil, approvalUnavailablef("agent %s takes values from spec.valuesFrom and carries tool approval settings: agent-manager binds settings only from the release's inline values, so a session would run without some of them; move the tool list into spec.values", ref.Tenant())
 		}
 	}
@@ -134,7 +147,7 @@ func (s *Service) sessionApproval(ctx context.Context, ref kagent.Ref, liveTools
 		// X-Muster-Tool-Approval header for a binding with settings.
 		def = SettingAsk
 	}
-	out := &boundApproval{agent: agent, binding: &muster.Approval{Default: def}, displayName: s.agentDisplayName(ctx, readers, ref)}
+	out := &boundApproval{agent: agent, binding: &muster.Approval{Default: def}, displayName: s.agentDisplayName(ctx, readers, ref), release: hr}
 	for _, e := range list {
 		if e.Setting != "" && slices.Contains(toolset, e.Selector) {
 			out.binding.Entries = append(out.binding.Entries, muster.ApprovalEntry{Entry: e.Selector, Setting: e.Setting})
@@ -198,13 +211,12 @@ func (e *releaseUnreadableError) Unwrap() error { return e.err }
 // very Agent (renderedAgent), so a label never borrows another agent's
 // settings or grants; one that is gone or renders another refuses the start
 // (ErrApprovalUnavailable). nil, nil: no release renders the agent (a bare
-// Agent). Each object is read by the first reader that may; the reader that
-// read the release is returned for the reads that follow.
-func (s *Service) agentRelease(ctx context.Context, readers []dynamic.Interface, ref kagent.Ref) (*unstructured.Unstructured, dynamic.Interface, error) {
+// Agent). Each object is read by the first reader that may.
+func (s *Service) agentRelease(ctx context.Context, readers []dynamic.Interface, ref kagent.Ref) (*unstructured.Unstructured, error) {
 	agent := fmt.Sprintf("Agent %s/%s", ref.Namespace, ref.Name)
 	obj, _, err := readFirst(ctx, readers, s.agentGVR(), ref.Namespace, ref.Name, agent, "agents")
 	if err != nil && !apierrors.IsNotFound(err) {
-		return nil, nil, err
+		return nil, err
 	}
 	hrNs, hrName, named := ref.Namespace, ref.Name, false
 	labelName, labelNs := "", ""
@@ -215,7 +227,7 @@ func (s *Service) agentRelease(ctx context.Context, readers []dynamic.Interface,
 		}
 	}
 	if err := s.acceptRelease(ref, obj != nil, labelName, hrNs); err != nil {
-		return nil, nil, err
+		return nil, err
 	}
 	if pr, ok := s.platformRelease(ref); ok {
 		hrNs, hrName, named = pr.Namespace, pr.Name, true
@@ -223,11 +235,11 @@ func (s *Service) agentRelease(ctx context.Context, readers []dynamic.Interface,
 	hr, dyn, err := readFirst(ctx, readers, s.helmReleaseGVR(), hrNs, hrName, fmt.Sprintf("HelmRelease %s/%s", hrNs, hrName), "helmreleases")
 	switch {
 	case apierrors.IsNotFound(err) && named:
-		return nil, nil, approvalUnavailablef("agent %s is rendered by HelmRelease %s/%s (its %s and %s labels), which cannot be found, so its tool approval settings are unknown; a session without them would drop the agent's Ask and Block", ref.Tenant(), hrNs, hrName, HelmReleaseNamespaceLabel, HelmReleaseNameLabel)
+		return nil, approvalUnavailablef("agent %s is rendered by HelmRelease %s/%s (its %s and %s labels), which cannot be found, so its tool approval settings are unknown; a session without them would drop the agent's Ask and Block", ref.Tenant(), hrNs, hrName, HelmReleaseNamespaceLabel, HelmReleaseNameLabel)
 	case apierrors.IsNotFound(err):
-		return nil, nil, nil
+		return nil, nil
 	case err != nil:
-		return nil, nil, err
+		return nil, err
 	}
 	if named {
 		if secret, ns, name := renderedAgent(hr); secret != "" || ns != ref.Namespace || name != ref.Name {
@@ -235,15 +247,15 @@ func (s *Service) agentRelease(ctx context.Context, readers []dynamic.Interface,
 			if secret != "" {
 				where += " on the cluster of kubeconfig Secret " + secret
 			}
-			return nil, nil, approvalUnavailablef("agent %s names HelmRelease %s/%s as its renderer, which renders the Agent %s instead, so the agent's tool approval settings are unknown; a session without them would drop the agent's Ask and Block", ref.Tenant(), hrNs, hrName, where)
+			return nil, approvalUnavailablef("agent %s names HelmRelease %s/%s as its renderer, which renders the Agent %s instead, so the agent's tool approval settings are unknown; a session without them would drop the agent's Ask and Block", ref.Tenant(), hrNs, hrName, where)
 		}
 		if s.viaReleaseNamespace(ref, hrNs, hrName) {
 			if err := s.soleRenderer(ctx, dyn, ref, hrNs, hrName); err != nil {
-				return nil, nil, err
+				return nil, err
 			}
 		}
 	}
-	return hr, dyn, nil
+	return hr, nil
 }
 
 // viaReleaseNamespace says whether the release hrNs/hrName is accepted only
@@ -314,6 +326,21 @@ func (s *Service) acceptRelease(ref kagent.Ref, haveAgent bool, labelName, hrNs 
 		return nil
 	}
 	return approvalUnavailablef("agent %s names HelmRelease %s/%s as its renderer (its %s and %s labels), which agent-manager does not accept: only the release it creates for the agent (%s/%s), one the platform configures for it (muster.toolApproval.platformReleases), or one in a trusted release namespace (muster.toolApproval.releaseNamespaces) carries an agent's tool approval settings, so they are unknown; a session without them would drop the agent's Ask and Block", ref.Tenant(), hrNs, labelName, HelmReleaseNamespaceLabel, HelmReleaseNameLabel, ref.Namespace, ref.Name)
+}
+
+// renderedApprovalHeader is the X-Muster-Tool-Approval header the agent chart
+// renders on the agent's RemoteMCPServer, read by the first reader that may:
+// "" when the server or its header is absent. A server no reader may get
+// refuses the start (unreadableRefusal); any other error is returned.
+func (s *Service) renderedApprovalHeader(ctx context.Context, readers []dynamic.Interface, ref kagent.Ref) (string, error) {
+	server, _, err := readFirst(ctx, readers, s.mcpServerGVR(), ref.Namespace, ref.Name, fmt.Sprintf("RemoteMCPServer %s/%s", ref.Namespace, ref.Name), "remotemcpservers")
+	switch {
+	case apierrors.IsNotFound(err):
+		return "", nil
+	case err != nil:
+		return "", s.unreadableRefusal(err, ref)
+	}
+	return headerOf(server, ToolApprovalHeader), nil
 }
 
 // readFirst gets an object with the first reader not refused; an object all

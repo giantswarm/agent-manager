@@ -37,10 +37,12 @@ type CredentialReference struct {
 // CredentialUse is every object of an organization namespace that names a
 // credential Secret, as the caller can read them.
 type CredentialUse struct {
-	Namespace    string                `json:"namespace"`
-	Organization string                `json:"organization"`
-	Secret       string                `json:"secret"`
-	References   []CredentialReference `json:"references"`
+	Namespace    string `json:"namespace"`
+	Organization string `json:"organization"`
+	// Public: Namespace is the organization's public namespace.
+	Public     bool                  `json:"public,omitempty"`
+	Secret     string                `json:"secret"`
+	References []CredentialReference `json:"references"`
 	// Mode is how a write for the object asked about lands, apply or
 	// commit; empty when no object was named.
 	Mode string `json:"mode,omitempty"`
@@ -126,9 +128,9 @@ func writesFor(result ResourceResult, reference CredentialReference) bool {
 	return result.Kind == KindCredential || (reference.Kind == kinds[result.Kind].kubeKind && reference.Name == result.Name)
 }
 
-// writeMode is the mode of a credential write: the one asked for, else
-// commit where git applies the object, or where the object is not live (a
-// commit-mode write not merged yet) and commit mode is configured, else
+// writeMode is the mode of a credential write for object: the one asked for,
+// else commit where git applies the object, or where the object is not live
+// (a commit-mode write not merged yet) and commit mode is configured, else
 // apply. A credential Secret lives in its consumer's content path, so the
 // consumer decides; the Secret itself is never read.
 func (s *Service) writeMode(requested string, object *unstructured.Unstructured) (string, error) {
@@ -153,11 +155,11 @@ func checkSecretName(secret string) error {
 // EgressPolicy the origins it sends the value to: what the credential form
 // shows before it accepts a value. kind and name, when given, are the
 // object that asked; Mode then says how a write for it lands.
-func (s *Service) CredentialReferences(ctx context.Context, organization, secret, kind, name string) (*CredentialUse, error) {
+func (s *Service) CredentialReferences(ctx context.Context, organization string, space Space, secret, kind, name string) (*CredentialUse, error) {
 	if err := checkSecretName(secret); err != nil {
 		return nil, err
 	}
-	org, err := s.organization(ctx, organization)
+	org, err := s.organization(ctx, organization, space)
 	if err != nil {
 		return nil, err
 	}
@@ -169,7 +171,7 @@ func (s *Service) CredentialReferences(ctx context.Context, organization, secret
 	if err != nil {
 		return nil, err
 	}
-	out := &CredentialUse{Namespace: org.Name, Organization: org.Organization, Secret: secret, References: refs}
+	out := &CredentialUse{Namespace: org.Name, Organization: org.Organization, Public: org.Public, Secret: secret, References: refs}
 	if kind != "" && name != "" {
 		if !slices.Contains(credentialKinds, kind) {
 			return nil, invalidf("kind %q: %s", kind, strings.Join(credentialKinds, ", "))

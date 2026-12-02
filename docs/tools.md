@@ -70,6 +70,10 @@ Writes the RoleBinding organization-<role>s, dry run first; a member already hol
       "description": "The organization's name (list_organizations); agent-manager finds its namespace",
       "type": "string"
     },
+    "public": {
+      "description": "Refused when true: members are of the organization namespace; the public one binds the admins and every person.",
+      "type": "boolean"
+    },
     "role": {
       "description": "editor creates agents; user uses them. Not admin: the admins are the Organization's spec.admins (update_organization)",
       "enum": [
@@ -262,6 +266,10 @@ name is the DNS-1123 name the person chose, never derived from displayName. mode
       },
       "type": "array"
     },
+    "public": {
+      "description": "With organization: its public namespace, shared with every person, in place of its own (default false). Not with namespace or cluster.",
+      "type": "boolean"
+    },
     "repository": {
       "description": "mode commit: the repository (owner/name). Omit it for the namespace's Flux Kustomization or, for an organization, its content path. Needs branch.",
       "type": "string"
@@ -413,6 +421,10 @@ Dry-runs as you first. The admins go in spec.admins: agent-platform-operator cre
       "description": "The organization's name: the name of its Organization (at most 56 characters, no dot)",
       "type": "string"
     },
+    "public": {
+      "description": "No effect: agent-platform-operator creates both namespaces of the organization.",
+      "type": "boolean"
+    },
     "workerReplicas": {
       "description": "Warm workers of its WorkerPool; omitted means 1, 0 runs none. They run only while the organization has a model and an agent or a session",
       "type": "number"
@@ -476,6 +488,10 @@ The chart's shared OCIRepository goes too when nothing else in the namespace use
       "description": "mode commit with repository: the directory a Flux Kustomization builds from; files go into its agent-manager/ subdirectory.",
       "type": "string"
     },
+    "public": {
+      "description": "With organization: its public namespace, shared with every person, in place of its own (default false). Not with namespace or cluster.",
+      "type": "boolean"
+    },
     "repository": {
       "description": "mode commit: the repository (owner/name) to commit to where no Flux Kustomization owns the namespace yet. Needs branch.",
       "type": "string"
@@ -518,6 +534,10 @@ Without confirm it answers what is erased (erases.organizationNamespace: organiz
     "name": {
       "description": "The organization's name: the name of its Organization (at most 56 characters, no dot)",
       "type": "string"
+    },
+    "public": {
+      "description": "No effect: the whole organization is deleted, its organization namespace and its public namespace both.",
+      "type": "boolean"
     }
   },
   "required": [
@@ -565,6 +585,10 @@ Dry run first. Its credential Secret stays. Deleting the default model leaves it
     "organization": {
       "description": "The organization's name (list_organizations); agent-manager finds its namespace; omit for the installation's models (cluster admins)",
       "type": "string"
+    },
+    "public": {
+      "description": "With organization: its public namespace, where it shares agents with every person, in place of its own (default false).",
+      "type": "boolean"
     }
   },
   "required": [
@@ -624,6 +648,10 @@ default: true is the installation's default agent, to preselect when starting a 
     "organization": {
       "description": "The organization's name (list_organizations): its agents, in the namespace agent-manager finds. With cluster: on that workload cluster of it.",
       "type": "string"
+    },
+    "public": {
+      "description": "With organization: its public namespace, shared with every person, in place of its own (default false). Not with namespace or cluster.",
+      "type": "boolean"
     }
   },
   "required": [
@@ -659,6 +687,10 @@ From the Agent's conditions and warnings, the HelmRelease's conditions and histo
     "organization": {
       "description": "The organization's name (list_organizations): its agents, in the namespace agent-manager finds. With cluster: on that workload cluster of it.",
       "type": "string"
+    },
+    "public": {
+      "description": "With organization: its public namespace, shared with every person, in place of its own (default false). Not with namespace or cluster.",
+      "type": "boolean"
     }
   },
   "required": [
@@ -698,6 +730,10 @@ erases lists, as you can read them in the organization namespace, its agents, He
     "name": {
       "description": "The organization's name: the name of its Organization (at most 56 characters, no dot)",
       "type": "string"
+    },
+    "public": {
+      "description": "No effect: the organization is read with both namespaces, namespace and publicNamespace.",
+      "type": "boolean"
     }
   },
   "required": [
@@ -821,6 +857,10 @@ managed: helmrelease is writable here; gitops needs mode commit; platform is rea
       "description": "The organization's name (list_organizations): its agents, in the namespace agent-manager finds. With cluster: on that workload cluster of it.",
       "type": "string"
     },
+    "public": {
+      "description": "With organization: its public namespace. Alone: the agents of every public namespace you may list, each with its organization (default false).",
+      "type": "boolean"
+    },
     "tags": {
       "description": "Only those with any of these tags",
       "items": {
@@ -852,6 +892,10 @@ Each grant names the agent and its display name, the entry (or default), the con
     "organization": {
       "description": "Only this organization's agents: its name (list_organizations)",
       "type": "string"
+    },
+    "public": {
+      "description": "With organization: its public namespace, shared with every person, in place of its own (default false). Not with namespace or cluster.",
+      "type": "boolean"
     },
     "server": {
       "description": "Only grants on this connector: its muster server key",
@@ -885,6 +929,10 @@ Each with its origins and, where the egress gateway adds a credential, credentia
     "organization": {
       "description": "The organization's name (list_organizations): its agents, in the namespace agent-manager finds. With cluster: on that workload cluster of it.",
       "type": "string"
+    },
+    "public": {
+      "description": "With organization: its public namespace, shared with every person, in place of its own (default false). Not with namespace or cluster.",
+      "type": "boolean"
     }
   },
   "required": [],
@@ -914,6 +962,10 @@ Each with provider, model, its Accepted and ResolvedRefs conditions, who manages
     "organization": {
       "description": "The organization's name (list_organizations): its agents, in the namespace agent-manager finds. With cluster: on that workload cluster of it.",
       "type": "string"
+    },
+    "public": {
+      "description": "With organization: its public namespace, shared with every person, in place of its own (default false). Not with namespace or cluster.",
+      "type": "boolean"
     }
   },
   "required": [],
@@ -935,6 +987,10 @@ Read as you. A credential in a URL written elsewhere shows as REDACTED. curated 
     "organization": {
       "description": "The organization's name (list_organizations); agent-manager finds its namespace",
       "type": "string"
+    },
+    "public": {
+      "description": "Its public namespace, where it shares agents with every person, in place of its own (default false).",
+      "type": "boolean"
     }
   },
   "required": [
@@ -958,6 +1014,10 @@ Read as you; every member role (user, editor or admin) may read them, from agent
     "organization": {
       "description": "The organization's name (list_organizations); agent-manager finds its namespace",
       "type": "string"
+    },
+    "public": {
+      "description": "Refused when true: members are of the organization namespace; the public one binds the admins and every person.",
+      "type": "boolean"
     }
   },
   "required": [
@@ -1014,6 +1074,10 @@ Read through agentgateway as you. allCreators includes every person's sessions, 
       "description": "nextPageToken of the previous answer, with the same name, namespace and allCreators; empty lists from the start",
       "maxLength": 512,
       "type": "string"
+    },
+    "public": {
+      "description": "With organization: an agent of its public namespace, which every person may start (default false).",
+      "type": "boolean"
     }
   },
   "required": [
@@ -1090,6 +1154,10 @@ From every binding of the role that holds them, dry run first; an emptied bindin
       "description": "The organization's name (list_organizations); agent-manager finds its namespace",
       "type": "string"
     },
+    "public": {
+      "description": "Refused when true: members are of the organization namespace; the public one binds the admins and every person.",
+      "type": "boolean"
+    },
     "role": {
       "description": "Only this role; omit for editor and user",
       "enum": [
@@ -1140,6 +1208,10 @@ Only the Secret is written. The form (credentials[].next) lists its consumers an
     "organization": {
       "description": "The organization's name (list_organizations); agent-manager finds its namespace; omit for the installation's models (cluster admins)",
       "type": "string"
+    },
+    "public": {
+      "description": "With organization: its public namespace, where it shares agents with every person, in place of its own (default false).",
+      "type": "boolean"
     },
     "requestId": {
       "description": "Idempotency key, at most 128 characters. Reuse on retries; use a fresh key for another save or a refreshed confirmation.",
@@ -1224,6 +1296,10 @@ settings names entries of the agent's tools ({"tool:x": "Allow"}; "" removes a s
       "description": "mode commit with repository: the directory a Flux Kustomization builds from; files go into its agent-manager/ subdirectory.",
       "type": "string"
     },
+    "public": {
+      "description": "With organization: its public namespace, shared with every person, in place of its own (default false). Not with namespace or cluster.",
+      "type": "boolean"
+    },
     "repository": {
       "description": "mode commit: the repository (owner/name) to commit to where no Flux Kustomization owns the namespace yet. Needs branch.",
       "type": "string"
@@ -1304,6 +1380,10 @@ A credential field sets the Secret-backed header it names (default: the only one
     "organization": {
       "description": "The organization's name (list_organizations); agent-manager finds its namespace",
       "type": "string"
+    },
+    "public": {
+      "description": "Its public namespace, where it shares agents with every person, in place of its own (default false).",
+      "type": "boolean"
     },
     "requestId": {
       "description": "Idempotency key, at most 128 characters. Reuse on retries; use a fresh key for another save or a refreshed confirmation.",
@@ -1388,6 +1468,10 @@ destinations replaces the whole list. A credentialHeader makes the egress gatewa
     "organization": {
       "description": "The organization's name (list_organizations); agent-manager finds its namespace",
       "type": "string"
+    },
+    "public": {
+      "description": "Its public namespace, where it shares agents with every person, in place of its own (default false).",
+      "type": "boolean"
     },
     "requestId": {
       "description": "Idempotency key, at most 128 characters. Reuse on retries; use a fresh key for another save or a refreshed confirmation.",
@@ -1494,6 +1578,10 @@ A new model becomes the default when none is set; default true moves the mark. N
       "description": "Provider as kagent's ModelConfig takes it, e.g. Anthropic, OpenAI; required to create; a change needs a new credentialSecret too",
       "type": "string"
     },
+    "public": {
+      "description": "With organization: its public namespace's own models and keys, in place of its own (default false).",
+      "type": "boolean"
+    },
     "requestId": {
       "description": "Idempotency key, at most 128 characters. Reuse on retries; use a fresh key for another save or a refreshed confirmation.",
       "type": "string"
@@ -1540,6 +1628,10 @@ Refused with conflict while the agent has no ready revision (get_agent_status). 
     "organization": {
       "description": "The organization's name (list_organizations) whose agent it is; omit for the installation's own agents.",
       "type": "string"
+    },
+    "public": {
+      "description": "With organization: an agent of its public namespace, which every person may start (default false).",
+      "type": "boolean"
     },
     "requestId": {
       "description": "Idempotency key (max 128 chars): reuse it on a retry after a lost answer, else a second session starts; a refused start spends it: use a new one.",
@@ -1682,6 +1774,10 @@ Change what an agent is: name, description, prompt, model, tags, labels, annotat
     "path": {
       "description": "mode commit with repository: the directory a Flux Kustomization builds from; files go into its agent-manager/ subdirectory.",
       "type": "string"
+    },
+    "public": {
+      "description": "With organization: its public namespace, shared with every person, in place of its own (default false). Not with namespace or cluster.",
+      "type": "boolean"
     },
     "repository": {
       "description": "mode commit: the repository (owner/name) to commit to where no Flux Kustomization owns the namespace yet. Needs branch.",
@@ -1846,6 +1942,10 @@ Only fields passed change; a list replaces the whole value. Presets: preset:read
       },
       "type": "array"
     },
+    "public": {
+      "description": "With organization: its public namespace, shared with every person, in place of its own (default false). Not with namespace or cluster.",
+      "type": "boolean"
+    },
     "refreshSkills": {
       "description": "Re-pin every git skill and git plugin to its default-branch head (with skill-manager: its source's ref); nothing else changes (default false).",
       "type": "boolean"
@@ -1989,6 +2089,10 @@ An omitted field stays; harnesses replaces the whole list, adminGroups the admin
     "name": {
       "description": "The organization's name: the name of its Organization (at most 56 characters, no dot)",
       "type": "string"
+    },
+    "public": {
+      "description": "No effect: the Organization itself changes, which both its namespaces follow.",
+      "type": "boolean"
     },
     "workerReplicas": {
       "description": "Warm workers; omitted keeps the value (none set means 1), 0 runs none. They run only while the organization has a model and an agent or a session",
@@ -2165,6 +2269,10 @@ Checks the name, modelConfig (omitted: the default), egressPolicyRefs, connector
         "type": "object"
       },
       "type": "array"
+    },
+    "public": {
+      "description": "With organization: its public namespace, shared with every person, in place of its own (default false). Not with namespace or cluster.",
+      "type": "boolean"
     },
     "refreshSkills": {
       "description": "Re-pin every git skill and git plugin to its default-branch head (with skill-manager: its source's ref); nothing else changes (default false).",

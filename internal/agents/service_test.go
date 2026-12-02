@@ -47,7 +47,7 @@ var (
 	listKinds  = map[schema.GroupVersionResource]string{
 		hrGVR: "HelmReleaseList", ociGVR: "OCIRepositoryList", agentGVR: "AgentList",
 		serverGVR: "RemoteMCPServerList", harnessGVR: "HarnessList", mcGVR: "ModelConfigList",
-		egressGVR: "EgressPolicyList",
+		egressGVR: "EgressPolicyList", musterServersGVR: "MCPServerList",
 	}
 )
 

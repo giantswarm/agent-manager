@@ -162,16 +162,13 @@ func (s *Service) platformAgentApproval(ctx context.Context, readers []dynamic.I
 		return nil, nil, approvalUnavailablef("agent %s is configured as rendered by HelmRelease %s/%s (agent-manager's muster.toolApproval.platformAgents), but its %s and %s labels name %q/%q, so its tool approval settings are unknown; a session without them would drop the agent's Ask and Block", ref.Tenant(), p.Release.Namespace, p.Release.Name, HelmReleaseNamespaceLabel, HelmReleaseNameLabel, ns, name)
 	}
 	list, def := toolListFromValues(p.Values)
-	server, _, err := readFirst(ctx, readers, s.mcpServerGVR(), ref.Namespace, ref.Name, fmt.Sprintf("RemoteMCPServer %s/%s", ref.Namespace, ref.Name), "remotemcpservers")
-	switch {
-	case apierrors.IsNotFound(err):
-	case err != nil:
-		return nil, nil, s.unreadableRefusal(err, ref)
-	default:
-		if header := headerOf(server, ToolApprovalHeader); header != "" {
-			if err := sameApproval(header, list, def); err != nil {
-				return nil, nil, approvalUnavailablef("agent %s's release %s/%s renders other tool approval settings than agent-manager is configured with (%v): the release changed past agent-manager's muster.toolApproval.platformAgents; upgrade agent-manager with the platform's current values", ref.Tenant(), p.Release.Namespace, p.Release.Name, err)
-			}
+	header, err := s.renderedApprovalHeader(ctx, readers, ref)
+	if err != nil {
+		return nil, nil, err
+	}
+	if header != "" {
+		if err := sameApproval(header, list, def); err != nil {
+			return nil, nil, approvalUnavailablef("agent %s's release %s/%s renders other tool approval settings than agent-manager is configured with (%v): the release changed past agent-manager's muster.toolApproval.platformAgents; upgrade agent-manager with the platform's current values", ref.Tenant(), p.Release.Namespace, p.Release.Name, err)
 		}
 	}
 	inline := list.HasSettings() || def != ""
@@ -197,7 +194,10 @@ func (s *Service) platformAgentApproval(ctx context.Context, readers []dynamic.I
 	return toolset, out, nil
 }
 
-// unreadableRefusal answers an object of a platform agent no reader may get.
+// unreadableRefusal answers an object that agent-manager checks before
+// binding an agent's tool approval settings and that no reader may get (a
+// platform agent's Agent, an agent's RemoteMCPServer); any other error is
+// returned as it is.
 func (s *Service) unreadableRefusal(err error, ref kagent.Ref) error {
 	var u *releaseUnreadableError
 	if errors.As(err, &u) {

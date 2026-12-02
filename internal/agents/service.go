@@ -95,11 +95,12 @@ type Config struct {
 	Tenants TenantSet
 	// OrganizationContent is where the organization tools commit the
 	// contents of the organization whose namespace ns is: the organizations
-	// repository, its branch and the organization's content path, with the
-	// Flux labels of the Namespace. Commit mode writes an organization's first
-	// agent there, when no Flux object of its namespace names a target. Nil,
-	// or ok false: no such target (no organizations commit mode, or ns is no
-	// organization namespace).
+	// repository, its branch and the organization's content path, or for its
+	// public namespace the public path in it, with the Flux labels of the
+	// Namespace. Commit mode writes an organization's first agent there, when
+	// no Flux object of its namespace names a target. Nil, or ok false: no
+	// such target (no organizations commit mode, or ns is no organization
+	// namespace).
 	OrganizationContent func(ctx context.Context, ns string) (org OrganizationNamespace, ok bool, err error)
 	// Tags is the agent chart's tag rule, loaded from the embedded chart
 	// (chart.EmbeddedSchema().Tags). Nil: the chart takes no tags; agents
@@ -119,10 +120,11 @@ type Config struct {
 	// Grants keeps the approval grants (internal/approvalgrants). Nil: no
 	// grant is recorded, and set_agent_approval refuses one.
 	Grants approvalgrants.Store
-	// ApprovalReader reads an agent's HelmRelease for its Session binding
-	// when the caller may not: agent-manager's own ServiceAccount client,
-	// granted get on helmreleases where it binds approval settings. Nil: the
-	// caller's own read.
+	// ApprovalReader is the first reader of each object a Session start
+	// checks for its agent's approval settings (the Agent, the release, the
+	// agent's RemoteMCPServer): agent-manager's own ServiceAccount client,
+	// granted get on helmreleases where it binds approval settings; the
+	// caller's client reads what it may not. Nil: the caller's own read.
 	ApprovalReader kube.Client
 	// PlatformAgents are agents rendered by a release on another cluster,
 	// with that release's approval values (PlatformAgent): a Session of one
@@ -154,15 +156,21 @@ type SkillCatalog interface {
 }
 
 // TenantSet finds the organization namespaces agent-platform-operator keeps,
-// by their label.
+// by their label: each organization's organization namespace and its public
+// namespace, which carries the organization label too.
 type TenantSet interface {
-	// Names are the organization namespaces, sorted.
+	// Names are the organization namespaces, sorted, public ones included.
 	Names(ctx context.Context) ([]string, error)
 	// Holds reports whether ns is one.
 	Holds(ctx context.Context, ns string) (bool, error)
 	// Owners names the organization of each organization namespace, by
-	// namespace.
+	// namespace, public ones included.
 	Owners(ctx context.Context) (map[string]string, error)
+	// PublicOwners names the organization of each public namespace, by
+	// namespace: the ones of Names labelled public.
+	PublicOwners(ctx context.Context) (map[string]string, error)
+	// Public reports whether ns is a public namespace, read by its name now.
+	Public(ctx context.Context, ns string) (bool, error)
 }
 
 // Service is the agent lifecycle.
@@ -1702,9 +1710,19 @@ func (s *Service) createCommit(ctx context.Context, st *site, spec Spec, values 
 	if err := s.requireOwnFile(st.releaseName(spec.Name)); err != nil {
 		return nil, err
 	}
+	public, err := s.publicPath(ctx, st)
+	if err != nil {
+		return nil, err
+	}
 	loc, err := s.namespaceLocation(ctx, st, spec.WriteOptions)
 	if err != nil {
 		return nil, err
+	}
+	if public != nil {
+		// agent-platform-operator keeps the public namespace's chart source
+		// live too, and its Kustomization applies none, whichever way the
+		// public path was found.
+		loc.liveChartSource = true
 	}
 	source, err := s.getObject(ctx, dyn, s.ociRepositoryGVR(), ns, s.cfg.Compose.ChartName, "ocirepository")
 	if err != nil {
@@ -1713,7 +1731,7 @@ func (s *Service) createCommit(ctx context.Context, st *site, spec Spec, values 
 	if loc.liveChartSource && source == nil {
 		return nil, conflictf("namespace %s has no agent chart source (OCIRepository %s) yet: agent-platform-operator creates it in each organization namespace, and the organization's Kustomization cannot apply one from git; call again once it exists", ns, s.cfg.Compose.ChartName)
 	}
-	c, err := s.newCommit(ctx, loc)
+	c, err := s.siteCommit(ctx, st, loc, public, spec.Repository != "")
 	if err != nil {
 		return nil, err
 	}
@@ -2121,11 +2139,15 @@ func (s *Service) update(ctx context.Context, st *site, upd Update) (*UpdateResu
 // refused. Nothing is written live.
 func (s *Service) updateCommit(ctx context.Context, st *site, upd Update, hr *unstructured.Unstructured, res *UpdateResult) (*UpdateResult, error) {
 	ns := st.ns()
+	public, err := s.publicPath(ctx, st)
+	if err != nil {
+		return nil, err
+	}
 	loc, err := s.releaseLocation(ctx, st, hr, upd.WriteOptions)
 	if err != nil {
 		return nil, err
 	}
-	c, err := s.newCommit(ctx, loc)
+	c, err := s.siteCommit(ctx, st, loc, public, upd.Repository != "")
 	if err != nil {
 		return nil, err
 	}
@@ -2306,11 +2328,15 @@ func (s *Service) sourceToRemove(ctx context.Context, dyn dynamic.Interface, hr 
 // the merge, which the answer names.
 func (s *Service) deleteCommit(ctx context.Context, st *site, hr *unstructured.Unstructured, w WriteOptions, res *DeleteResult) (*DeleteResult, error) {
 	dyn := st.flux
+	public, err := s.publicPath(ctx, st)
+	if err != nil {
+		return nil, err
+	}
 	loc, err := s.releaseLocation(ctx, st, hr, w)
 	if err != nil {
 		return nil, err
 	}
-	c, err := s.newCommit(ctx, loc)
+	c, err := s.siteCommit(ctx, st, loc, public, w.Repository != "")
 	if err != nil {
 		return nil, err
 	}

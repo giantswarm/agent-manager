@@ -58,6 +58,12 @@ func (c *orgCommit) credentialSnapshot(ctx context.Context, operation *credentia
 	if err != nil {
 		return nil, commitError(c.gh, err)
 	}
+	if operation.Namespace.Scope != scopePlatform && !operation.Namespace.Public {
+		// The public path below the content path holds the public
+		// namespace's objects, which never read this namespace's Secrets.
+		public := c.cfg.publicPath(operation.Namespace.Organization).Path() + "/"
+		files = slices.DeleteFunc(files, func(file string) bool { return strings.HasPrefix(file, public) })
+	}
 	paths = append(paths, files...)
 	snapshot := map[string]string{}
 	scanned := map[string]bool{}
@@ -166,17 +172,8 @@ func (s *Service) prepareCredentialCommit(ctx context.Context, operation *creden
 		return nil, gitInputsChanged{fmt.Errorf("%w: Git files or encryption policy changed; prepare the credential operation again", agents.ErrConflict)}
 	}
 	change := fileChange{dir: writer.dir, write: map[string][]byte{}, content: writer.org.Scope != scopePlatform}
-	isSecret, err := writer.commit.secretFiles(ctx)
-	if err != nil {
-		return nil, err
-	}
 	for _, planned := range writes {
 		file := contentFile(writer.dir, planned.kind, planned.name)
-		if planned.kind != kindSecret {
-			if err := refusePlainAsSecret(isSecret, file, planned.kind, planned.name); err != nil {
-				return nil, err
-			}
-		}
 		change.write[file] = manifest(unstructuredOf(planned.obj), false)
 		if planned.kind == kindSecret && operation.GitFiles[file] != "absent" {
 			index := slices.IndexFunc(operation.Credentials, func(credential operationCredential) bool { return credential.Secret == planned.name })
@@ -200,17 +197,13 @@ func (s *Service) prepareCredentialCommit(ctx context.Context, operation *creden
 			return nil, err
 		}
 	}
+	if writer.org.Public {
+		files = keepAbove(change.dir, &landed, files)
+	}
 	for _, credential := range operation.Credentials {
 		file := contentFile(writer.dir, kindSecret, credential.Secret)
-		var encrypted struct {
-			Kind     string `json:"kind"`
-			Metadata struct {
-				Name string `json:"name"`
-			} `json:"metadata"`
-			Data map[string]string `json:"data"`
-			SOPS map[string]any    `json:"sops"`
-		}
-		if yaml.Unmarshal(landed.Files[file], &encrypted) != nil || encrypted.Kind != kindSecret || encrypted.Metadata.Name != credential.Secret || len(encrypted.SOPS) == 0 || !strings.HasPrefix(encrypted.Data[credential.Key], "ENC[AES256_GCM,") {
+		encrypted, err := sopsenc.InspectSecret(landed.Files[file])
+		if err != nil || encrypted.Name != credential.Secret || !slices.Contains(encrypted.Keys, credential.Key) {
 			return nil, fmt.Errorf("%w: the encryption policy does not encrypt every submitted credential field", agents.ErrInvalid)
 		}
 	}

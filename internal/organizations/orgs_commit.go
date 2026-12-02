@@ -49,7 +49,8 @@ func (s *Service) createCommit(ctx context.Context, c kube.Client, req CreateReq
 	}
 	content := cm.contentDir(req.Name)
 	// A new organization starts from an empty content path: files an
-	// earlier organization of that name left would come back with it.
+	// earlier organization of that name left, in its public path too, would
+	// come back with it.
 	if left, err := cm.list(ctx, content.Path()); err != nil || len(left) > 0 {
 		if err != nil {
 			return nil, err
@@ -64,24 +65,24 @@ func (s *Service) createCommit(ctx context.Context, c kube.Client, req CreateReq
 	if err := apply(ctx, c.Dynamic(), []write{{gvr: GVR, kind: orgKind, op: opCreate, obj: obj.Object, name: req.Name, what: what, reason: way}}, true); err != nil {
 		return nil, err
 	}
-	isSecret, err := cm.secretFiles(ctx)
-	if err != nil {
-		return nil, err
-	}
-	if err := refusePlainAsSecret(isSecret, objFile, orgKind, req.Name); err != nil {
-		return nil, err
-	}
 
-	// The organization's own Kustomization applies the content path from the
-	// operator's first reconcile on: an empty kustomization.yaml makes it a
-	// path Flux can build before the organization has any content.
+	// The organization's two Kustomizations apply the content path and its
+	// public path from the operator's first reconcile on: an empty
+	// kustomization.yaml in each makes it a path Flux can build before the
+	// organization has any content. Both are added beside layout.Build, whose
+	// parent step would list public in the content path's kustomization.yaml:
+	// that list stays empty, so the private Kustomization never applies the
+	// public path's files.
 	contentKustomization := path.Join(content.Path(), layout.KustomizationFile)
+	publicKustomization := path.Join(content.Path(), publicDir, layout.KustomizationFile)
+	empty := []byte("resources: []\n")
 	changes := []fileChange{
 		{dir: cm.objectDir(), write: map[string][]byte{objFile: manifest(obj, false)}, create: []string{objFile}, objects: true},
-		{dir: content, add: map[string][]byte{contentKustomization: []byte("resources: []\n")}, create: []string{contentKustomization}},
+		{dir: content, add: map[string][]byte{contentKustomization: empty, publicKustomization: empty}, create: []string{contentKustomization, publicKustomization}},
 	}
+	paths := contentPaths(req.Name, content.Path())
 	title := "feat(organizations): add organization " + req.Name
-	body := fmt.Sprintf("Adds the organization %s with the Agent Platform enabled: its Organization object in %s. Its admins are spec.admins, which agent-platform-operator binds to %s in the organization namespace. Its content path %s starts with an empty kustomization.yaml, so its own Flux Kustomization builds it before it has content.", req.Name, objFile, RoleAdmin, content.Path())
+	body := fmt.Sprintf("Adds the organization %s with the Agent Platform enabled: its Organization object in %s. Its admins are spec.admins, which agent-platform-operator binds to %s in the organization namespace. %s", req.Name, objFile, RoleAdmin, paths)
 	res.Commit, err = cm.open(ctx, changes, branch("create", req.Name), title, body, req.DryRun)
 	if err != nil {
 		return nil, err
@@ -91,7 +92,7 @@ func (s *Service) createCommit(ctx context.Context, c kube.Client, req CreateReq
 		return nil, err
 	}
 	res.Organization = s.summary(planned)
-	res.Commit.LiveSteps = []string{"after the merge Flux applies the object; " + operatorNext}
+	res.Commit.LiveSteps = []string{"after the merge Flux applies the object; " + operatorNext, paths}
 	if req.DryRun {
 		res.Next = "dry run: no pull request was opened; the files are in commit.files"
 	} else {
@@ -99,6 +100,18 @@ func (s *Service) createCommit(ctx context.Context, c kube.Client, req CreateReq
 		s.log.Info("organization create committed", agents.UserAttr(ctx), "name", req.Name, "pullRequest", res.Commit.PullRequest)
 	}
 	return res, nil
+}
+
+// publicDir is the public path's directory in an organization's content
+// path: agent-platform-operator's Kustomization of the public namespace
+// applies <content path>/public.
+const publicDir = "public"
+
+// contentPaths says which Kustomization applies the content path content of
+// the organization name, and which its public path: agent-platform-operator
+// names each after the namespace it applies into.
+func contentPaths(name, content string) string {
+	return fmt.Sprintf("The content path %s starts with an empty kustomization.yaml, which the Flux Kustomization agents-%s applies into the organization namespace agents-%s. The public path %s starts with an empty kustomization.yaml too, which the Flux Kustomization public-agents-%s applies into the public namespace public-agents-%s. The content path's kustomization.yaml does not list %s, so the organization namespace never gets the public path's files.", content, name, name, path.Join(content, publicDir), name, name, publicDir)
 }
 
 // gitObject is the file of a git-owned organization: refused when the
@@ -134,13 +147,6 @@ func (s *Service) updateCommit(ctx context.Context, c kube.Client, u *unstructur
 		return nil, err
 	}
 	setAnnotation(file, PruneAnnotation, PruneDisabled)
-	isSecret, err := cm.secretFiles(ctx)
-	if err != nil {
-		return nil, err
-	}
-	if err := refusePlainAsSecret(isSecret, p, orgKind, req.Name); err != nil {
-		return nil, err
-	}
 	// The dry run is of what the file will say, on the live object; the
 	// answer is the live object with the change.
 	next := file.DeepCopy()
@@ -474,8 +480,15 @@ func treeOf(files []string) map[string]bool {
 	return out
 }
 
-// kustomizationFiles are the names Kustomize reads a kustomization from.
-var kustomizationFiles = map[string]bool{"kustomization.yaml": true, "kustomization.yml": true, "Kustomization": true}
+// kustomizationFiles are the names Kustomize reads a kustomization from
+// (agents.KustomizationFiles).
+var kustomizationFiles = func() map[string]bool {
+	out := map[string]bool{}
+	for _, name := range agents.KustomizationFiles {
+		out[name] = true
+	}
+	return out
+}()
 
 // rewriteFields are the kustomization fields that can set a resource's
 // name to any value: the scan runs no Kustomize, so it does not read what

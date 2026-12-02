@@ -52,7 +52,9 @@ func (s *Service) readDefaultAgent(ctx context.Context) (string, bool) {
 	if err != nil {
 		return "", false
 	}
-	managed := s.Managed(ctx)
+	// A public namespace's agents are every person's to start, not the
+	// installation's default: its organization's admins label them.
+	managed := s.privateManaged(ctx)
 	selector := metav1.ListOptions{LabelSelector: DefaultAgentLabel + "=true"}
 	var labelled []*unstructured.Unstructured
 	items, err := dyn.Resource(s.agentGVR()).List(ctx, selector)

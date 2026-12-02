@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"path"
 	"slices"
 	"strings"
@@ -14,7 +15,6 @@ import (
 	"github.com/giantswarm/gitops-commit/commit"
 	"github.com/giantswarm/gitops-commit/layout"
 	"github.com/giantswarm/gitops-commit/provenance"
-	"github.com/giantswarm/gitops-commit/sopsenc"
 	orgv1alpha1 "github.com/giantswarm/organization-operator/api/v1alpha1"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -38,6 +38,12 @@ import (
 //     <content prefix>/<name>, which the organization's own Flux
 //     Kustomization applies into the organization namespace
 //     (agent-platform-operator's --organization-path);
+//   - its public path, <content prefix>/<name>/public, holds the objects of
+//     its public namespace as the content path holds those of the
+//     organization namespace, and is applied by the Kustomization of its
+//     public namespace, public-agents-<name>; the content path's
+//     kustomization.yaml never lists public, so the organization's own
+//     Kustomization never applies the public files;
 //   - a Secret is one file of its own named by gitops-commit's secret-file
 //     convention (<name>-secret.enc.yaml), encrypted for the recipients of
 //     the repository's .sops.yaml and refused when no creation rule covers
@@ -181,8 +187,9 @@ func (s *Service) newCommit(ctx context.Context) (*orgCommit, error) {
 	return &orgCommit{cfg: s.cfg.Commit, remote: remote, gh: gh, log: s.log}, nil
 }
 
-// commitError answers a token GitHub refused with what renews it, and
-// a secret file the repository cannot encrypt with what it lacks.
+// commitError answers a token GitHub refused with what renews it, a
+// secret file the repository cannot encrypt with what it lacks, and an
+// object other than a Secret at a secret file's path with how to avoid it.
 func commitError(gh *agents.GitHubUserAccessToken, err error) error {
 	var auth *commit.AuthError
 	if errors.As(err, &auth) {
@@ -191,6 +198,9 @@ func commitError(gh *agents.GitHubUserAccessToken, err error) error {
 	var secret *layout.SecretError
 	if errors.As(err, &secret) {
 		return invalidf("%s: the repository encrypts these paths and %s; a Secret is never committed in plaintext: add a creation rule for the organization paths to its .sops.yaml (docs/organizations-commit-mode.md)", strings.Join(secret.Paths, ", "), secret.Reason)
+	}
+	if errors.Is(err, layout.ErrNotSecret) {
+		return invalidf("%v: gitops-commit would encrypt the file once and never update it: pick another name, or narrow the creation rule to the -secret.enc.yaml files", err)
 	}
 	return fmt.Errorf("commit: %w", err)
 }
@@ -224,14 +234,25 @@ func (c *CommitConfig) contentDir(name string) layout.Directory {
 	return layout.Directory{Location: loc, Name: name}
 }
 
-// ContentLocation is where commit mode writes the contents of the
-// organization whose namespace ns is: the installation's repository, its
-// branch and the organization's content path, as the organization tools
-// write them, with the Flux labels of the Namespace, read with
-// agent-manager's ServiceAccount. ok is false without the organizations
-// commit mode, and for a namespace that is no organization namespace or does
-// not name its organization. The agent tools write an organization's first
-// agent there (agents.Config.OrganizationContent).
+// publicPath is the public path of the organization name,
+// <ContentPrefix>/<name>/public: the directory of its public namespace's
+// objects, which agent-platform-operator's Kustomization public-agents-<name>
+// applies into that namespace.
+func (c *CommitConfig) publicPath(name string) layout.Directory {
+	content := c.contentDir(name)
+	loc := content.Location
+	loc.Directory = content.Path()
+	return layout.Directory{Location: loc, Name: publicDir}
+}
+
+// ContentLocation is where commit mode writes the contents of the namespace
+// ns of an organization: the installation's repository, its branch and the
+// organization's content path, or for its public namespace the public path,
+// as the organization tools write them, with the Flux labels of the
+// Namespace, read with agent-manager's ServiceAccount. ok is false without
+// the organizations commit mode, and for a namespace that is no organization
+// namespace or does not name its organization. The agent tools write the
+// namespace's first agent there (agents.Config.OrganizationContent).
 func (s *Service) ContentLocation(ctx context.Context, ns string) (agents.OrganizationNamespace, bool, error) {
 	if s.cfg.Commit == nil || s.cfg.Namespaces == nil {
 		return agents.OrganizationNamespace{}, false, nil
@@ -241,9 +262,12 @@ func (s *Service) ContentLocation(ctx context.Context, ns string) (agents.Organi
 		return agents.OrganizationNamespace{}, false, err
 	}
 	dir := s.cfg.Commit.contentDir(org.Organization)
+	if org.Public {
+		dir = s.cfg.Commit.publicPath(org.Organization)
+	}
 	loc := dir.Location
 	loc.Directory = dir.Path()
-	return agents.OrganizationNamespace{Content: loc, NamespaceLabels: org.fluxLabels}, true, nil
+	return agents.OrganizationNamespace{Content: loc, Public: org.Public, NamespaceLabels: org.fluxLabels}, true, nil
 }
 
 // contentFile is an object's file in a content path: a Secret in a secret
@@ -316,14 +340,20 @@ type fileChange struct {
 	// pull request's branch once it is cut from the base.
 	create []string
 	// add are files added beside layout.Build, which takes object files
-	// only: the empty kustomization.yaml of a new content path.
+	// only: the empty kustomization.yaml of a new content path and of its
+	// public path. Build's parent step does not run for them, so the
+	// kustomization.yaml above an added one does not list its directory.
 	add map[string][]byte
-	// content marks an organization's content path. Its own
-	// kustomization.yaml stays, with an empty list, when its last object
+	// content marks an organization's content path, or its public path. Its
+	// own kustomization.yaml stays, with an empty list, when its last object
 	// goes: a Flux Kustomization builds the directory, and would fail on a
-	// path that does not exist. A content path without one is left to Flux's
+	// path that does not exist. A path without one is left to Flux's
 	// generated kustomization (leaveToFlux).
 	content bool
+	// public marks an organization's public path: the kustomization.yaml
+	// above it, the content path's own, never lists it (keepAbove), so the
+	// organization's own Kustomization never applies the public files.
+	public bool
 	// objects marks the objects path: it is kept, and the kustomization
 	// above it, outside the objects path, is never changed.
 	objects bool
@@ -357,6 +387,9 @@ func (c *orgCommit) open(ctx context.Context, changes []fileChange, object, titl
 					return nil, err
 				}
 			}
+			if ch.objects || ch.public {
+				files = keepAbove(ch.dir, &change, files)
+			}
 			for _, f := range files {
 				file := agents.CommitFile{Path: f.Path, Action: string(f.Action)}
 				if dryRun {
@@ -365,17 +398,14 @@ func (c *orgCommit) open(ctx context.Context, changes []fileChange, object, titl
 				out.Files = append(out.Files, file)
 			}
 		}
-		if ch.objects {
-			above := path.Join(ch.dir.Directory, layout.KustomizationFile)
-			delete(change.Files, above)
-			out.Files = slices.DeleteFunc(out.Files, func(f agents.CommitFile) bool { return f.Path == above })
-		}
 		if ch.content || ch.objects {
 			if err := c.keepKustomization(ctx, ch.dir, &change, out, dryRun); err != nil {
 				return nil, err
 			}
 		}
-		for p, content := range ch.add {
+		// By path, so commit.files keeps one order.
+		for _, p := range slices.Sorted(maps.Keys(ch.add)) {
+			content := ch.add[p]
 			old, err := c.remote.ReadFile(ctx, c.cfg.Objects.Repository, c.cfg.Objects.Branch, p)
 			switch {
 			case err == nil && bytes.Equal(old, content):
@@ -443,6 +473,17 @@ func (c *orgCommit) open(ctx context.Context, changes []fileChange, object, titl
 	}
 	out.PullRequest, out.Number = pr.URL, pr.Number
 	return out, nil
+}
+
+// keepAbove takes out of change, the plan layout.Build made for dir, and out
+// of files, the plan's files, the kustomization.yaml above dir, which
+// Build's parent step lists dir in, or takes it out of: the objects path
+// and an organization's public path are each applied by a Kustomization of
+// their own, and the kustomization above them never changes.
+func keepAbove(dir layout.Directory, change *commit.Change, files []layout.File) []layout.File {
+	above := path.Join(dir.Directory, layout.KustomizationFile)
+	delete(change.Files, above)
+	return slices.DeleteFunc(slices.Clone(files), func(f layout.File) bool { return f.Path == above })
 }
 
 // keepKustomization keeps the directory's kustomization.yaml in change, the
@@ -678,7 +719,10 @@ type contentWriter struct {
 // and created again under the same name has the same namespace name, and a
 // write prepared for the first must not reach the second. A namespace that
 // does not name its organization, or whose organization is gone, is not
-// refused here.
+// refused here. In a public namespace, which every person reaches, the
+// erasure's details are told only to a caller admitted to the organization
+// namespace (Resolve's rule); any other caller learns that the organization
+// takes no writes, and nothing of its state.
 func (s *Service) writable(ctx context.Context, org Namespace) error {
 	if org.Organization == "" {
 		return nil
@@ -696,7 +740,18 @@ func (s *Service) writable(ctx context.Context, org Namespace) error {
 	if org.OrganizationUID != "" && string(o.UID) != org.OrganizationUID {
 		return fmt.Errorf("%w: organization %s was deleted and created again since this write was prepared: nothing is written into namespace %s; prepare it again", agents.ErrConflict, o.Name, org.Name)
 	}
-	return s.erasing(o, org.Name)
+	refused := s.erasing(o, org.Name)
+	if refused == nil || !org.Public {
+		return refused
+	}
+	member, err := s.visible(ctx, o, Private)
+	if err != nil {
+		return err
+	}
+	if !member {
+		return fmt.Errorf("%w: organization %s takes no writes now: nothing was written into namespace %s", agents.ErrConflict, o.Name, org.Name)
+	}
+	return refused
 }
 
 // erasing refuses a write to the organization o, or into its namespace ns,
@@ -719,6 +774,10 @@ func (s *Service) erasing(o *orgv1alpha1.Organization, ns string) error {
 	return fmt.Errorf("%w: %s is in Pending erase: its delete pull request merged (%s, reason %s), so nothing is written into namespace %s. Erase it with delete_organization, mode commit and confirm %q (Erase now), or restore %s in git to keep it", agents.ErrConflict, what, orgv1alpha1.AgentPlatformOrphaned, orgv1alpha1.AgentPlatformOrphanedDeleteMerged, ns, o.Name, file)
 }
 
+// contentWriter is the writer of a tool's writes into the namespace org in
+// mode. In commit mode the files go to the organization's content path, or
+// for its public namespace to the public path, which is refused while the
+// content path has no kustomization file (agents.ContentKustomized).
 func (s *Service) contentWriter(ctx context.Context, org Namespace, mode string) (*contentWriter, error) {
 	mode, err := s.mode(mode)
 	if err != nil {
@@ -740,6 +799,17 @@ func (s *Service) contentWriter(ctx context.Context, org Namespace, mode string)
 	w.dir, err = w.commit.credentialDirectory(org)
 	if err != nil {
 		return nil, err
+	}
+	if org.Public {
+		public := w.dir.Location
+		public.Directory = w.dir.Path()
+		listed, err := agents.ContentKustomized(ctx, w.commit.remote, public)
+		if err != nil {
+			return nil, commitError(w.commit.gh, err)
+		}
+		if !listed {
+			return nil, agents.ContentNotKustomized(public)
+		}
 	}
 	return w, nil
 }
@@ -828,32 +898,6 @@ func withLive(file, live *unstructured.Unstructured) {
 	file.SetLabels(labels)
 }
 
-// secretFiles is how the repository's .sops.yaml decides which files
-// gitops-commit encrypts: by name, and by any creation rule's path_regex.
-func (c *orgCommit) secretFiles(ctx context.Context) (func(string) bool, error) {
-	raw, err := c.remote.ReadFile(ctx, c.cfg.Objects.Repository, c.cfg.Objects.Branch, layout.SOPSConfigFile)
-	if errors.Is(err, commit.ErrFileNotFound) {
-		return sopsenc.IsSecretFile, nil
-	}
-	if err != nil {
-		return nil, commitError(c.gh, err)
-	}
-	enc, err := sopsenc.New(raw)
-	if err != nil {
-		return sopsenc.IsSecretFile, nil
-	}
-	return enc.IsSecretFile, nil
-}
-
-// refusePlainAsSecret refuses a file of an object that is no Secret where
-// gitops-commit would encrypt it: it would never be updated again.
-func refusePlainAsSecret(isSecret func(string) bool, p, kind, name string) error {
-	if isSecret(p) {
-		return invalidf("%s %s: its file %s is a secret file in git (by its name, or a .sops.yaml path_regex), which gitops-commit encrypts once and never updates: pick another name, or narrow the creation rule to the -secret.enc.yaml files", kind, name, p)
-	}
-	return nil
-}
-
 // land dry-runs every write as the caller, then applies them in apply mode,
 // or commits them as files of the content path in commit mode. Nothing lands
 // when any dry run is refused.
@@ -868,21 +912,12 @@ func (w *contentWriter) land(ctx context.Context, s *Service, writes []write, dr
 	if err := apply(ctx, c.Dynamic(), writes, true); err != nil {
 		return nil, err
 	}
-	isSecret, err := w.commit.secretFiles(ctx)
-	if err != nil {
-		return nil, err
-	}
-	ch := fileChange{dir: w.dir, write: map[string][]byte{}, content: w.org.Scope != scopePlatform}
+	ch := fileChange{dir: w.dir, write: map[string][]byte{}, content: w.org.Scope != scopePlatform, public: w.org.Public}
 	for _, wr := range writes {
 		if err := segment(wr.kind+" name", wr.name); err != nil {
 			return nil, err
 		}
 		p := contentFile(w.dir, wr.kind, wr.name)
-		if wr.op != opDelete {
-			if err := refusePlainAsSecret(isSecret, p, wr.kind, wr.name); err != nil {
-				return nil, err
-			}
-		}
 		switch wr.op {
 		case opDelete:
 			ch.remove = append(ch.remove, p)
@@ -901,6 +936,13 @@ func (w *contentWriter) land(ctx context.Context, s *Service, writes []write, dr
 		}
 	}
 	body := fmt.Sprintf("%s in organization %s (namespace %s), in its content path %s.", title, w.org.Organization, w.org.Name, w.dir.Path())
+	if w.org.Public {
+		// A public object is another object than the organization
+		// namespace's of the same name: its pull requests have a branch
+		// name of their own.
+		verb = publicDir + "-" + verb
+		body = fmt.Sprintf("%s in organization %s (public namespace %s), in its public path %s, which the Flux Kustomization %s applies. The content path's kustomization.yaml does not list %s, so the organization namespace never gets these files.", title, w.org.Organization, w.org.Name, w.dir.Path(), w.org.Name, publicDir)
+	}
 	return w.commit.open(ctx, []fileChange{ch}, branch(verb, w.org.Organization), title, body, dryRun)
 }
 

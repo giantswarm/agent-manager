@@ -168,7 +168,12 @@ func (h *REST) getCredential(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	q := r.URL.Query()
-	res, err := h.orgs.CredentialReferences(r.Context(), r.PathValue("organization"), r.PathValue("secret"), q.Get("kind"), q.Get("name"))
+	public, err := publicQuery(q)
+	if err != nil {
+		h.writeError(w, err)
+		return
+	}
+	res, err := h.orgs.CredentialReferences(r.Context(), r.PathValue("organization"), organizations.SpaceOf(public), r.PathValue("secret"), q.Get("kind"), q.Get("name"))
 	if err != nil {
 		h.writeError(w, err)
 		return
