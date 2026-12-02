@@ -329,13 +329,18 @@ type OrganizationNamespace struct {
 }
 
 // organizationNamespace is the organization namespace the site is, as
-// agent-manager's ServiceAccount reads it. None on a workload cluster: the
-// site's namespace there holds the organization's clusters, not its contents.
+// agent-manager's ServiceAccount reads it, once in the request: the
+// organization fallback (ownKustomization) asks it for every agent of an
+// answer. None on a workload cluster: the site's namespace there holds the
+// organization's clusters, not its contents.
 func (s *Service) organizationNamespace(ctx context.Context, st *site) (OrganizationNamespace, bool, error) {
 	if st.loc.IsSet() || s.cfg.OrganizationContent == nil {
 		return OrganizationNamespace{}, false, nil
 	}
-	return s.cfg.OrganizationContent(ctx, st.fluxNS)
+	st.organizationOnce.Do(func() {
+		st.organization.ns, st.organization.ok, st.organization.err = s.cfg.OrganizationContent(ctx, st.fluxNS)
+	})
+	return st.organization.ns, st.organization.ok, st.organization.err
 }
 
 // organizationContent is the content path of the organization whose

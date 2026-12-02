@@ -248,6 +248,9 @@ func ownKustomization(path, sourceKind, sourceName string, status map[string]any
 // of before: the content path in mode commit, unconfirmed, and the refusal of
 // a live write. A new agent goes to the content path where the release does
 // not stop it. The ServiceAccount holds no right on GitRepositories.
+// list_agents, get_agent and get_agent_status report the release as the
+// writes treat it: gitops where the inventory lists it, helmrelease where its
+// labels are forged, and unconfirmed where nothing confirms them.
 func TestAnOrganizationsOwnKustomizationIsReadWithAgentManagersServiceAccount(t *testing.T) {
 	const dir = orgContent + "/agent-manager"
 	const fromOCI = "HelmRelease " + orgNS + "/first is applied by the Flux Kustomization flux-giantswarm/" + orgNS + " from the OCIRepository flux-giantswarm/apps, which is not a git source"
@@ -267,12 +270,14 @@ func TestAnOrganizationsOwnKustomizationIsReadWithAgentManagersServiceAccount(t 
 		// applyErr and applyRefusal are mode apply's, nil when it writes live.
 		applyErr     error
 		applyRefusal string
+		// managed is what list_agents, get_agent and get_agent_status report.
+		managed string
 	}{
-		{"it lists the release", ownKustomization(orgContent, "GitRepository", "mc-config", fluxInventory(releaseID(orgNS, "first"))), false, nil, "", nil, nil, ErrGitOpsOwned, "is applied from git by Flux Kustomization \"" + orgNS + "\": a live write would be undone on the next reconciliation. Use mode commit to change it with a pull request in giantswarm/mc-config, directory " + dir + " on main"},
-		{"it does not list the release, whose labels are forged", ownKustomization(orgContent, "GitRepository", "mc-config", fluxInventory(releaseID(orgNS, "other"))), false, ErrConflict, "does not list it in its inventory): use mode apply", nil, nil, nil, ""},
-		{"it has recorded no inventory", ownKustomization(orgContent, "GitRepository", "mc-config", nil), false, ErrConflict, "has recorded no inventory", nil, ErrConflict, ErrGitOpsOwned, "has recorded no inventory"},
-		{"it applies the release from an OCIRepository", ownKustomization(orgContent, "OCIRepository", "apps", fluxInventory(releaseID(orgNS, "first"))), false, ErrInvalid, fromOCI + ": Flux applies it from there, so a file in a GitHub repository would not be applied", ErrInvalid, ErrInvalid, ErrGitOpsOwned, fromOCI + ": a live write would be undone"},
-		{"the ServiceAccount may not read it either", ownKustomization(orgContent, "GitRepository", "mc-config", fluxInventory(releaseID(orgNS, "other"))), true, nil, "", nil, nil, ErrGitOpsOwned, "cannot confirm"},
+		{"it lists the release", ownKustomization(orgContent, "GitRepository", "mc-config", fluxInventory(releaseID(orgNS, "first"))), false, nil, "", nil, nil, ErrGitOpsOwned, "is applied from git by Flux Kustomization \"" + orgNS + "\": a live write would be undone on the next reconciliation. Use mode commit to change it with a pull request in giantswarm/mc-config, directory " + dir + " on main", ManagedGitOps},
+		{"it does not list the release, whose labels are forged", ownKustomization(orgContent, "GitRepository", "mc-config", fluxInventory(releaseID(orgNS, "other"))), false, ErrConflict, "does not list it in its inventory): use mode apply", nil, nil, nil, "", ManagedHelmRelease},
+		{"it has recorded no inventory", ownKustomization(orgContent, "GitRepository", "mc-config", nil), false, ErrConflict, "has recorded no inventory", nil, ErrConflict, ErrGitOpsOwned, "has recorded no inventory", ManagedUnconfirmed},
+		{"it applies the release from an OCIRepository", ownKustomization(orgContent, "OCIRepository", "apps", fluxInventory(releaseID(orgNS, "first"))), false, ErrInvalid, fromOCI + ": Flux applies it from there, so a file in a GitHub repository would not be applied", ErrInvalid, ErrInvalid, ErrGitOpsOwned, fromOCI + ": a live write would be undone", ManagedGitOps},
+		{"the ServiceAccount may not read it either", ownKustomization(orgContent, "GitRepository", "mc-config", fluxInventory(releaseID(orgNS, "other"))), true, nil, "", nil, nil, ErrGitOpsOwned, "cannot confirm", ManagedUnconfirmed},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			refused := []schema.GroupVersionResource{gitRepoGVR}
@@ -280,6 +285,7 @@ func TestAnOrganizationsOwnKustomizationIsReadWithAgentManagersServiceAccount(t 
 				refused = append(refused, ksGVR)
 			}
 			f, fake, ctx := editorFixture(t, tc.own, nil, refused)
+			requireOwnership(t, ctx, f.svc, In(orgNS), "first", tc.managed)
 
 			res, err := f.svc.Update(ctx, Update{Location: In(orgNS), Name: "first", Description: str("in git"), WriteOptions: WriteOptions{Mode: ModeCommit}})
 			if tc.commitErr != nil {

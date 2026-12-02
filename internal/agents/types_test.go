@@ -9,7 +9,7 @@ import (
 )
 
 func TestAgentSummaryFieldsMatchAgent(t *testing.T) {
-	fromRelease := map[string]bool{"Suspended": true, "Deleting": true, "ReleaseReason": true, "ReleaseMessage": true}
+	fromRelease := map[string]bool{"Suspended": true, "Deleting": true, "ReleaseReason": true, "ReleaseMessage": true, "GitOpsUnconfirmed": true}
 	agent := reflect.TypeOf(Agent{})
 	summary := reflect.TypeOf(AgentSummary{})
 	for i := range summary.NumField() {
