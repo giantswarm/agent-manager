@@ -1353,10 +1353,9 @@ func TestCommitFollowsTheFluxLabelsOfAnOrganizationNamespaceTheCallerCannotRead(
 // A content path without a kustomization.yaml whose agent an older
 // agent-manager merged: every organization write in mode commit leaves it to
 // Flux's generated kustomization. A dry run names no content-path
-// kustomization.yaml, a write that only removes a file creates none, a
-// content path with a kustomization.yml gets no second kustomization file,
-// which Kustomize refuses, and a kustomization above the content path does
-// not list it, nor loses its entry.
+// kustomization.yaml, a write that only removes a file creates none, and a
+// kustomization above the content path does not list it, nor loses its
+// entry.
 func TestOrganizationWritesLeaveAContentPathWithoutKustomizationToFlux(t *testing.T) {
 	const above = "agent-platform/organizations/kustomization.yaml"
 	claude := model("claude", true)
@@ -1375,7 +1374,6 @@ func TestOrganizationWritesLeaveAContentPathWithoutKustomizationToFlux(t *testin
 	}{
 		{"a dry run", nil, ToolSetOrganizationEgress, map[string]any{"organization": "payments", "name": "github", "destinations": egress["destinations"], "mode": "commit", "dryRun": true}},
 		{"a write that only removes a file", nil, ToolDeleteOrganizationObject, map[string]any{"organization": "payments", "kind": "model", "name": "claude", "mode": "commit"}},
-		{"a content path with a kustomization.yml", map[string][]byte{paymentsPath + "/kustomization.yml": []byte("resources:\n  - agent-manager\n  - modelconfig-claude.yaml\n")}, ToolSetOrganizationEgress, egress},
 		{"a kustomization above that does not list it", map[string][]byte{above: []byte("resources:\n  - billing\n")}, ToolSetOrganizationEgress, egress},
 		{"a removal under a kustomization above that lists it", map[string][]byte{above: []byte("resources:\n  - payments\n")}, ToolDeleteOrganizationObject, map[string]any{"organization": "payments", "kind": "model", "name": "claude", "mode": "commit"}},
 	} {
@@ -1397,6 +1395,47 @@ func TestOrganizationWritesLeaveAContentPathWithoutKustomizationToFlux(t *testin
 				assert.Equal(t, string(base[above]), string(head[above]), "the kustomization above the content path stays")
 			}
 		})
+	}
+}
+
+// An organization write in mode commit into a content path, or a public path,
+// whose one kustomization file is a kustomization.yml or a Kustomization is
+// refused: agent-manager lists and unlists the organization's objects only in
+// a kustomization.yaml, and Flux builds only what the other file lists, so it
+// would not apply them (giantswarm/agent-manager#502 item 1). A path with two
+// kustomization files is refused too: Kustomize refuses it. The answer names
+// the files and the way out, and nothing is written.
+func TestAnOrganizationWriteRefusesAKustomizationFileOfAnotherName(t *testing.T) {
+	for _, public := range []bool{false, true} {
+		dir, what := paymentsPath, "content path"
+		if public {
+			dir, what = publicPath, "public path"
+		}
+		rename := func(name string) string {
+			return "conflict: the " + what + " " + dir + " in giantswarm/gazelle-config has " + dir + "/" + name + " and no kustomization.yaml: agent-manager lists the organization's objects only in a kustomization.yaml, and Flux builds only what " + name + " lists, so it would not apply an object this write adds, and a file it removes would stay listed there and fail the build. Rename " + dir + "/" + name + " to kustomization.yaml, then call again; nothing was written"
+		}
+		for _, tc := range []struct {
+			files []string
+			want  string
+		}{
+			{[]string{"kustomization.yml"}, rename("kustomization.yml")},
+			{[]string{"Kustomization"}, rename("Kustomization")},
+			{[]string{"kustomization.yaml", "kustomization.yml"}, "conflict: the " + what + " " + dir + " in giantswarm/gazelle-config has more than one kustomization file (" + dir + "/kustomization.yaml, " + dir + "/kustomization.yml): Kustomize refuses such a directory, so Flux applies nothing of it. Keep one, named kustomization.yaml, then call again; nothing was written"},
+		} {
+			t.Run(what+" with "+strings.Join(tc.files, " and "), func(t *testing.T) {
+				base := map[string][]byte{dir + "/kustomization.yaml": nil}
+				for _, name := range tc.files {
+					base[dir+"/"+name] = []byte("resources:\n  - agent-manager\n")
+				}
+				f, fake := publicCommitFixture(t, base)
+				clearActions(f)
+				text, isErr := f.call(t, ToolSetOrganizationConnector, map[string]any{"organization": "payments", "public": public, "name": "gh", "url": "https://mcp.example.com/mcp", "noCredential": true, "mode": "commit"})
+				require.True(t, isErr, text)
+				assert.Equal(t, tc.want, text)
+				assert.Empty(t, fake.PullRequests())
+				assert.Empty(t, liveWrites(f), "nothing is written live")
+			})
+		}
 	}
 }
 

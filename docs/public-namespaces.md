@@ -54,7 +54,9 @@ example, `get_agent` with `organization: acme`, `name: triage` and
   credential as its counterpart goes in the content path. Public files never
   land in the content path itself, and the content path's
   `kustomization.yaml` never lists `public`. A content path without a
-  kustomization file refuses the write. [Organizations in commit
+  kustomization file refuses the write, and so does a public path whose
+  kustomization file has another name than `kustomization.yaml` (an agent
+  write goes on where that file lists `agent-manager`). [Organizations in commit
   mode](organizations-commit-mode.md#the-public-path) has the rules. Without
   the organizations commit mode, which names the public path, mode commit
   refuses a public namespace (`unsupported`). A namespace that
