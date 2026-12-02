@@ -346,13 +346,17 @@ func TestCommitInAnOrganizationGoesToItsContentPathWhenItsKustomizationCannotBeR
 	require.NoError(t, err)
 	assert.Equal(t, "flux-giantswarm/"+orgNS, created.Commit.Kustomization, "a caller who can read the Kustomization gets its target")
 
-	// The release's file names another namespace, and the Kustomization sets
-	// no spec.targetNamespace: a caller who reads the Kustomization is
-	// refused, and a caller who may not read it is not (the update below).
-	require.NoError(t, fake.Commit(ctx, orgRepo, "main", "hand-made", map[string][]byte{dir + "/first.yaml": []byte(ToYAML(BuildHelmRelease("first", "default", values("first"), f.svc.cfg.Compose)))}))
+	// The release's file names another namespace, in the Kustomization's
+	// target and in the content path, and the Kustomization sets no
+	// spec.targetNamespace: a caller who reads the Kustomization is refused,
+	// and a caller who may not read it is not (the update below).
+	otherNamespace := map[string][]byte{dir + "/first.yaml": []byte(ToYAML(BuildHelmRelease("first", "default", values("first"), f.svc.cfg.Compose)))}
+	require.NoError(t, fake.Commit(ctx, fleetRepo, "main", "hand-made", otherNamespace))
+	require.NoError(t, fake.Commit(ctx, orgRepo, "main", "hand-made", otherNamespace))
 	_, err = f.svc.Update(ctx, Update{Location: In(orgNS), Name: "first", Description: str("reviews"), WriteOptions: dry})
 	require.ErrorIs(t, err, ErrConflict)
-	assert.Contains(t, err.Error(), dir+"/first.yaml")
+	assert.Contains(t, err.Error(), dir+"/first.yaml in giantswarm/fleet")
+	assert.Contains(t, err.Error(), "applies it into namespace default")
 
 	refuse(f, "get", ksGVR)
 	created, err = f.svc.Create(ctx, create)
