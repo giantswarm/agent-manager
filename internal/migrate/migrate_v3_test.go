@@ -263,17 +263,20 @@ func TestV3SourceWaitsWhileTheChartIsNotPublished(t *testing.T) {
 func TestV3GitOpsOwnedReleaseGetsTheDiff(t *testing.T) {
 	hr := gitOpsLabeled(helmRelease("flux-system", "triage", approvalValues(), "2.6.1"))
 	require.NoError(t, unstructured.SetNestedField(hr.Object, kagentNS, "spec", "targetNamespace"))
-	c := newCluster(gitOpsLabeled(ociRepository("flux-system", v2Range)), hr, agentObj(kagentNS, "triage", "triage", "flux-system", true))
+	source := gitOpsLabeled(ociRepository("flux-system", v2Range))
+	c := newCluster(source, hr, listedByFlux(source, hr), agentObj(kagentNS, "triage", "triage", "flux-system", true))
 
 	res, err := c.runnerV3(t, Options{Namespaces: []string{kagentNS}}, v3Latest).Run(t.Context())
 	require.NoError(t, err)
 	rep := res.Reports[0]
 	rel := byRelease(rep)["flux-system/triage"]
 	require.Equal(t, ActionDiff, rel.Action)
+	require.Contains(t, rel.Reason, "applied by Flux Kustomization flux-giantswarm/flux", "an external release names what applies it")
 	require.Contains(t, rel.Diff, "-      requireApproval: true\n")
 	require.Contains(t, rel.Diff, "+    default: Ask\n")
 	src := bySource(rep)["flux-system/agent"]
 	require.Equal(t, ActionDiff, src.Action)
+	require.Contains(t, src.Reason, "applied by Flux Kustomization flux-giantswarm/flux", "an external source names what applies it")
 	require.Contains(t, src.Diff, "+    semver: '"+v3Target+"'\n")
 	require.Equal(t, approvalValues(), c.values(t, "flux-system", "triage"), "a GitOps-owned release is never written")
 	require.Empty(t, c.writes("flux-system"))
@@ -384,7 +387,7 @@ func TestV3ReleaseOfASourceMigrateCannotMoveIsHeld(t *testing.T) {
 		"GitOps-owned": gitOpsLabeled(ociRepository(kagentNS, v2Range)),
 	} {
 		t.Run(name, func(t *testing.T) {
-			c := newCluster(src, helmRelease(kagentNS, "triage", approvalValues(), "2.6.1"))
+			c := newCluster(src, listedByFlux(src), helmRelease(kagentNS, "triage", approvalValues(), "2.6.1"))
 			res, err := c.runnerV3(t, Options{Namespaces: []string{kagentNS}}, v3Latest).Run(t.Context())
 			require.NoError(t, err)
 			rel := byRelease(res.Reports[0])["kagent/triage"]
@@ -515,10 +518,11 @@ func TestV3OrganizationMarkRecordsEachReleaseVersion(t *testing.T) {
 // earlier run is removed), so the operator keeps the source on 2.x.
 func TestV3OrganizationGitOpsReleaseHoldsTheMark(t *testing.T) {
 	ctx := t.Context()
+	applied := gitOpsLabeled(helmRelease("org-acme", "git", approvalValues(), "2.6.1"))
 	c := newCluster(
 		ociRepository(kagentNS, v3Target),
 		ociRepository("org-acme", v2Range),
-		gitOpsLabeled(helmRelease("org-acme", "git", approvalValues(), "2.6.1")),
+		applied, listedByFlux(applied),
 		helmRelease("org-acme", "hand", approvalValues(), "2.6.1"),
 	)
 	_, err := c.typed.CoreV1().ConfigMaps("org-acme").Create(ctx, &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{
@@ -686,7 +690,7 @@ func TestTargetMajorRefusesThePreReleasesOfTheNextMajor(t *testing.T) {
 // that every 2.x upgrade would refuse.
 func TestV3DiffOfAGitOpsSiblingHoldsTheSource(t *testing.T) {
 	git := gitOpsLabeled(helmRelease(kagentNS, "m3-git", approvalValues(), "2.6.1"))
-	c := newCluster(ociRepository(kagentNS, v2Range), git, helmRelease(kagentNS, "m3-ra", approvalValues(), "2.6.1"))
+	c := newCluster(ociRepository(kagentNS, v2Range), git, listedByFlux(git), helmRelease(kagentNS, "m3-ra", approvalValues(), "2.6.1"))
 	res, err := c.runnerV3(t, Options{Namespaces: []string{kagentNS}}, v3Latest).Run(t.Context())
 	require.NoError(t, err)
 	rep := res.Reports[0]
@@ -780,4 +784,60 @@ func TestTargetMajorReadsEveryAlternativeAndNamedVersion(t *testing.T) {
 	}
 	_, err := TargetMajor(">2.6.1 <2.6.2")
 	require.ErrorContains(t, err, "admits no release version")
+}
+
+// A release's Flux labels keep it unwritten only when the Kustomization they
+// name lists it in its inventory (agents.ResolveFlux, the agent tools' rule):
+// forged labels leave it to this command, which rewrites it. Labels the run
+// cannot confirm keep it unwritten, the cause in its reason, and fail no
+// run. A listed release's reason names the repository its file lives in.
+func TestV3AReleasesFluxLabelsCountOnlyWhenItsKustomizationListsIt(t *testing.T) {
+	fleet := &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": "source.toolkit.fluxcd.io/v1", "kind": "GitRepository",
+		"metadata": map[string]any{"name": "flux", "namespace": "flux-giantswarm"},
+		"spec":     map[string]any{"url": "https://github.com/giantswarm/fleet", "ref": map[string]any{"branch": "main"}},
+	}}
+	for _, tc := range []struct {
+		name string
+		// more are the cluster's objects beside the release and its source.
+		more   func(hr *unstructured.Unstructured) []runtime.Object
+		refuse bool
+		// reason is a part of the reason of a release left unwritten; empty:
+		// the release is rewritten.
+		reason []string
+	}{
+		{name: "listed", more: func(hr *unstructured.Unstructured) []runtime.Object {
+			ks := listedByFlux(hr)
+			require.NoError(t, unstructured.SetNestedField(ks.Object, "./agents", "spec", "path"))
+			return []runtime.Object{ks, fleet}
+		}, reason: []string{`applied by Flux Kustomization flux-giantswarm/flux from giantswarm/fleet, branch main, path "agents", never written by this command`}},
+		{name: "forged", more: func(*unstructured.Unstructured) []runtime.Object { return []runtime.Object{listedByFlux()} }},
+		{name: "its Kustomization is gone", more: func(*unstructured.Unstructured) []runtime.Object { return nil },
+			reason: []string{"which this run cannot confirm", "which does not exist"}},
+		{name: "the run may not read it", more: func(hr *unstructured.Unstructured) []runtime.Object { return []runtime.Object{listedByFlux(hr)} }, refuse: true,
+			reason: []string{"which this run cannot confirm", "access denied"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			hr := gitOpsLabeled(helmRelease(kagentNS, "triage", approvalValues(), "2.6.1"))
+			c := newCluster(append([]runtime.Object{ociRepository(kagentNS, v2Range), hr, agentObj(kagentNS, "triage", "triage", kagentNS, true)}, tc.more(hr)...)...)
+			if tc.refuse {
+				c.dyn.PrependReactor("get", "kustomizations", func(a k8stesting.Action) (bool, runtime.Object, error) {
+					return true, nil, apierrors.NewForbidden(schema.GroupResource{Group: "kustomize.toolkit.fluxcd.io", Resource: "kustomizations"}, "flux", errors.New("RBAC: access denied"))
+				})
+			}
+			res, err := c.runnerV3(t, Options{Namespaces: []string{kagentNS}}, v3Latest).Run(t.Context())
+			require.NoError(t, err)
+			triage := byRelease(res.Reports[0])["kagent/triage"]
+			if len(tc.reason) == 0 {
+				require.Equal(t, ActionRewritten, triage.Action, triage.Reason)
+				require.Equal(t, approvalRewritten(), c.values(t, kagentNS, "triage"))
+				return
+			}
+			require.Equal(t, ActionDiff, triage.Action)
+			for _, part := range tc.reason {
+				require.Contains(t, triage.Reason, part)
+			}
+			require.Equal(t, approvalValues(), c.values(t, kagentNS, "triage"), "never written")
+		})
+	}
 }

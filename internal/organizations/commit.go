@@ -693,7 +693,13 @@ func setAnnotation(obj *unstructured.Unstructured, key, value string) {
 	obj.SetAnnotations(annotations)
 }
 
-// fromGit reports whether a Flux Kustomization applies obj.
+// fromGit reports whether obj carries the label of a Flux Kustomization,
+// without asking whether its inventory lists obj. Only what reports an
+// object (CredentialReference.FromGit, Organization.GitOps) and the delete
+// of an Organization read it: the delete's Erase now follows the merge that
+// takes the Organization out of the installation Kustomization's inventory,
+// so the inventory no longer says that git applied it. A write decides with
+// fluxGate.
 func fromGit(obj *unstructured.Unstructured) bool {
 	return obj.GetLabels()[agents.KustomizationNameLabel] != ""
 }
@@ -708,6 +714,8 @@ type contentWriter struct {
 	org    Namespace
 	commit *orgCommit
 	dir    layout.Directory
+	// flux decides whether Flux applies an existing object (owned).
+	flux fluxGate
 }
 
 // writable refuses a write into the organization of org while it is being
@@ -789,7 +797,11 @@ func (s *Service) contentWriter(ctx context.Context, org Namespace, mode string)
 	if err := s.writable(ctx, org); err != nil {
 		return nil, err
 	}
-	w := &contentWriter{mode: mode, org: org}
+	c, err := s.caller(ctx)
+	if err != nil {
+		return nil, err
+	}
+	w := &contentWriter{mode: mode, org: org, flux: s.gateFor(c, org)}
 	if mode != agents.ModeCommit {
 		return w, nil
 	}
@@ -850,21 +862,21 @@ func (c *orgCommit) requireKustomizationYAML(ctx context.Context, dir layout.Dir
 }
 
 // owned protects operator copies and enforces where an object's content lives.
-// Apply mode cannot change objects applied by Flux; commit mode requires a Git source.
-func (w *contentWriter) owned(obj *unstructured.Unstructured, kind string) error {
+// Apply mode cannot change objects Flux applies from git, or may (labels it
+// cannot confirm); commit mode requires one the Kustomization lists
+// (fluxGate).
+func (w *contentWriter) owned(ctx context.Context, obj *unstructured.Unstructured, kind string) error {
 	if obj == nil {
 		return nil
 	}
 	if scope, ok := obj.GetLabels()[agents.OperatorObjectLabel]; ok {
 		return fmt.Errorf("%w: %s %s/%s is agent-platform-operator's (%s: %s), a copy of what the platform curates: it is changed where the platform curates it, not here", agents.ErrConflict, kind, obj.GetNamespace(), obj.GetName(), agents.OperatorObjectLabel, scope)
 	}
-	switch {
-	case w.mode == agents.ModeApply && fromGit(obj):
-		return fmt.Errorf("%w: %s %s/%s is applied from git by the Flux Kustomization %s, which would revert a live change: use mode commit to change it with a pull request", agents.ErrGitOpsOwned, kind, obj.GetNamespace(), obj.GetName(), obj.GetLabels()[agents.KustomizationNameLabel])
-	case w.mode == agents.ModeCommit && !fromGit(obj):
-		return fmt.Errorf("%w: %s %s/%s was written live, not applied from git, so no file in the organization's content path defines it: change it with mode apply", agents.ErrConflict, kind, obj.GetNamespace(), obj.GetName())
+	what := kind + " " + obj.GetNamespace() + "/" + obj.GetName()
+	if w.mode == agents.ModeCommit {
+		return w.flux.commitRefusal(ctx, obj, what)
 	}
-	return nil
+	return w.flux.liveRefusal(ctx, obj, what)
 }
 
 // source is the object a write of an existing obj changes: obj itself in
@@ -875,7 +887,7 @@ func (w *contentWriter) source(ctx context.Context, obj *unstructured.Unstructur
 	if obj == nil {
 		return nil, nil
 	}
-	if err := w.owned(obj, kind); err != nil {
+	if err := w.owned(ctx, obj, kind); err != nil {
 		return nil, err
 	}
 	if kind == kubeKindModelConfig {

@@ -101,7 +101,8 @@ policy whose name is taken (`set_organization_model`,
 operation creates an object that exists by then;
 `conflict` (409) covers an agent that "exists already", "suspended" and "bare
 Agent", the cases `force` overrides where documented;
-`gitops_owned` (409) is an apply-mode write to a release applied from git,
+`gitops_owned` (409) is an apply-mode write to a release, or an
+organization's object, applied from git,
 `auth_required` (401) a commit without the caller's GitHub authorization.
 
 ## What an agent is made of
@@ -1189,8 +1190,19 @@ elsewhere that the rendered objects' Flux provenance labels
 the fleet's GitOps-owned `sre-agent` releases live in `flux-giantswarm` with
 `targetNamespace: kagent` — and any Generic-chart release in
 `--gitops-namespaces` with a `targetNamespace` in the managed set. Releases
-outside the managed namespaces, and releases applied by a Flux Kustomization
-(`kustomize.toolkit.fluxcd.io/name`), are read and never written.
+outside the managed namespaces, and releases and chart sources applied by a
+Flux Kustomization, are read and never written. A release or source is
+applied by one when its `kustomize.toolkit.fluxcd.io/name|namespace` labels
+name a Kustomization that lists it in its `status.inventory`, the rule of the
+agent tools (see "Write modes"): labels that the inventory does not list do
+not count, and the release is rewritten, or the source moved, as one without
+them. Labels that the run cannot confirm (the Kustomization is gone, has
+recorded no inventory yet, or the Job may not read it) keep the release or
+source unwritten, and its reason names the cause. The reason of a listed one
+names the Kustomization and, where the Job may read its `GitRepository`, the
+repository, branch and path its file lives in. `serve`, which moves the agent
+chart source it created to the configured range on start, holds that source
+to the same rule.
 
 ### 1.x → 2.x values
 
@@ -1363,7 +1375,11 @@ ServiceAccount) needs, in the managed namespaces: `helmreleases` and
   the CRD deletion while objects exist outside the managed namespaces.
 
 In the namespaces the provenance labels and `--gitops-namespaces` name:
-`helmreleases` and `ocirepositories` get/list. Skill refs (0.x → 1.x) are
+`helmreleases` and `ocirepositories` get/list. In the namespaces the Flux
+labels of the releases and sources name: `kustomizations` of
+`kustomize.toolkit.fluxcd.io` get, without which every labelled release and
+source stays unwritten, and `gitrepositories` of `source.toolkit.fluxcd.io`
+get, without which the report names no repository. Skill refs (0.x → 1.x) are
 resolved through the GitHub API (`--skills-github-api`, `GITHUB_TOKEN`) as
 `list_skills` does; without a token public repositories resolve and a private
 ref is reported as pending. The Job also needs egress to the chart registry,

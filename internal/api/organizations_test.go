@@ -114,6 +114,45 @@ func newOrgFixtureWith(t *testing.T, configure func(*organizations.Config), objs
 // billingNS is the namespace of the organization billing.
 const billingNS = "agents-billing-a1b2c"
 
+// withFluxInventories is objs with, for each Kustomization that the Flux
+// labels of objects in objs name and that objs do not hold, that
+// Kustomization listing those objects in its inventory: Flux labels what it
+// applies and lists it there. A test of labels that no inventory lists
+// passes its own Kustomization, or removes this one.
+func withFluxInventories(objs []runtime.Object) []runtime.Object {
+	held := map[string]bool{}
+	listed := map[string][]*unstructured.Unstructured{}
+	var order []string
+	for _, o := range objs {
+		u, ok := o.(*unstructured.Unstructured)
+		if !ok {
+			continue
+		}
+		if u.GetKind() == "Kustomization" {
+			held[u.GetNamespace()+"/"+u.GetName()] = true
+			continue
+		}
+		name, namespace := u.GetLabels()[agents.KustomizationNameLabel], u.GetLabels()[agents.KustomizationNamespaceLabel]
+		if name == "" || namespace == "" {
+			continue
+		}
+		key := namespace + "/" + name
+		if _, seen := listed[key]; !seen {
+			order = append(order, key)
+		}
+		listed[key] = append(listed[key], u)
+	}
+	out := slices.Clone(objs)
+	for _, key := range order {
+		if held[key] {
+			continue
+		}
+		namespace, name, _ := strings.Cut(key, "/")
+		out = append(out, kubetest.Kustomization(namespace, name, listed[key]...))
+	}
+	return out
+}
+
 // newOrgFixtureOf builds the fixture; with seed, the Organization payments
 // exists, Ready in orgNS, unless objs holds an Organization of that name.
 func newOrgFixtureOf(t *testing.T, configure func(*organizations.Config), seed bool, objs ...runtime.Object) *orgFixture {
@@ -133,7 +172,7 @@ func newOrgFixtureOf(t *testing.T, configure func(*organizations.Config), seed b
 		orgGVR: "OrganizationList", rbGVR: "RoleBindingList", mcGVR: "ModelConfigList", connGVR: "RemoteMCPServerList",
 		egressGVR: "EgressPolicyList", orgAgentGV: "AgentList", hrGVR: "HelmReleaseList", ociGVR: "OCIRepositoryList",
 		musterGVR: "MCPServerList",
-	}, objs...)
+	}, withFluxInventories(objs)...)
 	f.dryRuns = kubetest.AnswerDryRuns(f.dyn)
 	answerCredentialResourceVersions(t, f.dyn)
 	// What the caller's RBAC refuses, dry run or not, the API server refuses.
@@ -1329,17 +1368,18 @@ func TestGetOrganizationKeepsItsFieldNamesOverTheCapabilitiesShape(t *testing.T)
 }
 
 // What a Flux Kustomization applies from git is not changed live: Flux
-// would revert it.
+// would revert it. The fixture's Kustomization lists every object.
 func TestGitOwnedObjectsAreNotWrittenLive(t *testing.T) {
-	fromGit := map[string]string{"kustomize.toolkit.fluxcd.io/name": "org-payments"}
+	fromGit := fromGitLabels("org-payments")
 	gitModel := model("claude", true)
 	gitModel.SetLabels(fromGit)
 	gitEditors := &unstructured.Unstructured{Object: map[string]any{
 		"apiVersion": "rbac.authorization.k8s.io/v1", "kind": "RoleBinding",
-		"metadata": map[string]any{"name": "organization-editors", "namespace": orgNS, "labels": map[string]any{"kustomize.toolkit.fluxcd.io/name": "org-payments"}},
+		"metadata": map[string]any{"name": "organization-editors", "namespace": orgNS},
 		"roleRef":  map[string]any{"apiGroup": "rbac.authorization.k8s.io", "kind": "ClusterRole", "name": organizations.RoleEditor},
 		"subjects": []any{map[string]any{"kind": "Group", "name": "payments-team", "apiGroup": "rbac.authorization.k8s.io"}},
 	}}
+	gitEditors.SetLabels(fromGit)
 	gitOrg := organization("payments", fromGit)
 	for name, call := range map[string]struct {
 		tool string

@@ -476,6 +476,10 @@ func runServe(ctx context.Context, o *serveOptions) error {
 			CredentialUIURL:       o.credentialUIURL,
 			CredentialOperations:  credentialOperations,
 			Sessions:              sessions,
+			// The organization's own Kustomization, which its members may
+			// not read, read with the ServiceAccount where the platform
+			// grants it, as for the agent tools.
+			KustomizationReader: clients.Dynamic(),
 		}, log)
 	} else if o.orgsRepository != "" {
 		return fmt.Errorf("--organizations-repository needs --multi-tenant or --credential-ui-url: it is where the organization and installation model tools commit")

@@ -77,9 +77,10 @@ func TestConvergeSourcesLeavesAnUnchangedSource(t *testing.T) {
 func TestConvergeSourcesRefusesWhatItDoesNotOwn(t *testing.T) {
 	external := ociRepository("other", "2.x")
 	pinned := managedSource("pinned", "", nil)
+	gitops := gitOpsLabeled(managedSource("gitops", "2.0.0", nil))
 	c := newCluster(
 		managedSource(kagentNS, "1.x", nil),
-		managedSource("gitops", "2.0.0", map[string]string{agents.KustomizationNameLabel: "flux"}),
+		gitops, listedByFlux(gitops),
 		external, pinned,
 	)
 
@@ -102,4 +103,29 @@ func TestConvergeSourcesLeavesAPlatformOwnedSource(t *testing.T) {
 	assert.Equal(t, SourceNotMoved, reps["kagent"].Action)
 	assert.Contains(t, reps["kagent"].Reason, "Agent Platform")
 	assert.Equal(t, ">=2.0.0 <3.0.0", c.semver(t, "kagent", "agent"))
+}
+
+// A source's Flux labels keep it where it is only when the Kustomization
+// they name lists it in its inventory: forged labels leave it to
+// agent-manager, which moves it; labels it cannot confirm keep it, naming
+// the cause.
+func TestConvergeSourcesCountsFluxLabelsOnlyWhereTheInventoryListsThem(t *testing.T) {
+	forged := gitOpsLabeled(managedSource("forged", "2.0.0", nil))
+	unconfirmed := gitOpsLabeled(managedSource("unconfirmed", "2.0.0", nil))
+	listed := gitOpsLabeled(managedSource("listed", "2.0.0", nil))
+	// The Kustomization lists the source of listed alone; it does not exist
+	// for unconfirmed, whose labels name another one.
+	unconfirmed.SetLabels(map[string]string{agents.ManagedByLabel: agents.ManagedByValue, agents.KustomizationNameLabel: "gone", agents.KustomizationNamespaceLabel: "flux-giantswarm"})
+	c := newCluster(forged, unconfirmed, listed, listedByFlux(listed))
+
+	reps := converge(t, c, "2.3.0", "", "forged", "unconfirmed", "listed")
+
+	assert.Equal(t, SourceMoved, reps["forged"].Action, reps["forged"].Reason)
+	assert.Equal(t, "2.3.0", c.semver(t, "forged", "agent"))
+	assert.Equal(t, SourceNotMoved, reps["unconfirmed"].Action)
+	assert.Contains(t, reps["unconfirmed"].Reason, "which does not exist")
+	assert.Equal(t, "2.0.0", c.semver(t, "unconfirmed", "agent"))
+	assert.Equal(t, SourceNotMoved, reps["listed"].Action)
+	assert.Contains(t, reps["listed"].Reason, "applied by Flux Kustomization flux-giantswarm/flux")
+	assert.Equal(t, "2.0.0", c.semver(t, "listed", "agent"))
 }
