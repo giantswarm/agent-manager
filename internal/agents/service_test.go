@@ -383,7 +383,7 @@ func TestGitOpsOwnedReleaseInAnotherNamespace(t *testing.T) {
 	f := seeded(t)
 	ctx := context.Background()
 	values := map[string]any{"agent": map[string]any{"name": "sre-agent"}, "modelConfig": map[string]any{"name": "default-model-config"}, ToolsetValuesKey: []any{"preset:infrastructure"}}
-	hr := helmRelease("flux-giantswarm", "sre-agent", values, true, map[string]any{KustomizationNameLabel: "flux-giantswarm"})
+	hr := helmRelease("flux-giantswarm", "sre-agent", values, true, map[string]any{KustomizationNameLabel: "flux-giantswarm", KustomizationNamespaceLabel: "flux-giantswarm"})
 	require.NoError(t, unstructured.SetNestedField(hr.Object, "kagent", "spec", "targetNamespace"))
 	mustCreate(t, f, hrGVR, hr)
 	mustCreate(t, f, ociGVR, ociRepository("flux-giantswarm", ">=0.2.1 <1.0.0"))
@@ -824,7 +824,7 @@ func TestUpdateMergesIntoValuesAndHonorsOwnership(t *testing.T) {
 
 	// GitOps-owned: refused in apply mode, force or not; commit mode is the
 	// way (not offered by this service).
-	gitops := helmRelease("kagent", "gitops", map[string]any{"agent": map[string]any{"name": "gitops"}, "modelConfig": map[string]any{"name": "default-model-config"}}, true, map[string]any{KustomizationNameLabel: "flux-system"})
+	gitops := helmRelease("kagent", "gitops", map[string]any{"agent": map[string]any{"name": "gitops"}, "modelConfig": map[string]any{"name": "default-model-config"}}, true, map[string]any{KustomizationNameLabel: "flux-system", KustomizationNamespaceLabel: "flux-system"})
 	mustCreate(t, f, hrGVR, gitops)
 	_, err = f.svc.Update(ctx, Update{Name: "gitops", DisplayName: new("x")})
 	require.ErrorIs(t, err, ErrGitOpsOwned)
