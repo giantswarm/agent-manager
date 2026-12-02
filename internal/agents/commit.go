@@ -21,6 +21,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
+	"sigs.k8s.io/yaml"
 )
 
 // namespaceGVR is the Namespace, which commit mode reads to find the target
@@ -304,6 +305,30 @@ func (s *Service) releaseLocation(ctx context.Context, st *site, hr *unstructure
 	return loc, err
 }
 
+// releaseInGit is where a write in mode commit of hr, an existing release of
+// the site, lands (releaseLocation, with the rules of siteCommit), and what it
+// starts from: the commit, the path of hr's file, and spec.values of that
+// file on the base branch (releaseFileValues).
+func (s *Service) releaseInGit(ctx context.Context, st *site, hr *unstructured.Unstructured, w WriteOptions) (*agentCommit, string, map[string]any, error) {
+	public, err := s.publicPath(ctx, st)
+	if err != nil {
+		return nil, "", nil, err
+	}
+	loc, err := s.releaseLocation(ctx, st, hr, w)
+	if err != nil {
+		return nil, "", nil, err
+	}
+	c, err := s.siteCommit(ctx, st, loc, public, w.Repository != "")
+	if err != nil {
+		return nil, "", nil, err
+	}
+	p, values, err := c.releaseFileValues(ctx, hr)
+	if err != nil {
+		return nil, "", nil, err
+	}
+	return c, p, values, nil
+}
+
 // gitHubFor is the caller's GitHub remote, or the refusal naming the consent
 // that gives one.
 func (s *Service) gitHubFor(ctx context.Context) (GitHubRemote, *GitHubUserAccessToken, error) {
@@ -475,9 +500,74 @@ func (c *agentCommit) requireReleaseFile(ctx context.Context, hr *unstructured.U
 		return "", err
 	}
 	if !ok {
-		return "", conflictf("HelmRelease %s/%s is not in agent-manager's directory %s of %s (no %s there): change it in the file that defines it", hr.GetNamespace(), hr.GetName(), c.loc.directory().Path(), c.loc.Repository, p)
+		return "", c.releaseFileMissing(hr, p)
 	}
 	return p, nil
+}
+
+// releaseFileMissing is requireReleaseFile's refusal of hr, whose file p
+// agent-manager's directory does not carry.
+func (c *agentCommit) releaseFileMissing(hr *unstructured.Unstructured, p string) error {
+	return conflictf("HelmRelease %s/%s is not in agent-manager's directory %s of %s (no %s there): change it in the file that defines it", hr.GetNamespace(), hr.GetName(), c.loc.directory().Path(), c.loc.Repository, p)
+}
+
+// releaseFileValues is requireReleaseFile that also reads the file on the
+// base branch: its path, and spec.values of the agent's HelmRelease in it,
+// {} when it has none. In mode commit git is the source of an agent's
+// values: a write that rewrites the release's file starts from these, not
+// from the live release's, which lack a merged change until Flux applies it.
+// A file that does not hold hr (decodeReleaseValues) is refused with a
+// conflict that names the file.
+func (c *agentCommit) releaseFileValues(ctx context.Context, hr *unstructured.Unstructured) (string, map[string]any, error) {
+	p := c.file("HelmRelease", hr.GetName())
+	content, err := c.remote.ReadFile(ctx, c.loc.Repository, c.loc.Branch, p)
+	if errors.Is(err, commit.ErrFileNotFound) {
+		return "", nil, c.releaseFileMissing(hr, p)
+	}
+	if err != nil {
+		return "", nil, commitError(c.gh, err)
+	}
+	values, err := decodeReleaseValues(content, hr)
+	if err != nil {
+		return "", nil, conflictf("%s in %s on %s does not hold HelmRelease %s/%s (%v), and a write in mode commit starts from the values of that file: correct the file in git, then call again; nothing was written", p, c.loc.Repository, c.loc.Branch, hr.GetNamespace(), hr.GetName(), err)
+	}
+	return p, values, nil
+}
+
+// decodeReleaseValues decodes content as the HelmRelease hr and returns its
+// spec.values. The file holds hr when it is an object of hr's API group, of
+// kind HelmRelease and of hr's name, and its spec.values is a map, or absent
+// or null, which is {}. Nothing else is compared: the namespace is the one
+// the Kustomization applies the file into (its spec.targetNamespace wins
+// over the file's), and the version may be any the group serves. Numbers
+// decode as the API server gives them (int64 or float64), as the live
+// release's do.
+func decodeReleaseValues(content []byte, hr *unstructured.Unstructured) (map[string]any, error) {
+	doc, err := yaml.YAMLToJSON(content)
+	if err != nil {
+		return nil, err
+	}
+	obj := &unstructured.Unstructured{}
+	if err := obj.UnmarshalJSON(doc); err != nil {
+		// The decoder's message quotes the whole file.
+		return nil, errors.New("it holds no Kubernetes object")
+	}
+	gvk := obj.GroupVersionKind()
+	if gvk.Group != hr.GroupVersionKind().Group || gvk.Kind != "HelmRelease" || obj.GetName() != hr.GetName() {
+		return nil, fmt.Errorf("it holds %s %s", path.Join(obj.GetAPIVersion(), obj.GetKind()), obj.GetName())
+	}
+	raw, _, err := unstructured.NestedFieldNoCopy(obj.Object, "spec", "values")
+	if err != nil {
+		return nil, err
+	}
+	if raw == nil {
+		return map[string]any{}, nil
+	}
+	values, ok := raw.(map[string]any)
+	if !ok {
+		return nil, fmt.Errorf("its spec.values is a %T, not a map", raw)
+	}
+	return values, nil
 }
 
 // open decides the files against the base (layout.Build) and lands them as
