@@ -106,6 +106,15 @@ Secret. Commits, over MCP and REST, use the configured RFC 8693 manager App gran
   read the Kustomization either, mode commit uses the content path without the
   inventory check, and mode apply refuses the release, as before. A refused read of a
   Kustomization of another name stays an error.
+
+  `list_agents`, `get_agent`, `get_agent_status` and the answers of the writes report
+  the release as these writes treat it (see "Ownership" in the README): `managed:
+  gitops` where the inventory lists it, from a GitRepository or from another source;
+  `helmrelease` where its labels are forged; and `unconfirmed`, with
+  `helmRelease.gitOpsUnconfirmed`, where the Kustomization has no inventory yet or
+  neither the caller nor the ServiceAccount may read it. Until the ServiceAccount has
+  the right, an organization's members therefore see their GitOps agents as
+  `unconfirmed`.
 - A content path can have no `kustomization.yaml`: git did not get it from
   `create_organization` in mode commit, for example for an organization created in mode
   apply. Flux then generates its kustomization from the files there, with `agent-manager/`

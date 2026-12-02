@@ -622,7 +622,7 @@ func (s *Service) List(ctx context.Context, loc Location, filter tags.Filter) ([
 				}
 			}
 			if hr != nil {
-				applyHelmRelease(&a, hr, s.cfg.Tags)
+				applyHelmRelease(&a, hr, s.ownership(ctx, st, hr), s.cfg.Tags)
 				if hr.GetNamespace() == st.fluxNS {
 					delete(hrs, hrName)
 				}
@@ -633,7 +633,8 @@ func (s *Service) List(ctx context.Context, loc Location, filter tags.Filter) ([
 	}
 	for _, hr := range hrs {
 		a := Agent{Namespace: ns, Target: st.loc.Target, Managed: ManagedHelmRelease}
-		applyHelmRelease(&a, hr, s.cfg.Tags)
+		own := s.ownership(ctx, st, hr)
+		applyHelmRelease(&a, hr, own, s.cfg.Tags)
 		if a.Name == "" {
 			a.Name = hr.GetName()
 		}
@@ -641,7 +642,7 @@ func (s *Service) List(ctx context.Context, loc Location, filter tags.Filter) ([
 			// A HelmRelease whose Agent carries no provenance labels (an
 			// older helm-controller): attach by name.
 			if existing.HelmRelease == nil && existing.ReleaseWithheld == "" && !hasReleaseProvenance[a.Name] {
-				applyHelmRelease(existing, hr, s.cfg.Tags)
+				applyHelmRelease(existing, hr, own, s.cfg.Tags)
 			}
 			continue
 		}
@@ -700,7 +701,7 @@ func (s *Service) agentOf(ctx context.Context, st *site, name string, obj, hr *u
 	}
 	a.Target = st.loc.Target
 	if hr != nil {
-		applyHelmRelease(&a, hr, s.cfg.Tags)
+		applyHelmRelease(&a, hr, s.ownership(ctx, st, hr), s.cfg.Tags)
 	}
 	if withheld != "" {
 		withholdRelease(&a, withheld)
@@ -1689,7 +1690,7 @@ func (s *Service) Create(ctx context.Context, spec Spec) (*CreateResult, error) 
 	if spec.DryRun {
 		res.Created.HelmRelease = true
 		res.Agent = Agent{Name: spec.Name, Namespace: ns, Target: spec.Target, Managed: ManagedHelmRelease}
-		applyHelmRelease(&res.Agent, hr, s.cfg.Tags)
+		applyHelmRelease(&res.Agent, hr, s.ownership(ctx, st, hr), s.cfg.Tags)
 		return res, nil
 	}
 	created, err := st.flux.Resource(s.helmReleaseGVR()).Namespace(fluxNS).Create(ctx, hr, metav1.CreateOptions{FieldManager: FieldManager})
@@ -1698,7 +1699,7 @@ func (s *Service) Create(ctx context.Context, spec Spec) (*CreateResult, error) 
 	}
 	res.Created.HelmRelease = true
 	agent := Agent{Name: spec.Name, Namespace: ns, Target: spec.Target, Managed: ManagedHelmRelease}
-	applyHelmRelease(&agent, created, s.cfg.Tags)
+	applyHelmRelease(&agent, created, s.ownership(ctx, st, created), s.cfg.Tags)
 	attached := []Agent{agent}
 	s.attachGrants(ctx, ns, attached)
 	res.Agent = attached[0]
@@ -1765,8 +1766,10 @@ func (s *Service) createCommit(ctx context.Context, st *site, spec Spec, values 
 	if res.Commit, err = c.open(ctx, write, nil, commitBranch("create", ns, spec.Name), title, body, spec.DryRun); err != nil {
 		return nil, err
 	}
+	// The release is not live yet: Flux applies it once the pull request is
+	// merged.
 	res.Agent = Agent{Name: spec.Name, Namespace: st.ns(), Target: spec.Target}
-	applyHelmRelease(&res.Agent, st.helmRelease(spec.Name, values), s.cfg.Tags)
+	applyHelmRelease(&res.Agent, st.helmRelease(spec.Name, values), releaseOwnership{}, s.cfg.Tags)
 	res.Agent.Managed = ManagedGitOps
 	s.log.Info("agent create committed", UserAttr(ctx), "namespace", ns, "name", spec.Name, "repository", res.Commit.Repository, "pullRequest", res.Commit.PullRequest, "dryRun", spec.DryRun)
 	return res, nil
@@ -2154,7 +2157,7 @@ func (s *Service) update(ctx context.Context, st *site, upd Update) (*UpdateResu
 	agent, err := s.get(ctx, st, upd.Name)
 	if err != nil {
 		agent = &Agent{Name: upd.Name, Namespace: ns, Target: st.loc.Target, Managed: ManagedHelmRelease}
-		applyHelmRelease(agent, updated, s.cfg.Tags)
+		applyHelmRelease(agent, updated, s.ownership(ctx, st, updated), s.cfg.Tags)
 		s.effectiveDefaultToolchains(agent)
 	}
 	res.Agent = *agent
@@ -2501,11 +2504,6 @@ func PlatformOwnedRelease(hr *unstructured.Unstructured) bool {
 	return v == PlatformManagedByValue
 }
 
-func gitOpsOwnedHR(hr *unstructured.Unstructured) bool {
-	_, ok := hr.GetLabels()[KustomizationNameLabel]
-	return ok
-}
-
 func chartRefOf(hr *unstructured.Unstructured) *ChartRef {
 	ref, found, _ := unstructured.NestedMap(hr.Object, "spec", "chartRef")
 	if !found {
@@ -2604,8 +2602,6 @@ func headerOf(server *unstructured.Unstructured, name string) string {
 	return ""
 }
 
-// applyHelmRelease folds the owning release into the view and, when the
-// Agent object is absent, reads the identity fields from the values.
 // releaseRan reports whether a release ran its current generation: it has an
 // install in its history and, where Flux reports one, its observed
 // generation caught up with its spec.
@@ -2620,7 +2616,10 @@ func releaseRan(hr *unstructured.Unstructured) bool {
 	return true
 }
 
-func applyHelmRelease(a *Agent, hr *unstructured.Unstructured, rule *tags.Rule) {
+// applyHelmRelease folds the owning release hr, whose ownership is own
+// (Service.ownership), into the view and, when the Agent object is absent,
+// reads the identity fields from the values.
+func applyHelmRelease(a *Agent, hr *unstructured.Unstructured, own releaseOwnership, rule *tags.Rule) {
 	ref := &HelmReleaseRef{Name: hr.GetName(), Namespace: hr.GetNamespace()}
 	conds := conditionsOfObject(hr)
 	ref.Ready = conditionStatus(conds, conditionReady)
@@ -2628,7 +2627,7 @@ func applyHelmRelease(a *Agent, hr *unstructured.Unstructured, rule *tags.Rule) 
 		ref.Reason, ref.Message = c.Reason, c.Message
 	}
 	ref.Suspended, _, _ = unstructured.NestedBool(hr.Object, "spec", "suspend")
-	ref.GitOpsOwned = gitOpsOwnedHR(hr)
+	ref.GitOpsOwned, ref.GitOpsUnconfirmed = own.gitOps, own.unconfirmed
 	ref.Deleting = hr.GetDeletionTimestamp() != nil
 	ref.ChartRef = chartRefOf(hr)
 	ref.LastAttemptedRevision, _, _ = unstructured.NestedString(hr.Object, "status", "lastAttemptedRevision")
@@ -2659,8 +2658,10 @@ func applyHelmRelease(a *Agent, hr *unstructured.Unstructured, rule *tags.Rule) 
 		// The label on the HelmRelease or on its Agent: both are refused
 		// alike (writableHelmRelease).
 		a.Managed = ManagedPlatform
-	case ref.GitOpsOwned:
+	case own.gitOps:
 		a.Managed = ManagedGitOps
+	case own.unconfirmed != "":
+		a.Managed = ManagedUnconfirmed
 	default:
 		a.Managed = ManagedHelmRelease
 	}

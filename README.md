@@ -493,23 +493,39 @@ unknown` and one sentence:
 
 ## Ownership and the meta agent's rule
 
-`list_agents` says how each agent is managed:
+`list_agents` says how each agent is managed (`managed`), and so do
+`get_agent` and the answers of the writes; `get_agent_status` says it in
+`helmRelease.gitOpsOwned` and `helmRelease.gitOpsUnconfirmed`. They report
+the ownership as the writes decide it: the release's Flux labels
+(`kustomize.toolkit.fluxcd.io/name` and `/namespace`) count only when the
+Kustomization that they name lists the release in its `status.inventory`
+(see [Write modes](#write-modes-apply-and-commit)). Where the caller may not
+read the organization's own Kustomization, agent-manager's ServiceAccount
+reads it, as for the writes. One request reads each Kustomization, and its
+GitRepository, once, whatever the number of agents in the answer.
 
 - `helmrelease` — a HelmRelease agent-manager (or the portal, or a hand-applied
-  manifest) owns: writable here.
-- `gitops` — the HelmRelease carries `kustomize.toolkit.fluxcd.io/name`: its
+  manifest) owns: writable here. This includes a release whose Flux labels
+  name a Kustomization that does not list it (forged or left-over labels):
+  mode `apply` writes it, and mode `commit` refuses it (`conflict`).
+- `gitops` — the Kustomization that the release's labels name lists it: its
   desired state lives in git and a live write would be undone on the next
-  reconciliation. `update_agent` and `delete_agent` refuse it in mode `apply`
-  with `gitops_owned`, `force` or not; mode `commit` changes it with a pull
-  request in the repository that owns it, and `validate_agent` (`update:
-  true`) follows the same rule, so the dry run of such a change names mode
-  `commit`. A write also checks the Kustomization that the labels name: a
-  release that its `status.inventory` does not list is written live in mode
-  `apply` and refused in mode `commit` (`conflict`), although `list_agents`
-  reports it as `gitops` (see [Write modes](#write-modes-apply-and-commit)). The
-  release may live in another namespace (the fleet's `sre-agent` releases sit
-  in `flux-giantswarm` with `targetNamespace: kagent`); the Agent's
-  provenance labels lead to it.
+  reconciliation. `helmRelease.gitOpsOwned` is `true`. `update_agent` and
+  `delete_agent` refuse it in mode `apply` with `gitops_owned`, `force` or
+  not; mode `commit` changes it with a pull request in the repository that
+  owns it, and `validate_agent` (`update: true`) follows the same rule, so the
+  dry run of such a change names mode `commit`. The release may live in
+  another namespace (the fleet's `sre-agent` releases sit in
+  `flux-giantswarm` with `targetNamespace: kagent`); the Agent's provenance
+  labels lead to it.
+- `unconfirmed` — the release's labels name a Kustomization that cannot
+  confirm them: it is gone, it has recorded no inventory yet, no reader may
+  read it, or the read failed. `helmRelease.gitOpsUnconfirmed` (and
+  `gitOpsUnconfirmed` in the summary) says why, and `helmRelease.gitOpsOwned`
+  is `false`. Flux may apply the release, so mode `apply` refuses it with
+  `gitops_owned`. Use mode `commit`: where agent-manager finds no target, it
+  takes one that you name with `repository`, `branch` and `path`, and its
+  answer says what else it needs.
 - `none` — a bare Agent with no HelmRelease behind it: nothing to write to;
   `delete_agent` removes it only with `force`.
 - `unknown`: a required Flux read was forbidden. `list_agents`, `get_agent`

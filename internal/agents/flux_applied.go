@@ -34,14 +34,14 @@ type FluxRead struct {
 	Source string
 }
 
-// fluxRead sorts the resolver's answer t, err for an object. The error
+// classifyFlux sorts the resolver's answer t, err for an object. The error
 // stays for the not-applied answer (notApplied), labels that cannot be
 // confirmed (target.ErrUnconfirmed), a refused read of the Kustomization
 // (Unread), a source that is no git source (provenance.ErrNotGit, Listed) and
 // a read that failed otherwise. The other answers of a source that gives no
 // commit target (sourceErrors), and a refused read of the GitRepository, come
 // after the inventory listed the object: Listed, without an error.
-func fluxRead(t target.Target, err error) (FluxRead, error) {
+func classifyFlux(t target.Target, err error) (FluxRead, error) {
 	switch {
 	case err == nil:
 		return FluxRead{Target: t, Resolved: true, Listed: true}, nil
@@ -65,7 +65,7 @@ func fluxRead(t target.Target, err error) (FluxRead, error) {
 // ServiceAccount, Config.KustomizationReader) reads it instead. own empty, or
 // reader nil, reads with caller alone.
 //
-// The answer, as fluxRead sorts it: no error and Listed (or Resolved), the
+// The answer, as classifyFlux sorts it: no error and Listed (or Resolved), the
 // Kustomization lists obj; NotApplied(err), no labels, or labels that the
 // Kustomization does not list (forged) or that name a Kustomization of
 // another cluster; Unread with the refused read; target.ErrUnconfirmed,
@@ -89,7 +89,7 @@ func ResolveFlux(ctx context.Context, caller, reader dynamic.Interface, obj *uns
 		used = reader
 		t, err = target.NewFlux(reader).ForObject(ctx, obj)
 	}
-	read, err := fluxRead(t, err)
+	read, err := classifyFlux(t, err)
 	if source, ok := nonGitSource(ctx, used, obj, err); ok {
 		read.Source = source
 	}

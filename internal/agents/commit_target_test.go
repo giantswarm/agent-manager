@@ -3,6 +3,7 @@ package agents
 import (
 	"context"
 	"errors"
+	"slices"
 	"testing"
 
 	"github.com/giantswarm/gitops-commit/commit"
@@ -12,6 +13,8 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/runtime/schema"
+	dynamicfake "k8s.io/client-go/dynamic/fake"
 	k8stesting "k8s.io/client-go/testing"
 )
 
@@ -73,6 +76,34 @@ func withOtherKustomization(t *testing.T, f *fixture) {
 	}})
 }
 
+// requireOwnership checks that list_agents (its summary), get_agent and
+// get_agent_status report the ownership of the agent name at loc as managed:
+// gitOpsOwned for gitops alone, and gitOpsUnconfirmed for unconfirmed alone.
+func requireOwnership(t *testing.T, ctx context.Context, svc *Service, loc Location, name, managed string) {
+	t.Helper()
+	gitOps, unconfirmed := managed == ManagedGitOps, managed == ManagedUnconfirmed
+	list, err := svc.List(ctx, loc, nil)
+	require.NoError(t, err)
+	i := slices.IndexFunc(list, func(a Agent) bool { return a.Name == name })
+	require.GreaterOrEqual(t, i, 0, "list_agents lists %s", name)
+	listed := list[i].Summary()
+	assert.Equal(t, managed, listed.Managed, "list_agents")
+	assert.Equal(t, unconfirmed, listed.GitOpsUnconfirmed != "", "list_agents: %s", listed.GitOpsUnconfirmed)
+
+	got, err := svc.Get(ctx, loc, name)
+	require.NoError(t, err)
+	assert.Equal(t, managed, got.Managed, "get_agent")
+	require.NotNil(t, got.HelmRelease)
+	assert.Equal(t, gitOps, got.HelmRelease.GitOpsOwned, "get_agent")
+	assert.Equal(t, unconfirmed, got.HelmRelease.GitOpsUnconfirmed != "", "get_agent: %s", got.HelmRelease.GitOpsUnconfirmed)
+
+	status, err := svc.Status(ctx, loc, name)
+	require.NoError(t, err)
+	require.NotNil(t, status.HelmRelease)
+	assert.Equal(t, gitOps, status.HelmRelease.GitOpsOwned, "get_agent_status")
+	assert.Equal(t, unconfirmed, status.HelmRelease.GitOpsUnconfirmed != "", "get_agent_status: %s", status.HelmRelease.GitOpsUnconfirmed)
+}
+
 // An agent's Flux labels count, as applied from git and as its commit target,
 // only when the Kustomization they name lists the release in its inventory.
 // A release whose labels name another Kustomization (forged), or whose
@@ -80,7 +111,9 @@ func withOtherKustomization(t *testing.T, f *fixture) {
 // commit opens no pull request where the labels lead, even where git carries
 // the release's file. Labels that cannot be confirmed, because the
 // Kustomization is gone or the caller may not read it, still refuse the live
-// write and delete: Flux may still apply the release.
+// write and delete: Flux may still apply the release. list_agents, get_agent
+// and get_agent_status report the release as the writes treat it: live as
+// helmrelease, the others as unconfirmed, none as gitops.
 func TestAnAgentItsKustomizationDoesNotListIsWrittenLive(t *testing.T) {
 	for _, tc := range []struct {
 		name string
@@ -112,6 +145,11 @@ func TestAnAgentItsKustomizationDoesNotListIsWrittenLive(t *testing.T) {
 			if tc.refused {
 				refuse(f, "get", ksGVR)
 			}
+			managed := ManagedUnconfirmed
+			if tc.live {
+				managed = ManagedHelmRelease
+			}
+			requireOwnership(t, ctx, f.svc, In(""), "unlisted", managed)
 
 			commitMode := WriteOptions{Mode: ModeCommit}
 			_, err := f.svc.Update(ctx, Update{Name: "unlisted", Description: str("in git"), WriteOptions: commitMode})
@@ -141,6 +179,103 @@ func TestAnAgentItsKustomizationDoesNotListIsWrittenLive(t *testing.T) {
 			require.True(t, apierrors.IsNotFound(getErr), "the release is deleted live: %v", getErr)
 		})
 	}
+}
+
+// The resolver reads a Kustomization's GitRepository only once the
+// Kustomization's inventory listed the release: a read of it that fails,
+// refused or not, leaves the release GitOps-owned in list_agents, get_agent
+// and get_agent_status, and mode apply refuses it.
+func TestAListedReleaseWhoseSourceCannotBeReadStaysGitOpsOwned(t *testing.T) {
+	for name, failure := range map[string]error{
+		"refused":   apierrors.NewForbidden(gitRepoGVR.GroupResource(), "fleet", errors.New("platform-user may not read GitRepositories")),
+		"timed out": errors.New("dial tcp 10.0.0.1:443: i/o timeout"),
+	} {
+		t.Run(name, func(t *testing.T) {
+			f, _, ctx := gitOpsFixture(t, true)
+			f.dyn.PrependReactor("get", gitRepoGVR.Resource, func(k8stesting.Action) (bool, runtime.Object, error) {
+				return true, nil, failure
+			})
+			requireOwnership(t, ctx, f.svc, In(""), "gitops", ManagedGitOps)
+			_, err := f.svc.Update(ctx, Update{Name: "gitops", Description: str("live")})
+			require.ErrorIs(t, err, ErrGitOpsOwned)
+		})
+	}
+}
+
+// fluxGets counts the GETs of Kustomizations and of GitRepositories that
+// client received since its actions were cleared.
+func fluxGets(client *dynamicfake.FakeDynamicClient) (kustomizations, gitRepositories int) {
+	for _, action := range client.Actions() {
+		if action.GetVerb() != "get" {
+			continue
+		}
+		switch action.GetResource() {
+		case ksGVR:
+			kustomizations++
+		case gitRepoGVR:
+			gitRepositories++
+		}
+	}
+	return kustomizations, gitRepositories
+}
+
+// One request reads each Flux Kustomization, and its GitRepository, at most
+// once, however many agents it reports: list_agents of three releases that
+// one Kustomization lists and one whose forged labels name another, and a
+// write in mode commit with its answer. An organization's member, whose read
+// of the organization's own Kustomization is refused, is refused once, and
+// agent-manager's ServiceAccount reads it once for every release.
+func TestARequestReadsEachKustomizationOnce(t *testing.T) {
+	t.Run("a caller who reads the Kustomizations", func(t *testing.T) {
+		f, _, ctx := gitOpsFixture(t, true)
+		withOtherKustomization(t, f)
+		for _, name := range []string{"second", "third"} {
+			mustCreate(t, f, hrGVR, helmRelease("kagent", name, map[string]any{"agent": map[string]any{"name": name}}, true, map[string]any{KustomizationNameLabel: "agents", KustomizationNamespaceLabel: "flux-system"}))
+			listIn(t, f, "flux-system", "agents", releaseID("kagent", name))
+		}
+		mustCreate(t, f, hrGVR, helmRelease("kagent", "forged", map[string]any{"agent": map[string]any{"name": "forged"}}, true, map[string]any{KustomizationNameLabel: "other", KustomizationNamespaceLabel: "flux-system"}))
+
+		f.dyn.ClearActions()
+		list, err := f.svc.List(ctx, In(""), nil)
+		require.NoError(t, err)
+		managed := map[string]string{}
+		for _, a := range list {
+			managed[a.Name] = a.Managed
+		}
+		assert.Equal(t, map[string]string{"verifier": ManagedHelmRelease, "gitops": ManagedGitOps, "second": ManagedGitOps, "third": ManagedGitOps, "forged": ManagedHelmRelease}, managed)
+		kustomizations, gitRepositories := fluxGets(f.dyn)
+		assert.Equal(t, 2, kustomizations, "flux-system/agents and flux-system/other, once each")
+		assert.Equal(t, 1, gitRepositories, "the GitRepository of flux-system/agents, the only Kustomization that lists a release")
+
+		f.dyn.ClearActions()
+		_, err = f.svc.Update(ctx, Update{Name: "gitops", Description: str("x"), WriteOptions: WriteOptions{Mode: ModeCommit, DryRun: true}})
+		require.NoError(t, err)
+		kustomizations, gitRepositories = fluxGets(f.dyn)
+		assert.Equal(t, 1, kustomizations, "the write and its answer share one read")
+		assert.Equal(t, 1, gitRepositories)
+	})
+
+	t.Run("an organization's member", func(t *testing.T) {
+		own := ownKustomization(orgContent, "GitRepository", "mc-config", fluxInventory(releaseID(orgNS, "first"), releaseID(orgNS, "second")))
+		f, _, ctx := editorFixture(t, own, nil, []schema.GroupVersionResource{gitRepoGVR})
+		mustCreate(t, f, hrGVR, helmRelease(orgNS, "second", map[string]any{"agent": map[string]any{"name": "second"}}, true, map[string]any{KustomizationNameLabel: orgNS, KustomizationNamespaceLabel: "flux-giantswarm"}))
+		sa, ok := f.svc.cfg.KustomizationReader.(*dynamicfake.FakeDynamicClient)
+		require.True(t, ok)
+
+		f.dyn.ClearActions()
+		sa.ClearActions()
+		list, err := f.svc.List(ctx, In(orgNS), nil)
+		require.NoError(t, err)
+		require.Len(t, list, 2)
+		for _, a := range list {
+			assert.Equal(t, ManagedGitOps, a.Managed, a.Name)
+		}
+		refused, _ := fluxGets(f.dyn)
+		assert.Equal(t, 1, refused, "the caller's refused read, once")
+		kustomizations, gitRepositories := fluxGets(sa)
+		assert.Equal(t, 1, kustomizations, "agent-manager's ServiceAccount reads the organization's Kustomization once")
+		assert.Equal(t, 1, gitRepositories, "and is refused its GitRepository once")
+	})
 }
 
 // A read of the Flux objects that fails on the way, a timeout and not an
