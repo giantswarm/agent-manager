@@ -58,6 +58,12 @@ func (c *orgCommit) credentialSnapshot(ctx context.Context, operation *credentia
 	if err != nil {
 		return nil, commitError(c.gh, err)
 	}
+	if operation.Namespace.Scope != scopePlatform && !operation.Namespace.Public {
+		// The public path below the content path holds the public
+		// namespace's objects, which never read this namespace's Secrets.
+		public := c.cfg.publicPath(operation.Namespace.Organization).Path() + "/"
+		files = slices.DeleteFunc(files, func(file string) bool { return strings.HasPrefix(file, public) })
+	}
 	paths = append(paths, files...)
 	snapshot := map[string]string{}
 	scanned := map[string]bool{}
@@ -190,6 +196,9 @@ func (s *Service) prepareCredentialCommit(ctx context.Context, operation *creden
 		if files, err = writer.commit.leaveToFlux(ctx, change.dir, &landed, files); err != nil {
 			return nil, err
 		}
+	}
+	if writer.org.Public {
+		files = keepAbove(change.dir, &landed, files)
 	}
 	for _, credential := range operation.Credentials {
 		file := contentFile(writer.dir, kindSecret, credential.Secret)

@@ -95,11 +95,12 @@ type Config struct {
 	Tenants TenantSet
 	// OrganizationContent is where the organization tools commit the
 	// contents of the organization whose namespace ns is: the organizations
-	// repository, its branch and the organization's content path, with the
-	// Flux labels of the Namespace. Commit mode writes an organization's first
-	// agent there, when no Flux object of its namespace names a target. Nil,
-	// or ok false: no such target (no organizations commit mode, or ns is no
-	// organization namespace).
+	// repository, its branch and the organization's content path, or for its
+	// public namespace the public path in it, with the Flux labels of the
+	// Namespace. Commit mode writes an organization's first agent there, when
+	// no Flux object of its namespace names a target. Nil, or ok false: no
+	// such target (no organizations commit mode, or ns is no organization
+	// namespace).
 	OrganizationContent func(ctx context.Context, ns string) (org OrganizationNamespace, ok bool, err error)
 	// Tags is the agent chart's tag rule, loaded from the embedded chart
 	// (chart.EmbeddedSchema().Tags). Nil: the chart takes no tags; agents
@@ -1203,9 +1204,6 @@ func (s *Service) ValidateCreate(ctx context.Context, spec Spec) (*ValidateResul
 	if err != nil {
 		return nil, err
 	}
-	if err := s.refusePublicCommit(ctx, st, mode); err != nil {
-		return nil, err
-	}
 	// A caller who may not create is told so as a violation, with the
 	// manifests the review page shows, and nothing about the name.
 	var refused error
@@ -1489,9 +1487,6 @@ func (s *Service) ValidateUpdate(ctx context.Context, upd Update) (*ValidateResu
 	if err != nil {
 		return nil, err
 	}
-	if err := s.refusePublicCommit(ctx, st, upd.Mode); err != nil {
-		return nil, err
-	}
 	hr, _, err := s.writableHelmRelease(ctx, st, upd.Name, upd.Force, upd.Mode == ModeCommit)
 	if err != nil {
 		return nil, err
@@ -1583,9 +1578,6 @@ func (s *Service) Create(ctx context.Context, spec Spec) (*CreateResult, error) 
 		return nil, err
 	}
 	if err := s.requireTargetMuster(st); err != nil {
-		return nil, err
-	}
-	if err := s.refusePublicCommit(ctx, st, mode); err != nil {
 		return nil, err
 	}
 	// Mode commit writes as the caller in git, where the repository decides.
@@ -1729,7 +1721,7 @@ func (s *Service) createCommit(ctx context.Context, st *site, spec Spec, values 
 	if loc.liveChartSource && source == nil {
 		return nil, conflictf("namespace %s has no agent chart source (OCIRepository %s) yet: agent-platform-operator creates it in each organization namespace, and the organization's Kustomization cannot apply one from git; call again once it exists", ns, s.cfg.Compose.ChartName)
 	}
-	c, err := s.newCommit(ctx, loc)
+	c, err := s.siteCommit(ctx, st, loc, spec.Repository != "")
 	if err != nil {
 		return nil, err
 	}
@@ -2038,9 +2030,6 @@ func (s *Service) Update(ctx context.Context, upd Update) (*UpdateResult, error)
 	if err != nil {
 		return nil, err
 	}
-	if err := s.refusePublicCommit(ctx, st, upd.Mode); err != nil {
-		return nil, err
-	}
 	var res *UpdateResult
 	if err := retry.RetryOnConflict(retry.DefaultBackoff, func() error {
 		var err error
@@ -2144,7 +2133,7 @@ func (s *Service) updateCommit(ctx context.Context, st *site, upd Update, hr *un
 	if err != nil {
 		return nil, err
 	}
-	c, err := s.newCommit(ctx, loc)
+	c, err := s.siteCommit(ctx, st, loc, upd.Repository != "")
 	if err != nil {
 		return nil, err
 	}
@@ -2225,9 +2214,6 @@ func (s *Service) Delete(ctx context.Context, loc Location, name string, force b
 	}
 	st, err := s.site(ctx, loc)
 	if err != nil {
-		return nil, err
-	}
-	if err := s.refusePublicCommit(ctx, st, mode); err != nil {
 		return nil, err
 	}
 	ns, dyn := st.ns(), st.flux
@@ -2332,7 +2318,7 @@ func (s *Service) deleteCommit(ctx context.Context, st *site, hr *unstructured.U
 	if err != nil {
 		return nil, err
 	}
-	c, err := s.newCommit(ctx, loc)
+	c, err := s.siteCommit(ctx, st, loc, w.Repository != "")
 	if err != nil {
 		return nil, err
 	}

@@ -480,8 +480,15 @@ func treeOf(files []string) map[string]bool {
 	return out
 }
 
-// kustomizationFiles are the names Kustomize reads a kustomization from.
-var kustomizationFiles = map[string]bool{"kustomization.yaml": true, "kustomization.yml": true, "Kustomization": true}
+// kustomizationFiles are the names Kustomize reads a kustomization from
+// (agents.KustomizationFiles).
+var kustomizationFiles = func() map[string]bool {
+	out := map[string]bool{}
+	for _, name := range agents.KustomizationFiles {
+		out[name] = true
+	}
+	return out
+}()
 
 // rewriteFields are the kustomization fields that can set a resource's
 // name to any value: the scan runs no Kustomize, so it does not read what

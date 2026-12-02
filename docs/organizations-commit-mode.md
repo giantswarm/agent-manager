@@ -28,7 +28,7 @@ Secret. Commits, over MCP and REST, use the configured RFC 8693 manager App gran
 | A model, connector, egress policy or member binding (`editor`, `user`) | `<contentPrefix>/<name>/<kind>-<object>.yaml` (`modelconfig-claude.yaml`, `rolebinding-organization-editors.yaml`) | the organization's own Kustomization, which agent-platform-operator creates |
 | A credential Secret | `<contentPrefix>/<name>/<secret>-secret.enc.yaml` | the organization's own Kustomization, decrypted with the installation's SOPS key |
 | An agent's HelmRelease (`create_agent` with `organization` and `mode: commit`) | `<contentPrefix>/<name>/agent-manager/<agent>.yaml`, listed by the content path's `kustomization.yaml` | the organization's own Kustomization |
-| The public path, for the public namespace's objects (agent-manager writes no object there yet) | `<contentPrefix>/<name>/public/`, with a `kustomization.yaml` of its own | the Kustomization `public-agents-<name>`, which agent-platform-operator creates, into the public namespace `public-agents-<name>` |
+| The public path: the public namespace's models, connectors, egress policies, credential Secrets and agents (`public: true`) | `<contentPrefix>/<name>/public/`, with each object's file as in the content path (`public/modelconfig-claude.yaml`, `public/<secret>-secret.enc.yaml`, `public/agent-manager/<agent>.yaml`) | the Kustomization `public-agents-<name>`, which agent-platform-operator creates, into the public namespace `public-agents-<name>` |
 
 - `objectsPath` (`--organizations-objects-path`) is a directory that the installation's
   Kustomization builds. Its `kustomization.yaml` lists one file per organization. It
@@ -43,14 +43,14 @@ Secret. Commits, over MCP and REST, use the configured RFC 8693 manager App gran
   `public-agents-<name>`, so it builds from agent-platform-operator's first reconcile
   and does not fail on a path that does not exist. A dry run shows both files in
   `commit.files`. Its `commit.liveSteps` and the pull request's body name each path
-  and the Kustomization that applies it. agent-manager writes no object into `public/`
-  yet, and it does not add `public/` to a content path that exists already.
+  and the Kustomization that applies it. A content path that exists already gets its
+  public path from the first public write (see [The public path](#the-public-path)).
 - The content path's `kustomization.yaml` never lists `public`. Kustomize builds only
   what that file lists, so the organization's own Kustomization never applies the
   public files into the organization namespace. agent-manager writes both files
   beside gitops-commit's `layout.Build`, because the parent step of `layout.Build`
-  lists a directory in its parent's `kustomization.yaml`. Whatever writes into
-  `public/` must keep the content path's list unchanged.
+  lists a directory in its parent's `kustomization.yaml`, and every public write
+  leaves the content path's `kustomization.yaml` as it is.
 - A create refuses a content path that holds files, also when only `public/` holds
   them: an earlier organization of that name left them, and the new organization
   would get them. Remove them first.
@@ -100,12 +100,11 @@ Secret. Commits, over MCP and REST, use the configured RFC 8693 manager App gran
   or `Kustomization` also gets no `kustomization.yaml`, because Kustomize refuses a
   directory with two kustomization files; but no write lists its objects in that file,
   so Flux does not apply them. Where the content path has a `kustomization.yaml`, the
-  write lists its objects there, as before. Keep a `kustomization.yaml` in a content
+  write lists its objects there, as before. Keep a kustomization file in a content
   path that has a `public/`: Flux's generated kustomization takes in every
   subdirectory, so without one the organization's own Kustomization would apply
-  `public/` into the organization namespace. agent-manager writes `public/` only in a
-  create, which writes the content path's `kustomization.yaml` in the same pull
-  request.
+  `public/` into the organization namespace. A public write into such a content path
+  is refused (see [The public path](#the-public-path)).
 - `delete_agent` in mode commit of the last agent in such a content path (one with no
   `kustomization.yaml`) also adds `<contentPrefix>/<name>/.gitkeep` when git does not
   have it. Without it, the merge removes `agent-manager/` and with it the content path,
@@ -125,6 +124,55 @@ Secret. Commits, over MCP and REST, use the configured RFC 8693 manager App gran
   non-Secret object whose file name would contain `secret` or `credential` is refused.
 - The values the files carry are what git says: an update starts from the file in git,
   not from the live object, so the API server's defaults do not enter the repository.
+
+## The public path
+
+A write with `public: true` and `mode: commit` lands in the organization's public
+path, `<contentPrefix>/<name>/public`, which the Kustomization `public-agents-<name>`
+applies into the public namespace. Each object's file there is the one its
+counterpart has in the content path, and a pull request of a public object has a
+branch name of its own (`agent-manager/public-<verb>-<name>`), so a public object
+and an organization namespace's object of the same name do not wait for each other.
+
+- The organization tools (`set_organization_model`, `set_organization_connector`,
+  `set_organization_egress`, `delete_organization_object`,
+  `replace_organization_credential` and the credential form's save) write the
+  public path as they write the content path: its `kustomization.yaml` lists their
+  files where it has one, keeps an empty list when the last one goes, and Flux
+  generates the public path's kustomization where it has none.
+- The agent tools find the target of a public agent as they find it in the
+  organization namespace, but from `public-agents-<name>` or the public path: the
+  public path while no Flux object of the public namespace names a target, the
+  Kustomization `public-agents-<name>` that the release's Flux labels name when the
+  caller may read it, and the public path when the caller may not. The files go
+  under `agent-manager/` there.
+- A public write never lands outside the public path. A target that the caller
+  names (`repository`, `branch`, `path`) and that is not the public path is refused
+  (`invalid_request`), and so is a target that the Flux labels lead to
+  (`conflict`). Without the organizations commit mode, which names the public path,
+  mode commit refuses a public namespace (`unsupported`).
+- The content path's `kustomization.yaml` never lists `public`, whatever the public
+  write: gitops-commit's `layout.Build` would list the public path in the
+  `kustomization.yaml` above it, the content path's, and agent-manager leaves that
+  file as it is. A dry run names no file outside the public path.
+- A public write is refused (`conflict`) when the content path has no kustomization
+  file, neither `kustomization.yaml`, `kustomization.yml` nor `Kustomization`: Flux
+  would then generate the content path's kustomization, which takes in every
+  subdirectory, and the organization's own Kustomization would apply the public
+  files into the organization namespace. The answer names the content path and the
+  way out: add a `kustomization.yaml` there that lists its files and directories and
+  not `public/`. A `kustomization.yml` or a `Kustomization` lists what Kustomize
+  builds too, so a content path with one is not refused.
+- An organization created before the public path, or in mode apply, has no public
+  path in git. The first public write creates it with its own file, and the
+  Kustomization `public-agents-<name>` builds it from then on; Flux generates its
+  kustomization from its files.
+- `delete_agent` of the last public agent keeps the public path, as for every
+  target: without a `kustomization.yaml` there, it adds
+  `<contentPrefix>/<name>/public/.gitkeep`, so the public Kustomization builds the
+  path and prunes the agent's HelmRelease.
+- A credential operation of the organization namespace does not read the public
+  path's files: the public namespace's objects never read its Secrets.
 
 ## What the repository needs
 

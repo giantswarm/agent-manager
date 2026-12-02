@@ -128,17 +128,16 @@ func writesFor(result ResourceResult, reference CredentialReference) bool {
 	return result.Kind == KindCredential || (reference.Kind == kinds[result.Kind].kubeKind && reference.Name == result.Name)
 }
 
-// writeMode is the mode of a credential write in org: the one asked for,
+// writeMode is the mode of a credential write for object: the one asked for,
 // else commit where git applies the object, or where the object is not live
 // (a commit-mode write not merged yet) and commit mode is configured, else
 // apply. A credential Secret lives in its consumer's content path, so the
-// consumer decides; the Secret itself is never read. A public namespace is
-// written live only, until mode commit reaches it (errPublicCommit).
-func (s *Service) writeMode(org Namespace, requested string, object *unstructured.Unstructured) (string, error) {
+// consumer decides; the Secret itself is never read.
+func (s *Service) writeMode(requested string, object *unstructured.Unstructured) (string, error) {
 	if requested != "" {
 		return s.mode(requested)
 	}
-	if s.cfg.Commit != nil && !org.Public && (object == nil || fromGit(object)) {
+	if s.cfg.Commit != nil && (object == nil || fromGit(object)) {
 		return agents.ModeCommit, nil
 	}
 	return agents.ModeApply, nil
@@ -177,7 +176,7 @@ func (s *Service) CredentialReferences(ctx context.Context, organization string,
 		if !slices.Contains(credentialKinds, kind) {
 			return nil, invalidf("kind %q: %s", kind, strings.Join(credentialKinds, ", "))
 		}
-		if out.Mode, err = s.writeMode(org, "", live[kind+"/"+name]); err != nil {
+		if out.Mode, err = s.writeMode("", live[kind+"/"+name]); err != nil {
 			return nil, err
 		}
 	}

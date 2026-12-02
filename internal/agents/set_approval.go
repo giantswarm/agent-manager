@@ -81,9 +81,6 @@ func (s *Service) SetApproval(ctx context.Context, in SetApproval) (*SetApproval
 	if err != nil {
 		return nil, err
 	}
-	if err := s.refusePublicCommit(ctx, st, mode); err != nil {
-		return nil, err
-	}
 	if !s.chartTakesTools(ctx) {
 		return nil, fmt.Errorf("%w: the agent chart %s has no tool approval settings (tools, default); use a chart that has them", ErrUnsupported, orDefault(s.chartVersion(ctx), "in use"))
 	}

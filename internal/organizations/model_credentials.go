@@ -83,7 +83,13 @@ func writableModelCredential(target Namespace, secret string) error {
 	return invalidf("agent-manager writes only %s* Secrets in the installation namespace: replace the value of Secret %s where it is managed", CredentialPrefix, secret)
 }
 
+// credentialDirectory is the directory of target's objects in commit mode:
+// the organization's content path, the public path for its public namespace,
+// or the installation models' directory.
 func (c *orgCommit) credentialDirectory(target Namespace) (layout.Directory, error) {
+	if target.Public {
+		return c.cfg.publicPath(target.Organization), nil
+	}
 	if target.Scope != scopePlatform {
 		return c.contentDir(target.Organization), nil
 	}
