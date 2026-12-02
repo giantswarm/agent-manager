@@ -2249,10 +2249,20 @@ func (s *Service) Delete(ctx context.Context, loc Location, name string, force b
 	if mode == ModeCommit {
 		return s.deleteCommit(ctx, st, hr, w, res)
 	}
-	if err := s.deleteLive(ctx, st, hr, obj, name, force, w.DryRun, res); err != nil {
+	if err := s.deleteLive(ctx, st, hr, obj, name, liveDelete{tool: "delete_agent", force: force, dryRun: w.DryRun}, res); err != nil {
 		return nil, err
 	}
 	return res, nil
+}
+
+// liveDelete is how deleteLive deletes: tool names the call in the
+// approval log; force removes the rendered objects of a suspended release;
+// dryRun deletes nothing; precondition deletes hr only while it is the
+// object that was read (move_agent), nil whatever it is now.
+type liveDelete struct {
+	tool          string
+	force, dryRun bool
+	precondition  *metav1.Preconditions
 }
 
 // deleteLive is Delete in mode apply, once writableHelmRelease admitted hr,
@@ -2260,18 +2270,19 @@ func (s *Service) Delete(ctx context.Context, loc Location, name string, force b
 // deletes hr as the caller, then drops the agent's approval grants, removes
 // the rendered objects of a suspended release with force, and the shared
 // chart source when nothing else uses it. A failed delete of hr changes
-// nothing; dryRun deletes nothing.
-func (s *Service) deleteLive(ctx context.Context, st *site, hr, obj *unstructured.Unstructured, name string, force, dryRun bool, res *DeleteResult) error {
+// nothing.
+func (s *Service) deleteLive(ctx context.Context, st *site, hr, obj *unstructured.Unstructured, name string, how liveDelete, res *DeleteResult) error {
 	ns, dyn := st.ns(), st.flux
+	force, dryRun := how.force, how.dryRun
 	suspended, _, _ := unstructured.NestedBool(hr.Object, "spec", "suspend")
 	if !dryRun {
-		if err := dyn.Resource(s.helmReleaseGVR()).Namespace(hr.GetNamespace()).Delete(ctx, hr.GetName(), metav1.DeleteOptions{}); err != nil && !apierrors.IsNotFound(err) {
+		if err := dyn.Resource(s.helmReleaseGVR()).Namespace(hr.GetNamespace()).Delete(ctx, hr.GetName(), metav1.DeleteOptions{Preconditions: how.precondition}); err != nil && !apierrors.IsNotFound(err) {
 			return wrapKube(err, fmt.Sprintf("delete HelmRelease %s/%s", hr.GetNamespace(), hr.GetName()))
 		}
 	}
 	res.HelmReleaseDeleted = true
 	if !dryRun {
-		res.SessionSync, res.Dropped = s.deleteGrants(ctx, approvalgrants.Agent{UID: string(hr.GetUID()), Namespace: ns, Name: name})
+		res.SessionSync, res.Dropped = s.deleteGrants(ctx, how.tool, approvalgrants.Agent{UID: string(hr.GetUID()), Namespace: ns, Name: name})
 	}
 	if suspended && force && obj != nil {
 		// Flux drops the finalizer of a suspended release without uninstalling:

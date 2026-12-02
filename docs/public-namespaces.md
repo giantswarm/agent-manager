@@ -83,19 +83,24 @@ as the caller, so Kubernetes RBAC decides; today only the organization's
 admins may write both namespaces. Before either write the API server judges
 both with a dry run (`dryRun=All`): a caller who may not create in the target
 or delete in the source is refused, and nothing is written. A write of the
-target that fails deletes nothing. When the delete of the source fails after
-the target was written, the answer says that the agent is in both namespaces
-and to finish with `delete_agent` on the source; `move_agent` refuses the agent
-while the target holds it.
+target that fails deletes nothing. The source is deleted only while it is the
+release that was read (a delete precondition on its UID and
+resourceVersion): a source that another write changed meanwhile is kept.
+When the delete of the source fails after the target was written, the answer
+says that the agent is in both namespaces, that a changed source was kept,
+and to finish with `delete_agent` on the source; `move_agent` refuses the
+agent while the target holds it.
 
 Nothing is written when:
 
 - the target holds the name (`conflict`), as `create_agent` checks it;
 - the values name what the target does not hold: their ModelConfig, egress
-  policies, connectors or Harness, each local to its namespace, or the values
-  fail the chart's schema or the API server's dry run of the rendered objects
-  there. The move rewrites no value: change the agent first, or add what is
-  missing to the target;
+  policies, connectors or Harness, each local to its namespace, or a default
+  workspace of the source namespace; on a coding Harness, the target's
+  ModelConfig of that name speaks another protocol or a plugin has a format
+  the Harness does not read; or the values fail the chart's schema or the
+  API server's dry run of the rendered objects there. The move rewrites no
+  value: change the agent first, or add what is missing to the target;
 - the target has no agent chart source yet (agent-platform-operator keeps one
   in each namespace of an organization);
 - the source's release is suspended, takes `spec.valuesFrom`, ships with the
@@ -126,8 +131,9 @@ The answer, and its dry run, say what the move ends and what stays behind:
   managed namespace that is not public (`tool:x_<namespace>_<server>_<tool>`).
   A person who is no member of that namespace gets none of their tools.
   Presets and workflows are muster's to resolve and are not looked into.
-- `notes`: the agent's approval grants are keyed to the source's release and
-  do not move. Mode apply drops them with the source's delete (`dropped`);
+- `notes`: the agent's own skills credential Secret (`gitAuthSecretName`) is
+  not copied, and the target needs one of that name. Its approval grants are
+  keyed to the source's release and do not move. Mode apply drops them with the source's delete (`dropped`);
   the tool settings move with the values, and a connector admin grants an
   Allow over a connector's Ask again with `set_agent_approval`.
 
@@ -137,7 +143,8 @@ or the content path) and removes the source's, with the rules of every public
 write: public files only in the public path, a content path with a
 kustomization file, and a content path whose `kustomization.yaml` never lists
 `public`. Both files must be in one repository and on one branch, in two
-directories. Nothing is written live; after the merge Flux installs the agent
+directories, and the target's path must not hold the agent's file already.
+Nothing is written live; after the merge Flux installs the agent
 in the target and uninstalls it from the source.
 
 ## Who reaches which namespace

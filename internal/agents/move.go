@@ -183,6 +183,9 @@ func (s *Service) Move(ctx context.Context, m Move) (*MoveResult, error) {
 		}
 	}
 	s.noteGrants(ctx, from, hr, mode, res)
+	if secret, _, _ := unstructured.NestedString(values, SkillsGitAuthValuesKey, "name"); secret != "" {
+		res.Notes = append(res.Notes, fmt.Sprintf("the agent fetches its git skills and plugins with the Secret %s of its namespace, which the move does not copy: %s needs a Secret of that name (key token), or its Sessions cannot fetch them", secret, to.ns()))
+	}
 	if mode == ModeCommit {
 		return s.moveCommit(ctx, m, from, to, hr, res)
 	}
@@ -191,8 +194,11 @@ func (s *Service) Move(ctx context.Context, m Move) (*MoveResult, error) {
 
 // requireTargetFits refuses values that name what the target namespace does
 // not hold: the values move unchanged, and each of these is local to its
-// namespace. These are the checks a create runs, then the chart's schema and
-// the API server's dry run of the rendered objects in the target.
+// namespace: the ModelConfig, egress policies, connectors, Harness and
+// default workspace, then, on a coding Harness, the model's protocol and the
+// plugins' format against the target's objects, the agent chart source, and
+// the chart's schema and the API server's dry run of the rendered objects in
+// the target.
 func (s *Service) requireTargetFits(ctx context.Context, to *site, name string, values map[string]any) error {
 	fits := func(err error) error {
 		if err == nil {
@@ -213,8 +219,20 @@ func (s *Service) requireTargetFits(ctx context.Context, to *site, name string, 
 	if err := fits(s.requireConnectors(ctx, to, name, connectorsFromValues(values))); err != nil {
 		return err
 	}
-	if _, _, err := s.releaseHarness(ctx, to, values); err != nil {
+	if workspace := defaultWorkspaceOf(values); workspace != "" {
+		if err := fits(ValidateDefaultWorkspace(workspace, to.ns(), Target{})); err != nil {
+			return err
+		}
+	}
+	harness, h, err := s.releaseHarness(ctx, to, values)
+	if err != nil {
 		return fits(err)
+	}
+	if err := fits(s.checkModelProtocol(ctx, to, harness, harnessRuntime(h), values)); err != nil {
+		return err
+	}
+	if errs := s.checkPlugins(ctx, harness, h, values, nil); len(errs) > 0 {
+		return fits(errs[0])
 	}
 	if source, err := s.getObject(ctx, to.flux, s.ociRepositoryGVR(), to.fluxNS, s.cfg.Compose.ChartName, "ocirepository"); err != nil {
 		return err
@@ -233,7 +251,16 @@ func (s *Service) moveLive(ctx context.Context, m Move, from, to *site, hr, obj 
 	if _, err := to.flux.Resource(s.helmReleaseGVR()).Namespace(to.fluxNS).Create(ctx, target, metav1.CreateOptions{FieldManager: FieldManager, DryRun: []string{metav1.DryRunAll}}); err != nil {
 		return nil, fmt.Errorf("%w; nothing was written", wrapKube(err, what))
 	}
-	if err := from.flux.Resource(s.helmReleaseGVR()).Namespace(hr.GetNamespace()).Delete(ctx, hr.GetName(), metav1.DeleteOptions{DryRun: []string{metav1.DryRunAll}}); err != nil && !apierrors.IsNotFound(err) {
+	// The source is deleted only while it is the release whose values were
+	// read: one changed since is never deleted for a copy of its old values.
+	read := &metav1.Preconditions{}
+	if uid := hr.GetUID(); uid != "" {
+		read.UID = &uid
+	}
+	if version := hr.GetResourceVersion(); version != "" {
+		read.ResourceVersion = &version
+	}
+	if err := from.flux.Resource(s.helmReleaseGVR()).Namespace(hr.GetNamespace()).Delete(ctx, hr.GetName(), metav1.DeleteOptions{DryRun: []string{metav1.DryRunAll}, Preconditions: read}); err != nil && !apierrors.IsNotFound(err) {
 		return nil, fmt.Errorf("%w; nothing was written", wrapKube(err, fmt.Sprintf("delete HelmRelease %s/%s", hr.GetNamespace(), hr.GetName())))
 	}
 	if m.DryRun {
@@ -242,14 +269,21 @@ func (s *Service) moveLive(ctx context.Context, m Move, from, to *site, hr, obj 
 	if _, err := to.flux.Resource(s.helmReleaseGVR()).Namespace(to.fluxNS).Create(ctx, target, metav1.CreateOptions{FieldManager: FieldManager}); err != nil {
 		return nil, fmt.Errorf("%w; nothing was deleted", wrapKube(err, what))
 	}
+	s.logAccessChanges(ctx, "move_agent", to.ns()+"/"+m.Name, nil, res.Manifests.Values)
 	var deleted DeleteResult
-	if err := s.deleteLive(ctx, from, hr, obj, m.Name, false, false, &deleted); err != nil {
+	if err := s.deleteLive(ctx, from, hr, obj, m.Name, liveDelete{tool: "move_agent", precondition: read}, &deleted); err != nil {
 		s.log.Warn("agent moved in part: in both namespaces", UserAttr(ctx), "name", m.Name, "from", from.ns(), "to", to.ns(), "error", err)
-		return nil, fmt.Errorf("%w. The agent %s is now in both namespaces of organization %s: its HelmRelease was created in %s, and the delete of its HelmRelease in %s failed. Finish the move with delete_agent, organization %s, name %s%s; move_agent refuses the agent while it is in %s",
-			err, m.Name, m.Organization, to.ns(), from.ns(), m.Organization, m.Name, publicArgument(!m.ToPublic), to.ns())
+		changed := ""
+		if errorsIs(err, ErrConflict) {
+			changed = " The source changed after the move read it, so it was kept: the target holds its values as they were read. Compare the two with get_agent before you delete one."
+		}
+		return nil, fmt.Errorf("%w. The agent %s is now in both namespaces of organization %s: its HelmRelease was created in %s, and the delete of its HelmRelease in %s failed.%s Finish the move with delete_agent, organization %s, name %s%s; move_agent refuses the agent while it is in %s",
+			err, m.Name, m.Organization, to.ns(), from.ns(), changed, m.Organization, m.Name, publicArgument(!m.ToPublic), to.ns())
 	}
 	res.Moved = true
 	res.Dropped, res.SessionSync = deleted.Dropped, deleted.SessionSync
+	// SessionSync's warnings are under MoveResult's own field of that name.
+	res.Warnings = append(res.Warnings, deleted.Warnings...)
 	s.log.Info("agent moved", UserAttr(ctx), "name", m.Name, "from", from.ns(), "to", to.ns(), "droppedGrants", len(deleted.Dropped))
 	return res, nil
 }
@@ -290,10 +324,10 @@ func (s *Service) moveCommit(ctx context.Context, m Move, from, to *site, hr *un
 		return nil, err
 	}
 	if !strings.EqualFold(target.Repository.String(), source.Repository.String()) || target.Branch != source.Branch {
-		return nil, conflictf("mode commit moves the agent in one pull request, and its release in %s is in %s on %s while the target %s takes it in %s on %s: use mode apply; nothing was written", from.ns(), source.Repository, source.Branch, to.ns(), target.Repository, target.Branch)
+		return nil, conflictf("mode commit moves the agent in one pull request, and its release in %s is in %s on %s while the target %s takes it in %s on %s: create it in the target with create_agent and mode commit, then delete it with delete_agent and mode commit, two pull requests; nothing was written", from.ns(), source.Repository, source.Branch, to.ns(), target.Repository, target.Branch)
 	}
 	if samePath(target.Location, source.Location) {
-		return nil, conflictf("the agents of %s and %s are in one directory, %s of %s: a file there cannot move between them; use mode apply; nothing was written", from.ns(), to.ns(), source.Directory, source.Repository)
+		return nil, conflictf("the agents of %s and %s are in one directory, %s of %s: a file there cannot move between them; move the agents of one namespace to a directory of their own first; nothing was written", from.ns(), to.ns(), source.Directory, source.Repository)
 	}
 	add, err := s.siteCommit(ctx, to, target, toPublic, false)
 	if err != nil {
@@ -316,7 +350,13 @@ func (s *Service) moveCommit(ctx context.Context, m Move, from, to *site, hr *un
 	if name, _ := s.sourceToRemove(ctx, from.flux, hr); name != "" {
 		remove = append(remove, drop.file(kindOCIRepository, name))
 	}
-	added, addedFiles, err := add.plan(ctx, map[string][]byte{add.file("HelmRelease", to.releaseName(m.Name)): []byte(res.Manifests.HelmRelease)}, nil)
+	file := add.file("HelmRelease", to.releaseName(m.Name))
+	if taken, err := add.exists(ctx, file); err != nil {
+		return nil, err
+	} else if taken {
+		return nil, conflictf("%s in %s on %s already holds the agent's file in %s, though no release of that name runs there: a merged pull request Flux has not applied yet, or a file it does not apply. The agent moves only into a namespace where its name is free; nothing was written", file, target.Repository, target.Branch, to.ns())
+	}
+	added, addedFiles, err := add.plan(ctx, map[string][]byte{file: []byte(res.Manifests.HelmRelease)}, nil)
 	if err != nil {
 		return nil, err
 	}

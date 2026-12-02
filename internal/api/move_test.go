@@ -215,6 +215,13 @@ func TestARefusedMoveWritesAndDeletesNothing(t *testing.T) {
 		},
 		want: "invalid_request: modelConfig \"claude\" does not exist in namespace " + pubNS + "; valid: own; move_agent takes the agent's values unchanged, so the target namespace " + pubNS + " must hold what they name: change the agent, or add it there, first; nothing was written",
 	}, {
+		name: "the agent's default workspace is of the source",
+		setup: func(t *testing.T, f *orgFixture) {
+			text, isErr := f.call(t, ToolUpdateAgentAccess, map[string]any{"organization": "payments", "name": "sre", "defaultWorkspace": orgNS + "/notes"})
+			require.False(t, isErr, text)
+		},
+		want: "invalid_request: defaultWorkspace \"" + orgNS + "/notes\": a workspace of namespace " + orgNS + " cannot be the default of an agent in " + pubNS + ", its tenant; move_agent takes the agent's values unchanged, so the target namespace " + pubNS + " must hold what they name: change the agent, or add it there, first; nothing was written",
+	}, {
 		name: "no direction",
 		args: map[string]any{"to": nil},
 		want: "invalid_request: to is required: public moves the agent from the organization namespace to its public namespace, private moves it back; nothing was read",
@@ -275,6 +282,43 @@ func TestAMoveWhoseSourceDeleteFailsSaysTheAgentIsInBoth(t *testing.T) {
 	text, isErr = f.call(t, ToolMoveAgent, map[string]any{"organization": "payments", "name": "sre", "to": "public"})
 	require.True(t, isErr, text)
 	assert.True(t, strings.HasPrefix(text, "conflict: HelmRelease "+pubNS+"/sre already exists"), text)
+}
+
+// A source that changes after the move read it is never deleted for a copy
+// of its old values: the delete is made only while the release is the one
+// read, the API server refuses it otherwise, and the answer says that the
+// target holds the values as read and the source was kept.
+func TestAMoveKeepsASourceThatChangedAfterItWasRead(t *testing.T) {
+	f, _, _ := moveFixture(t)
+	createAgent(t, f, false, nil)
+	hr := f.get(t, hrGVR, orgNS, "sre")
+	hr.SetResourceVersion("1")
+	require.NoError(t, f.dyn.Tracker().Update(hrGVR, hr, orgNS))
+	// Another admin changes the source while the target is written.
+	f.dyn.PrependReactor("create", "helmreleases", func(a k8stesting.Action) (bool, runtime.Object, error) {
+		if c := a.(k8stesting.CreateActionImpl); c.GetNamespace() == pubNS && len(c.CreateOptions.DryRun) == 0 {
+			changed := f.get(t, hrGVR, orgNS, "sre")
+			require.NoError(t, unstructured.SetNestedField(changed.Object, "changed", "spec", "values", "agent", "description"))
+			changed.SetResourceVersion("2")
+			require.NoError(t, f.dyn.Tracker().Update(hrGVR, changed, orgNS))
+		}
+		return false, nil, nil
+	})
+	// The API server's precondition on a delete.
+	f.dyn.PrependReactor("delete", "helmreleases", func(a k8stesting.Action) (bool, runtime.Object, error) {
+		del := a.(k8stesting.DeleteActionImpl)
+		live, err := f.dyn.Tracker().Get(hrGVR, del.GetNamespace(), del.GetName())
+		if pre := del.DeleteOptions.Preconditions; err == nil && pre != nil && pre.ResourceVersion != nil && *pre.ResourceVersion != live.(*unstructured.Unstructured).GetResourceVersion() {
+			return true, nil, apierrors.NewConflict(hrGVR.GroupResource(), del.GetName(), errors.New("the ResourceVersion in the precondition does not match"))
+		}
+		return false, nil, nil
+	})
+
+	text, isErr := f.call(t, ToolMoveAgent, map[string]any{"organization": "payments", "name": "sre", "to": "public"})
+	require.True(t, isErr, text)
+	assert.Contains(t, text, "The source changed after the move read it, so it was kept")
+	assert.Equal(t, "changed", releaseValues(t, f, orgNS)["agent"].(map[string]any)["description"], "the newer source survives")
+	assert.NotNil(t, f.get(t, hrGVR, pubNS, "sre"))
 }
 
 // applyAgent makes the agent sre one that Flux applied from git: in the
@@ -343,6 +387,21 @@ func TestAMoveInModeCommitIsOnePullRequest(t *testing.T) {
 			assert.NotNil(t, f.get(t, hrGVR, map[bool]string{false: orgNS, true: pubNS}[tc.public], "sre"), "the source stays until the merge")
 		})
 	}
+}
+
+// In mode commit a target whose path in git holds the agent's file already,
+// though no release of it runs, is refused as a name the target holds: the
+// move never overwrites it. No pull request is opened.
+func TestAMoveInModeCommitRefusesATargetFileInGit(t *testing.T) {
+	base := privateAgentInGit()
+	maps.Copy(base, map[string][]byte{publicPath + "/agent-manager/sre.yaml": []byte("apiVersion: helm.toolkit.fluxcd.io/v2\nkind: HelmRelease\nmetadata:\n  name: sre\n")})
+	f, fake := publicCommitFixture(t, base, orgChartSource())
+	applyAgent(t, f, false)
+
+	text, isErr := f.call(t, ToolMoveAgent, map[string]any{"organization": "payments", "name": "sre", "to": "public", "mode": "commit"})
+	require.True(t, isErr, text)
+	assert.True(t, strings.HasPrefix(text, "conflict: "+publicPath+"/agent-manager/sre.yaml in "+mcRepo.String()+" on main already holds the agent's file"), text)
+	assert.Empty(t, fake.PullRequests())
 }
 
 // A move in mode commit writes the public path, so it is refused, as every
