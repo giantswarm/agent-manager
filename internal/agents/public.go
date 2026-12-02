@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"slices"
 
+	"golang.org/x/sync/errgroup"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 
@@ -44,14 +45,17 @@ type PublicAgents struct {
 	UnreadableCount int
 }
 
+// publicListLimit bounds the public namespaces ListPublic reads at once.
+const publicListLimit = 8
+
 // ListPublic lists, as the caller, the agents of every public namespace:
 // the public namespaces from agent-manager's own cached list of labelled
-// namespaces (TenantSet.PublicOwners), then the Agents of each one as the
-// caller, as list_agents lists one namespace, and its muster MCPServers. A
-// namespace whose Agents the caller may not list is neither listed nor
-// named; a refused token fails the whole answer.
+// namespaces (TenantSet.PublicOwners), then each one as the caller, as
+// list_agents lists one namespace (its Agents, RemoteMCPServers and
+// HelmReleases), and its muster MCPServers; up to publicListLimit
+// namespaces at once. A namespace whose Agents the caller may not list is
+// neither listed nor named; a refused token fails the whole answer.
 func (s *Service) ListPublic(ctx context.Context, filter tags.Filter) (*PublicAgents, error) {
-	out := &PublicAgents{Agents: []Agent{}, Namespaces: []PublicNamespace{}}
 	if s.cfg.Tenants == nil {
 		return nil, fmt.Errorf("%w: this installation serves no organizations (tenants.enabled), so it has no public namespaces", ErrUnsupported)
 	}
@@ -59,27 +63,49 @@ func (s *Service) ListPublic(ctx context.Context, filter tags.Filter) (*PublicAg
 	if err != nil {
 		return nil, fmt.Errorf("%w: the public namespaces could not be listed: %v", ErrUnsupported, err)
 	}
-	for _, ns := range sortedKeys(owners) {
-		list, err := s.List(ctx, In(ns), nil)
-		switch {
-		case errors.Is(err, ErrUnauthenticated):
-			return nil, fmt.Errorf("%w: the API server refused your token (401): sign in again", ErrUnauthenticated)
-		case errors.Is(err, ErrForbidden):
-			continue
-		case err != nil:
-			s.log.Debug("a public namespace could not be read; it is left out", UserAttr(ctx), "namespace", ns, "error", err)
+	type read struct {
+		agents     []Agent
+		named      bool
+		unreadable bool
+	}
+	names := sortedKeys(owners)
+	reads := make([]read, len(names))
+	g, gctx := errgroup.WithContext(ctx)
+	g.SetLimit(publicListLimit)
+	for i, ns := range names {
+		g.Go(func() error {
+			list, err := s.List(gctx, In(ns), nil)
+			switch {
+			case errors.Is(err, ErrUnauthenticated):
+				return fmt.Errorf("%w: the API server refused your token (401): sign in again", ErrUnauthenticated)
+			case errors.Is(err, ErrForbidden):
+				return nil
+			case err != nil:
+				s.log.Debug("a public namespace could not be read; it is left out", UserAttr(ctx), "namespace", ns, "error", err)
+				reads[i].unreadable = true
+				return nil
+			}
+			servers, err := s.holdsMusterServer(gctx, ns)
+			if err != nil {
+				return err
+			}
+			reads[i] = read{agents: list, named: len(list) > 0 || servers}
+			return nil
+		})
+	}
+	if err := g.Wait(); err != nil {
+		return nil, err
+	}
+	out := &PublicAgents{Agents: []Agent{}, Namespaces: []PublicNamespace{}}
+	for i, ns := range names {
+		if reads[i].unreadable {
 			out.UnreadableCount++
-			continue
 		}
-		servers, err := s.holdsMusterServer(ctx, ns)
-		if err != nil {
-			return nil, err
-		}
-		if len(list) == 0 && !servers {
+		if !reads[i].named {
 			continue
 		}
 		out.Namespaces = append(out.Namespaces, PublicNamespace{Namespace: ns, Organization: owners[ns]})
-		for _, a := range list {
+		for _, a := range reads[i].agents {
 			if filter.Matches(a.Tags) {
 				out.Agents = append(out.Agents, a)
 			}
@@ -122,9 +148,9 @@ func (s *Service) publicOwners(ctx context.Context) map[string]string {
 	return owners
 }
 
-// namespaceOrganization names the organization whose namespace ns is, and whether it is
-// its public namespace, by the labels agent-platform-operator puts on it;
-// empty for any other namespace.
+// namespaceOrganization names the organization whose namespace ns is, and
+// whether it is its public namespace, by the labels agent-platform-operator
+// puts on it; empty for any other namespace.
 func (s *Service) namespaceOrganization(ctx context.Context, ns string) (organization string, public bool) {
 	organization = s.owners(ctx)[ns]
 	if organization == "" {
@@ -134,11 +160,22 @@ func (s *Service) namespaceOrganization(ctx context.Context, ns string) (organiz
 	return organization, public
 }
 
-// privateManaged is Managed without the public namespaces: what a tool that
-// takes public answers without it, as before public namespaces existed.
+// privateManaged is Managed without the public namespaces: the namespaces a
+// tool that takes public reaches without it. The public namespaces are read
+// after the managed ones, so a namespace the first list holds is in the
+// second too; when they cannot be read, only the configured namespaces are
+// answered, never a public namespace.
 func (s *Service) privateManaged(ctx context.Context) []string {
-	public := s.publicOwners(ctx)
-	return slices.DeleteFunc(s.Managed(ctx), func(ns string) bool {
+	managed := s.Managed(ctx)
+	if s.cfg.Tenants == nil {
+		return managed
+	}
+	public, err := s.cfg.Tenants.PublicOwners(ctx)
+	if err != nil {
+		s.log.Warn("the public namespaces could not be listed; only the configured namespaces are read for this request", "error", err)
+		return slices.Clone(s.cfg.ManagedNamespaces)
+	}
+	return slices.DeleteFunc(managed, func(ns string) bool {
 		_, ok := public[ns]
 		return ok
 	})
@@ -148,9 +185,9 @@ func (s *Service) privateManaged(ctx context.Context) []string {
 // its files have no place in git yet, and the organization's content path,
 // where an organization's first agent goes, is the organization
 // namespace's. The namespace is read by its name now, so one created since
-// the list was read is refused too.
+// the list was read is refused too, and so is one the configuration names.
 func (s *Service) refusePublicCommit(ctx context.Context, st *site, mode string) error {
-	if mode != ModeCommit || st.loc.IsSet() || s.cfg.Tenants == nil || slices.Contains(s.cfg.ManagedNamespaces, st.fluxNS) {
+	if mode != ModeCommit || st.loc.IsSet() || s.cfg.Tenants == nil {
 		return nil
 	}
 	public, err := s.cfg.Tenants.Public(ctx, st.fluxNS)

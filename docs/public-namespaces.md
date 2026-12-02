@@ -34,10 +34,11 @@ example, `get_agent` with `organization: acme`, `name: triage` and
   members are those of its organization namespace, and the public namespace
   has no members of its own.
 - `get_organization`, `update_organization`, `delete_organization` and
-  `create_organization` take the organization's `name`, not `organization`,
-  and no `public`. `get_organization` and `delete_organization` answer both
-  namespaces; `update_organization` refuses `public` as an argument it does
-  not take.
+  `create_organization` act on the `Organization` itself, by its `name`. They
+  take `public` and ignore it: it changes neither whom they admit nor what
+  they write. `get_organization` answers both namespaces,
+  `delete_organization` erases both, and agent-platform-operator creates both
+  and follows an update in both.
 - A call with `namespace: public-agents-<name>` is refused with the
   organization's name and `public: true`, for every caller: every person
   reaches a public namespace.
@@ -45,11 +46,14 @@ example, `get_agent` with `organization: acme`, `name: triage` and
   own ModelConfig, and the credential form saves its key there.
 - Mode commit with `public: true` is refused (`unsupported`): a later release
   writes the public namespace in git. Nothing is written, in git or live, and
-  the organization's content path is never the target.
+  the organization's content path is never the target. A namespace that
+  `--managed-namespaces` names is refused the same way when it is public.
 
-The REST routes take a namespace in their path and address
-`public-agents-<name>` as they address `agents-<name>`; their `organization`
-and `cluster` query parameters name a workload cluster. The credential route,
+The REST routes name their namespace, `public-agents-<name>` as
+`agents-<name>`, and refuse `?public=true`; their `organization` and
+`cluster` query parameters name a workload cluster. `GET /api/v1/agents`
+takes `?public=true` without a namespace, organization or cluster, as
+`list_agents` does. The credential route,
 `GET /api/v1/organizations/{organization}/credentials/{secret}`, takes
 `?public=true`.
 
@@ -59,9 +63,9 @@ agent-manager finds an organization's namespace in the `Organization`'s
 status and checks that namespace's labels: the organization's name, its UID
 where both are known, and the `space` label on the public namespace and none
 on the organization namespace. A namespace that is not reported yet, or whose
-labels do not match, answers `conflict` ("not ready"). A call to the
-organization namespace answers as before when the public namespace is not
-reported.
+labels do not match, answers `conflict` ("not ready"). Only the namespace a
+call goes to is checked: a call to the organization namespace does not
+depend on the public namespace.
 
 A caller passes when it manages the `Organization` (`update`), or when it may
 list Agents in the namespace the call goes to: the public one with
@@ -73,16 +77,25 @@ after that runs as the caller, so Kubernetes RBAC and kagent decide it.
 about the organization namespace only: a person who is no member is not
 listed, though every person may list the Agents of every public namespace.
 `list_organizations` and `get_organization` answer `publicNamespace` beside
-`namespace`, to the same callers as before. What a delete erases names the
+`namespace`, to the callers they list or answer by those rules. What a
+delete erases names the
 public namespace under `erases.public`, with its agents and their sessions,
 which people who are not members started too.
 
 agent-manager's own ServiceAccount reads the `Organization`, the namespaces'
 labels, an agent's HelmRelease for its tool approval settings, and the
 approval grants. None of these gives a caller something the caller cannot
-read: an agent's grants are attached only to a release the caller read, the
-listing of grants asks for the caller's list of the releases first, and a
-session start answers only the toolset the agent's RemoteMCPServer carries.
+read:
+
+- an agent's grants are attached only to a release the caller read, and the
+  listing of grants asks for the caller's list of the releases first;
+- a session start binds the release's tool list in muster, and answers it
+  only where the caller reads the release or where it is the live one the
+  agent's RemoteMCPServer carries; else `toolsetWithheld` says why it is
+  left out;
+- a write refused while the organization is being erased, or is in Pending
+  erase, names that state to a caller admitted to the organization
+  namespace; any other caller learns that the organization takes no writes.
 
 ## `list_agents` with `public` alone
 
@@ -90,14 +103,15 @@ session start answers only the toolset the agent's RemoteMCPServer carries.
 every public namespace the caller may list, each with the `organization`
 whose public namespace it is in and `public: true`. It takes the public
 namespaces from agent-manager's own cached list of labelled namespaces and
-lists the Agents of each as the caller: one list for each organization. A
-namespace whose Agents the caller may not list is neither listed nor named;
-`unreadableCount` counts the ones that failed for another reason.
+reads each as the caller, as `list_agents` reads one namespace: its Agents,
+RemoteMCPServers and HelmReleases, then its muster `MCPServer`s, up to eight
+namespaces at once. A namespace whose Agents the caller may not list is
+neither listed nor named; `unreadableCount` counts the ones that failed for
+another reason.
 
 `publicNamespaces` names, with its organization, each public namespace that
-holds an agent or a muster `MCPServer` the caller may list (a second list in
-each namespace), so a client can name a public MCP server of a namespace with
-no agent. An empty public namespace is named nowhere: a person learns an
+holds an agent or a muster `MCPServer` the caller may list, so a client can
+name a public MCP server of a namespace with no agent. An empty public namespace is named nowhere: a person learns an
 organization from what it shares, or by asking with its name, never from a
 list of every organization.
 
@@ -110,11 +124,11 @@ namespaces too. What each user of the managed namespaces does with them:
 |---|---|
 | `get_info` `namespaces.managed` | In it, where the caller may create HelmReleases: one more access review for each organization. |
 | `list_agents` without `organization` | Not reached: it lists one namespace, by default the installation's kagent namespace. |
-| `list_approval_grants` without `namespace` or `organization` | Left out, as before public namespaces existed; with `organization` and `public: true`, that public namespace's grants. |
+| `list_approval_grants` without `namespace` or `organization` | Left out; with `organization` and `public: true`, that public namespace's grants. When the public namespaces cannot be listed, only the configured namespaces are read. |
 | `toolchain_users` | In it; each agent and session there carries its organization and `public: true`. |
 | `get_session`, `delete_session` | A session of a public agent answers its organization and `public: true`, from the namespace's labels. |
-| The default agent (`get_info` `defaultAgent`, `default` on agents) | Left out: an agent of a public namespace is never the installation's default. |
+| The default agent (`get_info` `defaultAgent`, `default` on agents) | Left out: an agent of a public namespace is never the installation's default. When the public namespaces cannot be listed, only the configured namespaces are read. |
 | The name check of the platform's agents | In it: a name the platform ships is refused there too. |
 | The startup sweep of pending grant syncs | In it. |
 | `agent-manager migrate --organizations auto` | In it: it checks and marks the agent chart major of each labelled namespace, which agent-platform-operator waits for before it moves the namespace's chart source. |
-| A REST route with a namespace in its path | Accepts a public namespace, as an organization namespace. |
+| A REST route with a namespace | Accepts a public namespace, as an organization namespace. |

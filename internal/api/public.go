@@ -8,6 +8,7 @@ import (
 	"github.com/mark3labs/mcp-go/mcp"
 
 	"github.com/giantswarm/agent-manager/internal/agents"
+	"github.com/giantswarm/agent-manager/internal/organizations"
 	"github.com/giantswarm/agent-manager/internal/tags"
 )
 
@@ -44,20 +45,30 @@ func requireOrganizationForPublic(public bool, organization string) error {
 	return nil
 }
 
-// listPublicAgents is list_agents with public and no organization: the
-// agents of every public namespace the caller may list, each with the
-// organization whose public namespace it is in and public: true, and under
-// publicNamespaces each public namespace that holds an agent or a muster
-// MCPServer, with its organization. The portal and an MCP client name a
-// public agent's organization from this answer, never from the namespace's
-// name.
+// listPublicAgents is list_agents with public and no organization
+// (publicListing).
 func (t *tools) listPublicAgents(ctx context.Context, filter tags.Filter, details bool) (*mcp.CallToolResult, error) {
-	if t.orgs == nil || !t.orgs.OrganizationToolsEnabled() {
-		return errResult(fmt.Errorf("%w: public: this installation serves no organizations (tenants.enabled), so it has no public namespaces", agents.ErrUnsupported)), nil
-	}
-	res, err := t.svc.ListPublic(ctx, filter)
+	out, err := publicListing(ctx, t.svc, t.orgs, filter, details)
 	if err != nil {
 		return errResult(err), nil
+	}
+	return jsonResult(out)
+}
+
+// publicListing is list_agents (and GET /agents) with public and no
+// organization: the agents of every public namespace the caller may list,
+// each with the organization whose public namespace it is in and public:
+// true, and under publicNamespaces each public namespace that holds an
+// agent or a muster MCPServer, with its organization. The portal and an MCP
+// client name a public agent's organization from this answer, never from
+// the namespace's name.
+func publicListing(ctx context.Context, svc *agents.Service, orgs *organizations.Service, filter tags.Filter, details bool) (map[string]any, error) {
+	if orgs == nil || !orgs.OrganizationToolsEnabled() {
+		return nil, fmt.Errorf("%w: public: this installation serves no organizations (tenants.enabled), so it has no public namespaces", agents.ErrUnsupported)
+	}
+	res, err := svc.ListPublic(ctx, filter)
+	if err != nil {
+		return nil, err
 	}
 	organizationOf := make(map[string]string, len(res.Namespaces))
 	for _, ns := range res.Namespaces {
@@ -71,7 +82,7 @@ func (t *tools) listPublicAgents(ctx context.Context, filter tags.Filter, detail
 		}
 		fields, ok := objectFields(v)
 		if !ok {
-			return mcp.NewToolResultError(fmt.Sprintf("encode result: agent %s/%s", a.Namespace, a.Name)), nil
+			return nil, fmt.Errorf("encode result: agent %s/%s", a.Namespace, a.Name)
 		}
 		// The organization whose public namespace the agent is in. A public
 		// namespace has no workload clusters, so the field names no
@@ -84,5 +95,5 @@ func (t *tools) listPublicAgents(ctx context.Context, filter tags.Filter, detail
 	if res.UnreadableCount > 0 {
 		out["unreadableCount"] = res.UnreadableCount
 	}
-	return jsonResult(out)
+	return out, nil
 }

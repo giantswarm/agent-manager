@@ -695,7 +695,10 @@ type contentWriter struct {
 // and created again under the same name has the same namespace name, and a
 // write prepared for the first must not reach the second. A namespace that
 // does not name its organization, or whose organization is gone, is not
-// refused here.
+// refused here. In a public namespace, which every person reaches, the
+// erasure's details are told only to a caller admitted to the organization
+// namespace (Resolve's rule); any other caller learns that the organization
+// takes no writes, and nothing of its state.
 func (s *Service) writable(ctx context.Context, org Namespace) error {
 	if org.Organization == "" {
 		return nil
@@ -713,7 +716,18 @@ func (s *Service) writable(ctx context.Context, org Namespace) error {
 	if org.OrganizationUID != "" && string(o.UID) != org.OrganizationUID {
 		return fmt.Errorf("%w: organization %s was deleted and created again since this write was prepared: nothing is written into namespace %s; prepare it again", agents.ErrConflict, o.Name, org.Name)
 	}
-	return s.erasing(o, org.Name)
+	refused := s.erasing(o, org.Name)
+	if refused == nil || !org.Public {
+		return refused
+	}
+	member, err := s.visible(ctx, o, Private)
+	if err != nil {
+		return err
+	}
+	if !member {
+		return fmt.Errorf("%w: organization %s takes no writes now: nothing was written into namespace %s", agents.ErrConflict, o.Name, org.Name)
+	}
+	return refused
 }
 
 // erasing refuses a write to the organization o, or into its namespace ns,

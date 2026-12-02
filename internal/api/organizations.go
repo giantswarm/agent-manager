@@ -182,6 +182,11 @@ func addOrganizationTools(s *mcpserver.MCPServer, orgs *organizations.Service, l
 	orgPublicProp := mcp.WithBoolean(argPublic, mcp.Description("Its public namespace, where it shares agents with every person, in place of its own (default false)."))
 	optionalOrgPublicProp := mcp.WithBoolean(argPublic, mcp.Description("With organization: its public namespace, where it shares agents with every person, in place of its own (default false)."))
 	modelPublicProp := mcp.WithBoolean(argPublic, mcp.Description("With organization: its public namespace's own models and keys, in place of its own (default false)."))
+	// The tools that act on the Organization itself take public and ignore
+	// it: an organization is one Organization with both its namespaces.
+	organizationPublicProp := func(what string) mcp.ToolOption {
+		return mcp.WithBoolean(argPublic, mcp.Description("No effect: "+what))
+	}
 	memberPublicProp := mcp.WithBoolean(argPublic, mcp.Description("Refused when true: members are of the organization namespace; the public one binds the admins and every person."))
 	dryRun := mcp.WithBoolean(argDryRun, mcp.Description("Check every write with the API server as you and write nothing (default false)"))
 	modeProp := mcp.WithString(argMode, mcp.Enum(agents.ModeApply, agents.ModeCommit), mcp.Description("apply (default): write live as you; refused with gitops_owned for what git applies. commit: dry-run as you, then open a pull request as you"))
@@ -204,11 +209,15 @@ func addOrganizationTools(s *mcpserver.MCPServer, orgs *organizations.Service, l
 		tooldescmcpgo.Describe("Read one organization and what deleting it would erase.",
 			"erases lists, as you can read them in the organization namespace, its agents, HelmReleases, models, connectors, egress policies, credential Secrets (names only), member bindings and snapshot prefix; what you may not read is named in unreadable. sessions counts, per agent and across every person, the running and stopped sessions the erase deletes; when they cannot be listed it is null and sessionsUnavailable says why."),
 		orgNameProp,
+		organizationPublicProp("the organization is read with both namespaces, namespace and publicNamespace."),
 		mcp.WithReadOnlyHintAnnotation(true),
 		mcp.WithDestructiveHintAnnotation(false),
 		mcp.WithIdempotentHintAnnotation(false),
 		mcp.WithOpenWorldHintAnnotation(false),
 	), t.run(func(ctx context.Context, req mcp.CallToolRequest) (any, error) {
+		if _, err := publicArg(req); err != nil {
+			return nil, err
+		}
 		return t.svc.Get(ctx, req.GetString(argName, ""))
 	}))
 
@@ -221,6 +230,7 @@ func addOrganizationTools(s *mcpserver.MCPServer, orgs *organizations.Service, l
 		mcp.WithArray(argAdminUsers, mcp.Description("Admins: users, as the API server sees them"), mcp.Items(stringList)),
 		mcp.WithArray(argHarnesses, mcp.Description("Curated Harnesses the organization gets"), mcp.Items(stringList)),
 		mcp.WithNumber(argWorkerReplicas, mcp.Description(createWorkerReplicasDescription)),
+		organizationPublicProp("agent-platform-operator creates both namespaces of the organization."),
 		dryRun, modeProp,
 		mcp.WithReadOnlyHintAnnotation(false),
 		mcp.WithDestructiveHintAnnotation(false),
@@ -234,6 +244,7 @@ func addOrganizationTools(s *mcpserver.MCPServer, orgs *organizations.Service, l
 			AdminUsers     []string `json:"adminUsers"`
 			Harnesses      []string `json:"harnesses"`
 			WorkerReplicas *int32   `json:"workerReplicas"`
+			Public         bool     `json:"public"`
 			DryRun         bool     `json:"dryRun"`
 			Mode           string   `json:"mode"`
 		}
@@ -253,6 +264,7 @@ func addOrganizationTools(s *mcpserver.MCPServer, orgs *organizations.Service, l
 		mcp.WithArray(argAdminUsers, mcp.Description("Admin users, replacing the ones in spec.admins"), mcp.Items(stringList)),
 		mcp.WithArray(argHarnesses, mcp.Description("Curated Harnesses the organization gets"), mcp.Items(stringList)),
 		mcp.WithNumber(argWorkerReplicas, mcp.Description(updateWorkerReplicasDescription)),
+		organizationPublicProp("the Organization itself changes, which both its namespaces follow."),
 		dryRun, modeProp,
 		mcp.WithReadOnlyHintAnnotation(false),
 		mcp.WithDestructiveHintAnnotation(true),
@@ -266,6 +278,7 @@ func addOrganizationTools(s *mcpserver.MCPServer, orgs *organizations.Service, l
 			AdminUsers     *[]string `json:"adminUsers"`
 			Harnesses      *[]string `json:"harnesses"`
 			WorkerReplicas *int32    `json:"workerReplicas"`
+			Public         bool      `json:"public"`
 			DryRun         bool      `json:"dryRun"`
 			Mode           string    `json:"mode"`
 		}
@@ -281,12 +294,16 @@ func addOrganizationTools(s *mcpserver.MCPServer, orgs *organizations.Service, l
 			"Without confirm it answers what is erased (erases.organizationNamespace: organization-operator's namespace, deleted too): show it to the person, who types the name; call again with that confirm. Sets the delete intent (kustomize.toolkit.fluxcd.io/prune: enabled), then deletes; the operator erases it. mode commit: without confirm it opens a pull request removing it from git; once merged (Pending erase), confirm erases it. Session tombstones stay. Needs agent-platform:organizations-admin."),
 		orgNameProp,
 		mcp.WithString(argConfirm, mcp.Description("The organization's name, as the person typed it")),
+		organizationPublicProp("the whole organization is deleted, its organization namespace and its public namespace both."),
 		dryRun, modeProp,
 		mcp.WithReadOnlyHintAnnotation(false),
 		mcp.WithDestructiveHintAnnotation(true),
 		mcp.WithIdempotentHintAnnotation(false),
 		mcp.WithOpenWorldHintAnnotation(false),
 	), t.run(func(ctx context.Context, req mcp.CallToolRequest) (any, error) {
+		if _, err := publicArg(req); err != nil {
+			return nil, err
+		}
 		return t.svc.Delete(ctx, organizations.DeleteRequest{Name: req.GetString(argName, ""),
 			Confirm: req.GetString(argConfirm, ""), DryRun: req.GetBool(argDryRun, false), Mode: req.GetString(argMode, "")})
 	}))

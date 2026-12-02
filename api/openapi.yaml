@@ -75,11 +75,12 @@ info:
     Public namespaces: every organization has, beside its organization
     namespace, a public namespace (`public-agents-<name>`, labelled
     `agent-platform.giantswarm.io/space: public`) where it shares agents and
-    MCP servers with every person on the installation. The REST routes take
-    a namespace in the path and address it as they address an organization
-    namespace; `organization` and `cluster` on them name a workload cluster,
-    which a public namespace has none of. The credential route below takes
-    `public`. The MCP tools take `public` beside `organization`.
+    MCP servers with every person on the installation. The REST routes name
+    their namespace, a public one too, and refuse `public=true`;
+    `organization` and `cluster` on them name a workload cluster, which a
+    public namespace has none of. `GET /api/v1/agents?public=true`, without
+    a namespace, lists every public namespace's agents, and the credential
+    route takes `public`. The MCP tools take `public` beside `organization`.
 servers:
   - url: /
 tags:
@@ -150,12 +151,20 @@ paths:
         namespace), plus every HelmRelease of the agent chart that has not
         rendered a template yet (`exists: false`). One `AgentSummary` each;
         `details=true` reports every agent in full (`Agent`, as `getAgent`).
+        With `public=true` and no namespace, organization or cluster: the
+        agents of every public namespace the caller may list, each with
+        `organization` and `public: true`, and `publicNamespaces`, each
+        public namespace that holds an agent or a muster MCPServer.
       operationId: listAgents
       x-mcp-tool: list_agents
       parameters:
         - $ref: "#/components/parameters/namespaceQuery"
         - $ref: "#/components/parameters/organizationQuery"
         - $ref: "#/components/parameters/clusterQuery"
+        - name: public
+          in: query
+          description: "true without namespace, organization and cluster: every public namespace's agents. Every other route that names a namespace refuses public: true, and a value that is not true or false is refused"
+          schema: { type: boolean, default: false }
         - name: details
           in: query
           description: Report every agent in full, system prompt and HelmRelease values included
@@ -175,7 +184,18 @@ paths:
                       anyOf:
                         - { $ref: "#/components/schemas/AgentSummary" }
                         - { $ref: "#/components/schemas/Agent" }
+                  public: { type: boolean, description: "true: the agents of every public namespace (public=true)" }
+                  publicNamespaces:
+                    type: array
+                    description: "public=true: each public namespace that holds an agent or a muster MCPServer the caller may list, with its organization; an empty one is named nowhere"
+                    items:
+                      type: object
+                      properties:
+                        namespace: { type: string }
+                        organization: { type: string }
+                  unreadableCount: { type: integer, description: "public=true: the public namespaces that could not be read for another reason than a refusal; not named" }
         "400": { $ref: "#/components/responses/Error" }
+        "501": { $ref: "#/components/responses/Error" }
     post:
       tags: [agents]
       summary: Create an agent
@@ -1680,6 +1700,8 @@ components:
       properties:
         session: { $ref: "#/components/schemas/Session" }
         turn: { $ref: "#/components/schemas/StreamResponse" }
+        toolset: { type: array, items: { type: string }, description: "The toolset bound to the session at muster; absent when none is bound or toolsetWithheld says why" }
+        toolsetWithheld: { type: string, description: "Why toolset is left out: it comes from the agent's HelmRelease, which the caller may not read, and differs from the live one the agent's objects carry" }
     CredentialReference:
       type: object
       required: [kind, name, key]

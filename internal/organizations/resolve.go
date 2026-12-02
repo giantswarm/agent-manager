@@ -88,7 +88,7 @@ func errNoSpace(name string) error {
 // space is not reported yet, or does not carry that Organization's labels:
 // its name and, where the label is set, its UID, and SpaceLabel exactly on
 // the public one. Only the namespace the call goes to is checked: a call to
-// the organization namespace answers as before the public namespace existed.
+// the organization namespace does not depend on the public namespace.
 func (s *Service) Resolve(ctx context.Context, name string, space Space) (Namespace, error) {
 	if s.cfg.Namespaces == nil {
 		return Namespace{}, fmt.Errorf("%w: organization management is disabled", agents.ErrUnsupported)

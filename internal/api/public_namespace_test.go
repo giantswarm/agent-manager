@@ -2,10 +2,13 @@ package api
 
 import (
 	"errors"
+	"net/http"
+	"net/http/httptest"
 	"slices"
 	"testing"
 
 	apov1alpha1 "github.com/giantswarm/agent-platform-operator/api/v1alpha1"
+	orgv1alpha1 "github.com/giantswarm/organization-operator/api/v1alpha1"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	authorizationv1 "k8s.io/api/authorization/v1"
@@ -16,7 +19,13 @@ import (
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	k8stesting "k8s.io/client-go/testing"
 
+	"github.com/giantswarm/agent-manager/internal/agents"
+	"github.com/giantswarm/agent-manager/internal/idtoken"
+	"github.com/giantswarm/agent-manager/internal/kagent"
+	apiv1alpha1 "github.com/giantswarm/agent-manager/internal/kagent/gen/kagent/api/v1alpha1"
+	"github.com/giantswarm/agent-manager/internal/kagent/kagenttest"
 	"github.com/giantswarm/agent-manager/internal/organizations"
+	"github.com/giantswarm/agent-manager/internal/tags/tagstest"
 )
 
 // pubNS is the public namespace of the organization payments.
@@ -113,7 +122,7 @@ func clearActions(f *orgFixture) {
 }
 
 // publicCallArgs are the arguments, besides organization and public, each
-// tool needs for a call that reaches its namespace.
+// tool needs for a call that succeeds.
 var publicCallArgs = map[string]map[string]any{
 	ToolGetAgent:                      {"name": "sre"},
 	ToolCreateAgent:                   {"name": "fresh", "modelConfig": "own", "toolset": []string{"preset:read-only"}},
@@ -125,7 +134,7 @@ var publicCallArgs = map[string]map[string]any{
 	ToolGetAgentStatus:                {"name": "sre"},
 	ToolListSessions:                  {"name": "sre"},
 	ToolStartSession:                  {"name": "sre"},
-	ToolSetOrganizationModel:          {"name": "claude", "provider": "Anthropic", "model": "claude-sonnet-4-6"},
+	ToolSetOrganizationModel:          {"name": "claude", "displayName": "Claude"},
 	ToolSetOrganizationConnector:      {"name": "gh", "url": "https://mcp.example.com/mcp", "noCredential": true},
 	ToolSetOrganizationEgress:         {"name": "apis", "destinations": []any{map[string]any{"origin": "https://api.example.com"}}},
 	ToolReplaceOrganizationCredential: {"secret": "tenant-credential-claude", "key": "apiKey"}, // #nosec G101 -- a Secret's name and key, no value
@@ -134,11 +143,34 @@ var publicCallArgs = map[string]map[string]any{
 	ToolRemoveOrganizationMember:      {"group": "g"},
 }
 
+// publicUnreached are the tools whose call with public: true this fixture
+// refuses before the tool reads its namespace, with the refusal: the
+// installation's agent chart in the fixture has no tool approval settings.
+// The agents package drives set_agent_approval in a public namespace.
+var publicUnreached = map[string]string{
+	ToolSetAgentApproval: "unsupported: the agent chart in use has no tool approval settings (tools, default); use a chart that has them",
+}
+
+// withSessionTools serves the agent tools with the session tools over a
+// kagent controller, as withAgentTools does, and answers the controller. A
+// session tool calls it with the caller's IdP token (idtoken).
+func withSessionTools(t *testing.T, f *orgFixture) *kagenttest.Controller {
+	t.Helper()
+	ctrl, conn := kagenttest.New(t)
+	svc := agents.New(f.provider, embeddedChart{}, nil, agents.InProcessPinner(pinner{}), agents.Config{
+		DefaultNamespace: "kagent", Version: "test", Tags: tagstest.Rule(), Tenants: f.cfg.Namespaces, Sessions: kagent.NewClient(conn),
+	}, nil)
+	f.srv = NewMCPServer(svc, "test", WithOrganizations(f.orgs), WithLifecycle(t.Context()))
+	return ctrl
+}
+
 // Every tool that takes organization takes public too. With public: true it
-// goes to the organization's public namespace and never to its organization
-// namespace, not even for an access review, or it is a member tool, which
-// refuses it before anything is read. The tools come from the registered
-// schemas, so a new tool with organization is held to this too.
+// reads and writes the organization's public namespace, and the agent
+// runtime's calls name an agent there; it never goes to the organization
+// namespace, not even for an access review, though the same names exist
+// there. A member tool refuses public before anything is read. The tools
+// come from the registered schemas, so a new tool with organization is held
+// to this too.
 func TestPublicReachesThePublicNamespaceOnEveryTool(t *testing.T) {
 	var names []string
 	for name, tool := range newPublicFixture(t).srv.ListTools() {
@@ -152,14 +184,20 @@ func TestPublicReachesThePublicNamespaceOnEveryTool(t *testing.T) {
 	slices.Sort(names)
 	require.Len(t, names, 23, "the tools that take organization: %v", names)
 
+	gh := connector("gh", "tenant-credential-gh", "token")
 	for _, tool := range names {
 		t.Run(tool, func(t *testing.T) {
-			f := newPublicFixture(t)
+			f := newPublicFixture(t, model("claude", false), in(model("claude", false), pubNS), gh, in(gh, pubNS))
 			createSRE(t, f)
+			ctrl := withSessionTools(t, f)
 			clearActions(f)
 			args := map[string]any{"organization": "payments", "public": true}
 			for k, v := range publicCallArgs[tool] {
 				args[k] = v
+			}
+			session := tool == ToolListSessions || tool == ToolStartSession
+			if session {
+				f.ctx = idtoken.ContextWith(f.ctx, "id-token-of-alice")
 			}
 			text, isErr := f.call(t, tool, args)
 			seen := touched(f)
@@ -170,11 +208,40 @@ func TestPublicReachesThePublicNamespaceOnEveryTool(t *testing.T) {
 				assert.Empty(t, seen, "nothing is read")
 				return
 			}
-			assert.True(t, seen[pubNS], "%s with public: true did not reach the public namespace: %s", tool, text)
-			if tool == ToolDeleteAgent {
-				require.False(t, isErr, text)
+			if want, unreached := publicUnreached[tool]; unreached {
+				require.True(t, isErr, text)
+				assert.Equal(t, want, text)
+				return
+			}
+			require.False(t, isErr, text)
+			got := decode(t, text)
+			assert.Equal(t, "payments", got["organization"], text)
+			assert.Equal(t, true, got["public"], text)
+
+			if session {
+				var agentsCalled []string
+				for _, call := range ctrl.Calls() {
+					if r, ok := call.Request.(interface {
+						GetAgent() *apiv1alpha1.ResourceReference
+					}); ok {
+						agentsCalled = append(agentsCalled, r.GetAgent().GetNamespace()+"/"+r.GetAgent().GetName())
+					}
+				}
+				assert.Equal(t, []string{pubNS + "/sre"}, agentsCalled, "the agent runtime is asked about the public agent")
+				return
+			}
+			read := false
+			for _, a := range f.dyn.Actions() {
+				read = read || a.GetNamespace() == pubNS
+			}
+			assert.True(t, read, "%s with public: true read or wrote nothing in the public namespace: %s", tool, text)
+			switch tool {
+			case ToolDeleteAgent:
 				assert.Nil(t, f.get(t, hrGVR, pubNS, "sre"), "the public agent is deleted")
 				assert.NotNil(t, f.get(t, hrGVR, orgNS, "sre"), "the organization namespace's agent of the same name stays")
+			case ToolDeleteOrganizationObject:
+				assert.Nil(t, f.get(t, connGVR, pubNS, "gh"), "the public connector is deleted")
+				assert.NotNil(t, f.get(t, connGVR, orgNS, "gh"), "the organization namespace's connector of the same name stays")
 			}
 		})
 	}
@@ -448,4 +515,113 @@ func TestThePublicNamespacesModelKeyIsSavedThere(t *testing.T) {
 	assert.NotNil(t, f.get(t, secretGVR, pubNS, "tenant-credential-claude"))
 	assert.Nil(t, f.get(t, mcGVR, orgNS, "claude"), "nothing is written in the organization namespace")
 	assert.Nil(t, f.get(t, secretGVR, orgNS, "tenant-credential-claude"))
+}
+
+// An organization in Pending erase takes no writes. agent-manager's
+// ServiceAccount reads that state; a caller admitted to the organization
+// namespace learns it with its way out, and a person whom only the public
+// namespace admits learns that the organization takes no writes, and
+// nothing of its state.
+func TestAnOrganizationsErasureIsToldOnlyToWhoReachesItsNamespace(t *testing.T) {
+	f := newPublicFixture(t)
+	org := f.get(t, orgGVR, "", "payments")
+	conditions, _, _ := unstructured.NestedSlice(org.Object, "status", "conditions")
+	conditions = append(conditions, map[string]any{"type": orgv1alpha1.AgentPlatformOrphaned, "status": "True", "reason": orgv1alpha1.AgentPlatformOrphanedDeleteMerged, "message": "delete merged", "lastTransitionTime": "2026-11-04T00:00:00Z"})
+	require.NoError(t, unstructured.SetNestedSlice(org.Object, conditions, "status", "conditions"))
+	require.NoError(t, f.dyn.Tracker().Update(orgGVR, org, ""))
+	args := map[string]any{"organization": "payments", "public": true, "name": "gh", "url": "https://mcp.example.com/mcp", "noCredential": true}
+
+	text, isErr := f.call(t, ToolSetOrganizationConnector, args)
+	require.True(t, isErr, text)
+	assert.Contains(t, text, "is in Pending erase", "a member learns the state and its way out")
+
+	f.deny = func(ns, verb, resource, _ string) bool {
+		return ns == orgNS || resource == "organizations" || ns == pubNS && verb != "list" && verb != "get"
+	}
+	text, isErr = f.call(t, ToolSetOrganizationConnector, args)
+	require.True(t, isErr, text)
+	assert.Equal(t, "conflict: organization payments takes no writes now: nothing was written into namespace "+pubNS, text)
+	assert.Nil(t, f.get(t, connGVR, pubNS, "gh"))
+}
+
+// The tools that act on the Organization itself take public and ignore it:
+// the same call with and without public: true answers alike.
+func TestTheOrganizationToolsTakePublicWithoutEffect(t *testing.T) {
+	for _, tc := range []struct {
+		tool string
+		args map[string]any
+	}{
+		{ToolGetOrganization, map[string]any{"name": "payments"}},
+		{ToolUpdateOrganization, map[string]any{"name": "payments", "displayName": "Payments", "dryRun": true}},
+		{ToolDeleteOrganization, map[string]any{"name": "payments"}},
+		{ToolCreateOrganization, map[string]any{"name": "treasury", "adminGroups": []any{"treasury-leads"}, "dryRun": true}},
+	} {
+		f := newPublicFixture(t)
+		without, isErr := f.call(t, tc.tool, tc.args)
+		require.False(t, isErr, "%s: %s", tc.tool, without)
+		args := map[string]any{"public": true}
+		for k, v := range tc.args {
+			args[k] = v
+		}
+		with, isErr := f.call(t, tc.tool, args)
+		require.False(t, isErr, "%s: %s", tc.tool, with)
+		assert.JSONEq(t, without, with, tc.tool)
+	}
+}
+
+// restOf serves the REST routes of the fixture, as its caller.
+func restOf(t *testing.T, f *orgFixture) func(method, target string) (int, map[string]any) {
+	t.Helper()
+	svc := agents.New(f.provider, embeddedChart{}, nil, agents.InProcessPinner(pinner{}), agents.Config{
+		DefaultNamespace: "kagent", Version: "test", Tags: tagstest.Rule(), Tenants: f.cfg.Namespaces,
+	}, nil)
+	mux := http.NewServeMux()
+	NewREST(svc, nil, WithOrganizations(f.orgs)).Register(mux)
+	return func(method, target string) (int, map[string]any) {
+		recorder := httptest.NewRecorder()
+		mux.ServeHTTP(recorder, httptest.NewRequestWithContext(f.ctx, method, target, nil))
+		return recorder.Code, decode(t, recorder.Body.String())
+	}
+}
+
+// The REST routes name their namespace, a public one too: public on them is
+// refused, never read as another namespace, and a delete marked public
+// deletes nothing. GET /agents with public alone lists every public
+// namespace's agents, as list_agents does; the credential route reads the
+// public namespace with public.
+func TestTheRESTRoutesTakePublicWhereItNamesTheNamespace(t *testing.T) {
+	f := newPublicFixture(t, model("claude", false), in(model("claude", false), pubNS))
+	createSRE(t, f)
+	do := restOf(t, f)
+
+	for _, target := range []string{
+		Prefix + "/agents/" + orgNS + "/sre?public=true",
+		Prefix + "/agents/" + pubNS + "/sre?public=true",
+		Prefix + "/agents/" + orgNS + "/sre?public=yes",
+	} {
+		code, body := do(http.MethodDelete, target)
+		assert.Equal(t, http.StatusBadRequest, code, target)
+		assert.Equal(t, "invalid_request", body["error"].(map[string]any)["code"], target)
+	}
+	assert.NotNil(t, f.get(t, hrGVR, orgNS, "sre"), "nothing is deleted")
+	assert.NotNil(t, f.get(t, hrGVR, pubNS, "sre"))
+	code, _ := do(http.MethodGet, Prefix+"/modelconfigs?namespace="+pubNS+"&public=true")
+	assert.Equal(t, http.StatusBadRequest, code)
+
+	code, body := do(http.MethodGet, Prefix+"/agents?public=true")
+	require.Equal(t, http.StatusOK, code, body)
+	listed := body["agents"].([]any)
+	require.Len(t, listed, 1)
+	assert.Equal(t, pubNS, listed[0].(map[string]any)["namespace"])
+	assert.Equal(t, "payments", listed[0].(map[string]any)["organization"])
+	assert.Equal(t, []any{map[string]any{"namespace": pubNS, "organization": "payments"}}, body["publicNamespaces"])
+
+	code, body = do(http.MethodGet, Prefix+"/organizations/payments/credentials/tenant-credential-claude?public=true")
+	require.Equal(t, http.StatusOK, code, body)
+	assert.Equal(t, pubNS, body["namespace"])
+	assert.Equal(t, true, body["public"])
+	code, body = do(http.MethodGet, Prefix+"/organizations/payments/credentials/tenant-credential-claude")
+	require.Equal(t, http.StatusOK, code, body)
+	assert.Equal(t, orgNS, body["namespace"])
+	assert.NotContains(t, body, "public")
 }

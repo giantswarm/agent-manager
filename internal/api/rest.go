@@ -101,15 +101,44 @@ func (h *REST) getOpenAPI(w http.ResponseWriter, _ *http.Request) {
 }
 
 // location is the namespace and the optional target cluster (query
-// parameters organization and cluster) of a request.
-func location(r *http.Request, ns string) agents.Location {
+// parameters organization and cluster) of a request. A REST route names its
+// namespace, a public one too, so public: true is refused (refusePublicQuery).
+func location(r *http.Request, ns string) (agents.Location, error) {
 	q := r.URL.Query()
-	return agents.Location{Namespace: ns, Target: agents.Target{Organization: q.Get("organization"), Cluster: q.Get("cluster")}}
+	if err := refusePublicQuery(q); err != nil {
+		return agents.Location{}, err
+	}
+	return agents.Location{Namespace: ns, Target: agents.Target{Organization: q.Get("organization"), Cluster: q.Get("cluster")}}, nil
+}
+
+// refusePublicQuery refuses public: true, and any value that is not a
+// boolean, on a REST route that names its namespace: a call meant for a
+// public namespace never reaches another one.
+func refusePublicQuery(q url.Values) error {
+	public, err := publicQuery(q)
+	if err != nil || !public {
+		return err
+	}
+	return fmt.Errorf("%w: public: a REST route names its namespace, a public namespace too (public-agents-<organization>); only GET %s/agents takes public, without namespace, organization and cluster", agents.ErrInvalid, Prefix)
 }
 
 func (h *REST) listAgents(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
-	list, err := h.svc.List(r.Context(), location(r, q.Get("namespace")), tagsQuery(q))
+	if public, err := publicQuery(q); err == nil && public && q.Get("namespace") == "" && q.Get("organization") == "" && q.Get("cluster") == "" {
+		out, err := publicListing(r.Context(), h.svc, h.orgs, tagsQuery(q), strings.EqualFold(q.Get("details"), "true"))
+		if err != nil {
+			h.writeError(w, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, out)
+		return
+	}
+	loc, err := location(r, q.Get("namespace"))
+	if err != nil {
+		h.writeError(w, err)
+		return
+	}
+	list, err := h.svc.List(r.Context(), loc, tagsQuery(q))
 	if err != nil {
 		h.writeError(w, err)
 		return
@@ -122,7 +151,12 @@ func (h *REST) listAgents(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *REST) getAgent(w http.ResponseWriter, r *http.Request) {
-	a, err := h.svc.Get(r.Context(), location(r, r.PathValue("namespace")), r.PathValue("name"))
+	loc, err := location(r, r.PathValue("namespace"))
+	if err != nil {
+		h.writeError(w, err)
+		return
+	}
+	a, err := h.svc.Get(r.Context(), loc, r.PathValue("name"))
 	if err != nil {
 		h.writeError(w, err)
 		return
@@ -178,7 +212,12 @@ func (h *REST) updateAgent(w http.ResponseWriter, r *http.Request) {
 	if !h.decode(w, r, &upd) {
 		return
 	}
-	upd.Location = location(r, r.PathValue("namespace"))
+	loc, err := location(r, r.PathValue("namespace"))
+	if err != nil {
+		h.writeError(w, err)
+		return
+	}
+	upd.Location = loc
 	upd.Name = r.PathValue("name")
 	if strings.EqualFold(r.URL.Query().Get("force"), "true") {
 		upd.Force = true
@@ -198,7 +237,12 @@ func (h *REST) deleteAgent(w http.ResponseWriter, r *http.Request) {
 		Mode: q.Get("mode"), DryRun: strings.EqualFold(q.Get("dryRun"), "true"),
 		Repository: q.Get("repository"), Branch: q.Get("branch"), Path: q.Get("path"),
 	}
-	res, err := h.svc.Delete(r.Context(), location(r, r.PathValue("namespace")), r.PathValue("name"), force, opts)
+	loc, err := location(r, r.PathValue("namespace"))
+	if err != nil {
+		h.writeError(w, err)
+		return
+	}
+	res, err := h.svc.Delete(r.Context(), loc, r.PathValue("name"), force, opts)
 	if err != nil {
 		h.writeError(w, err)
 		return
@@ -207,7 +251,12 @@ func (h *REST) deleteAgent(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *REST) getAgentStatus(w http.ResponseWriter, r *http.Request) {
-	st, err := h.svc.Status(r.Context(), location(r, r.PathValue("namespace")), r.PathValue("name"))
+	loc, err := location(r, r.PathValue("namespace"))
+	if err != nil {
+		h.writeError(w, err)
+		return
+	}
+	st, err := h.svc.Status(r.Context(), loc, r.PathValue("name"))
 	if err != nil {
 		h.writeError(w, err)
 		return
@@ -216,7 +265,12 @@ func (h *REST) getAgentStatus(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *REST) listModelConfigs(w http.ResponseWriter, r *http.Request) {
-	list, err := h.svc.ListModelConfigs(r.Context(), location(r, r.URL.Query().Get("namespace")))
+	loc, err := location(r, r.URL.Query().Get("namespace"))
+	if err != nil {
+		h.writeError(w, err)
+		return
+	}
+	list, err := h.svc.ListModelConfigs(r.Context(), loc)
 	if err != nil {
 		h.writeError(w, err)
 		return
@@ -225,7 +279,12 @@ func (h *REST) listModelConfigs(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *REST) listEgressPolicies(w http.ResponseWriter, r *http.Request) {
-	list, err := h.svc.ListEgressPolicies(r.Context(), location(r, r.URL.Query().Get("namespace")))
+	loc, err := location(r, r.URL.Query().Get("namespace"))
+	if err != nil {
+		h.writeError(w, err)
+		return
+	}
+	list, err := h.svc.ListEgressPolicies(r.Context(), loc)
 	if err != nil {
 		h.writeError(w, err)
 		return
@@ -248,6 +307,10 @@ func (h *REST) listSkills(w http.ResponseWriter, r *http.Request) {
 func tagsQuery(q url.Values) tags.Filter { return tags.NewFilter(q["tags"]) }
 
 func (h *REST) listSessions(w http.ResponseWriter, r *http.Request) {
+	if err := refusePublicQuery(r.URL.Query()); err != nil {
+		h.writeError(w, err)
+		return
+	}
 	res, err := h.svc.ListSessions(r.Context(), r.PathValue("namespace"), r.PathValue("name"), strings.EqualFold(r.URL.Query().Get("allCreators"), "true"), r.URL.Query().Get("pageToken"))
 	if err != nil {
 		h.writeError(w, err)
@@ -277,6 +340,10 @@ type startSessionRequest struct {
 }
 
 func (h *REST) startSession(w http.ResponseWriter, r *http.Request) {
+	if err := refusePublicQuery(r.URL.Query()); err != nil {
+		h.writeError(w, err)
+		return
+	}
 	var req startSessionRequest
 	if !h.decode(w, r, &req) {
 		return

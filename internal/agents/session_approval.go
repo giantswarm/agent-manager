@@ -37,6 +37,9 @@ type boundApproval struct {
 	// or no reader could read the Agent (the prompt then names the agent
 	// technically).
 	displayName string
+	// release is the HelmRelease the settings were read from, by the first
+	// reader that may; nil for a platform agent's.
+	release *unstructured.Unstructured
 }
 
 // hasSettings reports whether the binding carries anything muster must
@@ -144,7 +147,7 @@ func (s *Service) sessionApproval(ctx context.Context, ref kagent.Ref, liveTools
 		// X-Muster-Tool-Approval header for a binding with settings.
 		def = SettingAsk
 	}
-	out := &boundApproval{agent: agent, binding: &muster.Approval{Default: def}, displayName: s.agentDisplayName(ctx, readers, ref)}
+	out := &boundApproval{agent: agent, binding: &muster.Approval{Default: def}, displayName: s.agentDisplayName(ctx, readers, ref), release: hr}
 	for _, e := range list {
 		if e.Setting != "" && slices.Contains(toolset, e.Selector) {
 			out.binding.Entries = append(out.binding.Entries, muster.ApprovalEntry{Entry: e.Selector, Setting: e.Setting})

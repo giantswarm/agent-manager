@@ -421,6 +421,10 @@ Dry-runs as you first. The admins go in spec.admins: agent-platform-operator cre
       "description": "The organization's name: the name of its Organization (at most 56 characters, no dot)",
       "type": "string"
     },
+    "public": {
+      "description": "No effect: agent-platform-operator creates both namespaces of the organization.",
+      "type": "boolean"
+    },
     "workerReplicas": {
       "description": "Warm workers of its WorkerPool; omitted means 1, 0 runs none. They run only while the organization has a model and an agent or a session",
       "type": "number"
@@ -530,6 +534,10 @@ Without confirm it answers what is erased (erases.organizationNamespace: organiz
     "name": {
       "description": "The organization's name: the name of its Organization (at most 56 characters, no dot)",
       "type": "string"
+    },
+    "public": {
+      "description": "No effect: the whole organization is deleted, its organization namespace and its public namespace both.",
+      "type": "boolean"
     }
   },
   "required": [
@@ -722,6 +730,10 @@ erases lists, as you can read them in the organization namespace, its agents, He
     "name": {
       "description": "The organization's name: the name of its Organization (at most 56 characters, no dot)",
       "type": "string"
+    },
+    "public": {
+      "description": "No effect: the organization is read with both namespaces, namespace and publicNamespace.",
+      "type": "boolean"
     }
   },
   "required": [
@@ -2077,6 +2089,10 @@ An omitted field stays; harnesses replaces the whole list, adminGroups the admin
     "name": {
       "description": "The organization's name: the name of its Organization (at most 56 characters, no dot)",
       "type": "string"
+    },
+    "public": {
+      "description": "No effect: the Organization itself changes, which both its namespaces follow.",
+      "type": "boolean"
     },
     "workerReplicas": {
       "description": "Warm workers; omitted keeps the value (none set means 1), 0 runs none. They run only while the organization has a model and an agent or a session",

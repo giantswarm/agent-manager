@@ -713,9 +713,9 @@ type GrantList struct {
 // HelmReleases the caller may list (the others are named in Unreadable),
 // optionally on one connector (its muster server key). The releases are
 // listed as the caller, which is the check; a grant whose agent's release
-// moved to another generation does not hold and is not listed. A public
-// namespace's grants are listed with the namespace alone (organization and
-// public), as before public namespaces existed.
+// moved to another generation does not hold and is not listed. Without a
+// namespace the public namespaces are left out: a public namespace's grants
+// are listed with it alone (organization and public: true).
 func (s *Service) ListApprovalGrants(ctx context.Context, namespace, server string) (*GrantList, error) {
 	out := &GrantList{Grants: []ListedGrant{}}
 	if namespace != "" {
