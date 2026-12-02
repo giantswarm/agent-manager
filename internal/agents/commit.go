@@ -113,6 +113,14 @@ type commitLocation struct {
 	// ServiceAccount has no right on OCIRepositories), and
 	// agent-platform-operator keeps the namespace's chart source live.
 	liveChartSource bool
+	// targetNamespace and applied are what a write of an existing release
+	// read of the Kustomization that applies the target (withKustomization):
+	// its spec.targetNamespace, empty when it sets none, and the ids of its
+	// inventory (namespace_name_group_kind). Both are empty where the caller
+	// read no Kustomization. The write compares the release's file with them
+	// (decodeReleaseValues).
+	targetNamespace string
+	applied         []string
 }
 
 func (l commitLocation) directory() layout.Directory {
@@ -306,9 +314,10 @@ func (s *Service) releaseLocation(ctx context.Context, st *site, hr *unstructure
 }
 
 // releaseInGit is where a write in mode commit of hr, an existing release of
-// the site, lands (releaseLocation, with the rules of siteCommit), and what it
-// starts from: the commit, the path of hr's file, and spec.values of that
-// file on the base branch (releaseFileValues).
+// the site, lands (releaseLocation, with the rules of siteCommit, and what
+// withKustomization reads of its Kustomization), and what it starts from: the
+// commit, the path of hr's file, and spec.values of that file on the base
+// branch (releaseFileValues).
 func (s *Service) releaseInGit(ctx context.Context, st *site, hr *unstructured.Unstructured, w WriteOptions) (*agentCommit, string, map[string]any, error) {
 	public, err := s.publicPath(ctx, st)
 	if err != nil {
@@ -316,6 +325,9 @@ func (s *Service) releaseInGit(ctx context.Context, st *site, hr *unstructured.U
 	}
 	loc, err := s.releaseLocation(ctx, st, hr, w)
 	if err != nil {
+		return nil, "", nil, err
+	}
+	if loc, err = s.withKustomization(ctx, st, loc); err != nil {
 		return nil, "", nil, err
 	}
 	c, err := s.siteCommit(ctx, st, loc, public, w.Repository != "")
@@ -546,22 +558,29 @@ func (c *agentCommit) releaseFileValues(ctx context.Context, hr *unstructured.Un
 	if err != nil {
 		return "", nil, commitError(c.gh, err)
 	}
-	values, err := decodeReleaseValues(content, hr)
+	values, err := decodeReleaseValues(content, hr, c.loc)
 	if err != nil {
 		return "", nil, conflictf("%s in %s on %s does not hold HelmRelease %s/%s (%v), and a write in mode commit starts from the values of that file: correct the file in git, then call again; nothing was written", p, c.loc.Repository, c.loc.Branch, hr.GetNamespace(), hr.GetName(), err)
 	}
 	return p, values, nil
 }
 
-// decodeReleaseValues decodes content as the HelmRelease hr and returns its
-// spec.values. The file holds hr when it is an object of hr's API group, of
-// kind HelmRelease and of hr's name, and its spec.values is a map, or absent
-// or null, which is {}. Nothing else is compared: the namespace is the one
-// the Kustomization applies the file into (its spec.targetNamespace wins
-// over the file's), and the version may be any the group serves. Numbers
-// decode as the API server gives them (int64 or float64), as the live
-// release's do.
-func decodeReleaseValues(content []byte, hr *unstructured.Unstructured) (map[string]any, error) {
+// decodeReleaseValues decodes content, the release's file of the target loc,
+// as the HelmRelease hr and returns its spec.values. The file holds hr when
+// it is an object of hr's API group, of kind HelmRelease and of hr's name,
+// it is not a second release of another namespace, and its spec.values is a
+// map, or absent or null, which is {}. A second release names a namespace
+// other than hr's, loc's Kustomization sets no spec.targetNamespace that
+// overrides it, and the Kustomization's inventory lists it: a write that
+// rewrote that file as hr would define hr twice in the Kustomization's
+// build. Flux's record decides, not the file alone: a kustomization.yaml, a
+// postBuild variable or a missing namespace can put the file into hr's
+// namespace, and agent-manager does not build the path. So a file of another
+// namespace that Flux has not applied yet is accepted, as is every file
+// where the caller read no Kustomization. The version may be any the group
+// serves. Numbers decode as the API server gives them (int64 or float64), as
+// the live release's do.
+func decodeReleaseValues(content []byte, hr *unstructured.Unstructured, loc commitLocation) (map[string]any, error) {
 	doc, err := yaml.YAMLToJSON(content)
 	if err != nil {
 		return nil, err
@@ -574,6 +593,9 @@ func decodeReleaseValues(content []byte, hr *unstructured.Unstructured) (map[str
 	gvk := obj.GroupVersionKind()
 	if gvk.Group != hr.GroupVersionKind().Group || gvk.Kind != "HelmRelease" || obj.GetName() != hr.GetName() {
 		return nil, fmt.Errorf("it holds %s %s", path.Join(obj.GetAPIVersion(), obj.GetKind()), obj.GetName())
+	}
+	if ns := obj.GetNamespace(); loc.targetNamespace == "" && ns != hr.GetNamespace() && slices.Contains(loc.applied, strings.Join([]string{ns, obj.GetName(), gvk.Group, gvk.Kind}, "_")) {
+		return nil, fmt.Errorf("it holds HelmRelease %s/%s, a second release that the Kustomization %s applies: its inventory lists it, and it sets no spec.targetNamespace", ns, obj.GetName(), loc.kustomization)
 	}
 	raw, _, err := unstructured.NestedFieldNoCopy(obj.Object, "spec", "values")
 	if err != nil {

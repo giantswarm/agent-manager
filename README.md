@@ -594,8 +594,15 @@ standard manifests a kubectl or GitOps user would apply, returns them on
   change that is merged and that Flux has not applied yet stays, and the
   write's own change goes on top of it; the answer's `before` is the file's.
   A file there that does not hold the agent's HelmRelease is refused with
-  `conflict`, naming the file. agent-manager does not resolve Flux's
-  `postBuild` variables: a value that holds one is checked as it is written.
+  `conflict`, naming the file. This includes a second release of another
+  namespace: the file names a namespace other than the agent's, the
+  Kustomization sets no `spec.targetNamespace`, and its inventory lists that
+  release. agent-manager reads the Kustomization as the caller for this check.
+  A target that the caller names, and an organization's content path for a
+  caller who may not read the organization's Kustomization, get no namespace
+  check, and neither does a file of another namespace that Flux has not
+  applied yet. agent-manager does not resolve Flux's `postBuild` variables: a
+  value that holds one is checked as it is written.
   `validate_agent` for an update checks the change against the live values
   and needs no GitHub grant; `dryRun: true` on the write shows the file that
   it commits. A delete that removes the last file of `agent-manager/` also adds
