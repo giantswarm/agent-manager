@@ -96,15 +96,28 @@ Secret. Commits, over MCP and REST, use the configured RFC 8693 manager App gran
   directory, and the organization's Kustomization would fail on a path that does not
   exist and prune nothing. Flux's generator lists YAML files only, so the `.gitkeep`
   changes nothing that Flux applies, and a delete of the organization removes it with the
-  rest of the content path. A content path with a `kustomization.yml`
-  or `Kustomization` also gets no `kustomization.yaml`, because Kustomize refuses a
-  directory with two kustomization files; but no write lists its objects in that file,
-  so Flux does not apply them. Where the content path has a `kustomization.yaml`, the
+  rest of the content path. Where the content path has a `kustomization.yaml`, the
   write lists its objects there, as before. Keep a kustomization file in a content
   path that has a `public/`: Flux's generated kustomization takes in every
   subdirectory, so without one the organization's own Kustomization would apply
   `public/` into the organization namespace. A public write into such a content path
   is refused (see [The public path](#the-public-path)).
+- An organization write in mode commit into a content path whose kustomization file is
+  a `kustomization.yml` or a `Kustomization`, with no `kustomization.yaml`, is refused
+  (`conflict`), also on a dry run, and nothing is written. agent-manager lists and
+  unlists an organization's objects only in a `kustomization.yaml`, and Flux builds
+  only what the other file lists: it would not apply an object that the write adds,
+  and a file that the write removes would stay listed there and fail the build. The
+  answer names the file and the way out: rename it to `kustomization.yaml`, then call
+  again. A content path with more than one kustomization file is refused too, and the
+  answer names the files: Kustomize refuses such a directory, so Flux applies nothing
+  of it. Keep one, named `kustomization.yaml`. `create_organization` and
+  `delete_organization` are not refused: they write the whole content path.
+- The agent tools hold the path above `agent-manager/` to a similar rule (see "Write
+  modes" in the README): where the content path's kustomization file is a
+  `kustomization.yml` or a `Kustomization`, an agent write in mode commit goes on only
+  when that file lists `agent-manager` in its resources, and it never changes that
+  file.
 - `delete_agent` in mode commit of the last agent in such a content path (one with no
   `kustomization.yaml`) also adds `<contentPrefix>/<name>/.gitkeep` when git does not
   have it. Without it, the merge removes `agent-manager/` and with it the content path,
@@ -163,6 +176,11 @@ and an organization namespace's object of the same name do not wait for each oth
   way out: add a `kustomization.yaml` there that lists its files and directories and
   not `public/`. A `kustomization.yml` or a `Kustomization` lists what Kustomize
   builds too, so a content path with one is not refused.
+- The public path's own kustomization file is held to the rules of the content path's:
+  an organization write into a public path whose kustomization file is a
+  `kustomization.yml` or a `Kustomization`, or that has more than one kustomization
+  file, is refused (`conflict`), and an agent write is refused unless that file lists
+  `agent-manager`.
 - An organization created in mode commit before the public path has no public path
   in git. The first public write creates it with its own file, and the Kustomization
   `public-agents-<name>` builds it from then on; Flux generates its kustomization from

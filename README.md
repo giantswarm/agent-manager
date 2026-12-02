@@ -579,7 +579,18 @@ standard manifests a kubectl or GitOps user would apply, returns them on
   and has no `kustomization.yaml` and no `.gitkeep` in git: git keeps no empty
   directory, and the Kustomization
   would fail on a path that does not exist before it prunes the release; Flux
-  builds a path with no YAML file as an empty kustomization. A Kustomization
+  builds a path with no YAML file as an empty kustomization. The path above
+  `agent-manager/` must have a `kustomization.yaml`, or no kustomization file
+  (Flux then generates one), or a `kustomization.yml` or `Kustomization` that
+  lists `agent-manager` in its resources: agent-manager lists its directory
+  only in a `kustomization.yaml`, and Flux builds only what a kustomization
+  file lists. Any other `kustomization.yml` or `Kustomization` there, and a
+  path with more than one kustomization file, which Kustomize refuses, is
+  answered `conflict`, also on a dry run, with the files and the way out:
+  rename the file to `kustomization.yaml`, or list `agent-manager` in it.
+  agent-manager never changes that file. Where it lists the directory, a
+  delete of the last agent keeps `agent-manager/kustomization.yaml` with an
+  empty list, so Flux builds the directory and prunes the release. A Kustomization
   that does not prune leaves a removed release in
   place, which the answer's `liveSteps` names. Each pull request has a head
   branch of its own, cut from the base: the agent's branch name

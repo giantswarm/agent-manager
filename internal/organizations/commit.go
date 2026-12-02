@@ -525,9 +525,10 @@ func (c *orgCommit) keepKustomization(ctx context.Context, dir layout.Directory,
 // and every other file (giantswarm/agent-manager#498). A kustomization.yaml
 // of the write's own files would leave them out, and the organization's
 // Kustomization would prune them. A content path with a kustomization.yml
-// or Kustomization gets no second kustomization file either, which Kustomize
-// refuses. Build decides the directory's kustomization.yaml on every write,
-// so a plan that does not create it either changes the one the base carries,
+// or Kustomization does not reach here: contentWriter refuses the write
+// (requireKustomizationYAML). Build decides the directory's
+// kustomization.yaml on every write, so a plan that does not create it
+// either changes the one the base carries,
 // which stays as planned, or finds none and writes none. With no
 // kustomization.yaml in the content path, the kustomization above it does
 // not list the directory either. A write that removes a file adds the
@@ -777,7 +778,9 @@ func (s *Service) erasing(o *orgv1alpha1.Organization, ns string) error {
 // contentWriter is the writer of a tool's writes into the namespace org in
 // mode. In commit mode the files go to the organization's content path, or
 // for its public namespace to the public path, which is refused while the
-// content path has no kustomization file (agents.ContentKustomized).
+// content path has no kustomization file (agents.ContentKustomized). Either
+// path is refused while its own kustomization file is not a
+// kustomization.yaml (requireKustomizationYAML).
 func (s *Service) contentWriter(ctx context.Context, org Namespace, mode string) (*contentWriter, error) {
 	mode, err := s.mode(mode)
 	if err != nil {
@@ -811,7 +814,39 @@ func (s *Service) contentWriter(ctx context.Context, org Namespace, mode string)
 			return nil, agents.ContentNotKustomized(public)
 		}
 	}
+	if org.Scope != scopePlatform {
+		if err := w.commit.requireKustomizationYAML(ctx, w.dir, org.Public); err != nil {
+			return nil, err
+		}
+	}
 	return w, nil
+}
+
+// requireKustomizationYAML refuses a write into dir, an organization's
+// content path or, when public, its public path, whose one kustomization file
+// is a kustomization.yml or a Kustomization: layout.Build lists and unlists
+// the write's files only in a kustomization.yaml, and Flux builds only what
+// the other file lists. Flux would then not apply an added object, and a
+// removed one would stay listed there, which fails the build. A path with
+// more than one kustomization file is refused too
+// (agents.OtherKustomization). A path with a kustomization.yaml alone, or
+// with no kustomization file (leaveToFlux), is not refused.
+func (c *orgCommit) requireKustomizationYAML(ctx context.Context, dir layout.Directory, public bool) error {
+	loc := dir.Location
+	loc.Directory = dir.Path()
+	what := "the content path"
+	if public {
+		what = "the public path"
+	}
+	found, err := agents.ReadKustomizations(ctx, c.remote, loc)
+	if err != nil {
+		return commitError(c.gh, err)
+	}
+	other, err := agents.OtherKustomization(found, what, loc)
+	if err != nil || other == nil {
+		return err
+	}
+	return fmt.Errorf("%w: %s has %s and no %s: agent-manager lists the organization's objects only in a %s, and Flux builds only what %s lists, so it would not apply an object this write adds, and a file it removes would stay listed there and fail the build. Rename %s to %s, then call again; nothing was written", agents.ErrConflict, agents.KustomizedDirectory(what, loc), other.Path, layout.KustomizationFile, layout.KustomizationFile, path.Base(other.Path), other.Path, layout.KustomizationFile)
 }
 
 // owned protects operator copies and enforces where an object's content lives.
