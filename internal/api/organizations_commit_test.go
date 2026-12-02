@@ -109,14 +109,44 @@ func fromGitLabels(ks string) map[string]string {
 
 // A create in commit mode opens one pull request as the person with the
 // Organization's file in the objects path, its admins in spec.admins, kept
-// from Flux's prune; no RoleBinding file and nothing live. What the caller's
-// RBAC refuses is refused before any pull request.
+// from Flux's prune; no RoleBinding file and nothing live. Its content path
+// and the public path in it start with an empty kustomization.yaml each; the
+// content path's lists no public, so the organization's own Kustomization
+// never applies the public files. What the caller's RBAC refuses is refused
+// before any pull request.
 func TestCreateOrganizationInCommitModeOpensOnePullRequest(t *testing.T) {
 	f, fake := commitFixture(t, nil)
 	f.dropOrganization(t, "payments")
 	args := map[string]any{"name": "payments", "displayName": "Payments", "adminGroups": []any{"payments-leads"}, "mode": "commit"}
+	// Each Kustomization of the organization, and the path it applies.
+	kustomizations := []string{paymentsPath, "agents-payments", paymentsPath + "/public", "public-agents-payments"}
 
-	text, isErr := f.call(t, ToolCreateOrganization, args)
+	// A dry run shows both kustomization files as they would land.
+	d, dfake := commitFixture(t, nil)
+	d.dropOrganization(t, "payments")
+	dryArgs := maps.Clone(args)
+	dryArgs["dryRun"] = true
+	text, isErr := d.call(t, ToolCreateOrganization, dryArgs)
+	require.False(t, isErr, text)
+	assert.Empty(t, dfake.PullRequests())
+	planned := decode(t, text)["commit"].(map[string]any)
+	files := map[string]map[string]any{}
+	for _, file := range planned["files"].([]any) {
+		files[file.(map[string]any)["path"].(string)] = file.(map[string]any)
+	}
+	for _, p := range []string{contentKustomization, publicKustomization} {
+		assert.Equal(t, "add", files[p]["action"], p)
+		assert.Equal(t, "resources: []\n", files[p]["content"], "%s lists nothing: the content path's has no public entry", p)
+	}
+	var steps []string
+	for _, s := range planned["liveSteps"].([]any) {
+		steps = append(steps, s.(string))
+	}
+	for _, s := range kustomizations {
+		assert.Contains(t, strings.Join(steps, " "), s, "the dry run names each path and the Kustomization that applies it")
+	}
+
+	text, isErr = f.call(t, ToolCreateOrganization, args)
 	require.False(t, isErr, text)
 	res := decode(t, text)
 	assert.Nil(t, f.get(t, orgGVR, "", "payments"), "commit mode writes nothing live")
@@ -137,14 +167,22 @@ func TestCreateOrganizationInCommitModeOpensOnePullRequest(t *testing.T) {
 	assert.True(t, enabled, "the file switches the Agent Platform on in spec.capabilities.agentPlatform")
 	assert.Contains(t, string(head[objectsPath+"/kustomization.yaml"]), "payments.yaml", "the file is listed")
 	assert.Equal(t, aboveObjectsContent, string(head[aboveObjects]), "the kustomization above the objects path is not changed")
-	// The content path starts as an empty kustomization, which the
-	// organization's Kustomization builds; no admins file goes there.
+	// The content path and its public path start as empty kustomizations,
+	// which the organization's two Kustomizations build; no admins file goes
+	// there.
+	var content []string
 	for p := range head {
 		if strings.HasPrefix(p, "agent-platform/organizations/") {
-			assert.Equal(t, paymentsPath+"/kustomization.yaml", p)
+			content = append(content, p)
 		}
 	}
-	assert.Equal(t, "resources: []\n", string(head[paymentsPath+"/kustomization.yaml"]))
+	slices.Sort(content)
+	assert.Equal(t, []string{contentKustomization, publicKustomization}, content)
+	assert.Equal(t, "resources: []\n", string(head[contentKustomization]), "the content path lists no public")
+	assert.Equal(t, "resources: []\n", string(head[publicKustomization]))
+	for _, s := range kustomizations {
+		assert.Contains(t, pr.Body, s, "the pull request names each path and the Kustomization that applies it")
+	}
 	var dry []string
 	for _, d := range f.dryRuns.Received() {
 		dry = append(dry, d.Object.GetKind()+"/"+d.Object.GetName())
@@ -170,6 +208,48 @@ func TestCreateOrganizationInCommitModeOpensOnePullRequest(t *testing.T) {
 	require.True(t, isErr)
 	assert.True(t, strings.HasPrefix(text, "forbidden:"), text)
 	assert.Empty(t, hfake.PullRequests())
+}
+
+// A create in commit mode refuses a content path that holds files an earlier
+// organization of the name left, also when only its public path holds one:
+// the new organization's public namespace would get them.
+func TestCreateOrganizationInCommitModeRefusesALeftoverPublicPath(t *testing.T) {
+	f, fake := commitFixture(t, map[string][]byte{publicKustomization: []byte("resources: []\n")})
+	f.dropOrganization(t, "payments")
+
+	text, isErr := f.call(t, ToolCreateOrganization, map[string]any{"name": "payments", "adminGroups": []any{"payments-leads"}, "mode": "commit"})
+	require.True(t, isErr)
+	assert.True(t, strings.HasPrefix(text, "conflict:"), text)
+	assert.Contains(t, text, "an earlier organization left")
+	assert.Contains(t, text, publicKustomization)
+	assert.Empty(t, fake.PullRequests())
+}
+
+// The delete in commit mode of an organization whose content path is as its
+// create left it, two empty kustomization.yaml files, removes both: the
+// public path goes with the rest of the content path.
+func TestDeleteOrganizationInCommitModeRemovesThePublicPath(t *testing.T) {
+	f, fake := gitOrganization(t)
+	asCreated := map[string][]byte{contentKustomization: []byte("resources: []\n"), publicKustomization: []byte("resources: []\n")}
+	for p := range fake.Files(mcRepo, "main") {
+		if strings.HasPrefix(p, paymentsPath+"/") && p != contentKustomization {
+			asCreated[p] = nil
+		}
+	}
+	require.NoError(t, fake.Commit(t.Context(), mcRepo, "main", "as created", asCreated))
+
+	text, isErr := f.call(t, ToolDeleteOrganization, map[string]any{"name": "payments", "mode": "commit"})
+	require.False(t, isErr, text)
+	require.Len(t, fake.PullRequests(), 1)
+	actions := map[string]any{}
+	for _, file := range decode(t, text)["commit"].(map[string]any)["files"].([]any) {
+		actions[file.(map[string]any)["path"].(string)] = file.(map[string]any)["action"]
+	}
+	head := fake.Files(mcRepo, fake.PullRequests()[0].Head)
+	for _, p := range []string{contentKustomization, publicKustomization} {
+		assert.Equal(t, "remove", actions[p], p)
+		assert.NotContains(t, head, p)
+	}
 }
 
 // gitOrganization is payments applied from git: its live object carries
@@ -1105,8 +1185,13 @@ func testRemovingTheLastContentObject(t *testing.T, more map[string][]byte, mark
 	assert.Equal(t, marker, slices.Contains(commitFiles(t, text), paymentsPath+"/.gitkeep"), "the .gitkeep is written only when git lacks it")
 }
 
-// contentKustomization is the content path's own kustomization.yaml.
-const contentKustomization = paymentsPath + "/kustomization.yaml"
+const (
+	// contentKustomization is the content path's own kustomization.yaml.
+	contentKustomization = paymentsPath + "/kustomization.yaml"
+	// publicKustomization is the public path's, which the Kustomization of
+	// the public namespace builds.
+	publicKustomization = paymentsPath + "/public/kustomization.yaml"
+)
 
 // commitFiles are the paths of the files a tool's answer names in
 // commit.files.
