@@ -163,7 +163,7 @@ func (s *Service) Move(ctx context.Context, m Move) (*MoveResult, error) {
 	// of an agent's values there: every check below judges those.
 	var git *moveInGit
 	if mode == ModeCommit {
-		if git, err = s.planMoveCommit(ctx, from, to, hr); err != nil {
+		if git, err = s.planMoveCommit(ctx, from, to, m.Name, hr); err != nil {
 			return nil, err
 		}
 		values = git.values
@@ -321,14 +321,17 @@ type moveInGit struct {
 // anything is checked: the source's release file in git (releaseInGit, with
 // the rules of every write of a public namespace: its public path alone, and
 // a content path with a kustomization file), and the target's directory,
-// found as for a create (namespaceLocation) under the same rules. In mode
+// found as for a create (namespaceLocation) under the same rules; the
+// target's file is named after the agent, name. In mode
 // commit git is the source of an agent's values: the move writes the values
 // of the source's file, also when they differ from the live release's (a
 // merged change Flux has not applied yet). Both directories must be in one
 // repository and on one branch, and the target's must not hold the agent's
 // file yet.
-func (s *Service) planMoveCommit(ctx context.Context, from, to *site, hr *unstructured.Unstructured) (*moveInGit, error) {
-	if err := s.requireOwnFile(to.releaseName(hr.GetName())); err != nil {
+func (s *Service) planMoveCommit(ctx context.Context, from, to *site, name string, hr *unstructured.Unstructured) (*moveInGit, error) {
+	// The target's release is named after the agent, as a create names it,
+	// whatever the source's release is named.
+	if err := s.requireOwnFile(to.releaseName(name)); err != nil {
 		return nil, err
 	}
 	drop, sourceFile, values, err := s.releaseInGit(ctx, from, hr, WriteOptions{})
@@ -359,7 +362,7 @@ func (s *Service) planMoveCommit(ctx context.Context, from, to *site, hr *unstru
 			return nil, err
 		}
 	}
-	file := add.file("HelmRelease", to.releaseName(hr.GetName()))
+	file := add.file("HelmRelease", to.releaseName(name))
 	if taken, err := add.exists(ctx, file); err != nil {
 		return nil, err
 	} else if taken {

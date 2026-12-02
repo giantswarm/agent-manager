@@ -411,6 +411,43 @@ func TestAMoveInModeCommitKeepsTheValuesInGit(t *testing.T) {
 	assert.NotEqual(t, "merged in git", releaseValues(t, f, orgNS)["agent"].(map[string]any)["description"], "the live release lacks the change")
 }
 
+// A release of another name than its agent's moves to a release named after
+// the agent, as a create names it: the target's file in mode commit is
+// named so, and the source's file of the release's name is removed.
+func TestAMoveInModeCommitNamesTheTargetAfterTheAgent(t *testing.T) {
+	values := map[string]any{"agent": map[string]any{"name": "sre"}, "modelConfig": map[string]any{"name": "own"}, "toolset": []any{"preset:read-only"}}
+	hr := &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": "helm.toolkit.fluxcd.io/v2", "kind": "HelmRelease",
+		"metadata": map[string]any{"name": "sre-release", "namespace": orgNS},
+		"spec":     map[string]any{"chartRef": map[string]any{"kind": "OCIRepository", "name": "agent"}, "values": values},
+	}}
+	file, err := yaml.Marshal(hr.Object)
+	require.NoError(t, err)
+	live := hr.DeepCopy()
+	live.SetLabels(fromGitLabels(orgNS))
+	agent := &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": "api.kagent.dev/v1alpha3", "kind": "Agent",
+		"metadata": map[string]any{"name": "sre", "namespace": orgNS, "labels": map[string]any{agents.HelmReleaseNameLabel: "sre-release", agents.HelmReleaseNamespaceLabel: orgNS}},
+	}}
+	f, fake := publicCommitFixture(t, map[string][]byte{
+		contentKustomization: []byte("resources:\n  - agent-manager\n"),
+		paymentsPath + "/agent-manager/kustomization.yaml": []byte("resources:\n  - sre-release.yaml\n"),
+		paymentsPath + "/agent-manager/sre-release.yaml":   file,
+	}, orgChartSource(), live, agent)
+	f.dyn.PrependReactor("get", "kustomizations", func(a k8stesting.Action) (bool, runtime.Object, error) {
+		return true, nil, apierrors.NewForbidden(schema.GroupResource{Group: "kustomize.toolkit.fluxcd.io", Resource: "kustomizations"}, orgNS, errors.New("RBAC: access denied"))
+	})
+
+	text, isErr := f.call(t, ToolMoveAgent, map[string]any{"organization": "payments", "name": "sre", "to": "public", "mode": "commit"})
+	require.False(t, isErr, text)
+	require.Len(t, fake.PullRequests(), 1)
+	head := fake.Files(mcRepo, fake.PullRequests()[0].Head)
+	require.Contains(t, head, publicPath+"/agent-manager/sre.yaml")
+	assert.Equal(t, "sre", parseFile(t, head[publicPath+"/agent-manager/sre.yaml"]).GetName())
+	assert.NotContains(t, head, publicPath+"/agent-manager/sre-release.yaml")
+	assert.NotContains(t, head, paymentsPath+"/agent-manager/sre-release.yaml")
+}
+
 // In mode commit a target whose path in git holds the agent's file already,
 // though no release of it runs, is refused as a name the target holds: the
 // move never overwrites it. No pull request is opened.
