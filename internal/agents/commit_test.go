@@ -397,9 +397,22 @@ func publicFixture(t *testing.T) (*fixture, *commit.Fake, context.Context) {
 // when the caller reads it. Its files land nowhere else: a target that the
 // caller names, or that the Flux labels lead to, is refused when it is not
 // the public path, and so is a public namespace whose public path no
-// organizations commit mode names.
+// organizations commit mode names. The public path takes no chart source:
+// agent-platform-operator keeps it live. A public namespace that the
+// configuration names is held to the same rules.
 func TestCommitInAPublicNamespaceGoesToItsPublicPath(t *testing.T) {
+	for _, configured := range []bool{false, true} {
+		t.Run(fmt.Sprintf("configured=%v", configured), func(t *testing.T) {
+			testCommitInAPublicNamespace(t, configured)
+		})
+	}
+}
+
+func testCommitInAPublicNamespace(t *testing.T, configured bool) {
 	f, fake, ctx := publicFixture(t)
+	if configured {
+		f.svc.cfg.ManagedNamespaces = append(f.svc.cfg.ManagedNamespaces, pubNS)
+	}
 	dry := WriteOptions{Mode: ModeCommit, DryRun: true}
 	create := Spec{Location: In(pubNS), Name: "sre", ModelConfig: "own", Toolset: []string{"preset:read-only"}, WriteOptions: dry}
 
@@ -418,6 +431,12 @@ func TestCommitInAPublicNamespaceGoesToItsPublicPath(t *testing.T) {
 	got, err := f.svc.Create(ctx, named)
 	require.NoError(t, err)
 	assert.Equal(t, pubPath+"/agent-manager", got.Commit.Directory, "the public path, named by the caller")
+	assert.NotContains(t, filesByPath(got.Commit), pubPath+"/agent-manager/agent.yaml", "the public path takes no chart source")
+	require.NoError(t, f.dyn.Resource(ociGVR).Namespace(pubNS).Delete(ctx, "agent", metav1.DeleteOptions{}))
+	_, err = f.svc.Create(ctx, named)
+	require.ErrorIs(t, err, ErrConflict, "no chart source of agent-platform-operator yet")
+	assert.Contains(t, err.Error(), "agent-platform-operator")
+	mustCreate(t, f, ociGVR, ociRepository(pubNS, "2.x"))
 	for _, elsewhere := range []WriteOptions{
 		{Repository: orgRepo.String(), Branch: "main", Path: orgContent},
 		{Repository: orgRepo.String(), Branch: "staging", Path: pubPath},
@@ -474,10 +493,15 @@ func TestCommitInAPublicNamespaceGoesToItsPublicPath(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, "remove", filesByPath(deleted.Commit)[pubPath+"/agent-manager/first.yaml"].Action)
 
+	// Without the organizations commit mode no target is the public path.
 	f.svc.cfg.OrganizationContent = nil
 	named.Repository, named.Branch, named.Path = orgRepo.String(), "main", pubPath
-	_, err = f.svc.Create(ctx, named)
-	require.ErrorIs(t, err, ErrUnsupported, "no organizations commit mode names the public path")
+	for _, spec := range []Spec{create, named} {
+		_, err = f.svc.Create(ctx, spec)
+		require.ErrorIs(t, err, ErrUnsupported, "no organizations commit mode names the public path (target named: %v)", spec.Repository != "")
+	}
+	_, err = f.svc.Update(ctx, update)
+	require.ErrorIs(t, err, ErrUnsupported)
 	assert.Empty(t, fake.PullRequests())
 }
 

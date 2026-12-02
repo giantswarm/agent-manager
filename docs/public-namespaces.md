@@ -52,10 +52,10 @@ example, `get_agent` with `organization: acme`, `name: triage` and
   land in the content path itself, and the content path's
   `kustomization.yaml` never lists `public`. A content path without a
   kustomization file refuses the write. [Organizations in commit
-  mode](organizations-commit-mode.md#the-public-path) has the rules. A
-  namespace that `--managed-namespaces` names takes the same rules when it is
-  public; without the organizations commit mode, which names the public path,
-  mode commit refuses it (`unsupported`).
+  mode](organizations-commit-mode.md#the-public-path) has the rules. Without
+  the organizations commit mode, which names the public path, mode commit
+  refuses a public namespace (`unsupported`). A namespace that
+  `--managed-namespaces` names takes the same rules when it is public.
 
 The REST routes name their namespace, `public-agents-<name>` as
 `agents-<name>`, and refuse `?public=true`; their `organization` and

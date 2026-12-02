@@ -462,17 +462,14 @@ func (s *Service) newCommit(ctx context.Context, loc commitLocation) (*agentComm
 }
 
 // siteCommit is newCommit for a write of the site to loc, the target found
-// for it, or named by the caller (named). A write of an organization's public
-// namespace lands in its public path alone (publicPath), whichever way its
+// for it, or named by the caller (named). public is the site's public path
+// (publicPath), which the write reads before it finds its target: a write of
+// an organization's public namespace lands there alone, whichever way its
 // target was found, so public objects never land in the organization's
 // content path; and only while the content path has a kustomization file,
 // which lists what the organization's own Kustomization applies
 // (ContentKustomized).
-func (s *Service) siteCommit(ctx context.Context, st *site, loc commitLocation, named bool) (*agentCommit, error) {
-	public, err := s.publicPath(ctx, st)
-	if err != nil {
-		return nil, err
-	}
+func (s *Service) siteCommit(ctx context.Context, st *site, loc commitLocation, public *provenance.Location, named bool) (*agentCommit, error) {
 	if public != nil && !samePath(loc.Location, *public) {
 		msg := fmt.Sprintf("mode commit writes the agents of the public namespace %s only into its public path %s of %s on %s, which the Kustomization %s applies, so that public objects never land in the organization's content path", st.fluxNS, public.Directory, public.Repository, public.Branch, st.fluxNS)
 		if named {

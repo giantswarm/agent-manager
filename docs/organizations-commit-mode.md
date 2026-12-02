@@ -163,10 +163,12 @@ and an organization namespace's object of the same name do not wait for each oth
   way out: add a `kustomization.yaml` there that lists its files and directories and
   not `public/`. A `kustomization.yml` or a `Kustomization` lists what Kustomize
   builds too, so a content path with one is not refused.
-- An organization created before the public path, or in mode apply, has no public
-  path in git. The first public write creates it with its own file, and the
-  Kustomization `public-agents-<name>` builds it from then on; Flux generates its
-  kustomization from its files.
+- An organization created in mode commit before the public path has no public path
+  in git. The first public write creates it with its own file, and the Kustomization
+  `public-agents-<name>` builds it from then on; Flux generates its kustomization from
+  its files. An organization created in mode apply has no kustomization file in its
+  content path either, so its first public write is refused until a person adds one
+  (see the item above).
 - `delete_agent` of the last public agent keeps the public path, as for every
   target: without a `kustomization.yaml` there, it adds
   `<contentPrefix>/<name>/public/.gitkeep`, so the public Kustomization builds the

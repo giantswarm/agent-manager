@@ -146,43 +146,61 @@ func requireOnlyThePublicPath(t *testing.T, base, head map[string][]byte) {
 // outside the public path changes in git, the content path's
 // kustomization.yaml least of all, and nothing is written live. A write with
 // save has its pull request opened by the save of the credential form; the
-// validation of an agent opens none.
+// validation of an agent, of a create or of an update, opens none.
 func TestEveryPublicWriteInCommitModeLandsInThePublicPath(t *testing.T) {
-	wiki := &unstructured.Unstructured{Object: map[string]any{
-		"apiVersion": "api.kagent.dev/v1alpha3", "kind": "RemoteMCPServer",
-		"metadata": map[string]any{"name": "wiki"},
-		"spec":     map[string]any{"url": "https://wiki.example.com/mcp"},
-	}}
-	wikiFile, err := json.Marshal(wiki.Object)
-	require.NoError(t, err)
-	liveWiki := in(wiki, pubNS)
-	liveWiki.SetLabels(fromGitLabels(pubNS))
 	base := publicAgentInGit()
-	base[publicKustomization] = []byte("resources:\n  - agent-manager\n  - remotemcpserver-wiki.yaml\n")
-	base[publicPath+"/remotemcpserver-wiki.yaml"] = wikiFile
+	base[publicKustomization] = []byte("resources:\n  - agent-manager\n  - remotemcpserver-jira.yaml\n  - remotemcpserver-wiki.yaml\n")
+	// wiki, a connector without a credential, and jira, one with its
+	// credential Secret, are in the public path and applied from it.
+	var live []runtime.Object
+	for _, server := range []*unstructured.Unstructured{
+		{Object: map[string]any{"apiVersion": "api.kagent.dev/v1alpha3", "kind": "RemoteMCPServer", "metadata": map[string]any{"name": "wiki"}, "spec": map[string]any{"url": "https://wiki.example.com/mcp"}}},
+		connector("jira", "tenant-credential-jira", "token"),
+	} {
+		server.SetNamespace("")
+		require.NoError(t, unstructured.SetNestedField(server.Object, "https://"+server.GetName()+".example.com/mcp", "spec", "url"))
+		file, err := json.Marshal(server.Object)
+		require.NoError(t, err)
+		base[publicPath+"/remotemcpserver-"+server.GetName()+".yaml"] = file
+		applied := in(server, pubNS)
+		applied.SetLabels(fromGitLabels(pubNS))
+		live = append(live, applied)
+	}
+	jiraSecret := secretObject("tenant-credential-jira", map[string]any{"token": "c2VjcmV0"}) // #nosec G101 -- a test Secret's base64 value
+	jiraSecret.SetNamespace(pubNS)
+	live = append(live, jiraSecret)
 	fresh := map[string]any{"name": "fresh", "modelConfig": "own", "toolset": []string{"preset:read-only"}}
 
 	for _, tc := range []struct {
 		tool string
-		args map[string]any
-		save bool
+		// variant tells two cases of one tool apart.
+		variant string
+		args    map[string]any
+		save    bool
 		// file is the file under the public path the pull request writes, or
 		// removes (removed); none for a write that opens no pull request.
 		file    string
 		removed bool
 	}{
 		{tool: ToolCreateAgent, args: fresh, file: "agent-manager/fresh.yaml"},
-		{tool: ToolValidateAgent, args: fresh},
+		{tool: ToolValidateAgent, variant: " of a create", args: fresh},
+		{tool: ToolValidateAgent, variant: " of an update", args: map[string]any{"name": "sre", "update": true, "description": "shared"}},
 		{tool: ToolUpdateAgent, args: map[string]any{"name": "sre", "description": "shared"}, file: "agent-manager/sre.yaml"},
+		{tool: ToolUpdateAgentAccess, args: map[string]any{"name": "sre", "egress": []any{}}, file: "agent-manager/sre.yaml"},
 		{tool: ToolSetAgentApproval, args: map[string]any{"name": "sre", "default": "Ask"}, file: "agent-manager/sre.yaml"},
 		{tool: ToolDeleteAgent, args: map[string]any{"name": "sre"}, file: "agent-manager/sre.yaml", removed: true},
 		{tool: ToolSetOrganizationModel, args: map[string]any{"name": "claude", "provider": "Anthropic", "model": "claude-sonnet-4-6"}, save: true, file: "modelconfig-claude.yaml"},
 		{tool: ToolSetOrganizationConnector, args: map[string]any{"name": "gh", "url": "https://mcp.example.com/mcp", "noCredential": true}, file: "remotemcpserver-gh.yaml"},
 		{tool: ToolSetOrganizationEgress, args: map[string]any{"name": "apis", "destinations": []any{map[string]any{"origin": "https://api.example.com"}}}, file: "egresspolicy-apis.yaml"},
 		{tool: ToolDeleteOrganizationObject, args: map[string]any{"kind": "connector", "name": "wiki"}, file: "remotemcpserver-wiki.yaml", removed: true},
+		{tool: ToolReplaceOrganizationCredential, args: map[string]any{"secret": "tenant-credential-jira", "key": "token"}, save: true, file: "tenant-credential-jira-secret.enc.yaml"}, // #nosec G101 -- a Secret's name and key, no value
 	} {
-		t.Run(tc.tool, func(t *testing.T) {
-			f, fake := publicCommitFixture(t, base, liveWiki.DeepCopy())
+		t.Run(tc.tool+tc.variant, func(t *testing.T) {
+			objs := make([]runtime.Object, 0, len(live))
+			for _, o := range live {
+				objs = append(objs, o.DeepCopyObject())
+			}
+			f, fake := publicCommitFixture(t, base, objs...)
 			applyPublicAgent(t, f)
 			clearActions(f)
 			args := map[string]any{"organization": "payments", "public": true, "mode": "commit"}
@@ -257,11 +275,12 @@ func TestAPublicWriteNeedsAKustomizationInTheContentPath(t *testing.T) {
 	}
 }
 
-// An organization created before the public path, or in mode apply, has no
-// public path in git: the first public write creates it, and the public
-// Kustomization builds it from then on. Its kustomization is Flux's, from the
-// path's files, as for a content path without a kustomization.yaml; the
-// content path does not change.
+// An organization created in mode commit before the public path has no
+// public path in git, and a kustomization.yaml in its content path: the first
+// public write creates the public path, and the public Kustomization builds
+// it from then on. Its kustomization is Flux's, from the path's files, as for
+// a content path without a kustomization.yaml; the content path does not
+// change.
 func TestTheFirstPublicWriteCreatesThePublicPath(t *testing.T) {
 	for tool, tc := range map[string]struct {
 		args map[string]any
@@ -343,4 +362,15 @@ func TestAPublicConsumerDoesNotStopAPrivateCredentialSave(t *testing.T) {
 	require.Equal(t, http.StatusOK, status, answer)
 	require.Len(t, fake.PullRequests(), 1)
 	assert.Contains(t, fake.Files(mcRepo, fake.PullRequests()[0].Head), paymentsPath+"/modelconfig-claude.yaml")
+}
+
+// The credential form asks the credential route how a write for an object
+// lands: in a public namespace, as in the organization namespace, mode commit
+// where commit mode is configured and the object is not live yet.
+func TestTheCredentialRouteAnswersModeCommitForAPublicObject(t *testing.T) {
+	f, _ := publicCommitFixture(t, nil)
+	code, body := restOf(t, f)(http.MethodGet, Prefix+"/organizations/payments/credentials/tenant-credential-gh?public=true&kind=RemoteMCPServer&name=gh")
+	require.Equal(t, http.StatusOK, code, body)
+	assert.Equal(t, pubNS, body["namespace"])
+	assert.Equal(t, agents.ModeCommit, body["mode"])
 }
