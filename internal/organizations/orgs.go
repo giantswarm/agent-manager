@@ -40,6 +40,11 @@ type Organization struct {
 	// Namespace is the organization namespace, once the operator reported
 	// it: the agentPlatform entry of status.namespaces.
 	Namespace string `json:"namespace,omitempty"`
+	// PublicNamespace is the organization's public namespace, where it
+	// shares agents and MCP servers with every person on the installation,
+	// once the operator reported it:
+	// status.capabilities.agentPlatform.publicNamespace.
+	PublicNamespace string `json:"publicNamespace,omitempty"`
 	// Admins are spec.admins: the Users and Groups the organization is
 	// handed over to, which agent-platform-operator binds to
 	// agent-platform:admin in its namespace.
@@ -118,6 +123,23 @@ func namespaceOf(org *orgv1alpha1.Organization) string {
 	return ""
 }
 
+// publicNamespaceOf is the organization's public namespace the operator
+// reported, status.capabilities.agentPlatform.publicNamespace, empty until
+// it did.
+func publicNamespaceOf(org *orgv1alpha1.Organization) string {
+	_, status := agentPlatformOf(org)
+	return status.PublicNamespace
+}
+
+// namespaceIn is org's namespace of space as its status reports it, empty
+// until the operator did.
+func namespaceIn(org *orgv1alpha1.Organization, space Space) string {
+	if space == Public {
+		return publicNamespaceOf(org)
+	}
+	return namespaceOf(org)
+}
+
 // erasureStepOf is the erasure step the operator is on, the reason of org's
 // condition AgentPlatformErasing while it is True; empty otherwise.
 func erasureStepOf(org *orgv1alpha1.Organization) string {
@@ -132,7 +154,7 @@ func (s *Service) summary(org *orgv1alpha1.Organization) Organization {
 	spec, status := agentPlatformOf(org)
 	out := Organization{
 		Name: org.Name, DisplayName: org.Annotations[apov1alpha1.DisplayNameAnnotation],
-		Namespace: namespaceOf(org), Admins: []Subject{}, Harnesses: slices.Clone(spec.Harnesses), WorkerReplicas: spec.Workers.ReplicasOrDefault(),
+		Namespace: namespaceOf(org), PublicNamespace: status.PublicNamespace, Admins: []Subject{}, Harnesses: slices.Clone(spec.Harnesses), WorkerReplicas: spec.Workers.ReplicasOrDefault(),
 		SnapshotPrefix: status.SnapshotPrefix, Deleting: org.DeletionTimestamp != nil, ErasureStep: erasureStepOf(org),
 		GitOps: org.Labels[agents.KustomizationNameLabel], LastAppliedRevision: status.LastAppliedRevision,
 	}
@@ -204,6 +226,25 @@ type Erasure struct {
 	Kept string `json:"kept"`
 	// Unreadable names what the caller may not read there, with why.
 	Unreadable []string `json:"unreadable,omitempty"`
+	// Public is what the erase takes of the organization's public
+	// namespace, once the operator reported one.
+	Public *PublicErasure `json:"public,omitempty"`
+}
+
+// PublicErasure is what deleting an organization erases of its public
+// namespace, as the caller can read it: the namespace, its agents and their
+// sessions, of every person who ran them, members of the organization or
+// not.
+type PublicErasure struct {
+	Namespace string   `json:"namespace"`
+	Agents    []string `json:"agents"`
+	// Sessions and SessionsUnavailable are as Erasure's, for the agents of
+	// the public namespace.
+	Sessions            []AgentSessions `json:"sessions"`
+	SessionsUnavailable string          `json:"sessionsUnavailable,omitempty"`
+	// Note says whose sessions go.
+	Note       string   `json:"note"`
+	Unreadable []string `json:"unreadable,omitempty"`
 }
 
 // AgentSessions counts one Agent's sessions the erase deletes.
@@ -224,13 +265,20 @@ func (s *Service) Get(ctx context.Context, name string) (*Details, error) {
 	return &Details{Organization: s.summary(org), Erases: s.erases(ctx, c.Dynamic(), org)}, nil
 }
 
-// erases is what deleting org erases: its Agent Platform namespace as the
-// caller reads it, once the operator reported one, and organization-operator's
-// namespace, which goes with the Organization. Nil when it has neither.
+// erases is what deleting org erases: its Agent Platform namespace and its
+// public namespace as the caller reads them, once the operator reported
+// them, and organization-operator's namespace, which goes with the
+// Organization. Nil when it has none of them.
 func (s *Service) erases(ctx context.Context, dyn dynamic.Interface, org *orgv1alpha1.Organization) *Erasure {
 	var out *Erasure
 	if namespaceOf(org) != "" {
 		out = s.erasure(ctx, dyn, org)
+	}
+	if ns := publicNamespaceOf(org); ns != "" {
+		if out == nil {
+			out = &Erasure{Kept: "the organization has no Agent Platform namespace yet"}
+		}
+		out.Public = s.publicErasure(ctx, dyn, ns)
 	}
 	if ns := org.Status.Namespace; ns != "" {
 		if out == nil {
@@ -339,6 +387,25 @@ func (s *Service) erasure(ctx context.Context, dyn dynamic.Interface, org *orgv1
 	}
 	slices.Sort(out.Credentials)
 	out.Sessions, out.SessionsUnavailable = s.erasedSessions(ctx, ns, out.Agents, agentsRead)
+	return out
+}
+
+// publicErasure reads, as the caller, what a delete of an organization
+// erases of its public namespace ns: its agents and their sessions, which
+// people who are not members of the organization started too.
+func (s *Service) publicErasure(ctx context.Context, dyn dynamic.Interface, ns string) *PublicErasure {
+	out := &PublicErasure{Namespace: ns, Agents: []string{},
+		Note: "the public namespace is erased with the organization: its agents and connectors, and the sessions of every person who ran its agents, people who are not members of the organization included"}
+	list, err := dyn.Resource(s.kagentGVR("agents")).Namespace(ns).List(ctx, metav1.ListOptions{})
+	if err != nil {
+		out.Unreadable = append(out.Unreadable, fmt.Sprintf("agents: %v", err))
+	} else {
+		for i := range list.Items {
+			out.Agents = append(out.Agents, list.Items[i].GetName())
+		}
+		slices.Sort(out.Agents)
+	}
+	out.Sessions, out.SessionsUnavailable = s.erasedSessions(ctx, ns, out.Agents, err == nil)
 	return out
 }
 

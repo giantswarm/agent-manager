@@ -131,3 +131,27 @@ func TestTheErasePreviewCountsTheSessions(t *testing.T) {
 		assert.Equal(t, []any{map[string]any{"agent": "review", "running": float64(1), "stopped": float64(0)}}, erases["sessions"])
 	})
 }
+
+// What a delete erases names the public namespace too, with its agents and
+// their sessions, which people who are not members of the organization
+// started, counted as the caller across every creator.
+func TestTheErasePreviewCountsThePublicNamespacesSessions(t *testing.T) {
+	ctrl, conn := kagenttest.New(t)
+	ctrl.AddSessionOf("bob@example.com", pubNS, "triage")
+	ctrl.AddSession(pubNS, "triage").State = apiv1alpha1.RuntimeState_RUNTIME_STATE_SUSPENDED
+	ctrl.AddSession(orgNS, "review")
+	f := newOrgFixtureWith(t, func(cfg *organizations.Config) { cfg.Sessions = kagent.NewClient(conn) },
+		organization("payments", nil), orgAgent("review"), in(orgAgent("triage"), pubNS))
+	reportPublic(t, f, "payments", pubNS)
+	f.ctx = idtoken.ContextWith(f.ctx, "id-token-of-alice")
+
+	text, isErr := f.call(t, ToolDeleteOrganization, map[string]any{"name": "payments"})
+	require.False(t, isErr, text)
+	erases := decode(t, text)["erases"].(map[string]any)
+	assert.Equal(t, []any{map[string]any{"agent": "review", "running": float64(1), "stopped": float64(0)}}, erases["sessions"])
+	public := erases["public"].(map[string]any)
+	assert.Equal(t, pubNS, public["namespace"])
+	assert.Equal(t, []any{"triage"}, public["agents"])
+	assert.Equal(t, []any{map[string]any{"agent": "triage", "running": float64(1), "stopped": float64(1)}}, public["sessions"])
+	assert.Contains(t, public["note"], "people who are not members of the organization")
+}

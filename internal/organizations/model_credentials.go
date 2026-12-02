@@ -21,11 +21,24 @@ import (
 	"github.com/giantswarm/agent-manager/internal/agents"
 )
 
-func (s *Service) modelNamespace(ctx context.Context, organization string) (Namespace, error) {
+// modelNamespace is where a model tool acts: the organization's namespace
+// of space, or without an organization the installation's own namespace.
+// Public names an organization's public namespace, so it needs the
+// organization: it never falls back to the installation's models.
+func (s *Service) modelNamespace(ctx context.Context, organization string, space Space) (Namespace, error) {
 	if organization != "" {
-		return s.organization(ctx, organization)
+		return s.organization(ctx, organization, space)
+	}
+	if space == Public {
+		return Namespace{}, errPublicNeedsOrganization()
 	}
 	return s.platformTarget(ctx)
+}
+
+// errPublicNeedsOrganization refuses public: true without organization: the
+// public namespace is an organization's.
+func errPublicNeedsOrganization() error {
+	return invalidf("public needs organization: public: true names the public namespace of the organization the organization argument names; nothing was read")
 }
 
 // platformTarget is the installation's own namespace for installation

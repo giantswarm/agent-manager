@@ -60,8 +60,10 @@ type ResourceResult struct {
 	// installation model. Namespace is its namespace, a detail.
 	Organization string `json:"organization,omitempty"`
 	Namespace    string `json:"namespace"`
-	Kind         string `json:"kind"`
-	Name         string `json:"name"`
+	// Public: Namespace is the organization's public namespace.
+	Public bool   `json:"public,omitempty"`
+	Kind   string `json:"kind"`
+	Name   string `json:"name"`
 	// Created: the object did not exist.
 	Created bool `json:"created"`
 	// Deleted: the object was deleted.
@@ -119,7 +121,10 @@ func (s *Service) apiVersion() string { return agents.KagentAPIGroup + "/" + s.c
 type ModelRequest struct {
 	// Organization is the organization's name; empty for an installation
 	// model.
-	Organization          string
+	Organization string
+	// Public: the organization's public namespace, its own ModelConfigs and
+	// keys, not its organization namespace.
+	Public                bool
 	Name                  string
 	Provider              string
 	Model                 string
@@ -162,7 +167,7 @@ func (s *Service) SetModel(ctx context.Context, req ModelRequest) (*ResourceResu
 	if req.Name == "" {
 		return nil, invalidf("name is required")
 	}
-	org, err := s.modelNamespace(ctx, req.Organization)
+	org, err := s.modelNamespace(ctx, req.Organization, SpaceOf(req.Public))
 	if err != nil {
 		return nil, err
 	}
@@ -189,7 +194,7 @@ func (s *Service) SetModel(ctx context.Context, req ModelRequest) (*ResourceResu
 	if err != nil {
 		return nil, err
 	}
-	res := &ResourceResult{Organization: org.Organization, Namespace: ns, Kind: KindModel, Name: req.Name, DryRun: req.DryRun, RequestedBy: agents.RequestedBy(ctx)}
+	res := &ResourceResult{Organization: org.Organization, Namespace: ns, Public: org.Public, Kind: KindModel, Name: req.Name, DryRun: req.DryRun, RequestedBy: agents.RequestedBy(ctx)}
 	if obj == nil {
 		if req.Provider == "" || req.Model == "" {
 			return nil, invalidf("provider and model are required for a new model (provider as kagent's ModelConfig takes it, e.g. Anthropic or OpenAI)")
@@ -604,9 +609,12 @@ func firstOf(values ...string) string {
 type ConnectorRequest struct {
 	// Organization is the organization's name.
 	Organization string
-	Name         string
-	URL          string
-	Description  string
+	// Public: the organization's public namespace, not its organization
+	// namespace.
+	Public      bool
+	Name        string
+	URL         string
+	Description string
 	// CredentialHeader, CredentialSecret and CredentialKey name the request
 	// header the egress gateway adds and the Secret its whole value comes
 	// from; any of them sets the credential (defaults Authorization,
@@ -744,8 +752,8 @@ func connectorCredentials(u *unstructured.Unstructured) []ConnectorCredential {
 // the caller, each credential by reference with the state of its Secret,
 // each connector's Accepted condition, and the agent whose muster binding a
 // server is.
-func (s *Service) ListConnectors(ctx context.Context, organization string) ([]Connector, error) {
-	org, err := s.organization(ctx, organization)
+func (s *Service) ListConnectors(ctx context.Context, organization string, space Space) ([]Connector, error) {
+	org, err := s.organization(ctx, organization, space)
 	if err != nil {
 		return nil, err
 	}
@@ -795,7 +803,7 @@ func (s *Service) SetConnector(ctx context.Context, req ConnectorRequest) (*Reso
 	if withCredential && req.NoCredential {
 		return nil, invalidf("noCredential and a credential field: pick one")
 	}
-	org, err := s.organization(ctx, req.Organization)
+	org, err := s.organization(ctx, req.Organization, SpaceOf(req.Public))
 	if err != nil {
 		return nil, err
 	}
@@ -822,7 +830,7 @@ func (s *Service) SetConnector(ctx context.Context, req ConnectorRequest) (*Reso
 	if err != nil {
 		return nil, err
 	}
-	res := &ResourceResult{Organization: org.Organization, Namespace: ns, Kind: KindConnector, Name: req.Name, DryRun: req.DryRun, RequestedBy: agents.RequestedBy(ctx)}
+	res := &ResourceResult{Organization: org.Organization, Namespace: ns, Public: org.Public, Kind: KindConnector, Name: req.Name, DryRun: req.DryRun, RequestedBy: agents.RequestedBy(ctx)}
 	if obj == nil {
 		if req.URL == "" {
 			return nil, invalidf("url is required for a new connector")
@@ -961,6 +969,9 @@ func egressDestinations(u *unstructured.Unstructured) []EgressDestination {
 type EgressRequest struct {
 	// Organization is the organization's name.
 	Organization string
+	// Public: the organization's public namespace, not its organization
+	// namespace.
+	Public       bool
 	Name         string
 	Destinations []EgressDestination
 	// Create only creates: an egress policy of that name, live or in git, is
@@ -1008,7 +1019,7 @@ func (s *Service) SetEgressPolicy(ctx context.Context, req EgressRequest) (*Reso
 	if len(req.Destinations) == 0 {
 		return nil, invalidf("destinations is required: the origins the policy lets an agent reach")
 	}
-	org, err := s.organization(ctx, req.Organization)
+	org, err := s.organization(ctx, req.Organization, SpaceOf(req.Public))
 	if err != nil {
 		return nil, err
 	}
@@ -1035,7 +1046,7 @@ func (s *Service) SetEgressPolicy(ctx context.Context, req EgressRequest) (*Reso
 	if err != nil {
 		return nil, err
 	}
-	res := &ResourceResult{Organization: org.Organization, Namespace: ns, Kind: KindEgressPolicy, Name: req.Name, DryRun: req.DryRun, RequestedBy: agents.RequestedBy(ctx)}
+	res := &ResourceResult{Organization: org.Organization, Namespace: ns, Public: org.Public, Kind: KindEgressPolicy, Name: req.Name, DryRun: req.DryRun, RequestedBy: agents.RequestedBy(ctx)}
 	if obj == nil {
 		obj = newObject(s.apiVersion(), "EgressPolicy", ns, req.Name)
 		res.Created = true
@@ -1074,7 +1085,7 @@ func (s *Service) SetEgressPolicy(ctx context.Context, req EgressRequest) (*Reso
 // DeleteResource deletes a model, connector or egress policy of an
 // organization namespace as the caller, dry run first. Its credential
 // Secret stays: another object may name it.
-func (s *Service) DeleteResource(ctx context.Context, organization, kind, name string, dryRun bool, mode string) (*ResourceResult, error) {
+func (s *Service) DeleteResource(ctx context.Context, organization string, space Space, kind, name string, dryRun bool, mode string) (*ResourceResult, error) {
 	info, ok := kinds[kind]
 	if !ok {
 		return nil, invalidf("kind %q: %s, %s or %s", kind, KindModel, KindConnector, KindEgressPolicy)
@@ -1085,9 +1096,9 @@ func (s *Service) DeleteResource(ctx context.Context, organization, kind, name s
 	var org Namespace
 	var err error
 	if kind == KindModel {
-		org, err = s.modelNamespace(ctx, organization)
+		org, err = s.modelNamespace(ctx, organization, space)
 	} else {
-		org, err = s.organization(ctx, organization)
+		org, err = s.organization(ctx, organization, space)
 	}
 	if err != nil {
 		return nil, err
@@ -1117,7 +1128,7 @@ func (s *Service) DeleteResource(ctx context.Context, organization, kind, name s
 	if err != nil {
 		return nil, err
 	}
-	res := &ResourceResult{Organization: org.Organization, Namespace: ns, Kind: kind, Name: name, Deleted: !dryRun && committed == nil, DryRun: dryRun, RequestedBy: agents.RequestedBy(ctx),
+	res := &ResourceResult{Organization: org.Organization, Namespace: ns, Public: org.Public, Kind: kind, Name: name, Deleted: !dryRun && committed == nil, DryRun: dryRun, RequestedBy: agents.RequestedBy(ctx),
 		Note: "its credential Secret, if any, stays: another object may name it", Commit: committed}
 	if kind == KindModel && agents.IsMarkedDefault(obj) {
 		res.Note = "it was the organization's default model, so the organization has none now: set_organization_model with default true on another; " + res.Note

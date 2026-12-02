@@ -203,7 +203,7 @@ func (s *Service) credentialOperation(ctx context.Context, id string) (*credenti
 	if operation.Namespace.Scope == scopePlatform {
 		organization, err = s.platformTarget(ctx)
 	} else {
-		organization, err = s.organization(ctx, operation.Namespace.Organization)
+		organization, err = s.organization(ctx, operation.Namespace.Organization, SpaceOf(operation.Namespace.Public))
 	}
 	if err != nil {
 		return nil, err

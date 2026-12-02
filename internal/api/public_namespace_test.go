@@ -1,0 +1,451 @@
+package api
+
+import (
+	"errors"
+	"slices"
+	"testing"
+
+	apov1alpha1 "github.com/giantswarm/agent-platform-operator/api/v1alpha1"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+	authorizationv1 "k8s.io/api/authorization/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/runtime/schema"
+	k8stesting "k8s.io/client-go/testing"
+
+	"github.com/giantswarm/agent-manager/internal/organizations"
+)
+
+// pubNS is the public namespace of the organization payments.
+const pubNS = "public-agents-payments"
+
+var musterGVR = schema.GroupVersionResource{Group: "muster.giantswarm.io", Version: "v1alpha1", Resource: "mcpservers"}
+
+// errForbiddenRead is RBAC's refusal of a read.
+var errForbiddenRead = errors.New("RBAC: access denied")
+
+// publicLabels are the labels agent-platform-operator puts on the public
+// namespace of organization: its name and UID, and the space label.
+func publicLabels(organization string) map[string]string {
+	return map[string]string{apov1alpha1.OrganizationLabel: organization, apov1alpha1.OrganizationUIDLabel: "uid-" + organization, organizations.SpaceLabel: organizations.SpacePublic}
+}
+
+// reportPublic makes the Organization name report its public namespace ns,
+// as agent-platform-operator does in status.capabilities.agentPlatform.
+func reportPublic(t *testing.T, f *orgFixture, name, ns string) {
+	t.Helper()
+	org := f.get(t, orgGVR, "", name)
+	require.NotNil(t, org)
+	require.NoError(t, unstructured.SetNestedField(org.Object, ns, "status", "capabilities", "agentPlatform", "publicNamespace"))
+	require.NoError(t, f.dyn.Tracker().Update(orgGVR, org, ""))
+}
+
+// addNamespace adds the namespace ns with labels to what agent-manager's
+// ServiceAccount finds.
+func addNamespace(t *testing.T, f *orgFixture, ns string, labels map[string]string) {
+	t.Helper()
+	_, err := f.sa.CoreV1().Namespaces().Create(t.Context(), namespace(ns, labels), metav1.CreateOptions{})
+	require.NoError(t, err)
+}
+
+// in is obj in namespace ns.
+func in(obj *unstructured.Unstructured, ns string) *unstructured.Unstructured {
+	out := obj.DeepCopy()
+	out.SetNamespace(ns)
+	return out
+}
+
+// newPublicFixture is the organization fixture with the agent tools, where
+// payments reports its public namespace pubNS, labelled as the operator
+// labels it, and has the model own in both of its namespaces.
+func newPublicFixture(t *testing.T, objs ...runtime.Object) *orgFixture {
+	t.Helper()
+	f := newOrgFixture(t, append([]runtime.Object{ownModel(), in(ownModel(), pubNS)}, objs...)...)
+	reportPublic(t, f, "payments", pubNS)
+	addNamespace(t, f, pubNS, publicLabels("payments"))
+	withAgentTools(t, f)
+	return f
+}
+
+// createSRE creates the agent sre in payments' organization namespace and in
+// its public namespace.
+func createSRE(t *testing.T, f *orgFixture) {
+	t.Helper()
+	for _, public := range []bool{false, true} {
+		text, isErr := f.call(t, ToolCreateAgent, map[string]any{"organization": "payments", "public": public, "name": "sre", "modelConfig": "own", "toolset": []string{"preset:read-only"}})
+		require.False(t, isErr, text)
+	}
+	require.NotNil(t, f.get(t, hrGVR, orgNS, "sre"))
+	require.NotNil(t, f.get(t, hrGVR, pubNS, "sre"))
+}
+
+// touched are the namespaces the caller's requests went to since the
+// actions were cleared: every read and write, and every access review.
+func touched(f *orgFixture) map[string]bool {
+	out := map[string]bool{}
+	for _, a := range f.dyn.Actions() {
+		if a.GetNamespace() != "" {
+			out[a.GetNamespace()] = true
+		}
+	}
+	for _, a := range f.typed.Actions() {
+		if create, ok := a.(k8stesting.CreateAction); ok {
+			if review, ok := create.GetObject().(*authorizationv1.SelfSubjectAccessReview); ok {
+				if ns := review.Spec.ResourceAttributes.Namespace; ns != "" {
+					out[ns] = true
+				}
+				continue
+			}
+		}
+		if a.GetNamespace() != "" {
+			out[a.GetNamespace()] = true
+		}
+	}
+	return out
+}
+
+func clearActions(f *orgFixture) {
+	f.dyn.ClearActions()
+	f.typed.ClearActions()
+}
+
+// publicCallArgs are the arguments, besides organization and public, each
+// tool needs for a call that reaches its namespace.
+var publicCallArgs = map[string]map[string]any{
+	ToolGetAgent:                      {"name": "sre"},
+	ToolCreateAgent:                   {"name": "fresh", "modelConfig": "own", "toolset": []string{"preset:read-only"}},
+	ToolValidateAgent:                 {"name": "fresh", "modelConfig": "own", "toolset": []string{"preset:read-only"}},
+	ToolUpdateAgent:                   {"name": "sre", "description": "shared"},
+	ToolUpdateAgentAccess:             {"name": "sre", "egress": []any{}},
+	ToolSetAgentApproval:              {"name": "sre", "default": "Ask"},
+	ToolDeleteAgent:                   {"name": "sre"},
+	ToolGetAgentStatus:                {"name": "sre"},
+	ToolListSessions:                  {"name": "sre"},
+	ToolStartSession:                  {"name": "sre"},
+	ToolSetOrganizationModel:          {"name": "claude", "provider": "Anthropic", "model": "claude-sonnet-4-6"},
+	ToolSetOrganizationConnector:      {"name": "gh", "url": "https://mcp.example.com/mcp", "noCredential": true},
+	ToolSetOrganizationEgress:         {"name": "apis", "destinations": []any{map[string]any{"origin": "https://api.example.com"}}},
+	ToolReplaceOrganizationCredential: {"secret": "tenant-credential-claude", "key": "apiKey"}, // #nosec G101 -- a Secret's name and key, no value
+	ToolDeleteOrganizationObject:      {"kind": "connector", "name": "gh"},
+	ToolAddOrganizationMember:         {"role": "user", "group": "g"},
+	ToolRemoveOrganizationMember:      {"group": "g"},
+}
+
+// Every tool that takes organization takes public too. With public: true it
+// goes to the organization's public namespace and never to its organization
+// namespace, not even for an access review, or it is a member tool, which
+// refuses it before anything is read. The tools come from the registered
+// schemas, so a new tool with organization is held to this too.
+func TestPublicReachesThePublicNamespaceOnEveryTool(t *testing.T) {
+	var names []string
+	for name, tool := range newPublicFixture(t).srv.ListTools() {
+		props := tool.Tool.InputSchema.Properties
+		if _, ok := props[argOrganization]; !ok {
+			continue
+		}
+		require.Contains(t, props, argPublic, "%s takes organization and not public", name)
+		names = append(names, name)
+	}
+	slices.Sort(names)
+	require.Len(t, names, 23, "the tools that take organization: %v", names)
+
+	for _, tool := range names {
+		t.Run(tool, func(t *testing.T) {
+			f := newPublicFixture(t)
+			createSRE(t, f)
+			clearActions(f)
+			args := map[string]any{"organization": "payments", "public": true}
+			for k, v := range publicCallArgs[tool] {
+				args[k] = v
+			}
+			text, isErr := f.call(t, tool, args)
+			seen := touched(f)
+			assert.False(t, seen[orgNS], "%s with public: true went to the organization namespace: %s", tool, text)
+			if why, refused := publicRefused[tool]; refused {
+				require.True(t, isErr, text)
+				assert.Equal(t, "invalid_request: "+tool+" does not take public: true: "+why+". Call it without public; nothing was read", text)
+				assert.Empty(t, seen, "nothing is read")
+				return
+			}
+			assert.True(t, seen[pubNS], "%s with public: true did not reach the public namespace: %s", tool, text)
+			if tool == ToolDeleteAgent {
+				require.False(t, isErr, text)
+				assert.Nil(t, f.get(t, hrGVR, pubNS, "sre"), "the public agent is deleted")
+				assert.NotNil(t, f.get(t, hrGVR, orgNS, "sre"), "the organization namespace's agent of the same name stays")
+			}
+		})
+	}
+}
+
+// A person whom the public namespace admits and who is no member of the
+// organization reaches its public namespace and nothing else: without
+// public, the organization answers not_found, as one that does not exist,
+// and list_organizations does not list it. Nothing of the organization
+// namespace is in the answers. The public namespace's organization is named
+// to them when they name the namespace.
+func TestAPersonWhoIsNoMemberReachesThePublicNamespaceOnly(t *testing.T) {
+	f := newPublicFixture(t)
+	createSRE(t, f)
+	// agent-platform:platform-user in the public namespace: read and list
+	// only. Nothing in the organization namespace, and no right on the
+	// Organization.
+	f.deny = func(ns, verb, resource, _ string) bool {
+		return ns == orgNS || resource == "organizations" || ns == pubNS && verb != "list" && verb != "get"
+	}
+
+	text, isErr := f.call(t, ToolGetAgent, map[string]any{"organization": "payments", "public": true, "name": "sre"})
+	require.False(t, isErr, text)
+	got := decode(t, text)
+	assert.Equal(t, "payments", got["organization"])
+	assert.Equal(t, true, got["public"])
+	assert.Equal(t, pubNS, got["namespace"])
+	assert.NotContains(t, text, orgNS, "nothing of the organization namespace")
+
+	text, isErr = f.call(t, ToolListAgents, map[string]any{"organization": "payments", "public": true})
+	require.False(t, isErr, text)
+	assert.Len(t, decode(t, text)["agents"], 1)
+	assert.NotContains(t, text, orgNS)
+
+	for tool, args := range map[string]map[string]any{
+		ToolGetAgent:                  {"organization": "payments", "name": "sre"},
+		ToolListOrganizationConnector: {"organization": "payments"},
+	} {
+		text, isErr = f.call(t, tool, args)
+		require.True(t, isErr, text)
+		assert.Equal(t, "not_found: organization payments not found; list_organizations lists yours", text, tool)
+	}
+
+	text, isErr = f.call(t, ToolListOrganizations, nil)
+	require.False(t, isErr, text)
+	assert.Empty(t, decode(t, text)["organizations"], "no person is a member of every organization")
+
+	text, isErr = f.call(t, ToolGetAgent, map[string]any{"namespace": pubNS, "name": "sre"})
+	require.True(t, isErr, text)
+	assert.Equal(t, `invalid_request: namespace `+pubNS+` is the public namespace of organization payments: pass organization "payments" and public: true instead of namespace`, text)
+}
+
+// public is a boolean beside organization: without organization it is
+// refused, list_agents aside, and so it is with namespace or cluster; a
+// value that is not a boolean is refused, never read as false. Nothing is
+// read or written.
+func TestPublicIsRefusedWithoutOrganization(t *testing.T) {
+	f := newPublicFixture(t, model("claude", true))
+	clearActions(f)
+	const needsOrganization = "invalid_request: public needs organization: public: true names the public namespace of the organization the organization argument names; nothing was read"
+	for _, tc := range []struct {
+		tool string
+		args map[string]any
+		want string
+	}{
+		{ToolGetAgent, map[string]any{"public": true, "name": "sre"}, needsOrganization},
+		{ToolGetAgent, map[string]any{"organization": "payments", "public": true, "namespace": "kagent", "name": "sre"}, "invalid_request: public with namespace kagent: public: true names the organization's public namespace, which the organization decides; pass organization and public alone"},
+		{ToolGetAgent, map[string]any{"organization": "payments", "public": true, "cluster": "wc1", "name": "sre"}, "invalid_request: public with cluster wc1: a public namespace has no workload clusters; pass organization and public alone"},
+		{ToolGetAgent, map[string]any{"organization": "payments", "public": "yes", "name": "sre"}, "invalid_request: public must be true or false"},
+		{ToolListApprovalGrants, map[string]any{"public": true}, needsOrganization},
+		{ToolStartSession, map[string]any{"public": true, "name": "sre"}, needsOrganization},
+		{ToolListOrganizationConnector, map[string]any{"public": true}, needsOrganization},
+		{ToolSetOrganizationModel, map[string]any{"public": true, "name": "claude", "default": true}, needsOrganization},
+		{ToolDeleteOrganizationObject, map[string]any{"public": true, "kind": "model", "name": "claude"}, needsOrganization},
+		{ToolReplaceOrganizationCredential, map[string]any{"public": true, "secret": "tenant-credential-claude", "key": "apiKey"}, needsOrganization}, // #nosec G101 -- a Secret's name and key, no value
+	} {
+		text, isErr := f.call(t, tc.tool, tc.args)
+		require.True(t, isErr, "%s %v: %s", tc.tool, tc.args, text)
+		assert.Equal(t, tc.want, text, "%s %v", tc.tool, tc.args)
+	}
+	assert.Empty(t, f.dyn.Actions(), "nothing is read or written")
+	assert.Empty(t, touched(f))
+}
+
+// Resolve takes the public namespace from the Organization's status and
+// holds it to the labels agent-platform-operator puts on it: one not
+// reported, missing, or labelled for another organization or space is not
+// ready, and nothing is written. A call to the organization namespace holds
+// it to the same rule: it never carries the space label.
+func TestThePublicNamespaceIsNotReadyUntilItsLabelsMatch(t *testing.T) {
+	const notReady = "conflict: organization payments is not ready yet: agent-platform-operator has not reported its public namespace (status.capabilities.agentPlatform.publicNamespace); nothing was written, try again shortly"
+	for _, tc := range []struct {
+		name   string
+		report bool
+		labels map[string]string
+	}{
+		{name: "not reported", labels: publicLabels("payments")},
+		{name: "reported, and no such namespace", report: true},
+		{name: "without the space label", report: true, labels: map[string]string{apov1alpha1.OrganizationLabel: "payments", apov1alpha1.OrganizationUIDLabel: "uid-payments"}},
+		{name: "of another organization", report: true, labels: publicLabels("billing")},
+		{name: "of an earlier organization of the same name", report: true, labels: func() map[string]string {
+			l := publicLabels("payments")
+			l[apov1alpha1.OrganizationUIDLabel] = "uid-earlier"
+			return l
+		}()},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newOrgFixture(t, ownModel())
+			if tc.report {
+				reportPublic(t, f, "payments", pubNS)
+			}
+			if tc.labels != nil {
+				addNamespace(t, f, pubNS, tc.labels)
+			}
+			withAgentTools(t, f)
+			f.dyn.ClearActions()
+			for tool, args := range map[string]map[string]any{
+				ToolCreateAgent:              {"name": "sre", "modelConfig": "own", "toolset": []string{"preset:read-only"}},
+				ToolSetOrganizationConnector: {"name": "gh", "url": "https://mcp.example.com/mcp", "noCredential": true},
+			} {
+				args["organization"], args["public"] = "payments", true
+				text, isErr := f.call(t, tool, args)
+				require.True(t, isErr, text)
+				assert.Equal(t, notReady, text, tool)
+			}
+			for _, a := range f.dyn.Actions() {
+				assert.Contains(t, []string{"get", "list", "watch"}, a.GetVerb(), "nothing is written, not even a dry run: %s %s", a.GetVerb(), a.GetResource().Resource)
+			}
+		})
+	}
+
+	t.Run("an organization namespace that carries the space label", func(t *testing.T) {
+		f := newPublicFixture(t)
+		ns, err := f.sa.CoreV1().Namespaces().Get(t.Context(), orgNS, metav1.GetOptions{})
+		require.NoError(t, err)
+		ns.Labels[organizations.SpaceLabel] = organizations.SpacePublic
+		_, err = f.sa.CoreV1().Namespaces().Update(t.Context(), ns, metav1.UpdateOptions{})
+		require.NoError(t, err)
+		text, isErr := f.call(t, ToolListAgents, map[string]any{"organization": "payments"})
+		require.True(t, isErr, text)
+		assert.Equal(t, "conflict: organization payments is not ready yet: agent-platform-operator has not reported its namespace (the agentPlatform entry of status.namespaces); nothing was written, try again shortly", text)
+	})
+}
+
+// musterServer is a muster MCPServer in ns.
+func musterServer(ns, name string) *unstructured.Unstructured {
+	return &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": "muster.giantswarm.io/v1alpha1", "kind": "MCPServer",
+		"metadata": map[string]any{"name": name, "namespace": ns},
+	}}
+}
+
+// list_agents with public and no organization lists the agents of every
+// public namespace the caller may list, each with the organization whose
+// public namespace it is in, and none of an organization namespace. It
+// names each public namespace that holds an agent or a muster MCPServer;
+// an empty one, and one whose Agents the caller may not list, is named
+// nowhere.
+func TestListAgentsWithPublicListsEveryPublicNamespace(t *testing.T) {
+	const (
+		billingPublic  = "public-agents-billing"
+		treasuryPublic = "public-agents-treasury"
+		auditPublic    = "public-agents-audit"
+	)
+	f := newPublicFixture(t, musterServer(billingPublic, "ledger"), in(orgAgent("auditor"), auditPublic))
+	createSRE(t, f)
+	for org, ns := range map[string]string{"billing": billingPublic, "treasury": treasuryPublic, "audit": auditPublic} {
+		addNamespace(t, f, ns, publicLabels(org))
+	}
+	f.dyn.PrependReactor("list", "agents", func(a k8stesting.Action) (bool, runtime.Object, error) {
+		if a.GetNamespace() == auditPublic {
+			return true, nil, apierrors.NewForbidden(a.GetResource().GroupResource(), "", errForbiddenRead)
+		}
+		return false, nil, nil
+	})
+
+	text, isErr := f.call(t, ToolListAgents, map[string]any{"public": true})
+	require.False(t, isErr, text)
+	got := decode(t, text)
+	assert.Equal(t, true, got["public"])
+	listed := got["agents"].([]any)
+	require.Len(t, listed, 1, text)
+	agent := listed[0].(map[string]any)
+	assert.Equal(t, "sre", agent["name"])
+	assert.Equal(t, pubNS, agent["namespace"])
+	assert.Equal(t, "payments", agent["organization"])
+	assert.Equal(t, true, agent["public"])
+	assert.Equal(t, []any{
+		map[string]any{"namespace": billingPublic, "organization": "billing"},
+		map[string]any{"namespace": pubNS, "organization": "payments"},
+	}, got["publicNamespaces"])
+	for _, hidden := range []string{orgNS, "treasury", "audit"} {
+		assert.NotContains(t, text, hidden)
+	}
+}
+
+// list_organizations and get_organization answer the public namespace
+// beside the organization namespace, to the callers they answered before;
+// what a delete erases names it, its agents and their sessions.
+func TestOrganizationsAnswerThePublicNamespace(t *testing.T) {
+	f := newPublicFixture(t)
+	createSRE(t, f)
+
+	text, isErr := f.call(t, ToolListOrganizations, nil)
+	require.False(t, isErr, text)
+	listed := decode(t, text)["organizations"].([]any)
+	require.Len(t, listed, 1, text)
+	assert.Equal(t, orgNS, listed[0].(map[string]any)["namespace"])
+	assert.Equal(t, pubNS, listed[0].(map[string]any)["publicNamespace"])
+
+	text, isErr = f.call(t, ToolGetOrganization, map[string]any{"name": "payments"})
+	require.False(t, isErr, text)
+	got := decode(t, text)
+	assert.Equal(t, orgNS, got["namespace"])
+	assert.Equal(t, pubNS, got["publicNamespace"])
+	public := got["erases"].(map[string]any)["public"].(map[string]any)
+	assert.Equal(t, pubNS, public["namespace"])
+	assert.Contains(t, public["note"], "people who are not members of the organization")
+}
+
+// Mode commit does not write an organization's public namespace yet: the
+// organization tools refuse it before anything is written, in git or live,
+// and the content path the agent tools commit an organization's first agent
+// to is never a public namespace's.
+func TestModeCommitIsRefusedForThePublicNamespace(t *testing.T) {
+	f, fake := commitFixture(t, nil, ownModel(), in(ownModel(), pubNS))
+	reportPublic(t, f, "payments", pubNS)
+	addNamespace(t, f, pubNS, publicLabels("payments"))
+	clearActions(f)
+	const want = "unsupported: mode commit does not write the public namespace " + pubNS + " yet (a later release adds it): use mode apply; nothing was written"
+	for tool, args := range map[string]map[string]any{
+		ToolSetOrganizationConnector: {"name": "gh", "url": "https://mcp.example.com/mcp", "noCredential": true},
+		ToolSetOrganizationEgress:    {"name": "apis", "destinations": []any{map[string]any{"origin": "https://api.example.com"}}},
+		ToolSetOrganizationModel:     {"name": "own", "displayName": "Own"},
+		ToolDeleteOrganizationObject: {"kind": "model", "name": "own"},
+	} {
+		args["organization"], args["public"], args["mode"] = "payments", true, "commit"
+		text, isErr := f.call(t, tool, args)
+		require.True(t, isErr, text)
+		assert.Equal(t, want, text, tool)
+	}
+	assert.Empty(t, fake.PullRequests())
+	for _, a := range f.dyn.Actions() {
+		assert.Contains(t, []string{"get", "list", "watch"}, a.GetVerb(), "nothing is written, not even a dry run: %s %s", a.GetVerb(), a.GetResource().Resource)
+	}
+	_, ok, err := f.orgs.ContentLocation(t.Context(), pubNS)
+	require.ErrorContains(t, err, "mode commit does not write the public namespace")
+	assert.False(t, ok)
+
+	// The same write without public opens its pull request.
+	text, isErr := f.call(t, ToolSetOrganizationConnector, map[string]any{"organization": "payments", "name": "gh", "url": "https://mcp.example.com/mcp", "noCredential": true, "mode": "commit"})
+	require.False(t, isErr, text)
+	assert.Len(t, fake.PullRequests(), 1)
+}
+
+// set_organization_model with public writes the public namespace's own
+// ModelConfig, and the credential form saves its key there: the operation
+// keeps the namespace it was prepared for.
+func TestThePublicNamespacesModelKeyIsSavedThere(t *testing.T) {
+	f := newPublicFixture(t)
+	result := prepareModelOperation(t, f, map[string]any{"public": true})
+	assert.Equal(t, pubNS, result.Namespace)
+	assert.True(t, result.Public)
+	confirmation := confirmOperation(t, f, result.CredentialOperation)
+	assert.Equal(t, pubNS, confirmation.Organization.Name)
+	assert.True(t, confirmation.Organization.Public)
+
+	status, answer, _ := operationHTTP(t, f, "POST", result.CredentialOperation, confirmation.Version, valuesBody(t, result, "synthetic-credential"), nil)
+	require.Equal(t, 200, status, answer)
+	assert.NotNil(t, f.get(t, mcGVR, pubNS, "claude"))
+	assert.NotNil(t, f.get(t, secretGVR, pubNS, "tenant-credential-claude"))
+	assert.Nil(t, f.get(t, mcGVR, orgNS, "claude"), "nothing is written in the organization namespace")
+	assert.Nil(t, f.get(t, secretGVR, orgNS, "tenant-credential-claude"))
+}

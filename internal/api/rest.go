@@ -115,10 +115,10 @@ func (h *REST) listAgents(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if strings.EqualFold(q.Get("details"), "true") {
-		writeJSON(w, http.StatusOK, map[string]any{"agents": list})
+		writeJSON(w, http.StatusOK, map[string]any{fieldAgents: list})
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"agents": agents.Summaries(list)})
+	writeJSON(w, http.StatusOK, map[string]any{fieldAgents: agents.Summaries(list)})
 }
 
 func (h *REST) getAgent(w http.ResponseWriter, r *http.Request) {
@@ -334,6 +334,19 @@ func (h *REST) getSessionTurn(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeCompactJSON(w, res)
+}
+
+// publicQuery reads the public query parameter: true, false or absent
+// (false). Any other value is refused, never read as false.
+func publicQuery(q url.Values) (bool, error) {
+	switch v := q.Get(argPublic); v {
+	case "", "false":
+		return false, nil
+	case "true":
+		return true, nil
+	default:
+		return false, fmt.Errorf("%w: public must be true or false, not %q", agents.ErrInvalid, v)
+	}
 }
 
 // queryInt is the integer query parameter name, 0 when it is absent.

@@ -60,7 +60,7 @@ type Members struct {
 // ListMembers lists the subjects bound to the roles of the organization
 // named organization, in its namespace, as the caller: groups first.
 func (s *Service) ListMembers(ctx context.Context, organization string) (*Members, error) {
-	org, err := s.organization(ctx, organization)
+	org, err := s.organization(ctx, organization, Private)
 	if err != nil {
 		return nil, err
 	}
@@ -226,7 +226,7 @@ func (s *Service) AddMember(ctx context.Context, req MemberRequest) (*MemberResu
 	if err != nil {
 		return nil, err
 	}
-	org, err := s.organization(ctx, req.Organization)
+	org, err := s.organization(ctx, req.Organization, Private)
 	if err != nil {
 		return nil, err
 	}
@@ -306,7 +306,7 @@ func (s *Service) RemoveMember(ctx context.Context, req MemberRequest) (*MemberR
 			return nil, err
 		}
 	}
-	org, err := s.organization(ctx, req.Organization)
+	org, err := s.organization(ctx, req.Organization, Private)
 	if err != nil {
 		return nil, err
 	}

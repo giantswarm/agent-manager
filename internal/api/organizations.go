@@ -179,6 +179,10 @@ func addOrganizationTools(s *mcpserver.MCPServer, orgs *organizations.Service, l
 	orgNameProp := mcp.WithString(argName, mcp.Required(), mcp.Description("The organization's name: the name of its Organization (at most 56 characters, no dot)"))
 	orgProp := mcp.WithString(argOrganization, mcp.Required(), mcp.Description(organizationArgDescription))
 	modelOrgProp := mcp.WithString(argOrganization, mcp.Description(organizationArgDescription+"; omit for the installation's models (cluster admins)"))
+	orgPublicProp := mcp.WithBoolean(argPublic, mcp.Description("Its public namespace, where it shares agents with every person, in place of its own (default false)."))
+	optionalOrgPublicProp := mcp.WithBoolean(argPublic, mcp.Description("With organization: its public namespace, where it shares agents with every person, in place of its own (default false)."))
+	modelPublicProp := mcp.WithBoolean(argPublic, mcp.Description("With organization: its public namespace's own models and keys, in place of its own (default false)."))
+	memberPublicProp := mcp.WithBoolean(argPublic, mcp.Description("Refused when true: members are of the organization namespace; the public one binds the admins and every person."))
 	dryRun := mcp.WithBoolean(argDryRun, mcp.Description("Check every write with the API server as you and write nothing (default false)"))
 	modeProp := mcp.WithString(argMode, mcp.Enum(agents.ModeApply, agents.ModeCommit), mcp.Description("apply (default): write live as you; refused with gitops_owned for what git applies. commit: dry-run as you, then open a pull request as you"))
 	credentialRequestID := mcp.WithString(argRequestID, mcp.Description("Idempotency key, at most 128 characters. Reuse on retries; use a fresh key for another save or a refreshed confirmation."))
@@ -291,6 +295,7 @@ func addOrganizationTools(s *mcpserver.MCPServer, orgs *organizations.Service, l
 		tooldescmcpgo.Describe("List an organization's members: the groups and people bound to agent-platform:admin, editor or user, groups first.",
 			"Read as you; every member role (user, editor or admin) may read them, from agent-platform chart 4.179.0 on. An admin's from says it comes from the Organization's spec.admins, which update_organization changes."),
 		orgProp,
+		memberPublicProp,
 		mcp.WithReadOnlyHintAnnotation(true),
 		mcp.WithDestructiveHintAnnotation(false),
 		mcp.WithIdempotentHintAnnotation(false),
@@ -298,8 +303,12 @@ func addOrganizationTools(s *mcpserver.MCPServer, orgs *organizations.Service, l
 	), t.run(func(ctx context.Context, req mcp.CallToolRequest) (any, error) {
 		var in struct {
 			Organization string `json:"organization"`
+			Public       bool   `json:"public"`
 		}
 		if err := bindArgs(req, &in); err != nil {
+			return nil, err
+		}
+		if err := refusePublic(ToolListOrganizationMembers, in.Public); err != nil {
 			return nil, err
 		}
 		return t.svc.ListMembers(ctx, in.Organization)
@@ -308,6 +317,7 @@ func addOrganizationTools(s *mcpserver.MCPServer, orgs *organizations.Service, l
 	memberProps := func() []mcp.ToolOption {
 		return []mcp.ToolOption{
 			orgProp,
+			memberPublicProp,
 			mcp.WithString(argGroup, mcp.Description("Identity provider group, as the API server sees it; offer a group first: membership then changes in the identity provider")),
 			mcp.WithString(argUser, mcp.Description("A person, as the API server sees them; when no group fits")),
 			dryRun, modeProp,
@@ -323,7 +333,7 @@ func addOrganizationTools(s *mcpserver.MCPServer, orgs *organizations.Service, l
 		tooldescmcpgo.Describe("Add a group or a person to an organization with a role, as you.",
 			"Writes the RoleBinding organization-<role>s, dry run first; a member already holding the role is left as is. The admin role is refused: the admins are the Organization's spec.admins, changed with update_organization. Needs agent-platform:admin in the organization, or agent-platform:organizations-admin."),
 	}, addOpts...)...), t.run(func(ctx context.Context, req mcp.CallToolRequest) (any, error) {
-		in, err := memberRequest(req)
+		in, err := memberRequest(ToolAddOrganizationMember, req)
 		if err != nil {
 			return nil, err
 		}
@@ -340,7 +350,7 @@ func addOrganizationTools(s *mcpserver.MCPServer, orgs *organizations.Service, l
 		tooldescmcpgo.Describe("Remove a group or a person from an organization's roles, as you.",
 			"From every binding of the role that holds them, dry run first; an emptied binding goes. An admin stays one (note says so): the admins are the Organization's spec.admins, changed with update_organization. Needs agent-platform:admin in the organization."),
 	}, removeOpts...)...), t.run(func(ctx context.Context, req mcp.CallToolRequest) (any, error) {
-		in, err := memberRequest(req)
+		in, err := memberRequest(ToolRemoveOrganizationMember, req)
 		if err != nil {
 			return nil, err
 		}
@@ -351,6 +361,7 @@ func addOrganizationTools(s *mcpserver.MCPServer, orgs *organizations.Service, l
 		tooldescmcpgo.Describe("Create or change an organization or installation model as you; credentials are Secret references.",
 			"A new model becomes the default when none is set; default true moves the mark. New Anthropic models cache prompts ("+agents.DefaultCacheTTL+") unless promptCaching is false; omitted settings stay. Never pass a key: missing credentials open the form (credentials[].next); another login: 403 credential_operation_other_login. Vertex AI calls bypass the LLM gateway's metering, rate limits and spend reporting. list_model_configs lists them. Needs agent-platform:admin (organization) or cluster-admin (installation models)."),
 		modelOrgProp,
+		modelPublicProp,
 		mcp.WithString(argName, mcp.Required(), mcp.Description("ModelConfig name")),
 		mcp.WithString(argProvider, mcp.Description("Provider as kagent's ModelConfig takes it, e.g. Anthropic, OpenAI; required to create; a change needs a new credentialSecret too")),
 		mcp.WithString(argModel, mcp.Description("Model id, e.g. claude-sonnet-4-6; required to create")),
@@ -376,6 +387,7 @@ func addOrganizationTools(s *mcpserver.MCPServer, orgs *organizations.Service, l
 	), t.runWrite(func(ctx context.Context, req mcp.CallToolRequest) (*organizations.ResourceResult, error) {
 		var in struct {
 			Organization          string  `json:"organization"`
+			Public                bool    `json:"public"`
 			Name                  string  `json:"name"`
 			Provider              string  `json:"provider"`
 			Model                 string  `json:"model"`
@@ -398,6 +410,9 @@ func addOrganizationTools(s *mcpserver.MCPServer, orgs *organizations.Service, l
 		if err := bindArgs(req, &in); err != nil {
 			return nil, err
 		}
+		if err := requireOrganizationForPublic(in.Public, in.Organization); err != nil {
+			return nil, err
+		}
 		return t.svc.SetModel(ctx, organizations.ModelRequest(in))
 	}))
 
@@ -405,6 +420,7 @@ func addOrganizationTools(s *mcpserver.MCPServer, orgs *organizations.Service, l
 		tooldescmcpgo.Describe("List an organization's connectors (RemoteMCPServers): URL, description and the credential headers by Secret name.",
 			"Read as you. A credential in a URL written elsewhere shows as REDACTED. curated marks a read-only copy of what the platform curates. A credential's state: present or missing, whether its Secret exists (a dry-run create as you, never a read; unknown if you may not create it), not whether it holds the key. accepted, reason, message: kagent's Accepted condition. musterBindingOf: the agent whose muster binding it is (no connector). create_agent takes the rest as connectors."),
 		orgProp,
+		orgPublicProp,
 		mcp.WithReadOnlyHintAnnotation(true),
 		mcp.WithDestructiveHintAnnotation(false),
 		mcp.WithIdempotentHintAnnotation(false),
@@ -412,18 +428,27 @@ func addOrganizationTools(s *mcpserver.MCPServer, orgs *organizations.Service, l
 	), t.run(func(ctx context.Context, req mcp.CallToolRequest) (any, error) {
 		var in struct {
 			Organization string `json:"organization"`
+			Public       bool   `json:"public"`
 		}
 		if err := bindArgs(req, &in); err != nil {
 			return nil, err
 		}
-		list, err := t.svc.ListConnectors(ctx, in.Organization)
-		return map[string]any{"organization": in.Organization, "connectors": list}, err
+		if err := requireOrganizationForPublic(in.Public, in.Organization); err != nil {
+			return nil, err
+		}
+		list, err := t.svc.ListConnectors(ctx, in.Organization, organizations.SpaceOf(in.Public))
+		out := map[string]any{"organization": in.Organization, "connectors": list}
+		if in.Public {
+			out[argPublic] = true
+		}
+		return out, err
 	}))
 
 	t.addTool(s, mcp.NewTool(ToolSetOrganizationConnector,
 		tooldescmcpgo.Describe("Create or change an organization's connector (a RemoteMCPServer) as you; its credential is a Secret named by reference.",
 			"A credential field sets the Secret-backed header it names (default: the only one, else Authorization; Secret tenant-credential-<name>, key token, the whole value); other headers stay; noCredential removes them. A URL with userinfo, a fragment, a credential-like or unparsable query is refused. Never pass a value: a missing one is a URL elicitation of the credential UI (credentials[].next); another login: 403 credential_operation_other_login. Needs agent-platform:admin."),
 		orgProp,
+		orgPublicProp,
 		mcp.WithString(argName, mcp.Required(), mcp.Description("RemoteMCPServer name")),
 		mcp.WithString(argURL, mcp.Description("MCP endpoint URL, without a credential in it; required to create")),
 		mcp.WithString(argDescription, mcp.Description("What the server offers")),
@@ -441,6 +466,7 @@ func addOrganizationTools(s *mcpserver.MCPServer, orgs *organizations.Service, l
 	), t.runWrite(func(ctx context.Context, req mcp.CallToolRequest) (*organizations.ResourceResult, error) {
 		var in struct {
 			Organization     string `json:"organization"`
+			Public           bool   `json:"public"`
 			Name             string `json:"name"`
 			URL              string `json:"url"`
 			Description      string `json:"description"`
@@ -455,6 +481,9 @@ func addOrganizationTools(s *mcpserver.MCPServer, orgs *organizations.Service, l
 		if err := bindArgs(req, &in); err != nil {
 			return nil, err
 		}
+		if err := requireOrganizationForPublic(in.Public, in.Organization); err != nil {
+			return nil, err
+		}
 		return t.svc.SetConnector(ctx, organizations.ConnectorRequest(in))
 	}))
 
@@ -462,6 +491,7 @@ func addOrganizationTools(s *mcpserver.MCPServer, orgs *organizations.Service, l
 		tooldescmcpgo.Describe("Create or replace an organization's egress policy as you: origins its agents may reach, credentials by Secret name.",
 			"destinations replaces the whole list. A credentialHeader makes the egress gateway add that header from the Secret (default tenant-credential-<policy>, key token). Never pass a value: a missing credential is a URL elicitation of the credential UI (credentials[].next); another login: 403 credential_operation_other_login. list_egress_policies lists them. Needs agent-platform:admin."),
 		orgProp,
+		orgPublicProp,
 		mcp.WithString(argName, mcp.Required(), mcp.Description("EgressPolicy name")),
 		mcp.WithArray(argDestinations, mcp.Required(), mcp.Description("Origins, each {origin, credentialHeader, credentialPrefix, credentialSecret, credentialKey}"), mcp.Items(map[string]any{
 			schemaType: schemaObject,
@@ -484,6 +514,7 @@ func addOrganizationTools(s *mcpserver.MCPServer, orgs *organizations.Service, l
 	), t.runWrite(func(ctx context.Context, req mcp.CallToolRequest) (*organizations.ResourceResult, error) {
 		var in struct {
 			Organization string                            `json:"organization"`
+			Public       bool                              `json:"public"`
 			Name         string                            `json:"name"`
 			Destinations []organizations.EgressDestination `json:"destinations"`
 			Create       bool                              `json:"create"`
@@ -493,6 +524,9 @@ func addOrganizationTools(s *mcpserver.MCPServer, orgs *organizations.Service, l
 		if err := bindArgs(req, &in); err != nil {
 			return nil, err
 		}
+		if err := requireOrganizationForPublic(in.Public, in.Organization); err != nil {
+			return nil, err
+		}
 		return t.svc.SetEgressPolicy(ctx, organizations.EgressRequest(in))
 	}))
 
@@ -500,6 +534,7 @@ func addOrganizationTools(s *mcpserver.MCPServer, orgs *organizations.Service, l
 		tooldescmcpgo.Describe("Replace an organization credential or installation model credential by its Secret and key, as you.",
 			"Only the Secret is written. The form (credentials[].next) lists its consumers and destinations; another login: 403 credential_operation_other_login. Refused if unused or another key is referenced: the one-key Secret is replaced whole. Use mode commit for consumers applied from git. Never pass a value. Needs agent-platform:admin in an organization, cluster-admin for installation models."),
 		modelOrgProp,
+		optionalOrgPublicProp,
 		mcp.WithString(argSecret, mcp.Required(), mcp.Description(credSecretDesc)),
 		mcp.WithString(argKey, mcp.Required(), mcp.Description("Key of that Secret the objects read, e.g. apiKey or token")),
 		credentialRequestID, dryRun, modeProp,
@@ -511,12 +546,16 @@ func addOrganizationTools(s *mcpserver.MCPServer, orgs *organizations.Service, l
 	), t.runWrite(func(ctx context.Context, req mcp.CallToolRequest) (*organizations.ResourceResult, error) {
 		var in struct {
 			Organization string `json:"organization"`
+			Public       bool   `json:"public"`
 			Secret       string `json:"secret"`
 			Key          string `json:"key"`
 			DryRun       bool   `json:"dryRun"`
 			Mode         string `json:"mode"`
 		}
 		if err := bindArgs(req, &in); err != nil {
+			return nil, err
+		}
+		if err := requireOrganizationForPublic(in.Public, in.Organization); err != nil {
 			return nil, err
 		}
 		return t.svc.ReplaceCredential(ctx, organizations.CredentialRequest(in))
@@ -526,6 +565,7 @@ func addOrganizationTools(s *mcpserver.MCPServer, orgs *organizations.Service, l
 		tooldescmcpgo.Describe("Delete an organization object or installation model as you.",
 			"Dry run first. Its credential Secret stays. Deleting the default model leaves its namespace without one until another is marked. Copies the platform curates are refused. Needs agent-platform:admin in an organization, cluster-admin for installation models."),
 		modelOrgProp,
+		optionalOrgPublicProp,
 		mcp.WithString(argKind, mcp.Required(), mcp.Enum(organizations.KindModel, organizations.KindConnector, organizations.KindEgressPolicy)),
 		mcp.WithString(argName, mcp.Required(), mcp.Description("Object name")),
 		dryRun, modeProp,
@@ -536,6 +576,7 @@ func addOrganizationTools(s *mcpserver.MCPServer, orgs *organizations.Service, l
 	), t.run(func(ctx context.Context, req mcp.CallToolRequest) (any, error) {
 		var in struct {
 			Organization string `json:"organization"`
+			Public       bool   `json:"public"`
 			Kind         string `json:"kind"`
 			Name         string `json:"name"`
 			DryRun       bool   `json:"dryRun"`
@@ -544,15 +585,20 @@ func addOrganizationTools(s *mcpserver.MCPServer, orgs *organizations.Service, l
 		if err := bindArgs(req, &in); err != nil {
 			return nil, err
 		}
-		return t.svc.DeleteResource(ctx, in.Organization, in.Kind, in.Name, in.DryRun, in.Mode)
+		if err := requireOrganizationForPublic(in.Public, in.Organization); err != nil {
+			return nil, err
+		}
+		return t.svc.DeleteResource(ctx, in.Organization, organizations.SpaceOf(in.Public), in.Kind, in.Name, in.DryRun, in.Mode)
 	}))
 }
 
-// memberRequest binds the member tools' arguments strictly: an argument the
-// tool does not take, such as the namespace it once took, is refused.
-func memberRequest(req mcp.CallToolRequest) (organizations.MemberRequest, error) {
+// memberRequest binds the arguments of the member tool tool strictly: an
+// argument the tool does not take, such as the namespace it once took, is
+// refused, and so is public: true (publicRefused).
+func memberRequest(tool string, req mcp.CallToolRequest) (organizations.MemberRequest, error) {
 	var in struct {
 		Organization string `json:"organization"`
+		Public       bool   `json:"public"`
 		Role         string `json:"role"`
 		Group        string `json:"group"`
 		User         string `json:"user"`
@@ -562,5 +608,8 @@ func memberRequest(req mcp.CallToolRequest) (organizations.MemberRequest, error)
 	if err := bindArgs(req, &in); err != nil {
 		return organizations.MemberRequest{}, err
 	}
-	return organizations.MemberRequest(in), nil
+	if err := refusePublic(tool, in.Public); err != nil {
+		return organizations.MemberRequest{}, err
+	}
+	return organizations.MemberRequest{Organization: in.Organization, Role: in.Role, Group: in.Group, User: in.User, DryRun: in.DryRun, Mode: in.Mode}, nil
 }

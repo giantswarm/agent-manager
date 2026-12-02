@@ -155,15 +155,21 @@ type SkillCatalog interface {
 }
 
 // TenantSet finds the organization namespaces agent-platform-operator keeps,
-// by their label.
+// by their label: each organization's organization namespace and its public
+// namespace, which carries the organization label too.
 type TenantSet interface {
-	// Names are the organization namespaces, sorted.
+	// Names are the organization namespaces, sorted, public ones included.
 	Names(ctx context.Context) ([]string, error)
 	// Holds reports whether ns is one.
 	Holds(ctx context.Context, ns string) (bool, error)
 	// Owners names the organization of each organization namespace, by
-	// namespace.
+	// namespace, public ones included.
 	Owners(ctx context.Context) (map[string]string, error)
+	// PublicOwners names the organization of each public namespace, by
+	// namespace: the ones of Names labelled public.
+	PublicOwners(ctx context.Context) (map[string]string, error)
+	// Public reports whether ns is a public namespace, read by its name now.
+	Public(ctx context.Context, ns string) (bool, error)
 }
 
 // Service is the agent lifecycle.
@@ -1197,6 +1203,9 @@ func (s *Service) ValidateCreate(ctx context.Context, spec Spec) (*ValidateResul
 	if err != nil {
 		return nil, err
 	}
+	if err := s.refusePublicCommit(ctx, st, mode); err != nil {
+		return nil, err
+	}
 	// A caller who may not create is told so as a violation, with the
 	// manifests the review page shows, and nothing about the name.
 	var refused error
@@ -1480,6 +1489,9 @@ func (s *Service) ValidateUpdate(ctx context.Context, upd Update) (*ValidateResu
 	if err != nil {
 		return nil, err
 	}
+	if err := s.refusePublicCommit(ctx, st, upd.Mode); err != nil {
+		return nil, err
+	}
 	hr, _, err := s.writableHelmRelease(ctx, st, upd.Name, upd.Force, upd.Mode == ModeCommit)
 	if err != nil {
 		return nil, err
@@ -1571,6 +1583,9 @@ func (s *Service) Create(ctx context.Context, spec Spec) (*CreateResult, error) 
 		return nil, err
 	}
 	if err := s.requireTargetMuster(st); err != nil {
+		return nil, err
+	}
+	if err := s.refusePublicCommit(ctx, st, mode); err != nil {
 		return nil, err
 	}
 	// Mode commit writes as the caller in git, where the repository decides.
@@ -2023,6 +2038,9 @@ func (s *Service) Update(ctx context.Context, upd Update) (*UpdateResult, error)
 	if err != nil {
 		return nil, err
 	}
+	if err := s.refusePublicCommit(ctx, st, upd.Mode); err != nil {
+		return nil, err
+	}
 	var res *UpdateResult
 	if err := retry.RetryOnConflict(retry.DefaultBackoff, func() error {
 		var err error
@@ -2207,6 +2225,9 @@ func (s *Service) Delete(ctx context.Context, loc Location, name string, force b
 	}
 	st, err := s.site(ctx, loc)
 	if err != nil {
+		return nil, err
+	}
+	if err := s.refusePublicCommit(ctx, st, mode); err != nil {
 		return nil, err
 	}
 	ns, dyn := st.ns(), st.flux

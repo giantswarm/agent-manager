@@ -71,6 +71,15 @@ info:
     (`<namespace>/<name>`) and the session as `message.contextId`. Session
     and task bodies are kagent's proto3 JSON, passed through: session `state`
     is `RUNTIME_STATE_*`, task `status.state` is `TASK_STATE_*`.
+
+    Public namespaces: every organization has, beside its organization
+    namespace, a public namespace (`public-agents-<name>`, labelled
+    `agent-platform.giantswarm.io/space: public`) where it shares agents and
+    MCP servers with every person on the installation. The REST routes take
+    a namespace in the path and address it as they address an organization
+    namespace; `organization` and `cluster` on them name a workload cluster,
+    which a public namespace has none of. The credential route below takes
+    `public`. The MCP tools take `public` beside `organization`.
 servers:
   - url: /
 tags:
@@ -581,6 +590,10 @@ paths:
         required: true
         description: The credential Secret in the organization namespace (tenant-credential-...)
         schema: { type: string, pattern: "^tenant-credential-" }
+      - name: public
+        in: query
+        description: "true: the Secret and its readers in the organization's public namespace, in place of its organization namespace. Any value but true or false is refused"
+        schema: { type: boolean, default: false }
     get:
       tags: [organizations]
       summary: Name every object that reads a credential Secret
@@ -939,7 +952,7 @@ components:
           type: object
           properties:
             default: { type: string }
-            managed: { type: array, items: { type: string }, description: "The managed namespaces (the configured ones and, with tenants, every organization namespace, labelled agent-platform.giantswarm.io/organization) in which the caller may create agents: create on HelmReleases (helm.toolkit.fluxcd.io), asked as the caller, the review create_agent asks and list_organizations asks for permissions.createAgents" }
+            managed: { type: array, items: { type: string }, description: "The managed namespaces (the configured ones and, with tenants, every organization namespace and public namespace, labelled agent-platform.giantswarm.io/organization) in which the caller may create agents: create on HelmReleases (helm.toolkit.fluxcd.io), asked as the caller, the review create_agent asks and list_organizations asks for permissions.createAgents" }
         capabilities:
           type: object
           additionalProperties: { type: boolean }
@@ -1516,6 +1529,8 @@ components:
           items:
             type: object
             properties:
+              organization: { type: string, description: "The organization whose namespace it is in; absent in a platform namespace" }
+              public: { type: boolean, description: "true: the namespace is the organization's public namespace" }
               namespace: { type: string }
               name: { type: string }
               toolchain: { type: string, description: "The default toolchain entry, name[@version]" }
@@ -1526,6 +1541,8 @@ components:
             type: object
             properties:
               id: { type: string }
+              organization: { type: string, description: "The organization whose namespace it is in; absent in a platform namespace" }
+              public: { type: boolean, description: "true: the namespace is the organization's public namespace" }
               namespace: { type: string }
               agent: { type: string }
               image: { type: string, description: The digest-pinned image the session mounts }
@@ -1545,6 +1562,8 @@ components:
     SessionDetail:
       type: object
       properties:
+        organization: { type: string, description: "The organization whose agent the session is with; absent for the installation's own agents" }
+        public: { type: boolean, description: "true: the agent is in the organization's public namespace" }
         session: { $ref: "#/components/schemas/Session" }
         detail: { type: string, enum: [summary, transcript, full] }
         totalTurns: { type: integer }
@@ -1643,6 +1662,8 @@ components:
     SessionDelete:
       type: object
       properties:
+        organization: { type: string, description: "The organization whose agent the session was with; absent for the installation's own agents" }
+        public: { type: boolean, description: "true: the agent was in the organization's public namespace" }
         session: { $ref: "#/components/schemas/Session" }
         warning: { type: string, description: "What was left undone after the delete: muster did not remove the session's binding, which expires with the Session idle TTL" }
     StartSessionRequest:
@@ -1675,8 +1696,9 @@ components:
     CredentialUse:
       type: object
       properties:
-        namespace: { type: string, description: The organization namespace }
+        namespace: { type: string, description: "The organization namespace, or with public its public namespace" }
         organization: { type: string }
+        public: { type: boolean, description: "true: namespace is the organization's public namespace" }
         secret: { type: string }
         references: { type: array, items: { $ref: "#/components/schemas/CredentialReference" } }
         mode: { type: string, enum: [apply, commit], description: "How a write for kind/name lands; absent without them" }
@@ -1695,6 +1717,7 @@ components:
             namespace: { type: string }
             scope: { type: string, enum: [platform], description: "Explicit installation model target; absent for an organization" }
             organization: { type: string }
+            public: { type: boolean, description: "true: namespace is the organization's public namespace" }
         changes:
           type: array
           items:
@@ -1714,6 +1737,7 @@ components:
       type: object
       properties:
         namespace: { type: string }
+        public: { type: boolean, description: "true: namespace is the organization's public namespace" }
         kind: { type: string, enum: [model, connector, egressPolicy, credential], description: "credential: replace_organization_credential, which writes the Secret only" }
         name: { type: string, description: "The consumer's name; the Secret's for kind credential" }
         created: { type: boolean, description: Whether the intended consumer is new }

@@ -90,7 +90,9 @@ type SessionQuery struct {
 type SessionDetail struct {
 	// Organization names the organization whose agent the session is with;
 	// empty for an agent of the installation's platform namespaces.
-	Organization string            `json:"organization,omitempty"`
+	Organization string `json:"organization,omitempty"`
+	// Public: the agent is in the organization's public namespace.
+	Public       bool              `json:"public,omitempty"`
 	Session      json.RawMessage   `json:"session"`
 	Detail       string            `json:"detail"`
 	TotalTurns   int               `json:"totalTurns"`
@@ -186,9 +188,11 @@ type SessionStart struct {
 type SessionDelete struct {
 	// Organization names the organization whose agent the session was with;
 	// empty for an agent of the installation's platform namespaces.
-	Organization string          `json:"organization,omitempty"`
-	Session      json.RawMessage `json:"session"`
-	Warning      string          `json:"warning,omitempty"`
+	Organization string `json:"organization,omitempty"`
+	// Public: the agent is in the organization's public namespace.
+	Public  bool            `json:"public,omitempty"`
+	Session json.RawMessage `json:"session"`
+	Warning string          `json:"warning,omitempty"`
 }
 
 // AgentRef names an Agent.
@@ -303,7 +307,8 @@ func (s *Service) GetSession(ctx context.Context, q SessionQuery) (*SessionDetai
 	if err != nil {
 		return nil, err
 	}
-	out := &SessionDetail{Organization: s.owners(ctx)[sc.agent.Namespace], Session: sc.raw, Detail: detail, TotalTurns: len(tasks)}
+	organization, public := s.namespaceOrganization(ctx, sc.agent.Namespace)
+	out := &SessionDetail{Organization: organization, Public: public, Session: sc.raw, Detail: detail, TotalTurns: len(tasks)}
 	budget := maxBytes - jsonSize(out) - max(len(omittedTurnsHint), len(turnBoundHint)) - envelopeSlack
 	first := 0
 	if q.LastTurns > 0 {
@@ -846,7 +851,8 @@ func (s *Service) DeleteSession(ctx context.Context, sessionID string) (*Session
 	s.log.InfoContext(ctx, "session deleted", UserAttr(ctx), "agent", kagent.Ref{
 		Namespace: session.GetAgent().GetNamespace(), Name: session.GetAgent().GetName(),
 	}.Tenant(), "session", session.GetId())
-	out := &SessionDelete{Organization: s.owners(ctx)[session.GetAgent().GetNamespace()]}
+	organization, public := s.namespaceOrganization(ctx, session.GetAgent().GetNamespace())
+	out := &SessionDelete{Organization: organization, Public: public}
 	if binding != nil {
 		if err := s.cfg.Bindings.Unbind(ctx, token, binding.Actor); err != nil {
 			s.log.ErrorContext(ctx, "session deleted but not unbound in muster", UserAttr(ctx), "session", session.GetId(), "actor", binding.Actor, "error", err)
