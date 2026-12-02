@@ -162,6 +162,50 @@ func explicitLocation(w WriteOptions) (commitLocation, error) {
 	return commitLocation{Location: loc}, nil
 }
 
+// commitTarget is the target of a write in mode commit: the one find answers,
+// agent-manager's own (a Flux Kustomization's target, or an organization's
+// content path or public path). A target that the caller names in w takes
+// its place only where find answers that agent-manager finds none
+// (foundNone); named is then true. Where it finds one, the caller's target
+// must be that same directory of that repository and branch, and the answer
+// is the found target, with what it carries (its Kustomization, its prune);
+// another is refused with a conflict that names the found target
+// (namedConflict), so a caller never moves the files of what a Kustomization
+// applies to another target. A read that failed is an error whether the
+// caller names a target or not. The caller's target is checked before
+// anything is read.
+func commitTarget(w WriteOptions, find func() (commitLocation, error)) (commitLocation, bool, error) {
+	if w.Repository == "" {
+		loc, err := find()
+		return loc, false, err
+	}
+	own, err := explicitLocation(w)
+	if err != nil {
+		return commitLocation{}, false, err
+	}
+	found, err := find()
+	switch {
+	case foundNone(err):
+		return own, true, nil
+	case err != nil:
+		return commitLocation{}, false, err
+	case !samePath(found.Location, own.Location):
+		return commitLocation{}, false, namedConflict(found, own)
+	}
+	return found, false, nil
+}
+
+// namedConflict refuses named, the target the caller names, where
+// agent-manager finds found, another one (commitTarget). It names the found
+// target as repository, branch and path, the arguments that name it.
+func namedConflict(found, named commitLocation) error {
+	by := ""
+	if found.kustomization != "" {
+		by = fmt.Sprintf(", which the Flux Kustomization %s applies", found.kustomization)
+	}
+	return conflictf("agent-manager finds the commit target of this write itself: repository %s, branch %s, path %q%s. It takes a target that you name only where it finds none, and yours (repository %s, branch %s, path %q) is another: leave repository, branch and path out, or name that target; nothing was written", found.Repository.String(), found.Branch, found.Directory, by, named.Repository.String(), named.Branch, named.Directory)
+}
+
 // ownerLocation is where obj, an object of the site, lives in git: the target
 // of the Flux Kustomization its labels name when that Kustomization lists obj
 // in its inventory (gitops-commit's target.Flux, read as the caller), with
@@ -169,39 +213,39 @@ func explicitLocation(w WriteOptions) (commitLocation, error) {
 // give notApplied.
 func (s *Service) ownerLocation(ctx context.Context, st *site, obj *unstructured.Unstructured) (commitLocation, error) {
 	t, err := fluxResolver(st).ForObject(ctx, obj)
-	return s.resolvedLocation(ctx, st, obj.GetLabels(), t, err)
+	return s.resolvedLocation(ctx, st, obj, t, err)
 }
 
-// namespaceLocation is where a new agent of the site goes: the caller's target, else
-// the repository that owns the namespace's agents — the shared chart source,
-// then any agent release applied from git, each followed by ownerLocation —
-// else the Namespace's (namespaceTarget). An object whose Kustomization does
-// not list it names no target.
-func (s *Service) namespaceLocation(ctx context.Context, st *site, w WriteOptions) (commitLocation, error) {
-	if w.Repository != "" {
-		return explicitLocation(w)
-	}
-	var candidates []*unstructured.Unstructured
-	if src, err := s.getObject(ctx, st.flux, s.ociRepositoryGVR(), st.fluxNS, s.cfg.Compose.ChartName, "ocirepository"); err != nil {
-		return commitLocation{}, err
-	} else if src != nil {
-		candidates = append(candidates, src)
-	}
-	hrs, err := s.agentHelmReleases(ctx, st)
-	if err != nil {
-		return commitLocation{}, err
-	}
-	for _, name := range sortedKeys(hrs) {
-		candidates = append(candidates, hrs[name])
-	}
-	for _, obj := range candidates {
-		loc, err := s.ownerLocation(ctx, st, obj)
-		if notApplied(err) {
-			continue
+// namespaceLocation is where a new agent of the site goes (commitTarget,
+// which takes the caller's target only where none is found): the repository
+// that owns the namespace's agents — the shared chart source, then any agent
+// release applied from git, each followed by ownerLocation — else the
+// Namespace's (namespaceTarget). An object whose Kustomization does not list
+// it names no target.
+func (s *Service) namespaceLocation(ctx context.Context, st *site, w WriteOptions) (commitLocation, bool, error) {
+	return commitTarget(w, func() (commitLocation, error) {
+		var candidates []*unstructured.Unstructured
+		if src, err := s.getObject(ctx, st.flux, s.ociRepositoryGVR(), st.fluxNS, s.cfg.Compose.ChartName, "ocirepository"); err != nil {
+			return commitLocation{}, err
+		} else if src != nil {
+			candidates = append(candidates, src)
 		}
-		return loc, err
-	}
-	return s.namespaceTarget(ctx, st)
+		hrs, err := s.agentHelmReleases(ctx, st)
+		if err != nil {
+			return commitLocation{}, err
+		}
+		for _, name := range sortedKeys(hrs) {
+			candidates = append(candidates, hrs[name])
+		}
+		for _, obj := range candidates {
+			loc, err := s.ownerLocation(ctx, st, obj)
+			if notApplied(err) {
+				continue
+			}
+			return loc, err
+		}
+		return s.namespaceTarget(ctx, st)
+	})
 }
 
 // namespaceTarget is where a new agent of the site goes when no agent object
@@ -215,14 +259,16 @@ func (s *Service) namespaceLocation(ctx context.Context, st *site, w WriteOption
 // forbidden read then follows the Flux labels that agent-manager's own
 // ServiceAccount reads on it (OrganizationNamespace), so the content path never
 // takes the place of the target those labels name; the Kustomization and its
-// source are still read as the caller, and its inventory must list the
-// Namespace. A read that fails there for another reason is an error.
+// source are still read as the caller (the organization's own Kustomization
+// by agent-manager's ServiceAccount where the caller may not,
+// ownKustomization), and its inventory must list the Namespace. A read that
+// fails there for another reason is an error.
 // Elsewhere a failed read leaves the Namespace out.
 func (s *Service) namespaceTarget(ctx context.Context, st *site) (commitLocation, error) {
 	nsObj, readErr := st.flux.Resource(namespaceGVR).Get(ctx, st.fluxNS, metav1.GetOptions{})
 	if readErr == nil {
 		t, resolveErr := fluxResolver(st).ForNamespace(ctx, st.fluxNS)
-		if loc, err := s.resolvedLocation(ctx, st, nsObj.GetLabels(), t, resolveErr); !notApplied(err) {
+		if loc, err := s.resolvedLocation(ctx, st, nsObj, t, resolveErr); !notApplied(err) {
 			return loc, err
 		}
 	}
@@ -231,7 +277,7 @@ func (s *Service) namespaceTarget(ctx context.Context, st *site) (commitLocation
 		return commitLocation{}, err
 	}
 	if !ok {
-		return commitLocation{}, invalidf("no Flux Kustomization owns the agents of namespace %s (none lists its agent chart source, an agent release or the Namespace in its inventory): name the target with repository, branch and path, or use mode apply", st.fluxNS)
+		return commitLocation{}, noTargetError{invalidf("no Flux Kustomization owns the agents of namespace %s (none lists its agent chart source, an agent release or the Namespace in its inventory): name the target with repository, branch and path, or use mode apply", st.fluxNS)}
 	}
 	switch {
 	case readErr == nil, apierrors.IsNotFound(readErr):
@@ -300,17 +346,17 @@ func contentLocation(org OrganizationNamespace) commitLocation {
 }
 
 // releaseLocation is where an existing agent's release of the site lives in
-// git (ownerLocation). A release that no Kustomization lists, whatever its
-// labels say, is refused: it is written live.
-func (s *Service) releaseLocation(ctx context.Context, st *site, hr *unstructured.Unstructured, w WriteOptions) (commitLocation, error) {
-	if w.Repository != "" {
-		return explicitLocation(w)
-	}
-	loc, err := s.ownerLocation(ctx, st, hr)
-	if notApplied(err) {
-		return loc, conflictf("HelmRelease %s/%s is not applied from git (%v): use mode apply", hr.GetNamespace(), hr.GetName(), err)
-	}
-	return loc, err
+// git (ownerLocation), and named: the caller's target takes its place, where
+// none is found (commitTarget). A release that no Kustomization lists,
+// whatever its labels say, is refused without one: it is written live.
+func (s *Service) releaseLocation(ctx context.Context, st *site, hr *unstructured.Unstructured, w WriteOptions) (commitLocation, bool, error) {
+	return commitTarget(w, func() (commitLocation, error) {
+		loc, err := s.ownerLocation(ctx, st, hr)
+		if notApplied(err) {
+			return loc, noTargetError{conflictf("HelmRelease %s/%s is not applied from git (%v): use mode apply", hr.GetNamespace(), hr.GetName(), err)}
+		}
+		return loc, err
+	})
 }
 
 // releaseInGit is where a write in mode commit of hr, an existing release of
@@ -323,14 +369,14 @@ func (s *Service) releaseInGit(ctx context.Context, st *site, hr *unstructured.U
 	if err != nil {
 		return nil, "", nil, err
 	}
-	loc, err := s.releaseLocation(ctx, st, hr, w)
+	loc, named, err := s.releaseLocation(ctx, st, hr, w)
 	if err != nil {
 		return nil, "", nil, err
 	}
 	if loc, err = s.withKustomization(ctx, st, loc); err != nil {
 		return nil, "", nil, err
 	}
-	c, err := s.siteCommit(ctx, st, loc, public, w.Repository != "")
+	c, err := s.siteCommit(ctx, st, loc, public, named)
 	if err != nil {
 		return nil, "", nil, err
 	}
@@ -416,7 +462,8 @@ func (s *Service) newCommit(ctx context.Context, loc commitLocation) (*agentComm
 }
 
 // siteCommit is newCommit for a write of the site to loc, the target found
-// for it, or named by the caller (named). public is the site's public path
+// for it, or named by the caller where none is found (named). public is the
+// site's public path
 // (publicPath), which the write reads before it finds its target: a write of
 // an organization's public namespace lands there alone, whichever way its
 // target was found, so public objects never land in the organization's

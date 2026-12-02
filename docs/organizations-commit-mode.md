@@ -59,11 +59,15 @@ Secret. Commits, over MCP and REST, use the configured RFC 8693 manager App gran
   without its `{name}`. The installation's Kustomization must never include it,
   so the two directories may not contain each other (agent-manager refuses to start
   with such a configuration).
-- `create_agent` writes into the content path only when nothing else names the
-  target: a `repository` that the caller names comes first, then the Flux Kustomization
-  that applies the namespace's agent chart source, one of its agent releases or the
-  Namespace, and lists it in its inventory. So the content path is the target of an
-  organization's first agent. The agent chart source is never a file there: the
+- `create_agent` writes into the content path only when no Flux Kustomization names
+  the target: one that applies the namespace's agent chart source, one of its agent
+  releases or the Namespace, and lists it in its inventory, comes first. So the content
+  path is the target of an organization's first agent. The content path, like a
+  Kustomization's target, is a target that agent-manager finds: a target that the caller
+  names (`repository`, `branch`, `path`) must be that same one, and another is refused
+  (`conflict`) with the found target named. A caller's target is taken only where
+  agent-manager finds none (see "Write modes" in the README). The agent chart source is
+  never a file there: the
   organization's Kustomization cannot
   apply an `OCIRepository`, and agent-platform-operator keeps one in each organization
   namespace. Until it exists, `create_agent` refuses.
@@ -81,10 +85,22 @@ Secret. Commits, over MCP and REST, use the configured RFC 8693 manager App gran
   organization's own Kustomization. agent-platform-operator keeps that Kustomization in
   its Flux namespace and names it after the organization namespace, and an organization's
   members may not read it. When the labels name that Kustomization and the caller's read
-  of it is refused, `create_agent`, `update_agent` and `delete_agent` in mode commit use
-  the content path, as for the first agent. The answer then names no Kustomization, and
-  a delete asks for no step by hand: the organization's Kustomization prunes. A refused
-  read of a Kustomization of another name stays an error.
+  of it is refused, agent-manager reads it with its own ServiceAccount, and its
+  inventory decides as for a caller who reads it:
+  - it lists the release (or, for a new agent, the Namespace): `create_agent`,
+    `update_agent`, `update_agent_access`, `set_agent_approval` and `delete_agent` in
+    mode commit use the content path, as for the first agent, and mode apply refuses
+    the release (`gitops_owned`). The answer names no Kustomization, and a delete asks
+    for no step by hand: the organization's Kustomization prunes;
+  - it does not list the release, whose labels are therefore forged: mode commit refuses
+    it (`conflict`: use mode apply), and mode apply writes it live;
+  - it is gone or has recorded no inventory yet: both modes refuse, as for a caller who
+    reads it.
+
+  The ServiceAccount needs `get` on Kustomizations in the Flux namespace. Where it may
+  not read the Kustomization either, mode commit uses the content path without the
+  inventory check, and mode apply refuses the release, as before. A refused read of a
+  Kustomization of another name stays an error.
 - A content path can have no `kustomization.yaml`: git did not get it from
   `create_organization` in mode commit, for example for an organization created in mode
   apply. Flux then generates its kustomization from the files there, with `agent-manager/`
@@ -167,13 +183,16 @@ and an organization namespace's object of the same name do not wait for each oth
   organization namespace, but from `public-agents-<name>` or the public path: the
   public path while no Flux object of the public namespace names a target, the
   Kustomization `public-agents-<name>` that the release's Flux labels name when the
-  caller may read it, and the public path when the caller may not. The files go
-  under `agent-manager/` there.
+  caller may read it, and the public path when the caller may not, with the inventory
+  of `public-agents-<name>` read by agent-manager's ServiceAccount as for the
+  organization namespace. The files go under `agent-manager/` there.
 - A public write never lands outside the public path. A target that the caller
-  names (`repository`, `branch`, `path`) and that is not the public path is refused
-  (`invalid_request`), and so is a target that the Flux labels lead to
-  (`conflict`). Without the organizations commit mode, which names the public path,
-  mode commit refuses a public namespace (`unsupported`).
+  names (`repository`, `branch`, `path`) is refused where agent-manager finds another
+  one (`conflict`, naming the found target), and, where it finds none, when it is not
+  the public path (`invalid_request`). A target that the Flux labels lead to and that
+  is not the public path is refused too (`conflict`). Without the organizations commit
+  mode, which names the public path, mode commit refuses a public namespace
+  (`unsupported`).
 - The content path's `kustomization.yaml` never lists `public`, whatever the public
   write: gitops-commit's `layout.Build` would list the public path in the
   `kustomization.yaml` above it, the content path's, and agent-manager leaves that

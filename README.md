@@ -569,7 +569,10 @@ standard manifests a kubectl or GitOps user would apply, returns them on
   release may set its labels, so labels that the Kustomization does not list
   do not count, and the release is written live. Labels that cannot be
   confirmed still refuse: the Kustomization is gone, has recorded no inventory
-  yet, or the caller may not read it.
+  yet, or the caller may not read it. An organization's own Kustomization,
+  which its members may not read, is read with agent-manager's ServiceAccount
+  for them, so its inventory decides for them too (see
+  [Organizations in commit mode](docs/organizations-commit-mode.md)).
 - `commit` writes the manifests as files and opens a pull request **as the
   caller**; nothing is written live. The target is derived from Flux by
   [gitops-commit](https://github.com/giantswarm/gitops-commit)'s `target`
@@ -579,8 +582,22 @@ standard manifests a kubectl or GitOps user would apply, returns them on
   Kustomization's `spec.path` → its GitRepository's URL and branch. A release
   that no Kustomization lists is refused (`conflict`: use mode apply), and so
   is a Namespace whose Kustomization moves objects to another namespace
-  (`spec.targetNamespace`). Where nothing GitOps-owned lives yet,
-  `repository` (owner/name), `branch` and `path` name it. The files follow
+  (`spec.targetNamespace`). A target that the caller names, with
+  `repository` (owner/name), `branch` and `path`, is taken only where
+  agent-manager finds no target of its own: no Kustomization lists the release
+  (or, for a new agent, the namespace's chart source, an agent release or the
+  Namespace), its labels cannot be confirmed, the Namespace's Kustomization
+  moves objects elsewhere, and, for an organization, there is no content path
+  or public path. Where agent-manager finds a target, the caller's must be the
+  same repository, branch and path, and another is refused (`conflict`) with
+  the found target named; so a caller cannot move the files of a release that
+  a Kustomization lists. A Flux read that fails, a refused one included, and a
+  Kustomization whose source gives no GitHub target are answered as without a
+  named target. A release that its Kustomization applies from a source that is
+  not a GitRepository (an OCIRepository, a Bucket) is refused in both modes,
+  naming that source: Flux applies it from there, so a file in a GitHub
+  repository would not be applied. This holds for every write tool;
+  `move_agent` takes no target. The files follow
   [gitops-commit](https://github.com/giantswarm/gitops-commit)'s `layout`, the
   one cluster-manager and model-manager write: an `agent-manager/` directory
   under that path, one file per object (`<agent>.yaml` for the HelmRelease,
@@ -598,10 +615,10 @@ standard manifests a kubectl or GitOps user would apply, returns them on
   namespace: the file names a namespace other than the agent's, the
   Kustomization sets no `spec.targetNamespace`, and its inventory lists that
   release. agent-manager reads the Kustomization as the caller for this check.
-  A target that the caller names, and an organization's content path for a
-  caller who may not read the organization's Kustomization, get no namespace
-  check, and neither does a file of another namespace that Flux has not
-  applied yet. agent-manager does not resolve Flux's `postBuild` variables: a
+  A target that the caller names where agent-manager finds none, and an
+  organization's content path for a caller who may not read the
+  organization's Kustomization, get no namespace check, and neither does a
+  file of another namespace that Flux has not applied yet. agent-manager does not resolve Flux's `postBuild` variables: a
   value that holds one is checked as it is written.
   `validate_agent` for an update checks the change against the live values
   and needs no GitHub grant; `dryRun: true` on the write shows the file that

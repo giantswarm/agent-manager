@@ -102,6 +102,14 @@ type Config struct {
 	// such target (no organizations commit mode, or ns is no organization
 	// namespace).
 	OrganizationContent func(ctx context.Context, ns string) (org OrganizationNamespace, ok bool, err error)
+	// KustomizationReader is agent-manager's own ServiceAccount client on the
+	// installation. Where the caller may not read an organization's own Flux
+	// Kustomization, both write modes read it with this client, so that its
+	// inventory decides whether it applies an agent, as it does for a caller
+	// who reads it (ownKustomization). It needs get on Kustomizations in the
+	// organizations' Flux namespace. Nil, or a read refused as well: the
+	// labels that name that Kustomization count unconfirmed.
+	KustomizationReader dynamic.Interface
 	// Tags is the agent chart's tag rule, loaded from the embedded chart
 	// (chart.EmbeddedSchema().Tags). Nil: the chart takes no tags; agents
 	// are read without them and capabilities.tags is false.
@@ -1717,7 +1725,7 @@ func (s *Service) createCommit(ctx context.Context, st *site, spec Spec, values 
 	if err != nil {
 		return nil, err
 	}
-	loc, err := s.namespaceLocation(ctx, st, spec.WriteOptions)
+	loc, named, err := s.namespaceLocation(ctx, st, spec.WriteOptions)
 	if err != nil {
 		return nil, err
 	}
@@ -1734,7 +1742,7 @@ func (s *Service) createCommit(ctx context.Context, st *site, spec Spec, values 
 	if loc.liveChartSource && source == nil {
 		return nil, conflictf("namespace %s has no agent chart source (OCIRepository %s) yet: agent-platform-operator creates it in each organization namespace, and the organization's Kustomization cannot apply one from git; call again once it exists", ns, s.cfg.Compose.ChartName)
 	}
-	c, err := s.siteCommit(ctx, st, loc, public, spec.Repository != "")
+	c, err := s.siteCommit(ctx, st, loc, public, named)
 	if err != nil {
 		return nil, err
 	}
@@ -2360,11 +2368,11 @@ func (s *Service) deleteCommit(ctx context.Context, st *site, hr *unstructured.U
 	if err != nil {
 		return nil, err
 	}
-	loc, err := s.releaseLocation(ctx, st, hr, w)
+	loc, named, err := s.releaseLocation(ctx, st, hr, w)
 	if err != nil {
 		return nil, err
 	}
-	c, err := s.siteCommit(ctx, st, loc, public, w.Repository != "")
+	c, err := s.siteCommit(ctx, st, loc, public, named)
 	if err != nil {
 		return nil, err
 	}
