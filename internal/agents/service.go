@@ -1468,7 +1468,9 @@ func (s *Service) requireTargetMuster(st *site) error {
 // ValidateUpdate is update_agent without the write, under the write's
 // ownership rule: a GitOps-owned release is refused in mode apply and
 // validated in mode commit, the mode whose pull request writes it. The commit
-// target itself (the repository, the release's file) is the write's check.
+// target itself (the repository, the release's file) is the write's check,
+// and so are the values of that file, which the write starts from in mode
+// commit: this validates the change on the live release's values.
 func (s *Service) ValidateUpdate(ctx context.Context, upd Update) (*ValidateResult, error) {
 	if err := rejectRemoved(upd.removed()...); err != nil {
 		return nil, err
@@ -1492,7 +1494,8 @@ func (s *Service) ValidateUpdate(ctx context.Context, upd Update) (*ValidateResu
 		return nil, err
 	}
 	res := &ValidateResult{Mode: "update"}
-	values, before, err := s.mergedValues(ctx, st, upd, hr)
+	live, _, _ := unstructured.NestedMap(hr.Object, "spec", "values")
+	values, before, err := s.mergedValues(ctx, st, upd, hr, live)
 	if err != nil {
 		if !isDomainError(err) {
 			return nil, err
@@ -1765,9 +1768,10 @@ func (s *Service) createCommit(ctx context.Context, st *site, spec Spec, values 
 
 // writableHelmRelease fetches the HelmRelease an update or delete targets and
 // applies the ownership rules: a bare Agent object has nothing to write to; a
-// suspended release is refused unless force; a GitOps-owned one is refused
-// with gitops_owned, naming mode commit, unless allowGitOps (commit mode,
-// which changes it in git). A platform-owned one is refused in every mode.
+// suspended release is refused unless force; one Flux may apply from git is
+// refused with gitops_owned, naming mode commit (gitOpsRefusal), unless
+// allowGitOps (commit mode, which changes it in git). A platform-owned one is
+// refused in every mode.
 func (s *Service) writableHelmRelease(ctx context.Context, st *site, name string, force, allowGitOps bool) (*unstructured.Unstructured, *unstructured.Unstructured, error) {
 	obj, hr, err := s.agentObjects(ctx, st, name)
 	if errorsIs(err, ErrNotFound) {
@@ -1784,8 +1788,10 @@ func (s *Service) writableHelmRelease(ctx context.Context, st *site, name string
 	if hr == nil {
 		return nil, obj, conflictf("Agent %s is a bare Agent with no HelmRelease behind it; agent-manager only writes HelmRelease values (recreate it with create_agent, or delete it with force)", st.describe(name))
 	}
-	if gitOpsOwnedHR(hr) && !allowGitOps {
-		return nil, obj, s.gitOpsRefusal(ctx, st.flux, hr)
+	if !allowGitOps {
+		if err := s.gitOpsRefusal(ctx, st, hr); err != nil {
+			return nil, obj, err
+		}
 	}
 	if !force {
 		if suspended, _, _ := unstructured.NestedBool(hr.Object, "spec", "suspend"); suspended {
@@ -1812,11 +1818,15 @@ func mergeSkillsGitAuth(values map[string]any, own *string, cfg ComposeConfig) {
 	}
 }
 
-// mergedValues applies an Update to the release's current values and returns
-// (after, before). Skills or plugins given replace their list and are pinned;
-// refreshSkills re-pins every git skill and git plugin to the head of its ref
-// (the default branch unless the request names one).
-func (s *Service) mergedValues(ctx context.Context, st *site, upd Update, hr *unstructured.Unstructured) (map[string]any, map[string]any, error) {
+// mergedValues applies an Update to current, the release's current values,
+// and returns (after, before): the live release's in mode apply and in
+// ValidateUpdate, its file's in git in a write in mode commit
+// (releaseInGit). The other reads of the live release
+// hr (its generation, its spec.valuesFrom, the chart version it runs) stay
+// the live release's. Skills or plugins given replace their list and are
+// pinned; refreshSkills re-pins every git skill and git plugin to the head of
+// its ref (the default branch unless the request names one).
+func (s *Service) mergedValues(ctx context.Context, st *site, upd Update, hr *unstructured.Unstructured, current map[string]any) (map[string]any, map[string]any, error) {
 	if upd.ExpectedGeneration != nil && *upd.ExpectedGeneration != hr.GetGeneration() {
 		return nil, nil, conflictf("agent %s/%s changed since it was read (generation %d now, expectedGeneration %d): read it again with get_agent and apply the change to what it holds now", hr.GetNamespace(), upd.Name, hr.GetGeneration(), *upd.ExpectedGeneration)
 	}
@@ -1825,7 +1835,6 @@ func (s *Service) mergedValues(ctx context.Context, st *site, upd Update, hr *un
 			return nil, nil, err
 		}
 	}
-	current, _, _ := unstructured.NestedMap(hr.Object, "spec", "values")
 	if current == nil {
 		current = map[string]any{}
 	}
@@ -2058,7 +2067,18 @@ func (s *Service) update(ctx context.Context, st *site, upd Update) (*UpdateResu
 	if err != nil {
 		return nil, err
 	}
-	after, before, err := s.mergedValues(ctx, st, upd, hr)
+	// Mode apply changes the live release's values. Mode commit changes the
+	// values of its file in git, the source: a change merged that Flux has
+	// not applied yet is in git only, and stays.
+	current, _, _ := unstructured.NestedMap(hr.Object, "spec", "values")
+	var c *agentCommit
+	var file string
+	if upd.Mode == ModeCommit {
+		if c, file, current, err = s.releaseInGit(ctx, st, hr, upd.WriteOptions); err != nil {
+			return nil, err
+		}
+	}
+	after, before, err := s.mergedValues(ctx, st, upd, hr, current)
 	if err != nil {
 		return nil, err
 	}
@@ -2086,7 +2106,7 @@ func (s *Service) update(ctx context.Context, st *site, upd Update) (*UpdateResu
 	res := &UpdateResult{Before: before, After: after, Changed: changed, RequestedBy: RequestedBy(ctx), WriteOutcome: WriteOutcome{Mode: upd.Mode, DryRun: upd.DryRun}}
 	res.Manifests = st.manifests(upd.Name, after)
 	if upd.Mode == ModeCommit {
-		return s.updateCommit(ctx, st, upd, hr, res)
+		return s.updateCommit(ctx, st, upd, hr, c, file, res)
 	}
 	if upd.DryRun {
 		agent, err := s.get(ctx, st, upd.Name)
@@ -2133,36 +2153,19 @@ func (s *Service) update(ctx context.Context, st *site, upd Update) (*UpdateResu
 	return res, nil
 }
 
-// updateCommit is Update in commit mode: the release's file in
-// agent-manager's directory rewritten with the merged values, in one pull
-// request as the caller; a release defined elsewhere in the repository is
-// refused. Nothing is written live.
-func (s *Service) updateCommit(ctx context.Context, st *site, upd Update, hr *unstructured.Unstructured, res *UpdateResult) (*UpdateResult, error) {
+// updateCommit is Update in commit mode: the release's file p in
+// agent-manager's directory of c's target (releaseInGit), rewritten with the
+// merged values, in one pull request as the caller. Nothing is written live.
+func (s *Service) updateCommit(ctx context.Context, st *site, upd Update, hr *unstructured.Unstructured, c *agentCommit, p string, res *UpdateResult) (*UpdateResult, error) {
 	ns := st.ns()
-	public, err := s.publicPath(ctx, st)
-	if err != nil {
-		return nil, err
-	}
-	loc, err := s.releaseLocation(ctx, st, hr, upd.WriteOptions)
-	if err != nil {
-		return nil, err
-	}
-	c, err := s.siteCommit(ctx, st, loc, public, upd.Repository != "")
-	if err != nil {
-		return nil, err
-	}
-	p, err := c.requireReleaseFile(ctx, hr)
-	if err != nil {
-		return nil, err
-	}
 	title := fmt.Sprintf("chore(agents): update agent %s in %s", upd.Name, ns)
 	body := fmt.Sprintf("Updates the agent `%s` in namespace `%s`: %s.", upd.Name, ns, strings.Join(res.Changed, ", "))
+	var err error
 	if res.Commit, err = c.open(ctx, map[string][]byte{p: []byte(res.Manifests.HelmRelease)}, nil, commitBranch("update", ns, upd.Name), title, body, upd.DryRun); err != nil {
 		return nil, err
 	}
 	if !upd.DryRun {
-		before, _, _ := unstructured.NestedMap(hr.Object, "spec", "values")
-		s.logAccessChanges(ctx, upd.tool, ns+"/"+upd.Name, before, res.After)
+		s.logAccessChanges(ctx, upd.tool, ns+"/"+upd.Name, res.Before, res.After)
 		if err := s.settleSave(ctx, st, upd, hr, res.After, res, true); err != nil {
 			return nil, err
 		}
@@ -2230,7 +2233,7 @@ func (s *Service) Delete(ctx context.Context, loc Location, name string, force b
 	if err != nil {
 		return nil, err
 	}
-	ns, dyn := st.ns(), st.flux
+	ns := st.ns()
 	res := &DeleteResult{Name: name, Namespace: ns, Target: st.loc.Target, RequestedBy: RequestedBy(ctx), WriteOutcome: WriteOutcome{Mode: mode, DryRun: w.DryRun}}
 	hr, obj, err := s.writableHelmRelease(ctx, st, name, force, mode == ModeCommit)
 	if err != nil {
@@ -2249,21 +2252,46 @@ func (s *Service) Delete(ctx context.Context, loc Location, name string, force b
 	if mode == ModeCommit {
 		return s.deleteCommit(ctx, st, hr, w, res)
 	}
+	if err := s.deleteLive(ctx, st, hr, obj, name, liveDelete{tool: "delete_agent", force: force, dryRun: w.DryRun}, res); err != nil {
+		return nil, err
+	}
+	return res, nil
+}
+
+// liveDelete is how deleteLive deletes: tool names the call in the
+// approval log; force removes the rendered objects of a suspended release;
+// dryRun deletes nothing; precondition deletes hr only while it is the
+// object that was read (move_agent), nil whatever it is now.
+type liveDelete struct {
+	tool          string
+	force, dryRun bool
+	precondition  *metav1.Preconditions
+}
+
+// deleteLive is Delete in mode apply, once writableHelmRelease admitted hr,
+// the release of the agent name at st (obj its Agent, nil when absent): it
+// deletes hr as the caller, then drops the agent's approval grants, removes
+// the rendered objects of a suspended release with force, and the shared
+// chart source when nothing else uses it. A failed delete of hr changes
+// nothing.
+func (s *Service) deleteLive(ctx context.Context, st *site, hr, obj *unstructured.Unstructured, name string, how liveDelete, res *DeleteResult) error {
+	ns, dyn := st.ns(), st.flux
+	force, dryRun := how.force, how.dryRun
 	suspended, _, _ := unstructured.NestedBool(hr.Object, "spec", "suspend")
-	if !w.DryRun {
-		if err := dyn.Resource(s.helmReleaseGVR()).Namespace(hr.GetNamespace()).Delete(ctx, hr.GetName(), metav1.DeleteOptions{}); err != nil && !apierrors.IsNotFound(err) {
-			return nil, wrapKube(err, fmt.Sprintf("delete HelmRelease %s/%s", hr.GetNamespace(), hr.GetName()))
+	if !dryRun {
+		if err := dyn.Resource(s.helmReleaseGVR()).Namespace(hr.GetNamespace()).Delete(ctx, hr.GetName(), metav1.DeleteOptions{Preconditions: how.precondition}); err != nil && !apierrors.IsNotFound(err) {
+			return wrapKube(err, fmt.Sprintf("delete HelmRelease %s/%s", hr.GetNamespace(), hr.GetName()))
 		}
 	}
 	res.HelmReleaseDeleted = true
-	if !w.DryRun {
-		res.SessionSync, res.Dropped = s.deleteGrants(ctx, approvalgrants.Agent{UID: string(hr.GetUID()), Namespace: ns, Name: name})
+	if !dryRun {
+		res.SessionSync, res.Dropped = s.deleteGrants(ctx, how.tool, approvalgrants.Agent{UID: string(hr.GetUID()), Namespace: ns, Name: name})
 	}
 	if suspended && force && obj != nil {
 		// Flux drops the finalizer of a suspended release without uninstalling:
 		// the rendered objects would stay behind, so remove them directly.
-		if err := s.deleteRendered(ctx, st.agent, ns, name, res, true, w.DryRun); err != nil {
-			return nil, err
+		if err := s.deleteRendered(ctx, st.agent, ns, name, res, true, dryRun); err != nil {
+			return err
 		}
 	}
 
@@ -2272,11 +2300,11 @@ func (s *Service) Delete(ctx context.Context, loc Location, name string, force b
 	source, kept := s.sourceToRemove(ctx, dyn, hr)
 	if source == "" {
 		res.OCIRepositoryKept = kept
-		return res, nil
+		return nil
 	}
-	if w.DryRun {
+	if dryRun {
 		res.OCIRepositoryDeleted = true
-		return res, nil
+		return nil
 	}
 	sourceNs := orDefault(chartRefOf(hr).Namespace, hr.GetNamespace())
 	if err := dyn.Resource(s.ociRepositoryGVR()).Namespace(sourceNs).Delete(ctx, source, metav1.DeleteOptions{}); err != nil {
@@ -2285,11 +2313,11 @@ func (s *Service) Delete(ctx context.Context, loc Location, name string, force b
 		} else {
 			res.OCIRepositoryKept = "delete refused: " + err.Error()
 		}
-		return res, nil
+		return nil
 	}
 	res.OCIRepositoryDeleted = true
 	s.log.Info("agent deleted", UserAttr(ctx), "namespace", ns, "name", name, "ociRepositoryDeleted", true)
-	return res, nil
+	return nil
 }
 
 // sourceToRemove is the shared chart source a delete of hr takes with it —

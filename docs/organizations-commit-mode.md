@@ -62,16 +62,18 @@ Secret. Commits, over MCP and REST, use the configured RFC 8693 manager App gran
 - `create_agent` writes into the content path only when nothing else names the
   target: a `repository` that the caller names comes first, then the Flux Kustomization
   that applies the namespace's agent chart source, one of its agent releases or the
-  Namespace. So the content path is the target of an organization's first agent. The
-  agent chart source is never a file there: the organization's Kustomization cannot
+  Namespace, and lists it in its inventory. So the content path is the target of an
+  organization's first agent. The agent chart source is never a file there: the
+  organization's Kustomization cannot
   apply an `OCIRepository`, and agent-platform-operator keeps one in each organization
   namespace. Until it exists, `create_agent` refuses.
 - An organization's members may not read the organization Namespace, which is
   cluster-scoped. When the caller's read of it is refused, `create_agent` uses the Flux
   labels that agent-manager's ServiceAccount reads on the Namespace, and no other label:
-  labels to a Kustomization give that Kustomization's target, read as the caller, as
-  for a caller who can read the Namespace. A caller who may not read that Kustomization
-  gets an error that names it, not the content path, unless it is the organization's own
+  labels to a Kustomization that lists the Namespace in its inventory give that
+  Kustomization's target, read as the caller, as for a caller who can read the
+  Namespace. A caller who may not read that Kustomization gets an error that names
+  it, not the content path, unless it is the organization's own
   Kustomization (see the next item). A Namespace without the labels
   leaves the target to the content path. A read of the Namespace that fails for another
   reason is an error.
@@ -137,6 +139,10 @@ Secret. Commits, over MCP and REST, use the configured RFC 8693 manager App gran
   non-Secret object whose file name would contain `secret` or `credential` is refused.
 - The values the files carry are what git says: an update starts from the file in git,
   not from the live object, so the API server's defaults do not enter the repository.
+  The agent tools follow the same rule: `update_agent`, `update_agent_access` and
+  `set_agent_approval` in mode commit start from `spec.values` of the agent's file, so
+  a change that is merged and that Flux has not applied yet stays (see "Write modes"
+  in the README).
 
 ## The public path
 
@@ -148,7 +154,7 @@ branch name of its own (`agent-manager/public-<verb>-<name>`), so a public objec
 and an organization namespace's object of the same name do not wait for each other.
 
 - The organization tools (`set_organization_model`, `set_organization_connector`,
-  `set_organization_egress`, `delete_organization_object`,
+  `set_organization_egress_policy`, `delete_organization_object`,
   `replace_organization_credential` and the credential form's save) write the
   public path as they write the content path: its `kustomization.yaml` lists their
   files where it has one, keeps an empty list when the last one goes, and Flux

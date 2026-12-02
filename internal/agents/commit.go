@@ -16,24 +16,21 @@ import (
 	"github.com/giantswarm/gitops-commit/commit"
 	"github.com/giantswarm/gitops-commit/layout"
 	"github.com/giantswarm/gitops-commit/provenance"
+	"github.com/giantswarm/gitops-commit/target"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
-	"k8s.io/client-go/dynamic"
+	"sigs.k8s.io/yaml"
 )
 
-// The Flux objects commit mode follows from a namespace to the repository
-// that owns it.
-var (
-	kustomizationGVR = schema.GroupVersionResource{Group: "kustomize.toolkit.fluxcd.io", Version: "v1", Resource: "kustomizations"}
-	gitRepositoryGVR = schema.GroupVersionResource{Group: "source.toolkit.fluxcd.io", Version: "v1", Resource: "gitrepositories"}
-	namespaceGVR     = schema.GroupVersionResource{Version: "v1", Resource: "namespaces"}
-)
+// namespaceGVR is the Namespace, which commit mode reads to find the target
+// of a new agent when no agent object of the namespace names one.
+var namespaceGVR = schema.GroupVersionResource{Version: "v1", Resource: "namespaces"}
 
 // KustomizationNamespaceLabel is the namespace of the Kustomization named by
 // KustomizationNameLabel.
-const KustomizationNamespaceLabel = "kustomize.toolkit.fluxcd.io/namespace"
+const KustomizationNamespaceLabel = target.LabelKustomizeNamespace
 
 // CommitDirectory is the directory agent-manager writes an agent's files to,
 // under the directory the owning Kustomization builds from (gitops-commit's
@@ -148,66 +145,6 @@ func (s *Service) checkMode(w WriteOptions) (string, error) {
 	}
 }
 
-// errNotFromGit is a target no Flux Kustomization owns.
-var errNotFromGit = errors.New("not reconciled from git")
-
-// locationFromLabels follows the Flux Kustomization labels of obj to the
-// repository and directory it is built from. Read as the caller.
-func locationFromLabels(ctx context.Context, dyn dynamic.Interface, obj *unstructured.Unstructured) (commitLocation, error) {
-	ks, err := labelledKustomization(ctx, dyn, obj)
-	if err != nil {
-		return commitLocation{}, err
-	}
-	return kustomizationLocation(ctx, dyn, ks)
-}
-
-// labelledKustomization is the Flux Kustomization whose labels obj carries,
-// read as the caller; errNotFromGit when it carries none.
-func labelledKustomization(ctx context.Context, dyn dynamic.Interface, obj *unstructured.Unstructured) (*unstructured.Unstructured, error) {
-	ksName := obj.GetLabels()[KustomizationNameLabel]
-	if ksName == "" {
-		return nil, errNotFromGit
-	}
-	ksNamespace := orDefault(obj.GetLabels()[KustomizationNamespaceLabel], obj.GetNamespace())
-	ks, err := dyn.Resource(kustomizationGVR).Namespace(ksNamespace).Get(ctx, ksName, metav1.GetOptions{})
-	if err != nil {
-		return nil, wrapKube(err, fmt.Sprintf("get Kustomization %s/%s", ksNamespace, ksName))
-	}
-	return ks, nil
-}
-
-// kustomizationLocation is the repository and directory the Kustomization ks
-// builds from. Its source is read as the caller.
-func kustomizationLocation(ctx context.Context, dyn dynamic.Interface, ks *unstructured.Unstructured) (commitLocation, error) {
-	ksNamespace, ksName := ks.GetNamespace(), ks.GetName()
-	nested := func(o *unstructured.Unstructured, path ...string) string {
-		v, _, _ := unstructured.NestedString(o.Object, path...)
-		return v
-	}
-	src := provenance.SourceRef{
-		Kind:      nested(ks, "spec", "sourceRef", "kind"),
-		Name:      nested(ks, "spec", "sourceRef", "name"),
-		Namespace: nested(ks, "spec", "sourceRef", "namespace"),
-	}
-	flux := provenance.Flux{Kustomizations: []provenance.Kustomization{{Name: ksName, Namespace: ksNamespace, SourceRef: src, Path: nested(ks, "spec", "path")}}}
-	if src.Kind == provenance.KindGitRepository {
-		srcNamespace := orDefault(src.Namespace, ksNamespace)
-		repo, err := dyn.Resource(gitRepositoryGVR).Namespace(srcNamespace).Get(ctx, src.Name, metav1.GetOptions{})
-		if err != nil && !apierrors.IsNotFound(err) {
-			return commitLocation{}, wrapKube(err, fmt.Sprintf("get GitRepository %s/%s", srcNamespace, src.Name))
-		}
-		if err == nil {
-			flux.GitRepositories = []provenance.GitRepository{{Name: src.Name, Namespace: srcNamespace, URL: nested(repo, "spec", "url"), Branch: nested(repo, "spec", "ref", "branch")}}
-		}
-	}
-	loc, err := flux.Resolve(ksNamespace, ksName)
-	if err != nil {
-		return commitLocation{}, invalidf("Kustomization %s/%s: %v", ksNamespace, ksName, err)
-	}
-	prune, _, _ := unstructured.NestedBool(ks.Object, "spec", "prune")
-	return commitLocation{Location: loc, kustomization: ksNamespace + "/" + ksName, prune: prune}, nil
-}
-
 // explicitLocation is the target the caller named.
 func explicitLocation(w WriteOptions) (commitLocation, error) {
 	loc, err := provenance.Explicit(w.Repository, w.Branch, w.Path)
@@ -218,30 +155,20 @@ func explicitLocation(w WriteOptions) (commitLocation, error) {
 }
 
 // ownerLocation is where obj, an object of the site, lives in git: the target
-// of the Flux Kustomization its labels name (locationFromLabels), read as the
-// caller. An organization's members may not read the organization's own
-// Kustomization, which agent-platform-operator keeps in its Flux namespace and
-// names after the organization namespace. When the labels name that
-// Kustomization and the caller's read of it is refused, the location is the
-// organization's content path (organizationContent), which that Kustomization
-// builds from: the target of the organization's first agent.
+// of the Flux Kustomization its labels name when that Kustomization lists obj
+// in its inventory (gitops-commit's target.Flux, read as the caller), with
+// the organization's fallback of resolvedLocation. Labels it does not list
+// give notApplied.
 func (s *Service) ownerLocation(ctx context.Context, st *site, obj *unstructured.Unstructured) (commitLocation, error) {
-	ks, err := labelledKustomization(ctx, st.flux, obj)
-	if errors.Is(err, ErrForbidden) && obj.GetLabels()[KustomizationNameLabel] == st.fluxNS {
-		if loc, ok, orgErr := s.organizationContent(ctx, st); orgErr != nil || ok {
-			return loc, orgErr
-		}
-	}
-	if err != nil {
-		return commitLocation{}, err
-	}
-	return kustomizationLocation(ctx, st.flux, ks)
+	t, err := fluxResolver(st).ForObject(ctx, obj)
+	return s.resolvedLocation(ctx, st, obj.GetLabels(), t, err)
 }
 
 // namespaceLocation is where a new agent of the site goes: the caller's target, else
 // the repository that owns the namespace's agents — the shared chart source,
 // then any agent release applied from git, each followed by ownerLocation —
-// else the Namespace's (namespaceTarget).
+// else the Namespace's (namespaceTarget). An object whose Kustomization does
+// not list it names no target.
 func (s *Service) namespaceLocation(ctx context.Context, st *site, w WriteOptions) (commitLocation, error) {
 	if w.Repository != "" {
 		return explicitLocation(w)
@@ -261,7 +188,7 @@ func (s *Service) namespaceLocation(ctx context.Context, st *site, w WriteOption
 	}
 	for _, obj := range candidates {
 		loc, err := s.ownerLocation(ctx, st, obj)
-		if errors.Is(err, errNotFromGit) {
+		if notApplied(err) {
 			continue
 		}
 		return loc, err
@@ -270,22 +197,24 @@ func (s *Service) namespaceLocation(ctx context.Context, st *site, w WriteOption
 }
 
 // namespaceTarget is where a new agent of the site goes when no agent object
-// of the namespace names a target: the target of the Kustomization the
-// Namespace's Flux labels name (ownerLocation), else, in an organization
-// namespace, the organization's content path, and in its public namespace
-// the public path.
+// of the namespace names a target: the directory of the Kustomization that
+// lists the Namespace in its inventory (gitops-commit's ForNamespace), else,
+// in an organization namespace, the organization's content path, and in its
+// public namespace the public path.
 //
 // The Namespace is read as the caller. It is cluster-scoped, and an
 // organization's members may not get it. In an organization namespace a
 // forbidden read then follows the Flux labels that agent-manager's own
 // ServiceAccount reads on it (OrganizationNamespace), so the content path never
 // takes the place of the target those labels name; the Kustomization and its
-// source are still read as the caller. A read that fails there for another
-// reason is an error. Elsewhere a failed read leaves the Namespace out.
+// source are still read as the caller, and its inventory must list the
+// Namespace. A read that fails there for another reason is an error.
+// Elsewhere a failed read leaves the Namespace out.
 func (s *Service) namespaceTarget(ctx context.Context, st *site) (commitLocation, error) {
 	nsObj, readErr := st.flux.Resource(namespaceGVR).Get(ctx, st.fluxNS, metav1.GetOptions{})
 	if readErr == nil {
-		if loc, err := s.ownerLocation(ctx, st, nsObj); !errors.Is(err, errNotFromGit) {
+		t, resolveErr := fluxResolver(st).ForNamespace(ctx, st.fluxNS)
+		if loc, err := s.resolvedLocation(ctx, st, nsObj.GetLabels(), t, resolveErr); !notApplied(err) {
 			return loc, err
 		}
 	}
@@ -294,7 +223,7 @@ func (s *Service) namespaceTarget(ctx context.Context, st *site) (commitLocation
 		return commitLocation{}, err
 	}
 	if !ok {
-		return commitLocation{}, invalidf("no Flux Kustomization owns the agents of namespace %s (neither its agent chart source, an agent release nor the Namespace carries %s): name the target with repository, branch and path, or use mode apply", st.fluxNS, KustomizationNameLabel)
+		return commitLocation{}, invalidf("no Flux Kustomization owns the agents of namespace %s (none lists its agent chart source, an agent release or the Namespace in its inventory): name the target with repository, branch and path, or use mode apply", st.fluxNS)
 	}
 	switch {
 	case readErr == nil, apierrors.IsNotFound(readErr):
@@ -304,7 +233,7 @@ func (s *Service) namespaceTarget(ctx context.Context, st *site) (commitLocation
 		labelled.SetKind("Namespace")
 		labelled.SetName(st.fluxNS)
 		labelled.SetLabels(org.NamespaceLabels)
-		if loc, err := s.ownerLocation(ctx, st, labelled); !errors.Is(err, errNotFromGit) {
+		if loc, err := s.ownerLocation(ctx, st, labelled); !notApplied(err) {
 			return loc, err
 		}
 	default:
@@ -363,28 +292,41 @@ func contentLocation(org OrganizationNamespace) commitLocation {
 }
 
 // releaseLocation is where an existing agent's release of the site lives in
-// git (ownerLocation).
+// git (ownerLocation). A release that no Kustomization lists, whatever its
+// labels say, is refused: it is written live.
 func (s *Service) releaseLocation(ctx context.Context, st *site, hr *unstructured.Unstructured, w WriteOptions) (commitLocation, error) {
 	if w.Repository != "" {
 		return explicitLocation(w)
 	}
 	loc, err := s.ownerLocation(ctx, st, hr)
-	if errors.Is(err, errNotFromGit) {
-		return loc, conflictf("HelmRelease %s/%s is not applied from git: use mode apply", hr.GetNamespace(), hr.GetName())
+	if notApplied(err) {
+		return loc, conflictf("HelmRelease %s/%s is not applied from git (%v): use mode apply", hr.GetNamespace(), hr.GetName(), err)
 	}
 	return loc, err
 }
 
-// gitOpsRefusal is apply mode's answer for a release applied from git: it
-// names mode commit and, when it can be read, the target.
-func (s *Service) gitOpsRefusal(ctx context.Context, dyn dynamic.Interface, hr *unstructured.Unstructured) error {
-	msg := fmt.Sprintf("HelmRelease %s/%s is applied from git by Flux Kustomization %q: a live write would be undone on the next reconciliation", hr.GetNamespace(), hr.GetName(), hr.GetLabels()[KustomizationNameLabel])
-	if loc, err := locationFromLabels(ctx, dyn, hr); err == nil {
-		msg += ". Use mode commit to change it with a pull request in " + loc.describe()
-	} else {
-		msg += ". Use mode commit to change it with a pull request in the repository that owns it"
+// releaseInGit is where a write in mode commit of hr, an existing release of
+// the site, lands (releaseLocation, with the rules of siteCommit), and what it
+// starts from: the commit, the path of hr's file, and spec.values of that
+// file on the base branch (releaseFileValues).
+func (s *Service) releaseInGit(ctx context.Context, st *site, hr *unstructured.Unstructured, w WriteOptions) (*agentCommit, string, map[string]any, error) {
+	public, err := s.publicPath(ctx, st)
+	if err != nil {
+		return nil, "", nil, err
 	}
-	return gitOpsOwnedf("%s", msg)
+	loc, err := s.releaseLocation(ctx, st, hr, w)
+	if err != nil {
+		return nil, "", nil, err
+	}
+	c, err := s.siteCommit(ctx, st, loc, public, w.Repository != "")
+	if err != nil {
+		return nil, "", nil, err
+	}
+	p, values, err := c.releaseFileValues(ctx, hr)
+	if err != nil {
+		return nil, "", nil, err
+	}
+	return c, p, values, nil
 }
 
 // gitHubFor is the caller's GitHub remote, or the refusal naming the consent
@@ -470,27 +412,46 @@ func (s *Service) newCommit(ctx context.Context, loc commitLocation) (*agentComm
 // which lists what the organization's own Kustomization applies
 // (ContentKustomized).
 func (s *Service) siteCommit(ctx context.Context, st *site, loc commitLocation, public *provenance.Location, named bool) (*agentCommit, error) {
-	if public != nil && !samePath(loc.Location, *public) {
-		msg := fmt.Sprintf("mode commit writes the agents of the public namespace %s only into its public path %s of %s on %s, which the Kustomization %s applies, so that public objects never land in the organization's content path", st.fluxNS, public.Directory, public.Repository, public.Branch, st.fluxNS)
-		if named {
-			return nil, invalidf("%s. The target you named, %s of %s on %s, is another: name the public path, or leave repository, branch and path out; nothing was written", msg, loc.Directory, loc.Repository, loc.Branch)
-		}
-		return nil, conflictf("%s. The Flux labels of its objects lead to %s of %s on %s, another target: nothing was written", msg, loc.Directory, loc.Repository, loc.Branch)
+	if err := requirePublicPath(st, loc, public, named); err != nil {
+		return nil, err
 	}
 	c, err := s.newCommit(ctx, loc)
 	if err != nil {
 		return nil, err
 	}
 	if public != nil {
-		listed, err := ContentKustomized(ctx, c.remote, loc.Location)
-		if err != nil {
-			return nil, commitError(c.gh, err)
-		}
-		if !listed {
-			return nil, ContentNotKustomized(loc.Location)
+		if err := c.requireContentKustomized(ctx, loc); err != nil {
+			return nil, err
 		}
 	}
 	return c, nil
+}
+
+// requirePublicPath refuses loc, the target of a write of the site, when the
+// site is an organization's public namespace whose public path (public) is
+// another directory (siteCommit). named: the caller named loc.
+func requirePublicPath(st *site, loc commitLocation, public *provenance.Location, named bool) error {
+	if public == nil || samePath(loc.Location, *public) {
+		return nil
+	}
+	msg := fmt.Sprintf("mode commit writes the agents of the public namespace %s only into its public path %s of %s on %s, which the Kustomization %s applies, so that public objects never land in the organization's content path", st.fluxNS, public.Directory, public.Repository, public.Branch, st.fluxNS)
+	if named {
+		return invalidf("%s. The target you named, %s of %s on %s, is another: name the public path, or leave repository, branch and path out; nothing was written", msg, loc.Directory, loc.Repository, loc.Branch)
+	}
+	return conflictf("%s. The Flux labels of its objects lead to %s of %s on %s, another target: nothing was written", msg, loc.Directory, loc.Repository, loc.Branch)
+}
+
+// requireContentKustomized refuses a write into the public path loc while
+// its content path has no kustomization file (ContentKustomized).
+func (c *agentCommit) requireContentKustomized(ctx context.Context, loc commitLocation) error {
+	listed, err := ContentKustomized(ctx, c.remote, loc.Location)
+	if err != nil {
+		return commitError(c.gh, err)
+	}
+	if !listed {
+		return ContentNotKustomized(loc.Location)
+	}
+	return nil
 }
 
 // samePath reports whether a and b are the same directory of the same
@@ -609,9 +570,74 @@ func (c *agentCommit) requireReleaseFile(ctx context.Context, hr *unstructured.U
 		return "", err
 	}
 	if !ok {
-		return "", conflictf("HelmRelease %s/%s is not in agent-manager's directory %s of %s (no %s there): change it in the file that defines it", hr.GetNamespace(), hr.GetName(), c.loc.directory().Path(), c.loc.Repository, p)
+		return "", c.releaseFileMissing(hr, p)
 	}
 	return p, nil
+}
+
+// releaseFileMissing is requireReleaseFile's refusal of hr, whose file p
+// agent-manager's directory does not carry.
+func (c *agentCommit) releaseFileMissing(hr *unstructured.Unstructured, p string) error {
+	return conflictf("HelmRelease %s/%s is not in agent-manager's directory %s of %s (no %s there): change it in the file that defines it", hr.GetNamespace(), hr.GetName(), c.loc.directory().Path(), c.loc.Repository, p)
+}
+
+// releaseFileValues is requireReleaseFile that also reads the file on the
+// base branch: its path, and spec.values of the agent's HelmRelease in it,
+// {} when it has none. In mode commit git is the source of an agent's
+// values: a write that rewrites the release's file starts from these, not
+// from the live release's, which lack a merged change until Flux applies it.
+// A file that does not hold hr (decodeReleaseValues) is refused with a
+// conflict that names the file.
+func (c *agentCommit) releaseFileValues(ctx context.Context, hr *unstructured.Unstructured) (string, map[string]any, error) {
+	p := c.file("HelmRelease", hr.GetName())
+	content, err := c.remote.ReadFile(ctx, c.loc.Repository, c.loc.Branch, p)
+	if errors.Is(err, commit.ErrFileNotFound) {
+		return "", nil, c.releaseFileMissing(hr, p)
+	}
+	if err != nil {
+		return "", nil, commitError(c.gh, err)
+	}
+	values, err := decodeReleaseValues(content, hr)
+	if err != nil {
+		return "", nil, conflictf("%s in %s on %s does not hold HelmRelease %s/%s (%v), and a write in mode commit starts from the values of that file: correct the file in git, then call again; nothing was written", p, c.loc.Repository, c.loc.Branch, hr.GetNamespace(), hr.GetName(), err)
+	}
+	return p, values, nil
+}
+
+// decodeReleaseValues decodes content as the HelmRelease hr and returns its
+// spec.values. The file holds hr when it is an object of hr's API group, of
+// kind HelmRelease and of hr's name, and its spec.values is a map, or absent
+// or null, which is {}. Nothing else is compared: the namespace is the one
+// the Kustomization applies the file into (its spec.targetNamespace wins
+// over the file's), and the version may be any the group serves. Numbers
+// decode as the API server gives them (int64 or float64), as the live
+// release's do.
+func decodeReleaseValues(content []byte, hr *unstructured.Unstructured) (map[string]any, error) {
+	doc, err := yaml.YAMLToJSON(content)
+	if err != nil {
+		return nil, err
+	}
+	obj := &unstructured.Unstructured{}
+	if err := obj.UnmarshalJSON(doc); err != nil {
+		// The decoder's message quotes the whole file.
+		return nil, errors.New("it holds no Kubernetes object")
+	}
+	gvk := obj.GroupVersionKind()
+	if gvk.Group != hr.GroupVersionKind().Group || gvk.Kind != "HelmRelease" || obj.GetName() != hr.GetName() {
+		return nil, fmt.Errorf("it holds %s %s", path.Join(obj.GetAPIVersion(), obj.GetKind()), obj.GetName())
+	}
+	raw, _, err := unstructured.NestedFieldNoCopy(obj.Object, "spec", "values")
+	if err != nil {
+		return nil, err
+	}
+	if raw == nil {
+		return map[string]any{}, nil
+	}
+	values, ok := raw.(map[string]any)
+	if !ok {
+		return nil, fmt.Errorf("its spec.values is a %T, not a map", raw)
+	}
+	return values, nil
 }
 
 // open decides the files against the base (layout.Build) and lands them as
@@ -620,32 +646,48 @@ func (c *agentCommit) requireReleaseFile(ctx context.Context, hr *unstructured.U
 // a pull request of it is open, the write adds its commit to that pull
 // request, as when every write of the object shared one head; otherwise the
 // write cuts a head branch of its own (Head) from the base, so no file of an
-// earlier, closed or merged, pull request of the agent rides along. A target
-// path whose kustomization file has another name than kustomization.yaml
-// must list agent-manager's directory (listedAbove). A write that empties
-// agent-manager's directory keeps the target's path (keepTargetPath), or,
-// where that other file lists the directory, the directory itself
-// (keepDirectory).
+// earlier, closed or merged, pull request of the agent rides along.
 func (c *agentCommit) open(ctx context.Context, write map[string][]byte, remove []string, object, title, body string, dryRun bool) (*CommitResult, error) {
-	listed, err := c.listedAbove(ctx)
+	change, files, err := c.plan(ctx, write, remove)
 	if err != nil {
 		return nil, err
 	}
+	return c.land(ctx, []commit.Change{change}, files, object, title, body, dryRun)
+}
+
+// plan decides the files of a write in agent-manager's directory against the
+// base (layout.Build). A target path whose kustomization file has another
+// name than kustomization.yaml must list agent-manager's directory
+// (listedAbove). A write that empties the directory keeps the target's path
+// (keepTargetPath), or, where that other file lists the directory, the
+// directory itself (keepDirectory).
+func (c *agentCommit) plan(ctx context.Context, write map[string][]byte, remove []string) (commit.Change, []layout.File, error) {
+	listed, err := c.listedAbove(ctx)
+	if err != nil {
+		return commit.Change{}, nil, err
+	}
 	plan, err := layout.Build(ctx, c.remote, c.loc.directory(), write, remove)
 	if err != nil {
-		return nil, commitError(c.gh, err)
+		return commit.Change{}, nil, commitError(c.gh, err)
 	}
 	change := plan.Change()
 	files := plan.Files
 	if listed {
 		if files, err = c.keepDirectory(ctx, &change, files); err != nil {
-			return nil, err
+			return commit.Change{}, nil, err
 		}
 	}
 	files, err = c.keepTargetPath(ctx, &change, files)
 	if err != nil {
-		return nil, err
+		return commit.Change{}, nil, err
 	}
+	return change, files, nil
+}
+
+// land lands changes, the planned changes of one repository and branch, the
+// location of c, as one pull request as the caller, or reports files on a
+// dry run (open).
+func (c *agentCommit) land(ctx context.Context, changes []commit.Change, files []layout.File, object, title, body string, dryRun bool) (*CommitResult, error) {
 	out := &CommitResult{
 		Repository: c.loc.Repository.String(), Base: c.loc.Branch, Directory: c.loc.directory().Path(),
 		Kustomization: c.loc.kustomization, Prune: c.loc.prune, Branch: Head(object), Author: c.gh.Login,
@@ -657,7 +699,8 @@ func (c *agentCommit) open(ctx context.Context, write map[string][]byte, remove 
 			out.Files[i].Content = string(f.Content)
 		}
 	}
-	if dryRun || len(change.Files) == 0 {
+	changes = slices.DeleteFunc(slices.Clone(changes), func(ch commit.Change) bool { return len(ch.Files) == 0 })
+	if dryRun || len(changes) == 0 {
 		return out, nil
 	}
 	open, err := PullRequestsOf(ctx, c.remote, c.loc.Repository, object)
@@ -667,7 +710,7 @@ func (c *agentCommit) open(ctx context.Context, write map[string][]byte, remove 
 	if len(open) > 0 {
 		out.Branch = open[0].Head
 	}
-	prs, err := commit.Open(ctx, c.remote, commit.Request{Branch: out.Branch, Title: title, Body: body + "\n\nOpened by agent-manager as @" + c.gh.Login + "."}, []commit.Change{change})
+	prs, err := commit.Open(ctx, c.remote, commit.Request{Branch: out.Branch, Title: title, Body: body + "\n\nOpened by agent-manager as @" + c.gh.Login + "."}, changes)
 	if err != nil {
 		return nil, commitError(c.gh, err)
 	}

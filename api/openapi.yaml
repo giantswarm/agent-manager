@@ -80,7 +80,10 @@ info:
     `organization` and `cluster` on them name a workload cluster, which a
     public namespace has none of. `GET /api/v1/agents?public=true`, without
     a namespace, lists every public namespace's agents, and the credential
-    route takes `public`. The MCP tools take `public` beside `organization`.
+    route takes `public`. The MCP tools take `public` beside `organization`,
+    but `move_agent`, which acts in both namespaces of an organization and
+    takes `to` (`public` or `private`) in its place. `move_agent` is an MCP
+    tool only: no route moves an agent.
 servers:
   - url: /
 tags:

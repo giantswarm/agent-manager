@@ -26,6 +26,7 @@ Generated from the registered tools (`make tools-doc`); through muster every too
 | `list_organizations` | read-only |
 | `list_sessions` | read-only |
 | `list_skills` | read-only |
+| `move_agent` | write, destructive |
 | `remove_organization_member` | write, destructive |
 | `replace_organization_credential` | write, destructive |
 | `set_agent_approval` | write, destructive |
@@ -1119,6 +1120,56 @@ Per repository: the ref read, the commit it resolved to (what a skills entry pin
     }
   },
   "required": [],
+  "type": "object"
+}
+```
+
+## `move_agent`
+
+```text
+Move an organization's agent between its organization namespace and its public namespace, as you.
+
+to: public shares it with every person, private takes it back. Writes its HelmRelease in the target with the same values, then deletes the source, and kagent its Sessions, every person's. Needs writes in both namespaces (the organization's admins). Moves no MCP server, keeps the tool list. dryRun names your Sessions that go, counts others' where kagent lets you, names tool-list servers outside the public namespaces and grants, which stay. A name the target holds is refused.
+```
+
+```json
+{
+  "additionalProperties": false,
+  "properties": {
+    "dryRun": {
+      "description": "Return what the write would do, the manifests and with mode commit the pull request's files, and write nothing (default false).",
+      "type": "boolean"
+    },
+    "mode": {
+      "description": "apply (default): write live as you; a release applied from git is refused with gitops_owned. commit: open a pull request as you.",
+      "enum": [
+        "apply",
+        "commit"
+      ],
+      "type": "string"
+    },
+    "name": {
+      "description": "Agent name, in both namespaces",
+      "type": "string"
+    },
+    "organization": {
+      "description": "The organization's name (list_organizations)",
+      "type": "string"
+    },
+    "to": {
+      "description": "public: from the organization namespace to its public namespace; private: back",
+      "enum": [
+        "public",
+        "private"
+      ],
+      "type": "string"
+    }
+  },
+  "required": [
+    "name",
+    "organization",
+    "to"
+  ],
   "type": "object"
 }
 ```

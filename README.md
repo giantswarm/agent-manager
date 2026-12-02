@@ -57,6 +57,7 @@ MCP-server-writer half.
 | Update: merge into the HelmRelease values (`refreshSkills` re-pins git skills), validate, update. Over MCP split in three: `update_agent` (what it is), `update_agent_access` (what it reaches), `set_agent_approval`; see [tool approval](docs/tool-approval.md) | `PATCH /api/v1/agents/{ns}/{name}[?force=true]` | `update_agent`, `update_agent_access`, `set_agent_approval` | HelmRelease, approval grants |
 | The approval grants of a namespace's agents (a connector admin's Allow over that connector's Ask), optionally of one connector | — | `list_approval_grants` | no |
 | Delete: the HelmRelease; the OCIRepository only when nothing else references it | `DELETE /api/v1/agents/{ns}/{name}[?force=true&mode=&dryRun=]` | `delete_agent` | HelmRelease, OCIRepository, (bare Agent with force) |
+| Move an organization's agent between its organization namespace and its public namespace: its HelmRelease written in the target with the same values, then the source's deleted; see [public namespaces](docs/public-namespaces.md#moving-an-agent-between-the-two-namespaces) | — | `move_agent` | HelmRelease (both namespaces) |
 | Status verdict: the Agent's conditions, HelmRelease conditions/history, Warning events | `GET /api/v1/agents/{ns}/{name}/status` | `get_agent_status` | no |
 | Dry run of create/update: pinned skills, composed manifests + every violation | `POST /api/v1/agents/validate` | `validate_agent` | no |
 | kagent ModelConfigs of a namespace, with the namespace default (`default`), their `accepted` and `resolvedRefs` conditions and their `displayName`, `maxTokens`, `promptCaching` and `cacheTTL`, and the `credentialSecret` and `credentialKey` of their API key (names only) | `GET /api/v1/modelconfigs?namespace=` | `list_model_configs` | no |
@@ -501,7 +502,10 @@ unknown` and one sentence:
   with `gitops_owned`, `force` or not; mode `commit` changes it with a pull
   request in the repository that owns it, and `validate_agent` (`update:
   true`) follows the same rule, so the dry run of such a change names mode
-  `commit`. The
+  `commit`. A write also checks the Kustomization that the labels name: a
+  release that its `status.inventory` does not list is written live in mode
+  `apply` and refused in mode `commit` (`conflict`), although `list_agents`
+  reports it as `gitops` (see [Write modes](#write-modes-apply-and-commit)). The
   release may live in another namespace (the fleet's `sre-agent` releases sit
   in `flux-giantswarm` with `targetNamespace: kagent`); the Agent's
   provenance labels lead to it.
@@ -559,13 +563,23 @@ standard manifests a kubectl or GitOps user would apply, returns them on
 
 - `apply` (default) writes live as the caller. It never writes a release
   applied from git: that answer is `gitops_owned`, naming `mode: commit` and
-  the repository and directory it would write.
+  the repository and directory it would write. A release is applied from git
+  when its `kustomize.toolkit.fluxcd.io/name|namespace` labels name a
+  Kustomization that lists it in its `status.inventory`. Whoever may write a
+  release may set its labels, so labels that the Kustomization does not list
+  do not count, and the release is written live. Labels that cannot be
+  confirmed still refuse: the Kustomization is gone, has recorded no inventory
+  yet, or the caller may not read it.
 - `commit` writes the manifests as files and opens a pull request **as the
-  caller**; nothing is written live. The target is derived from Flux: the
-  `kustomize.toolkit.fluxcd.io/name|namespace` labels of the release (update,
+  caller**; nothing is written live. The target is derived from Flux by
+  [gitops-commit](https://github.com/giantswarm/gitops-commit)'s `target`
+  package: the Kustomization that the labels of the release name (update,
   delete) or, for a new agent, of the namespace's chart source, one of its
-  agent releases or the Namespace → the Kustomization's `spec.path` → its
-  GitRepository's URL and branch. Where nothing GitOps-owned lives yet,
+  agent releases or the Namespace, when its inventory lists that object → the
+  Kustomization's `spec.path` → its GitRepository's URL and branch. A release
+  that no Kustomization lists is refused (`conflict`: use mode apply), and so
+  is a Namespace whose Kustomization moves objects to another namespace
+  (`spec.targetNamespace`). Where nothing GitOps-owned lives yet,
   `repository` (owner/name), `branch` and `path` name it. The files follow
   [gitops-commit](https://github.com/giantswarm/gitops-commit)'s `layout`, the
   one cluster-manager and model-manager write: an `agent-manager/` directory
@@ -574,7 +588,17 @@ standard manifests a kubectl or GitOps user would apply, returns them on
   `kustomization.yaml` and the parent's entry. An update rewrites the
   release's file and a delete removes it (and the chart source's when no
   other release uses it); a release defined elsewhere in the repository is
-  refused. A delete that removes the last file of `agent-manager/` also adds
+  refused. Git is the source of the values: `update_agent`,
+  `update_agent_access` and `set_agent_approval` start from `spec.values` of
+  the release's file on the base branch, not from the live release, so a
+  change that is merged and that Flux has not applied yet stays, and the
+  write's own change goes on top of it; the answer's `before` is the file's.
+  A file there that does not hold the agent's HelmRelease is refused with
+  `conflict`, naming the file. agent-manager does not resolve Flux's
+  `postBuild` variables: a value that holds one is checked as it is written.
+  `validate_agent` for an update checks the change against the live values
+  and needs no GitHub grant; `dryRun: true` on the write shows the file that
+  it commits. A delete that removes the last file of `agent-manager/` also adds
   `.gitkeep` to the path above it when that path is not the repository's root
   and has no `kustomization.yaml` and no `.gitkeep` in git: git keeps no empty
   directory, and the Kustomization

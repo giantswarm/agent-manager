@@ -1276,9 +1276,10 @@ func withCommittingAgentTools(t *testing.T, f *orgFixture, fake *commit.Fake) {
 }
 
 // An organization Namespace that a Flux Kustomization applies carries its
-// labels, and that Kustomization's target is where the namespace's agents go
-// when no agent object names one. The caller here may not get the Namespace,
-// which is cluster-scoped, as an organization's members may not: commit mode
+// labels and is listed in its inventory, and that Kustomization's target is
+// where the namespace's agents go when no agent object names one. The caller
+// here may not get the Namespace, which is cluster-scoped, as an
+// organization's members may not: commit mode
 // follows the labels that agent-manager's ServiceAccount reads on it, and reads
 // the Kustomization as the caller. A caller who may not read it gets an error,
 // not the content path; when the labels name the organization's own
@@ -1291,6 +1292,7 @@ func TestCommitFollowsTheFluxLabelsOfAnOrganizationNamespaceTheCallerCannotRead(
 		"apiVersion": "kustomize.toolkit.fluxcd.io/v1", "kind": "Kustomization",
 		"metadata": map[string]any{"name": "tenants", "namespace": "flux-giantswarm"},
 		"spec":     map[string]any{"path": "./tenants/payments", "prune": true, "sourceRef": map[string]any{"kind": "GitRepository", "name": "fleet"}},
+		"status":   map[string]any{"inventory": map[string]any{"entries": []any{map[string]any{"id": "_" + orgNS + "__Namespace", "v": "v1"}}}},
 	}}
 	source := &unstructured.Unstructured{Object: map[string]any{
 		"apiVersion": "source.toolkit.fluxcd.io/v1", "kind": "GitRepository",

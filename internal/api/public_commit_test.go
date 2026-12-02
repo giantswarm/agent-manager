@@ -59,12 +59,13 @@ func publicCommitFixture(t *testing.T, base map[string][]byte, objs ...runtime.O
 
 // publicAgentInGit is the agent sre in the public path, as a merged
 // create_agent left it: agent-manager's directory, which the public path's
-// kustomization.yaml lists when it has one.
+// kustomization.yaml lists when it has one, and the release's file with the
+// values that a write in mode commit starts from.
 func publicAgentInGit() map[string][]byte {
 	return map[string][]byte{
 		publicKustomization: []byte("resources:\n  - agent-manager\n"),
 		publicPath + "/agent-manager/kustomization.yaml": []byte("resources:\n  - sre.yaml\n"),
-		publicPath + "/agent-manager/sre.yaml":           []byte("apiVersion: helm.toolkit.fluxcd.io/v2\nkind: HelmRelease\nmetadata:\n  name: sre\n"),
+		publicPath + "/agent-manager/sre.yaml":           []byte("apiVersion: helm.toolkit.fluxcd.io/v2\nkind: HelmRelease\nmetadata:\n  name: sre\nspec:\n  values:\n    agent:\n      name: sre\n    modelConfig:\n      name: own\n    tools:\n      - preset:read-only\n"),
 	}
 }
 
