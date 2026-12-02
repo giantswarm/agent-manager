@@ -17,7 +17,9 @@ import (
 	"github.com/stretchr/testify/require"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
+	"sigs.k8s.io/yaml"
 )
 
 var (
@@ -33,21 +35,7 @@ var (
 func gitOpsFixture(t *testing.T, prune bool) (*fixture, *commit.Fake, context.Context) {
 	t.Helper()
 	f := seeded(t)
-	fake := commit.NewFake()
-	f.svc.cfg.GitHub = func(token string) (GitHubRemote, error) {
-		require.Equal(t, "ghu_person", token)
-		return fake, nil
-	}
-	mustCreate(t, f, ksGVR, &unstructured.Unstructured{Object: map[string]any{
-		"apiVersion": "kustomize.toolkit.fluxcd.io/v1", "kind": "Kustomization",
-		"metadata": map[string]any{"name": "agents", "namespace": "flux-system"},
-		"spec":     map[string]any{"path": "./agents", "prune": prune, "sourceRef": map[string]any{"kind": "GitRepository", "name": "fleet"}},
-	}})
-	mustCreate(t, f, gitRepoGVR, &unstructured.Unstructured{Object: map[string]any{
-		"apiVersion": "source.toolkit.fluxcd.io/v1", "kind": "GitRepository",
-		"metadata": map[string]any{"name": "fleet", "namespace": "flux-system"},
-		"spec":     map[string]any{"url": "https://github.com/giantswarm/fleet", "ref": map[string]any{"branch": "main"}},
-	}})
+	fake := fromGit(t, f, prune)
 	flux := map[string]any{KustomizationNameLabel: "agents", KustomizationNamespaceLabel: "flux-system"}
 	src, err := f.dyn.Resource(ociGVR).Namespace("kagent").Get(context.Background(), "agent", metav1.GetOptions{})
 	require.NoError(t, err)
@@ -62,10 +50,33 @@ func gitOpsFixture(t *testing.T, prune bool) (*fixture, *commit.Fake, context.Co
 		"agents/agent-manager/agent.yaml":         []byte(ToYAML(BuildOCIRepository("kagent", f.svc.cfg.Compose))),
 		"agents/agent-manager/gitops.yaml":        []byte(ToYAML(BuildHelmRelease("gitops", "kagent", values, f.svc.cfg.Compose))),
 	})
+	return f, fake, context.Background()
+}
+
+// fromGit gives f the Kustomization flux-system/agents, which builds ./agents
+// of giantswarm/fleet on main, and the caller a GitHub grant whose remote is
+// the returned fake, with no branch yet.
+func fromGit(t *testing.T, f *fixture, prune bool) *commit.Fake {
+	t.Helper()
+	fake := commit.NewFake()
+	f.svc.cfg.GitHub = func(token string) (GitHubRemote, error) {
+		require.Equal(t, "ghu_person", token)
+		return fake, nil
+	}
 	f.svc.cfg.GitHubUser = func(context.Context) (*GitHubUserAccessToken, error) {
 		return &GitHubUserAccessToken{Login: "jane", Token: "ghu_person", App: "agent-manager"}, nil // #nosec G101 -- fixture grant
 	}
-	return f, fake, context.Background()
+	mustCreate(t, f, ksGVR, &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": "kustomize.toolkit.fluxcd.io/v1", "kind": "Kustomization",
+		"metadata": map[string]any{"name": "agents", "namespace": "flux-system"},
+		"spec":     map[string]any{"path": "./agents", "prune": prune, "sourceRef": map[string]any{"kind": "GitRepository", "name": "fleet"}},
+	}})
+	mustCreate(t, f, gitRepoGVR, &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": "source.toolkit.fluxcd.io/v1", "kind": "GitRepository",
+		"metadata": map[string]any{"name": "fleet", "namespace": "flux-system"},
+		"spec":     map[string]any{"url": "https://github.com/giantswarm/fleet", "ref": map[string]any{"branch": "main"}},
+	}})
+	return fake
 }
 
 func filesByPath(c *CommitResult) map[string]CommitFile {
@@ -702,6 +713,94 @@ func TestCommitUpdateRewritesTheReleaseFile(t *testing.T) {
 	_, err = f.svc.Update(ctx, Update{Name: "verifier", Description: str("x"), WriteOptions: WriteOptions{Mode: ModeCommit}})
 	require.ErrorIs(t, err, ErrConflict)
 	assert.Contains(t, err.Error(), "use mode apply")
+}
+
+// In mode commit git is the source of an agent's values: a write that
+// rewrites the release's file starts from spec.values of that file on the
+// base branch, not from the live release's. A change merged that Flux has not
+// applied yet stays, and the write's own change goes on top of it; the
+// answer's before is git's (giantswarm/agent-manager#530). update_agent_access
+// saves through update_agent's path.
+func TestCommitWritesStartFromTheReleaseFileInGit(t *testing.T) {
+	const file = "agents/agent-manager/alert-review.yaml"
+	commitMode := WriteOptions{Mode: ModeCommit}
+	for _, tc := range []struct {
+		name string
+		// write saves the agent in mode commit, checks its answer's before
+		// and returns its pull request.
+		write func(t *testing.T, svc *Service) *CommitResult
+		// own checks the write's own change in the values of the file.
+		own func(t *testing.T, values map[string]any)
+	}{
+		{"update_agent", func(t *testing.T, svc *Service) *CommitResult {
+			res, err := svc.UpdateAs(dana(t), "update_agent", Update{Name: "alert-review", DisplayName: str("Alert review"), WriteOptions: commitMode})
+			require.NoError(t, err)
+			assert.Equal(t, "Reviews the alerts", res.Before["agent"].(map[string]any)["description"])
+			return res.Commit
+		}, func(t *testing.T, values map[string]any) {
+			assert.Equal(t, "Alert review", values["agent"].(map[string]any)["displayName"])
+		}},
+		{"set_agent_approval", func(t *testing.T, svc *Service) *CommitResult {
+			res, err := svc.SetApproval(dana(t), SetApproval{Name: "alert-review", Settings: map[string]string{"tool:x_github_create_issue": "Block"}, WriteOptions: commitMode})
+			require.NoError(t, err)
+			assert.Contains(t, res.Before.Tools, ToolEntry{Selector: "tool:x_github_create_issue", Setting: "Ask"})
+			return res.Commit
+		}, func(t *testing.T, values map[string]any) {
+			assert.Contains(t, values[ToolsValuesKey], map[string]any{"tool:x_github_create_issue": "Block"})
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			a := newApprovalFixture(t, nil)
+			fake := fromGit(t, a.fixture, true)
+			hr, err := a.dyn.Resource(hrGVR).Namespace("kagent").Get(t.Context(), "alert-review", metav1.GetOptions{})
+			require.NoError(t, err)
+			hr.SetLabels(map[string]string{KustomizationNameLabel: "agents", KustomizationNamespaceLabel: "flux-system"})
+			_, err = a.dyn.Resource(hrGVR).Namespace("kagent").Update(t.Context(), hr, metav1.UpdateOptions{})
+			require.NoError(t, err)
+			// Merged, and not applied by Flux yet: a description and a tool
+			// entry the live release lacks.
+			merged := runtime.DeepCopyJSON(mustValues(hr))
+			merged["agent"].(map[string]any)["description"] = "Reviews the alerts"
+			merged[ToolsValuesKey] = append(merged[ToolsValuesKey].([]any), map[string]any{"tool:x_github_create_issue": "Ask"})
+			fake.AddBranch(fleetRepo, "main", map[string][]byte{
+				"agents/kustomization.yaml":               []byte("resources:\n  - agent-manager\n"),
+				"agents/agent-manager/kustomization.yaml": []byte("resources:\n  - alert-review.yaml\n"),
+				file: []byte(ToYAML(BuildHelmRelease("alert-review", "kagent", merged, a.svc.cfg.Compose))),
+			})
+
+			pr := tc.write(t, a.svc)
+			require.Len(t, fake.PullRequests(), 1)
+			var written struct {
+				Spec struct {
+					Values map[string]any `json:"values"`
+				} `json:"spec"`
+			}
+			require.NoError(t, yaml.Unmarshal(fake.Files(fleetRepo, pr.Branch)[file], &written))
+			assert.Equal(t, "Reviews the alerts", written.Spec.Values["agent"].(map[string]any)["description"], "the merged change stays")
+			tc.own(t, written.Spec.Values)
+		})
+	}
+}
+
+// A write in mode commit starts from the release's file in git, so a file
+// there that does not hold the agent's HelmRelease is refused, naming the
+// file, and no pull request opens.
+func TestCommitUpdateRefusesAReleaseFileThatIsNotTheAgents(t *testing.T) {
+	for _, tc := range []struct{ name, content string }{
+		{"not YAML", "spec: [\n"},
+		{"another kind", "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: gitops\n  namespace: kagent\n"},
+		{"another release", "apiVersion: helm.toolkit.fluxcd.io/v2\nkind: HelmRelease\nmetadata:\n  name: other\n  namespace: kagent\n"},
+		{"values that are no map", "apiVersion: helm.toolkit.fluxcd.io/v2\nkind: HelmRelease\nmetadata:\n  name: gitops\n  namespace: kagent\nspec:\n  values: none\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f, fake, ctx := gitOpsFixture(t, true)
+			require.NoError(t, fake.Commit(ctx, fleetRepo, "main", "hand-made", map[string][]byte{"agents/agent-manager/gitops.yaml": []byte(tc.content)}))
+			_, err := f.svc.Update(ctx, Update{Name: "gitops", Description: str("reviews"), WriteOptions: WriteOptions{Mode: ModeCommit}})
+			require.ErrorIs(t, err, ErrConflict)
+			assert.Contains(t, err.Error(), "agents/agent-manager/gitops.yaml")
+			assert.Empty(t, fake.PullRequests())
+		})
+	}
 }
 
 func TestCommitDeleteOpensTheRemovingPullRequest(t *testing.T) {

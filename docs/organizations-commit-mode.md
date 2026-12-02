@@ -124,6 +124,10 @@ Secret. Commits, over MCP and REST, use the configured RFC 8693 manager App gran
   non-Secret object whose file name would contain `secret` or `credential` is refused.
 - The values the files carry are what git says: an update starts from the file in git,
   not from the live object, so the API server's defaults do not enter the repository.
+  The agent tools follow the same rule: `update_agent`, `update_agent_access` and
+  `set_agent_approval` in mode commit start from `spec.values` of the agent's file, so
+  a change that is merged and that Flux has not applied yet stays (see "Write modes"
+  in the README).
 
 ## The public path
 

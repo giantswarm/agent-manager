@@ -21,6 +21,7 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/client-go/dynamic"
+	"sigs.k8s.io/yaml"
 )
 
 // The Flux objects commit mode follows from a namespace to the repository
@@ -375,6 +376,30 @@ func (s *Service) releaseLocation(ctx context.Context, st *site, hr *unstructure
 	return loc, err
 }
 
+// releaseInGit is where a write in mode commit of hr, an existing release of
+// the site, lands (releaseLocation, with the rules of siteCommit), and what it
+// starts from: the commit, the path of hr's file, and spec.values of that
+// file on the base branch (releaseFileValues).
+func (s *Service) releaseInGit(ctx context.Context, st *site, hr *unstructured.Unstructured, w WriteOptions) (*agentCommit, string, map[string]any, error) {
+	public, err := s.publicPath(ctx, st)
+	if err != nil {
+		return nil, "", nil, err
+	}
+	loc, err := s.releaseLocation(ctx, st, hr, w)
+	if err != nil {
+		return nil, "", nil, err
+	}
+	c, err := s.siteCommit(ctx, st, loc, public, w.Repository != "")
+	if err != nil {
+		return nil, "", nil, err
+	}
+	p, values, err := c.releaseFileValues(ctx, hr)
+	if err != nil {
+		return nil, "", nil, err
+	}
+	return c, p, values, nil
+}
+
 // gitOpsRefusal is apply mode's answer for a release applied from git: it
 // names mode commit and, when it can be read, the target.
 func (s *Service) gitOpsRefusal(ctx context.Context, dyn dynamic.Interface, hr *unstructured.Unstructured) error {
@@ -558,9 +583,65 @@ func (c *agentCommit) requireReleaseFile(ctx context.Context, hr *unstructured.U
 		return "", err
 	}
 	if !ok {
-		return "", conflictf("HelmRelease %s/%s is not in agent-manager's directory %s of %s (no %s there): change it in the file that defines it", hr.GetNamespace(), hr.GetName(), c.loc.directory().Path(), c.loc.Repository, p)
+		return "", c.releaseFileMissing(hr, p)
 	}
 	return p, nil
+}
+
+// releaseFileMissing is requireReleaseFile's refusal of hr, whose file p
+// agent-manager's directory does not carry.
+func (c *agentCommit) releaseFileMissing(hr *unstructured.Unstructured, p string) error {
+	return conflictf("HelmRelease %s/%s is not in agent-manager's directory %s of %s (no %s there): change it in the file that defines it", hr.GetNamespace(), hr.GetName(), c.loc.directory().Path(), c.loc.Repository, p)
+}
+
+// releaseFileValues is requireReleaseFile that also reads the file on the
+// base branch: its path, and spec.values of the agent's HelmRelease in it,
+// {} when it has none. In mode commit git is the source of an agent's
+// values: a write that rewrites the release's file starts from these, not
+// from the live release's, which lack a merged change until Flux applies it.
+// A file that does not hold hr, a HelmRelease of its name (and of its
+// namespace, when the file names one) whose spec.values is a map, is refused
+// with a conflict that names the file.
+func (c *agentCommit) releaseFileValues(ctx context.Context, hr *unstructured.Unstructured) (string, map[string]any, error) {
+	p := c.file("HelmRelease", hr.GetName())
+	content, err := c.remote.ReadFile(ctx, c.loc.Repository, c.loc.Branch, p)
+	if errors.Is(err, commit.ErrFileNotFound) {
+		return "", nil, c.releaseFileMissing(hr, p)
+	}
+	if err != nil {
+		return "", nil, commitError(c.gh, err)
+	}
+	values, err := decodeReleaseValues(content, hr)
+	if err != nil {
+		return "", nil, conflictf("%s in %s on %s does not hold HelmRelease %s/%s (%v), and a write in mode commit starts from the values of that file: correct the file in git, then call again; nothing was written", p, c.loc.Repository, c.loc.Branch, hr.GetNamespace(), hr.GetName(), err)
+	}
+	return p, values, nil
+}
+
+// decodeReleaseValues decodes content as the HelmRelease hr and returns its
+// spec.values, {} when it has none. Numbers decode as the API server gives
+// them (int64 or float64), as the live release's do.
+func decodeReleaseValues(content []byte, hr *unstructured.Unstructured) (map[string]any, error) {
+	doc, err := yaml.YAMLToJSON(content)
+	if err != nil {
+		return nil, err
+	}
+	obj := &unstructured.Unstructured{}
+	if err := obj.UnmarshalJSON(doc); err != nil {
+		// The decoder's message quotes the whole file.
+		return nil, errors.New("it holds no Kubernetes object")
+	}
+	if obj.GetKind() != "HelmRelease" || obj.GetName() != hr.GetName() || (obj.GetNamespace() != "" && obj.GetNamespace() != hr.GetNamespace()) {
+		return nil, fmt.Errorf("it holds %s %s", obj.GetKind(), path.Join(obj.GetNamespace(), obj.GetName()))
+	}
+	values, _, err := unstructured.NestedMap(obj.Object, "spec", "values")
+	if err != nil {
+		return nil, err
+	}
+	if values == nil {
+		values = map[string]any{}
+	}
+	return values, nil
 }
 
 // open decides the files against the base (layout.Build) and lands them as

@@ -1468,7 +1468,9 @@ func (s *Service) requireTargetMuster(st *site) error {
 // ValidateUpdate is update_agent without the write, under the write's
 // ownership rule: a GitOps-owned release is refused in mode apply and
 // validated in mode commit, the mode whose pull request writes it. The commit
-// target itself (the repository, the release's file) is the write's check.
+// target itself (the repository, the release's file) is the write's check,
+// and so are the values of that file, which the write starts from in mode
+// commit: this validates the change on the live release's values.
 func (s *Service) ValidateUpdate(ctx context.Context, upd Update) (*ValidateResult, error) {
 	if err := rejectRemoved(upd.removed()...); err != nil {
 		return nil, err
@@ -1492,7 +1494,8 @@ func (s *Service) ValidateUpdate(ctx context.Context, upd Update) (*ValidateResu
 		return nil, err
 	}
 	res := &ValidateResult{Mode: "update"}
-	values, before, err := s.mergedValues(ctx, st, upd, hr)
+	live, _, _ := unstructured.NestedMap(hr.Object, "spec", "values")
+	values, before, err := s.mergedValues(ctx, st, upd, hr, live)
 	if err != nil {
 		if !isDomainError(err) {
 			return nil, err
@@ -1812,11 +1815,14 @@ func mergeSkillsGitAuth(values map[string]any, own *string, cfg ComposeConfig) {
 	}
 }
 
-// mergedValues applies an Update to the release's current values and returns
-// (after, before). Skills or plugins given replace their list and are pinned;
-// refreshSkills re-pins every git skill and git plugin to the head of its ref
-// (the default branch unless the request names one).
-func (s *Service) mergedValues(ctx context.Context, st *site, upd Update, hr *unstructured.Unstructured) (map[string]any, map[string]any, error) {
+// mergedValues applies an Update to current, the release's current values,
+// and returns (after, before): the live release's in mode apply, its file's
+// in git in mode commit (releaseInGit). The other reads of the live release
+// hr (its generation, its spec.valuesFrom, the chart version it runs) stay
+// the live release's. Skills or plugins given replace their list and are
+// pinned; refreshSkills re-pins every git skill and git plugin to the head of
+// its ref (the default branch unless the request names one).
+func (s *Service) mergedValues(ctx context.Context, st *site, upd Update, hr *unstructured.Unstructured, current map[string]any) (map[string]any, map[string]any, error) {
 	if upd.ExpectedGeneration != nil && *upd.ExpectedGeneration != hr.GetGeneration() {
 		return nil, nil, conflictf("agent %s/%s changed since it was read (generation %d now, expectedGeneration %d): read it again with get_agent and apply the change to what it holds now", hr.GetNamespace(), upd.Name, hr.GetGeneration(), *upd.ExpectedGeneration)
 	}
@@ -1825,7 +1831,6 @@ func (s *Service) mergedValues(ctx context.Context, st *site, upd Update, hr *un
 			return nil, nil, err
 		}
 	}
-	current, _, _ := unstructured.NestedMap(hr.Object, "spec", "values")
 	if current == nil {
 		current = map[string]any{}
 	}
@@ -2058,7 +2063,18 @@ func (s *Service) update(ctx context.Context, st *site, upd Update) (*UpdateResu
 	if err != nil {
 		return nil, err
 	}
-	after, before, err := s.mergedValues(ctx, st, upd, hr)
+	// Mode apply changes the live release's values. Mode commit changes the
+	// values of its file in git, the source: a change merged that Flux has
+	// not applied yet is in git only, and stays.
+	current, _, _ := unstructured.NestedMap(hr.Object, "spec", "values")
+	var c *agentCommit
+	var file string
+	if upd.Mode == ModeCommit {
+		if c, file, current, err = s.releaseInGit(ctx, st, hr, upd.WriteOptions); err != nil {
+			return nil, err
+		}
+	}
+	after, before, err := s.mergedValues(ctx, st, upd, hr, current)
 	if err != nil {
 		return nil, err
 	}
@@ -2086,7 +2102,7 @@ func (s *Service) update(ctx context.Context, st *site, upd Update) (*UpdateResu
 	res := &UpdateResult{Before: before, After: after, Changed: changed, RequestedBy: RequestedBy(ctx), WriteOutcome: WriteOutcome{Mode: upd.Mode, DryRun: upd.DryRun}}
 	res.Manifests = st.manifests(upd.Name, after)
 	if upd.Mode == ModeCommit {
-		return s.updateCommit(ctx, st, upd, hr, res)
+		return s.updateCommit(ctx, st, upd, hr, c, file, res)
 	}
 	if upd.DryRun {
 		agent, err := s.get(ctx, st, upd.Name)
@@ -2133,36 +2149,19 @@ func (s *Service) update(ctx context.Context, st *site, upd Update) (*UpdateResu
 	return res, nil
 }
 
-// updateCommit is Update in commit mode: the release's file in
-// agent-manager's directory rewritten with the merged values, in one pull
-// request as the caller; a release defined elsewhere in the repository is
-// refused. Nothing is written live.
-func (s *Service) updateCommit(ctx context.Context, st *site, upd Update, hr *unstructured.Unstructured, res *UpdateResult) (*UpdateResult, error) {
+// updateCommit is Update in commit mode: the release's file p in
+// agent-manager's directory of c's target (releaseInGit), rewritten with the
+// merged values, in one pull request as the caller. Nothing is written live.
+func (s *Service) updateCommit(ctx context.Context, st *site, upd Update, hr *unstructured.Unstructured, c *agentCommit, p string, res *UpdateResult) (*UpdateResult, error) {
 	ns := st.ns()
-	public, err := s.publicPath(ctx, st)
-	if err != nil {
-		return nil, err
-	}
-	loc, err := s.releaseLocation(ctx, st, hr, upd.WriteOptions)
-	if err != nil {
-		return nil, err
-	}
-	c, err := s.siteCommit(ctx, st, loc, public, upd.Repository != "")
-	if err != nil {
-		return nil, err
-	}
-	p, err := c.requireReleaseFile(ctx, hr)
-	if err != nil {
-		return nil, err
-	}
 	title := fmt.Sprintf("chore(agents): update agent %s in %s", upd.Name, ns)
 	body := fmt.Sprintf("Updates the agent `%s` in namespace `%s`: %s.", upd.Name, ns, strings.Join(res.Changed, ", "))
+	var err error
 	if res.Commit, err = c.open(ctx, map[string][]byte{p: []byte(res.Manifests.HelmRelease)}, nil, commitBranch("update", ns, upd.Name), title, body, upd.DryRun); err != nil {
 		return nil, err
 	}
 	if !upd.DryRun {
-		before, _, _ := unstructured.NestedMap(hr.Object, "spec", "values")
-		s.logAccessChanges(ctx, upd.tool, ns+"/"+upd.Name, before, res.After)
+		s.logAccessChanges(ctx, upd.tool, ns+"/"+upd.Name, res.Before, res.After)
 		if err := s.settleSave(ctx, st, upd, hr, res.After, res, true); err != nil {
 			return nil, err
 		}
