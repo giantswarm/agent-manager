@@ -92,6 +92,13 @@ func (s *Service) SetApproval(ctx context.Context, in SetApproval) (*SetApproval
 		return nil, err
 	}
 	values, _, _ := unstructured.NestedMap(hr.Object, "spec", "values")
+	if mode == ModeCommit {
+		// The save starts from the release's file in git (Update), so the
+		// list it changes is that file's.
+		if _, _, values, err = s.releaseInGit(ctx, st, hr, in.WriteOptions); err != nil {
+			return nil, err
+		}
+	}
 	before, beforeDef := toolListFromValues(values)
 	if before == nil {
 		return nil, invalidf("agent %s has no tool list to set approvals on; give it one with update_agent_access", st.describe(in.Name))

@@ -62,11 +62,10 @@ func TestMergedValuesTags(t *testing.T) {
 			require.NoError(t, err)
 			values := mustValues(hr)
 			values["agent"].(map[string]any)["tags"] = tc.current
-			hr.Object["spec"].(map[string]any)["values"] = values
 			st, err := f.svc.site(ctx, Location{})
 			require.NoError(t, err)
 
-			after, before, err := f.svc.mergedValues(ctx, st, Update{Name: "verifier", Tags: tc.upd}, hr)
+			after, before, err := f.svc.mergedValues(ctx, st, Update{Name: "verifier", Tags: tc.upd}, hr, values)
 			require.NoError(t, err)
 			assert.Equal(t, tc.current, before["agent"].(map[string]any)["tags"])
 			got, ok := after["agent"].(map[string]any)["tags"]
