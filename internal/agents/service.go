@@ -2362,20 +2362,13 @@ func (s *Service) sourceToRemove(ctx context.Context, dyn dynamic.Interface, hr 
 
 // deleteCommit is Delete in commit mode: the release's file removed from
 // agent-manager's directory, with the chart source's file when no other
-// release references it, in one pull request as the caller. Nothing is
-// deleted live; a Kustomization that does not prune leaves the release after
-// the merge, which the answer names.
+// release references it, in one pull request as the caller. The target is
+// found as for the other writes of the release (releaseCommit), and the file
+// must hold the release (requireReleaseFile). Nothing is deleted live; a
+// Kustomization that does not prune leaves the release after the merge,
+// which the answer names.
 func (s *Service) deleteCommit(ctx context.Context, st *site, hr *unstructured.Unstructured, w WriteOptions, res *DeleteResult) (*DeleteResult, error) {
-	dyn := st.flux
-	public, err := s.publicPath(ctx, st)
-	if err != nil {
-		return nil, err
-	}
-	loc, named, err := s.releaseLocation(ctx, st, hr, w)
-	if err != nil {
-		return nil, err
-	}
-	c, err := s.siteCommit(ctx, st, loc, public, named)
+	c, err := s.releaseCommit(ctx, st, hr, w)
 	if err != nil {
 		return nil, err
 	}
@@ -2384,7 +2377,7 @@ func (s *Service) deleteCommit(ctx context.Context, st *site, hr *unstructured.U
 		return nil, err
 	}
 	remove := []string{p}
-	source, kept := s.sourceToRemove(ctx, dyn, hr)
+	source, kept := s.sourceToRemove(ctx, st.flux, hr)
 	if source != "" {
 		remove = append(remove, c.file(kindOCIRepository, source))
 	} else {
@@ -2396,7 +2389,7 @@ func (s *Service) deleteCommit(ctx context.Context, st *site, hr *unstructured.U
 	if res.Commit, err = c.open(ctx, nil, remove, commitBranch("delete", ns, name), title, body, w.DryRun); err != nil {
 		return nil, err
 	}
-	if !loc.prune && loc.kustomization != "" {
+	if loc := c.loc; !loc.prune && loc.kustomization != "" {
 		res.Commit.LiveSteps = append(res.Commit.LiveSteps, fmt.Sprintf("Kustomization %s does not prune: after the merge, delete HelmRelease %s/%s by hand (kubectl delete helmrelease -n %s %s)", loc.kustomization, ns, name, ns, name))
 	}
 	s.log.Info("agent delete committed", UserAttr(ctx), "namespace", ns, "name", name, "repository", res.Commit.Repository, "pullRequest", res.Commit.PullRequest, "dryRun", w.DryRun)

@@ -185,7 +185,7 @@ func (s *Service) ownKustomization(ctx context.Context, st *site, obj *unstructu
 }
 
 // withKustomization is loc, the target of an existing release, with what a
-// write of the release compares its file with (decodeReleaseValues): the
+// write or a delete of the release compares its file with (decodeRelease): the
 // spec.targetNamespace and the inventory of the Kustomization that applies
 // the target, read as the caller. Only a target that the resolver found has
 // a Kustomization: a target the caller names, and an organization's content

@@ -908,18 +908,45 @@ func TestCommitWritesStartFromTheReleaseFileInGit(t *testing.T) {
 	}
 }
 
-// A write in mode commit starts from the release's file in git, so a file
-// there that does not hold the agent's HelmRelease is refused, naming the
-// file, and no pull request opens. The file holds it when it is a
-// HelmRelease of its API group and of its name, and not a second release of
-// another namespace that the Kustomization applies too: one its inventory
-// lists, while no spec.targetNamespace overrides the file's namespace
-// (giantswarm/agent-manager#532). A file of another namespace that the build
-// moves into the release's namespace, one that names no namespace, and null
-// values are accepted.
-func TestCommitUpdateStartsOnlyFromTheAgentsReleaseFile(t *testing.T) {
+// A write in mode commit starts from the release's file in git, and a delete
+// removes that file, so a file there that does not hold the agent's
+// HelmRelease is refused, naming the file, and no pull request opens. The
+// file holds it when it is a HelmRelease of its API group and of its name,
+// and not a second release of another namespace that the Kustomization
+// applies too: one its inventory lists, while no spec.targetNamespace
+// overrides the file's namespace (giantswarm/agent-manager#532, and #538 for
+// the delete, which would remove that release and leave the agent's). A file
+// of another namespace that the build moves into the release's namespace,
+// and one that names no namespace, are accepted: the update rewrites it, the
+// delete removes it. Null values are {}; values that are no map refuse only
+// the update, which starts from them.
+func TestCommitUpdateAndDeleteTakeOnlyTheAgentsReleaseFile(t *testing.T) {
+	const file = "agents/agent-manager/gitops.yaml"
 	const release = "apiVersion: helm.toolkit.fluxcd.io/v2\nkind: HelmRelease\nmetadata:\n  name: gitops\n"
 	const otherNamespace = release + "  namespace: default\nspec:\n  values:\n    agent:\n      name: gitops\n    modelConfig:\n      name: default-model-config\n"
+	writes := []struct {
+		tool string
+		// startsFromValues: the write starts from spec.values of the file.
+		startsFromValues bool
+		// action is what the pull request does with a file it accepts.
+		action string
+		write  func(ctx context.Context, svc *Service) (*CommitResult, error)
+	}{
+		{"update_agent", true, "update", func(ctx context.Context, svc *Service) (*CommitResult, error) {
+			res, err := svc.Update(ctx, Update{Name: "gitops", Description: str("reviews"), WriteOptions: WriteOptions{Mode: ModeCommit}})
+			if err != nil {
+				return nil, err
+			}
+			return res.Commit, nil
+		}},
+		{"delete_agent", false, "remove", func(ctx context.Context, svc *Service) (*CommitResult, error) {
+			res, err := svc.Delete(ctx, In(""), "gitops", false, WriteOptions{Mode: ModeCommit})
+			if err != nil {
+				return nil, err
+			}
+			return res.Commit, nil
+		}},
+	}
 	for _, tc := range []struct {
 		name, content string
 		// kustomization is agents/kustomization.yaml in git, unchanged when
@@ -930,45 +957,53 @@ func TestCommitUpdateStartsOnlyFromTheAgentsReleaseFile(t *testing.T) {
 		// default/gitops.
 		targetNamespace string
 		listed          bool
-		refused         bool
+		// refused: the file does not hold the release, and every write
+		// refuses it; badValues: it holds the release, and only a write that
+		// starts from its values refuses it.
+		refused, badValues bool
 	}{
-		{"not YAML", "spec: [\n", "", "", false, true},
-		{"another kind", "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: gitops\n  namespace: kagent\n", "", "", false, true},
-		{"no apiVersion", "kind: HelmRelease\nmetadata:\n  name: gitops\n", "", "", false, true},
-		{"another group", "apiVersion: example.com/v1\nkind: HelmRelease\nmetadata:\n  name: gitops\n", "", "", false, true},
-		{"another release", "apiVersion: helm.toolkit.fluxcd.io/v2\nkind: HelmRelease\nmetadata:\n  name: other\n  namespace: kagent\n", "", "", false, true},
-		{"values that are no map", release + "spec:\n  values: none\n", "", "", false, true},
-		{"a second release of another namespace", otherNamespace, "", "", true, true},
-		{"another namespace that spec.targetNamespace overrides", otherNamespace, "", "kagent", true, false},
-		{"another namespace that a kustomization.yaml overrides", otherNamespace, "namespace: kagent\nresources:\n  - agent-manager\n", "", false, false},
-		{"no namespace and null values", release + "spec:\n  values:\n", "", "", false, false},
+		{"not YAML", "spec: [\n", "", "", false, true, false},
+		{"another kind", "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: gitops\n  namespace: kagent\n", "", "", false, true, false},
+		{"no apiVersion", "kind: HelmRelease\nmetadata:\n  name: gitops\n", "", "", false, true, false},
+		{"another group", "apiVersion: example.com/v1\nkind: HelmRelease\nmetadata:\n  name: gitops\n", "", "", false, true, false},
+		{"another release", "apiVersion: helm.toolkit.fluxcd.io/v2\nkind: HelmRelease\nmetadata:\n  name: other\n  namespace: kagent\n", "", "", false, true, false},
+		{"values that are no map", release + "spec:\n  values: none\n", "", "", false, false, true},
+		{"a second release of another namespace", otherNamespace, "", "", true, true, false},
+		{"another namespace that spec.targetNamespace overrides", otherNamespace, "", "kagent", true, false, false},
+		{"another namespace that a kustomization.yaml overrides", otherNamespace, "namespace: kagent\nresources:\n  - agent-manager\n", "", false, false, false},
+		{"no namespace and null values", release + "spec:\n  values:\n", "", "", false, false, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			f, fake, ctx := gitOpsFixture(t, true)
-			if tc.targetNamespace != "" {
-				ks, err := f.dyn.Resource(ksGVR).Namespace("flux-system").Get(ctx, "agents", metav1.GetOptions{})
-				require.NoError(t, err)
-				require.NoError(t, unstructured.SetNestedField(ks.Object, tc.targetNamespace, "spec", "targetNamespace"))
-				_, err = f.dyn.Resource(ksGVR).Namespace("flux-system").Update(ctx, ks, metav1.UpdateOptions{})
-				require.NoError(t, err)
+			for _, w := range writes {
+				t.Run(w.tool, func(t *testing.T) {
+					f, fake, ctx := gitOpsFixture(t, true)
+					if tc.targetNamespace != "" {
+						ks, err := f.dyn.Resource(ksGVR).Namespace("flux-system").Get(ctx, "agents", metav1.GetOptions{})
+						require.NoError(t, err)
+						require.NoError(t, unstructured.SetNestedField(ks.Object, tc.targetNamespace, "spec", "targetNamespace"))
+						_, err = f.dyn.Resource(ksGVR).Namespace("flux-system").Update(ctx, ks, metav1.UpdateOptions{})
+						require.NoError(t, err)
+					}
+					if tc.listed {
+						listIn(t, f, "flux-system", "agents", releaseID("default", "gitops"))
+					}
+					files := map[string][]byte{file: []byte(tc.content)}
+					if tc.kustomization != "" {
+						files["agents/kustomization.yaml"] = []byte(tc.kustomization)
+					}
+					require.NoError(t, fake.Commit(ctx, fleetRepo, "main", "hand-made", files))
+					res, err := w.write(ctx, f.svc)
+					if refused := tc.refused || tc.badValues && w.startsFromValues; !refused {
+						require.NoError(t, err)
+						assert.Len(t, fake.PullRequests(), 1)
+						assert.Equal(t, w.action, filesByPath(res)[file].Action)
+						return
+					}
+					require.ErrorIs(t, err, ErrConflict)
+					assert.Contains(t, err.Error(), file)
+					assert.Empty(t, fake.PullRequests())
+				})
 			}
-			if tc.listed {
-				listIn(t, f, "flux-system", "agents", releaseID("default", "gitops"))
-			}
-			files := map[string][]byte{"agents/agent-manager/gitops.yaml": []byte(tc.content)}
-			if tc.kustomization != "" {
-				files["agents/kustomization.yaml"] = []byte(tc.kustomization)
-			}
-			require.NoError(t, fake.Commit(ctx, fleetRepo, "main", "hand-made", files))
-			_, err := f.svc.Update(ctx, Update{Name: "gitops", Description: str("reviews"), WriteOptions: WriteOptions{Mode: ModeCommit}})
-			if !tc.refused {
-				require.NoError(t, err)
-				assert.Len(t, fake.PullRequests(), 1)
-				return
-			}
-			require.ErrorIs(t, err, ErrConflict)
-			assert.Contains(t, err.Error(), "agents/agent-manager/gitops.yaml")
-			assert.Empty(t, fake.PullRequests())
 		})
 	}
 }

@@ -629,10 +629,15 @@ standard manifests a kubectl or GitOps user would apply, returns them on
   change that is merged and that Flux has not applied yet stays, and the
   write's own change goes on top of it; the answer's `before` is the file's.
   A file there that does not hold the agent's HelmRelease is refused with
-  `conflict`, naming the file. This includes a second release of another
+  `conflict`, naming the file, by these writes, by `delete_agent`, which
+  would remove that file, and by `move_agent`, which removes its source's.
+  This includes a second release of another
   namespace: the file names a namespace other than the agent's, the
   Kustomization sets no `spec.targetNamespace`, and its inventory lists that
-  release. agent-manager reads the Kustomization as the caller for this check.
+  release. A delete of that file would prune that release and leave the
+  agent's. agent-manager reads the Kustomization as the caller for this check.
+  `delete_agent` does not read the file's `spec.values`: it removes a file that
+  holds the agent's HelmRelease whatever its values are.
   A target that the caller names where agent-manager finds none, and an
   organization's content path for a caller who may not read the
   organization's Kustomization, get no namespace check, and neither does a

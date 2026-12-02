@@ -175,7 +175,8 @@ Secret. Commits, over MCP and REST, use the configured RFC 8693 manager App gran
   `set_agent_approval` in mode commit start from `spec.values` of the agent's file, so
   a change that is merged and that Flux has not applied yet stays (see "Write modes"
   in the README). A file that holds a second release of another namespace is refused
-  only for a caller who can read the organization's Kustomization: for other callers,
+  by these writes and by `delete_agent` in mode commit, which would remove it, only for
+  a caller who can read the organization's Kustomization: for other callers,
   agent-manager cannot see its `spec.targetNamespace` or its inventory.
 
 ## The public path
