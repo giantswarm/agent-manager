@@ -209,8 +209,8 @@ github.com/giantswarm/mcp-toolkit/k8s v0.1.1 h1:KC381ujW0KnrVGwAiTWVjumTDiKPTzU8
 github.com/giantswarm/mcp-toolkit/k8s v0.1.1/go.mod h1:d+zx97K4YZMfRhfUiwxR3490YMPD3LnHGey2xcmodqg=
 github.com/giantswarm/mcp-toolkit/telemetry v0.1.1 h1:quKzabXlRbfGSzMiQvN0S4NFq00mY3oumYv9GxXt1dE=
 github.com/giantswarm/mcp-toolkit/telemetry v0.1.1/go.mod h1:1ts4TRPB1lhCv+ejw4g4zUbCVzjSqF4yQp3+W95uvok=
-github.com/giantswarm/organization-operator v1.6.5-0.20261201131641-9fed4b529952 h1:rOh3SZcqCDYS9R8ehHKXfS07vROaBVfAAgqagz9luuc=
-github.com/giantswarm/organization-operator v1.6.5-0.20261201131641-9fed4b529952/go.mod h1:NZ+GXEokFkZSENv/jJeQyX/yo0EXje9hi46XcZXNGJ8=
+github.com/giantswarm/organization-operator v1.6.5-0.20261201161840-58d28c18fbe1 h1:HjYqPdf2ix1QNFnnQBfAK4IxDndeDxEChnwqLve3u08=
+github.com/giantswarm/organization-operator v1.6.5-0.20261201161840-58d28c18fbe1/go.mod h1:NZ+GXEokFkZSENv/jJeQyX/yo0EXje9hi46XcZXNGJ8=
 github.com/go-jose/go-jose/v4 v4.1.9 h1:pKfeQkig1NmgK4hJrZYXLEYURXfoJB61Larw0uIW4gY=
 github.com/go-jose/go-jose/v4 v4.1.9/go.mod h1:x4oUasVrzR7071A4TnHLGSPpNOm2a21K9Kf04k1rs08=
 github.com/go-logr/logr v1.2.2/go.mod h1:jdQByPbusPIv2/zmleS9BjJVeZ6kBagPoEUsqbVz/1A=
