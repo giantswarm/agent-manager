@@ -5,10 +5,12 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 
 	"github.com/giantswarm/gitops-commit/provenance"
 	"github.com/giantswarm/gitops-commit/target"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 )
 
@@ -47,6 +49,33 @@ func (s *Service) resolvedLocation(ctx context.Context, st *site, labels map[str
 		}
 	}
 	return commitLocation{}, targetError(err)
+}
+
+// withTargetNamespace is loc, the target of an existing release, with the
+// spec.targetNamespace of the Kustomization that applies it, read as the
+// caller (kustomizationRead). Only a target that the resolver found has a
+// Kustomization: a target the caller names, and an organization's content
+// path found when the caller may not read the organization's Kustomization,
+// stay as they are, and so does a target whose Kustomization the caller may
+// not read. A write of the release then does not compare the namespace of its
+// file. The resolver (gitops-commit v0.12.1) reads the Kustomization but does
+// not return its spec.targetNamespace, so this is a second read; one read
+// needs the field in target.Target. Another failed read is targetError's.
+func (s *Service) withTargetNamespace(ctx context.Context, st *site, loc commitLocation) (commitLocation, error) {
+	namespace, name, ok := strings.Cut(loc.kustomization, "/")
+	if !ok {
+		return loc, nil
+	}
+	ks, err := st.flux.Resource(target.KustomizationGVR).Namespace(namespace).Get(ctx, name, metav1.GetOptions{})
+	switch {
+	case apierrors.IsForbidden(err):
+		return loc, nil
+	case err != nil:
+		return loc, targetError(fmt.Errorf("get Kustomization %s: %w", loc.kustomization, err))
+	}
+	loc.targetNamespace, _, _ = unstructured.NestedString(ks.Object, "spec", "targetNamespace")
+	loc.kustomizationRead = true
+	return loc, nil
 }
 
 // kustomizationRefused reports whether err is the API server refusing the

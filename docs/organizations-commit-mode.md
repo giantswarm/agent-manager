@@ -129,7 +129,9 @@ Secret. Commits, over MCP and REST, use the configured RFC 8693 manager App gran
   The agent tools follow the same rule: `update_agent`, `update_agent_access` and
   `set_agent_approval` in mode commit start from `spec.values` of the agent's file, so
   a change that is merged and that Flux has not applied yet stays (see "Write modes"
-  in the README).
+  in the README). A file that names another namespace than the agent's is refused
+  only for a caller who can read the organization's Kustomization: for other callers,
+  agent-manager cannot see its `spec.targetNamespace`.
 
 ## The public path
 

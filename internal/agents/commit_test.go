@@ -316,8 +316,10 @@ func TestCommitCreatePutsAnOrganizationsFirstAgentInItsContentPath(t *testing.T)
 // can read it gets its target. An organization's members may not read it:
 // create, update and delete in mode commit then go to the content path that
 // Kustomization builds from, as the first agent did, with no chart source file
-// and no Kustomization named in the answer. A refused read of a Kustomization
-// of another name stays forbidden.
+// and no Kustomization named in the answer; such an update keeps the rule of
+// before giantswarm/agent-manager#532 and does not compare the namespace of the
+// release's file. A refused read of a Kustomization of another name stays
+// forbidden.
 func TestCommitInAnOrganizationGoesToItsContentPathWhenItsKustomizationCannotBeRead(t *testing.T) {
 	f, fake, ctx := organizationFixture(t)
 	const dir = orgContent + "/agent-manager"
@@ -343,6 +345,14 @@ func TestCommitInAnOrganizationGoesToItsContentPathWhenItsKustomizationCannotBeR
 	created, err := f.svc.Create(ctx, create)
 	require.NoError(t, err)
 	assert.Equal(t, "flux-giantswarm/"+orgNS, created.Commit.Kustomization, "a caller who can read the Kustomization gets its target")
+
+	// The release's file names another namespace, and the Kustomization sets
+	// no spec.targetNamespace: a caller who reads the Kustomization is
+	// refused, and a caller who may not read it is not (the update below).
+	require.NoError(t, fake.Commit(ctx, orgRepo, "main", "hand-made", map[string][]byte{dir + "/first.yaml": []byte(ToYAML(BuildHelmRelease("first", "default", values("first"), f.svc.cfg.Compose)))}))
+	_, err = f.svc.Update(ctx, Update{Location: In(orgNS), Name: "first", Description: str("reviews"), WriteOptions: dry})
+	require.ErrorIs(t, err, ErrConflict)
+	assert.Contains(t, err.Error(), dir+"/first.yaml")
 
 	refuse(f, "get", ksGVR)
 	created, err = f.svc.Create(ctx, create)
@@ -799,26 +809,40 @@ func TestCommitWritesStartFromTheReleaseFileInGit(t *testing.T) {
 // A write in mode commit starts from the release's file in git, so a file
 // there that does not hold the agent's HelmRelease is refused, naming the
 // file, and no pull request opens. The file holds it when it is a
-// HelmRelease of its API group and of its name: a namespace that the
-// Kustomization's targetNamespace overrides is no other release, and null
-// values are none.
+// HelmRelease of its API group and of its name that Flux applies into the
+// release's namespace: a file of another namespace is another release
+// (giantswarm/agent-manager#532), unless the Kustomization's
+// spec.targetNamespace overrides its namespace. A file that names no
+// namespace, and null values, are accepted.
 func TestCommitUpdateStartsOnlyFromTheAgentsReleaseFile(t *testing.T) {
 	const release = "apiVersion: helm.toolkit.fluxcd.io/v2\nkind: HelmRelease\nmetadata:\n  name: gitops\n"
+	const otherNamespace = release + "  namespace: default\nspec:\n  values:\n    agent:\n      name: gitops\n    modelConfig:\n      name: default-model-config\n"
 	for _, tc := range []struct {
 		name, content string
-		refused       bool
+		// targetNamespace is spec.targetNamespace of the Kustomization that
+		// applies the file.
+		targetNamespace string
+		refused         bool
 	}{
-		{"not YAML", "spec: [\n", true},
-		{"another kind", "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: gitops\n  namespace: kagent\n", true},
-		{"no apiVersion", "kind: HelmRelease\nmetadata:\n  name: gitops\n", true},
-		{"another group", "apiVersion: example.com/v1\nkind: HelmRelease\nmetadata:\n  name: gitops\n", true},
-		{"another release", "apiVersion: helm.toolkit.fluxcd.io/v2\nkind: HelmRelease\nmetadata:\n  name: other\n  namespace: kagent\n", true},
-		{"values that are no map", release + "spec:\n  values: none\n", true},
-		{"another namespace", release + "  namespace: default\nspec:\n  values:\n    agent:\n      name: gitops\n    modelConfig:\n      name: default-model-config\n", false},
-		{"null values", release + "spec:\n  values:\n", false},
+		{"not YAML", "spec: [\n", "", true},
+		{"another kind", "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: gitops\n  namespace: kagent\n", "", true},
+		{"no apiVersion", "kind: HelmRelease\nmetadata:\n  name: gitops\n", "", true},
+		{"another group", "apiVersion: example.com/v1\nkind: HelmRelease\nmetadata:\n  name: gitops\n", "", true},
+		{"another release", "apiVersion: helm.toolkit.fluxcd.io/v2\nkind: HelmRelease\nmetadata:\n  name: other\n  namespace: kagent\n", "", true},
+		{"values that are no map", release + "spec:\n  values: none\n", "", true},
+		{"another namespace", otherNamespace, "", true},
+		{"another namespace that spec.targetNamespace overrides", otherNamespace, "kagent", false},
+		{"no namespace and null values", release + "spec:\n  values:\n", "", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f, fake, ctx := gitOpsFixture(t, true)
+			if tc.targetNamespace != "" {
+				ks, err := f.dyn.Resource(ksGVR).Namespace("flux-system").Get(ctx, "agents", metav1.GetOptions{})
+				require.NoError(t, err)
+				require.NoError(t, unstructured.SetNestedField(ks.Object, tc.targetNamespace, "spec", "targetNamespace"))
+				_, err = f.dyn.Resource(ksGVR).Namespace("flux-system").Update(ctx, ks, metav1.UpdateOptions{})
+				require.NoError(t, err)
+			}
 			require.NoError(t, fake.Commit(ctx, fleetRepo, "main", "hand-made", map[string][]byte{"agents/agent-manager/gitops.yaml": []byte(tc.content)}))
 			_, err := f.svc.Update(ctx, Update{Name: "gitops", Description: str("reviews"), WriteOptions: WriteOptions{Mode: ModeCommit}})
 			if !tc.refused {
