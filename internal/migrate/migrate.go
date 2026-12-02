@@ -801,7 +801,7 @@ func (r *Runner) planRelease(ctx context.Context, st *nsState, rel *release, cha
 			rep.Reason = fmt.Sprintf("in an organization namespace and %s, never written by this command: apply the diff in the organization's repository (replace muster.requireApproval: true with default: Ask, never just delete it), then run migrate again; the agent-platform-operator keeps the namespace's chart source on its major until a run finds every release there on %d.x values", rel.gitopsVia, to)
 		} else if rel.platform {
 			rep.Reason = "ships with the Agent Platform, never written by this command: it moves with the platform release"
-		} else if rel.gitops && !rel.external {
+		} else if rel.gitops {
 			rep.Reason = fmt.Sprintf("%s, never written by this command: apply the diff in the owning repository", rel.gitopsVia)
 		}
 		return rep
@@ -1037,7 +1037,7 @@ func (r *Runner) moveSource(ctx context.Context, st *nsState, dyn dynamic.Interf
 	if src.gitops || src.external || src.platform {
 		rep.Action, rep.Diff = ActionDiff, manifestDiff(src.obj, moved)
 		rep.Reason = "never written by this command: move the range in the owning repository together with its releases' values"
-		if src.gitops && !src.external {
+		if src.gitops {
 			rep.Reason = fmt.Sprintf("%s, never written by this command: move the range in the owning repository together with its releases' values", src.gitopsVia)
 		}
 		if src.platform {

@@ -271,10 +271,12 @@ func TestV3GitOpsOwnedReleaseGetsTheDiff(t *testing.T) {
 	rep := res.Reports[0]
 	rel := byRelease(rep)["flux-system/triage"]
 	require.Equal(t, ActionDiff, rel.Action)
+	require.Contains(t, rel.Reason, "applied by Flux Kustomization flux-giantswarm/flux", "an external release names what applies it")
 	require.Contains(t, rel.Diff, "-      requireApproval: true\n")
 	require.Contains(t, rel.Diff, "+    default: Ask\n")
 	src := bySource(rep)["flux-system/agent"]
 	require.Equal(t, ActionDiff, src.Action)
+	require.Contains(t, src.Reason, "applied by Flux Kustomization flux-giantswarm/flux", "an external source names what applies it")
 	require.Contains(t, src.Diff, "+    semver: '"+v3Target+"'\n")
 	require.Equal(t, approvalValues(), c.values(t, "flux-system", "triage"), "a GitOps-owned release is never written")
 	require.Empty(t, c.writes("flux-system"))

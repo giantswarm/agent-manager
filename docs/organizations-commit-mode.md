@@ -187,14 +187,16 @@ path or the public path.
 | does not list it (forged labels), or the object carries no labels | written live | refused (`conflict`: written live, use mode `apply`), naming the cause |
 | is gone, or has recorded no inventory yet | refused (`gitops_owned`), naming the cause | refused (`conflict`), naming the cause: call again once Flux applied the Kustomization |
 | lists it and applies it from a source that is not a `GitRepository` | refused (`gitops_owned`), naming that source | refused (`invalid_request`), naming that source |
-| may not be read by the caller, nor by agent-manager's ServiceAccount | refused (`gitops_owned`): Flux may apply it | the pull request changes its file, as before the inventory rule |
+| may not be read: by the caller, and, for the organization's own Kustomization, by agent-manager's ServiceAccount either | refused (`gitops_owned`): Flux may apply it | the pull request changes its file, as before the inventory rule: the labels alone count |
 
 - An organization's members may not read the organization's own Kustomization
   (`agents-<name>`, `public-agents-<name>` in the Flux namespace). Where the caller's
   read of it is refused, agent-manager reads it with its ServiceAccount, as for the
   agent tools, and its inventory decides. The ServiceAccount reads no Kustomization of
   another name for the caller, and never the installation's Kustomization of an
-  `Organization`.
+  `Organization`. So where the caller may not read such a Kustomization, mode commit
+  takes the labels alone (the last row above), and mode apply refuses. The agent tools
+  answer `forbidden` there instead.
 - A credential follows its consumer: the credential form's mode is `commit` where the
   consumer's Kustomization lists it or cannot be confirmed, and `apply` where it does
   not list it, and the form's save in mode `apply` is refused only for a consumer that
