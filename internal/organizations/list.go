@@ -46,9 +46,14 @@ type Listed struct {
 	Name        string `json:"name"`
 	DisplayName string `json:"displayName,omitempty"`
 	// Namespace is the organization namespace, once the operator created it.
-	Namespace string     `json:"namespace,omitempty"`
-	Orphaned  *Condition `json:"orphaned,omitempty"`
-	Deleting  bool       `json:"deleting,omitempty"`
+	Namespace string `json:"namespace,omitempty"`
+	// PublicNamespace is the organization's public namespace, once the
+	// operator reported it. Whether the organization is listed, and its
+	// permissions, are of the organization namespace alone: every person
+	// reaches the public one.
+	PublicNamespace string     `json:"publicNamespace,omitempty"`
+	Orphaned        *Condition `json:"orphaned,omitempty"`
+	Deleting        bool       `json:"deleting,omitempty"`
 	// Permissions is what the caller may do with it.
 	Permissions Permissions `json:"permissions"`
 	// Organization is the summary get_organization answers, for a caller
@@ -137,7 +142,7 @@ func (s *Service) List(ctx context.Context) (*Listing, error) {
 		}
 		summary := s.summary(&objects[i])
 		listed := Listed{
-			Name: summary.Name, DisplayName: summary.DisplayName, Namespace: summary.Namespace,
+			Name: summary.Name, DisplayName: summary.DisplayName, Namespace: summary.Namespace, PublicNamespace: summary.PublicNamespace,
 			Orphaned: summary.Orphaned, Deleting: summary.Deleting, Permissions: p,
 		}
 		if p.Manage {

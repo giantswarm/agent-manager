@@ -34,8 +34,10 @@ type ToolchainAgent struct {
 	// Organization names the organization whose namespace it is in; empty
 	// in a platform namespace of the installation.
 	Organization string `json:"organization,omitempty"`
-	Namespace    string `json:"namespace"`
-	Name         string `json:"name"`
+	// Public: Namespace is the organization's public namespace.
+	Public    bool   `json:"public,omitempty"`
+	Namespace string `json:"namespace"`
+	Name      string `json:"name"`
 	// Toolchain is its default toolchain entry, name[@version].
 	Toolchain string `json:"toolchain"`
 }
@@ -46,8 +48,10 @@ type ToolchainSession struct {
 	// Organization names the organization whose namespace it is in; empty
 	// in a platform namespace of the installation.
 	Organization string `json:"organization,omitempty"`
-	Namespace    string `json:"namespace"`
-	Agent        string `json:"agent"`
+	// Public: Namespace is the organization's public namespace.
+	Public    bool   `json:"public,omitempty"`
+	Namespace string `json:"namespace"`
+	Agent     string `json:"agent"`
 	// Image is the digest-pinned image the Session mounts.
 	Image string `json:"image"`
 	State string `json:"state,omitempty"`
@@ -93,8 +97,9 @@ func (s *Service) ToolchainUsers(ctx context.Context, name, version string) (*To
 	// nothing about the caller's access, so it is not named. A refused token
 	// fails the whole answer without a name; any other failure is counted.
 	unnamed := 0
-	owners := s.owners(ctx)
+	owners, public := s.owners(ctx), s.publicOwners(ctx)
 	for _, ns := range s.Managed(ctx) {
+		_, isPublic := public[ns]
 		organization := !slices.Contains(s.cfg.ManagedNamespaces, ns)
 		st, err := s.site(ctx, In(ns))
 		if err != nil {
@@ -129,7 +134,7 @@ func (s *Service) ToolchainUsers(ctx context.Context, name, version string) (*To
 			for _, entry := range defaults {
 				n, v, _ := strings.Cut(entry, "@")
 				if n == name && (tag == "" || strings.TrimPrefix(v, "v") == tag) {
-					out.Agents = append(out.Agents, ToolchainAgent{Organization: owners[ns], Namespace: ns, Name: agent.Name, Toolchain: entry})
+					out.Agents = append(out.Agents, ToolchainAgent{Organization: owners[ns], Public: isPublic, Namespace: ns, Name: agent.Name, Toolchain: entry})
 				}
 			}
 			page, err := s.sessionsOfAgent(ctx, token, agent)
@@ -143,7 +148,7 @@ func (s *Service) ToolchainUsers(ctx context.Context, name, version string) (*To
 			for _, session := range page.Sessions {
 				if i := slices.IndexFunc(session.GetToolImages(), holds); i >= 0 {
 					out.Sessions = append(out.Sessions, ToolchainSession{
-						ID: session.GetId(), Organization: owners[ns], Namespace: ns, Agent: agent.Name,
+						ID: session.GetId(), Organization: owners[ns], Public: isPublic, Namespace: ns, Agent: agent.Name,
 						Image: session.GetToolImages()[i].GetOci(), State: strings.TrimPrefix(session.GetState().String(), "RUNTIME_STATE_"),
 					})
 				}

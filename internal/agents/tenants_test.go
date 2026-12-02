@@ -25,9 +25,20 @@ type fakeTenants struct {
 	namespaces []string
 	// owners names the organization of a namespace.
 	owners map[string]string
+	// public names the organization of each public namespace.
+	public map[string]string
 }
 
 func (f *fakeTenants) Owners(context.Context) (map[string]string, error) { return f.owners, nil }
+
+func (f *fakeTenants) PublicOwners(context.Context) (map[string]string, error) {
+	return f.public, nil
+}
+
+func (f *fakeTenants) Public(_ context.Context, ns string) (bool, error) {
+	_, ok := f.public[ns]
+	return ok, nil
+}
 
 func (f *fakeTenants) Names(context.Context) ([]string, error) { return f.namespaces, nil }
 func (f *fakeTenants) Holds(_ context.Context, ns string) (bool, error) {

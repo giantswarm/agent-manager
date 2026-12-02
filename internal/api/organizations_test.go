@@ -132,6 +132,7 @@ func newOrgFixtureOf(t *testing.T, configure func(*organizations.Config), seed b
 	f.dyn = dynamicfake.NewSimpleDynamicClientWithCustomListKinds(runtime.NewScheme(), map[schema.GroupVersionResource]string{
 		orgGVR: "OrganizationList", rbGVR: "RoleBindingList", mcGVR: "ModelConfigList", connGVR: "RemoteMCPServerList",
 		egressGVR: "EgressPolicyList", orgAgentGV: "AgentList", hrGVR: "HelmReleaseList", ociGVR: "OCIRepositoryList",
+		musterGVR: "MCPServerList",
 	}, objs...)
 	f.dryRuns = kubetest.AnswerDryRuns(f.dyn)
 	answerCredentialResourceVersions(t, f.dyn)

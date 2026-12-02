@@ -18,6 +18,7 @@ import (
 	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/encoding/protojson"
 	"google.golang.org/protobuf/proto"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	"github.com/giantswarm/agent-manager/internal/idtoken"
 	"github.com/giantswarm/agent-manager/internal/kagent"
@@ -90,7 +91,9 @@ type SessionQuery struct {
 type SessionDetail struct {
 	// Organization names the organization whose agent the session is with;
 	// empty for an agent of the installation's platform namespaces.
-	Organization string            `json:"organization,omitempty"`
+	Organization string `json:"organization,omitempty"`
+	// Public: the agent is in the organization's public namespace.
+	Public       bool              `json:"public,omitempty"`
 	Session      json.RawMessage   `json:"session"`
 	Detail       string            `json:"detail"`
 	TotalTurns   int               `json:"totalTurns"`
@@ -170,8 +173,13 @@ type SessionStart struct {
 	Workspace string          `json:"workspace,omitempty"`
 	// Toolset is the toolset bound to the session at muster: every request
 	// of its sandbox resolves within it until the session ends. Absent when
-	// none is bound.
+	// none is bound, and when ToolsetWithheld says why it is not answered.
 	Toolset []string `json:"toolset,omitempty"`
+	// ToolsetWithheld says why Toolset is left out: the bound toolset comes
+	// from the agent's HelmRelease, which agent-manager's ServiceAccount read
+	// and the caller may not, and differs from the one the agent's objects
+	// the caller reads carry.
+	ToolsetWithheld string `json:"toolsetWithheld,omitempty"`
 	// Toolchains are the toolchains mounted into the session, each at the
 	// digest its version resolved to.
 	Toolchains []Toolchain `json:"toolchains,omitempty"`
@@ -186,9 +194,11 @@ type SessionStart struct {
 type SessionDelete struct {
 	// Organization names the organization whose agent the session was with;
 	// empty for an agent of the installation's platform namespaces.
-	Organization string          `json:"organization,omitempty"`
-	Session      json.RawMessage `json:"session"`
-	Warning      string          `json:"warning,omitempty"`
+	Organization string `json:"organization,omitempty"`
+	// Public: the agent is in the organization's public namespace.
+	Public  bool            `json:"public,omitempty"`
+	Session json.RawMessage `json:"session"`
+	Warning string          `json:"warning,omitempty"`
 }
 
 // AgentRef names an Agent.
@@ -303,7 +313,8 @@ func (s *Service) GetSession(ctx context.Context, q SessionQuery) (*SessionDetai
 	if err != nil {
 		return nil, err
 	}
-	out := &SessionDetail{Organization: s.owners(ctx)[sc.agent.Namespace], Session: sc.raw, Detail: detail, TotalTurns: len(tasks)}
+	organization, public := s.namespaceOrganization(ctx, sc.agent.Namespace)
+	out := &SessionDetail{Organization: organization, Public: public, Session: sc.raw, Detail: detail, TotalTurns: len(tasks)}
 	budget := maxBytes - jsonSize(out) - max(len(omittedTurnsHint), len(turnBoundHint)) - envelopeSlack
 	first := 0
 	if q.LastTurns > 0 {
@@ -704,8 +715,9 @@ func (s *Service) StartSession(ctx context.Context, in StartSession) (*SessionSt
 		return nil, s.abandonSession(ctx, token, session, errToolImagesUnsupported)
 	}
 	var bound []string
+	withheld := ""
 	if s.cfg.Bindings != nil {
-		if bound, err = s.bindSession(ctx, token, ref, session); err != nil {
+		if bound, withheld, err = s.bindSession(ctx, token, ref, session); err != nil {
 			return nil, s.abandonSession(ctx, token, session, err)
 		}
 	}
@@ -715,7 +727,7 @@ func (s *Service) StartSession(ctx context.Context, in StartSession) (*SessionSt
 			return nil, err
 		}
 	}
-	out := &SessionStart{Toolset: bound, Toolchains: toolchains, Warning: warning}
+	out := &SessionStart{Toolset: bound, ToolsetWithheld: withheld, Toolchains: toolchains, Warning: warning}
 	attrs := []any{UserAttr(ctx), "agent", ref.Tenant(), "session", session.GetId()}
 	if workspace != nil {
 		out.Workspace = workspace.Name
@@ -846,7 +858,8 @@ func (s *Service) DeleteSession(ctx context.Context, sessionID string) (*Session
 	s.log.InfoContext(ctx, "session deleted", UserAttr(ctx), "agent", kagent.Ref{
 		Namespace: session.GetAgent().GetNamespace(), Name: session.GetAgent().GetName(),
 	}.Tenant(), "session", session.GetId())
-	out := &SessionDelete{Organization: s.owners(ctx)[session.GetAgent().GetNamespace()]}
+	organization, public := s.namespaceOrganization(ctx, session.GetAgent().GetNamespace())
+	out := &SessionDelete{Organization: organization, Public: public}
 	if binding != nil {
 		if err := s.cfg.Bindings.Unbind(ctx, token, binding.Actor); err != nil {
 			s.log.ErrorContext(ctx, "session deleted but not unbound in muster", UserAttr(ctx), "session", session.GetId(), "actor", binding.Actor, "error", err)
@@ -909,24 +922,25 @@ func sessionBinding(session *apiv1alpha1.Session) (*muster.Binding, error) {
 // calls muster itself (the provider muster) is bound with the toolset its
 // agent runs with at this moment (sessionToolset), which muster resolves
 // every request of the sandbox within; a later update_agent applies to
-// Sessions started once its release is rendered. It answers the bound toolset.
-func (s *Service) bindSession(ctx context.Context, token string, ref kagent.Ref, session *apiv1alpha1.Session) ([]string, error) {
+// Sessions started once its release is rendered. It answers the bound
+// toolset, or why it withholds it (toolsetWithheld).
+func (s *Service) bindSession(ctx context.Context, token string, ref kagent.Ref, session *apiv1alpha1.Session) ([]string, string, error) {
 	binding, err := sessionBinding(session)
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
 	if binding == nil {
 		s.log.InfoContext(ctx, "session has no providers: nothing to bind in muster", UserAttr(ctx), "session", session.GetId())
-		return nil, nil
+		return nil, "", nil
 	}
 	var approval *boundApproval
+	var live []string
 	if slices.Contains(binding.Providers, muster.Provider) {
-		live, err := s.sessionToolset(ctx, ref.Namespace, ref.Name)
-		if err != nil {
-			return nil, fmt.Errorf("reading agent %s's toolset to bind session %s to it in muster: %w", ref.Tenant(), session.GetId(), err)
+		if live, err = s.sessionToolset(ctx, ref.Namespace, ref.Name); err != nil {
+			return nil, "", fmt.Errorf("reading agent %s's toolset to bind session %s to it in muster: %w", ref.Tenant(), session.GetId(), err)
 		}
 		if binding.Toolset, approval, err = s.sessionApproval(ctx, ref, live); err != nil {
-			return nil, fmt.Errorf("reading agent %s's tool approval settings to bind session %s to it in muster: %w", ref.Tenant(), session.GetId(), err)
+			return nil, "", fmt.Errorf("reading agent %s's tool approval settings to bind session %s to it in muster: %w", ref.Tenant(), session.GetId(), err)
 		}
 		if approval != nil {
 			binding.Agent, binding.AgentDisplayName, binding.Approval = approval.agent.Key(), approval.displayName, approval.binding
@@ -934,9 +948,9 @@ func (s *Service) bindSession(ctx context.Context, token string, ref kagent.Ref,
 	}
 	if err := s.bindWithApproval(ctx, token, binding, approval); err != nil {
 		if errors.Is(err, ErrApprovalUnavailable) {
-			return nil, err
+			return nil, "", err
 		}
-		return nil, bindingError(err, session.GetId())
+		return nil, "", bindingError(err, session.GetId())
 	}
 	s.log.InfoContext(ctx, "session bound in muster", UserAttr(ctx), "session", session.GetId(), "actor", binding.Actor, "providers", binding.Providers, "toolset", binding.Toolset, "agent", binding.Agent, "approval", binding.Approval != nil)
 	if approval != nil {
@@ -944,10 +958,34 @@ func (s *Service) bindSession(ctx context.Context, token string, ref kagent.Ref,
 			if unbindErr := s.cfg.Bindings.Unbind(ctx, token, binding.Actor); unbindErr != nil {
 				s.log.WarnContext(ctx, "session whose grants could not be rechecked could not be unbound", UserAttr(ctx), "actor", binding.Actor, "error", unbindErr.Error())
 			}
-			return nil, err
+			return nil, "", err
 		}
 	}
-	return binding.Toolset, nil
+	if withheld := s.toolsetWithheld(ctx, approval, binding.Toolset, live); withheld != "" {
+		return nil, withheld, nil
+	}
+	return binding.Toolset, "", nil
+}
+
+// toolsetWithheld says why the start does not answer the bound toolset:
+// it was read from the agent's HelmRelease, differs from the live one, read
+// from the agent's objects as the caller, and the caller may not read that
+// release. A person whom a public namespace admits holds no read of its
+// releases, and learns nothing from them that way. Empty: the toolset is
+// answered.
+func (s *Service) toolsetWithheld(ctx context.Context, approval *boundApproval, bound, live []string) string {
+	if approval == nil || approval.release == nil || slices.Equal(bound, live) {
+		return ""
+	}
+	hr := approval.release
+	dyn, _, err := s.dyn(ctx)
+	if err == nil {
+		_, err = dyn.Resource(s.helmReleaseGVR()).Namespace(hr.GetNamespace()).Get(ctx, hr.GetName(), metav1.GetOptions{})
+	}
+	if err == nil {
+		return ""
+	}
+	return fmt.Sprintf("the session is bound to the toolset of HelmRelease %s/%s, which you may not read and which differs from the agent's live one (get_agent)", hr.GetNamespace(), hr.GetName())
 }
 
 // requestIDOfDeletedSession reports kagent's refusal of a CreateSession whose

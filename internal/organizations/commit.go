@@ -239,7 +239,9 @@ func (c *CommitConfig) contentDir(name string) layout.Directory {
 // agent-manager's ServiceAccount. ok is false without the organizations
 // commit mode, and for a namespace that is no organization namespace or does
 // not name its organization. The agent tools write an organization's first
-// agent there (agents.Config.OrganizationContent).
+// agent there (agents.Config.OrganizationContent). A public namespace is
+// refused (errPublicCommit): the content path is the organization
+// namespace's, never the public one's.
 func (s *Service) ContentLocation(ctx context.Context, ns string) (agents.OrganizationNamespace, bool, error) {
 	if s.cfg.Commit == nil || s.cfg.Namespaces == nil {
 		return agents.OrganizationNamespace{}, false, nil
@@ -247,6 +249,9 @@ func (s *Service) ContentLocation(ctx context.Context, ns string) (agents.Organi
 	org, ok, err := s.cfg.Namespaces.Get(ctx, ns)
 	if err != nil || !ok || org.Organization == "" {
 		return agents.OrganizationNamespace{}, false, err
+	}
+	if org.Public {
+		return agents.OrganizationNamespace{}, false, errPublicCommit(ns)
 	}
 	dir := s.cfg.Commit.contentDir(org.Organization)
 	loc := dir.Location
@@ -690,7 +695,10 @@ type contentWriter struct {
 // and created again under the same name has the same namespace name, and a
 // write prepared for the first must not reach the second. A namespace that
 // does not name its organization, or whose organization is gone, is not
-// refused here.
+// refused here. In a public namespace, which every person reaches, the
+// erasure's details are told only to a caller admitted to the organization
+// namespace (Resolve's rule); any other caller learns that the organization
+// takes no writes, and nothing of its state.
 func (s *Service) writable(ctx context.Context, org Namespace) error {
 	if org.Organization == "" {
 		return nil
@@ -708,7 +716,18 @@ func (s *Service) writable(ctx context.Context, org Namespace) error {
 	if org.OrganizationUID != "" && string(o.UID) != org.OrganizationUID {
 		return fmt.Errorf("%w: organization %s was deleted and created again since this write was prepared: nothing is written into namespace %s; prepare it again", agents.ErrConflict, o.Name, org.Name)
 	}
-	return s.erasing(o, org.Name)
+	refused := s.erasing(o, org.Name)
+	if refused == nil || !org.Public {
+		return refused
+	}
+	member, err := s.visible(ctx, o, Private)
+	if err != nil {
+		return err
+	}
+	if !member {
+		return fmt.Errorf("%w: organization %s takes no writes now: nothing was written into namespace %s", agents.ErrConflict, o.Name, org.Name)
+	}
+	return refused
 }
 
 // erasing refuses a write to the organization o, or into its namespace ns,
@@ -731,10 +750,20 @@ func (s *Service) erasing(o *orgv1alpha1.Organization, ns string) error {
 	return fmt.Errorf("%w: %s is in Pending erase: its delete pull request merged (%s, reason %s), so nothing is written into namespace %s. Erase it with delete_organization, mode commit and confirm %q (Erase now), or restore %s in git to keep it", agents.ErrConflict, what, orgv1alpha1.AgentPlatformOrphaned, orgv1alpha1.AgentPlatformOrphanedDeleteMerged, ns, o.Name, file)
 }
 
+// errPublicCommit refuses mode commit for an organization's public namespace
+// ns: its files have no place in git yet, and the organization's content
+// path is the organization namespace's. Nothing is written, in git or live.
+func errPublicCommit(ns string) error {
+	return fmt.Errorf("%w: mode commit does not write the public namespace %s yet (a later release adds it): use mode apply; nothing was written", agents.ErrUnsupported, ns)
+}
+
 func (s *Service) contentWriter(ctx context.Context, org Namespace, mode string) (*contentWriter, error) {
 	mode, err := s.mode(mode)
 	if err != nil {
 		return nil, err
+	}
+	if mode == agents.ModeCommit && org.Public {
+		return nil, errPublicCommit(org.Name)
 	}
 	if err := s.writable(ctx, org); err != nil {
 		return nil, err

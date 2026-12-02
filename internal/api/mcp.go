@@ -74,6 +74,7 @@ func AllToolNames() []string {
 const (
 	argNamespace      = "namespace"
 	argOrganization   = "organization"
+	argPublic         = "public"
 	argCluster        = "cluster"
 	argName           = "name"
 	argDisplayName    = "displayName"
@@ -223,7 +224,7 @@ func NewMCPServer(svc *agents.Service, version string, opts ...Option) *mcpserve
 		mcpotel.WithServerTracingPropagator(otel.Tracer(tracerName), propagation.NewCompositeTextMapPropagator()),
 		brandmcpgo.WithGiantSwarmIcon(),
 		mcpserver.WithToolCapabilities(false),
-		mcpserver.WithInstructions("Manage the agents of the Agent Platform. An agent is a Flux HelmRelease of the Generic agent chart, which renders a kagent Agent, its Harness reference and the agent's muster RemoteMCPServer carrying its toolset. Call get_info first, and list_model_configs and list_skills before create_agent. Names are DNS-1123 labels the person chooses and confirms. Every agent needs a tool list (tools). update_agent changes what an agent is, update_agent_access what it can reach, set_agent_approval its approval settings. create_agent, update_agent, update_agent_access, set_agent_approval and delete_agent take dryRun and mode: apply writes live as you, commit opens a pull request as you in the repository that owns the namespace. No tool takes an organization's namespace: organization, the organization's name, addresses an organization's agents, and with cluster an agent on a workload cluster of the organization, in every later call of a tool that takes them; namespace is only for the installation's own platform namespaces and, with cluster, the namespace on the cluster. Talk to an agent with start_session and get_session. Organizations: list_organizations lists the organizations you manage or belong to; the *_organization* tools manage organizations, their members, models, connectors and egress policies as you, and never take a secret value."),
+		mcpserver.WithInstructions("Manage the agents of the Agent Platform. An agent is a Flux HelmRelease of the Generic agent chart, which renders a kagent Agent, its Harness reference and the agent's muster RemoteMCPServer carrying its toolset. Call get_info first, and list_model_configs and list_skills before create_agent. Names are DNS-1123 labels the person chooses and confirms. Every agent needs a tool list (tools). update_agent changes what an agent is, update_agent_access what it can reach, set_agent_approval its approval settings. create_agent, update_agent, update_agent_access, set_agent_approval and delete_agent take dryRun and mode: apply writes live as you, commit opens a pull request as you in the repository that owns the namespace. No tool takes an organization's namespace: organization, the organization's name, addresses an organization's agents, and with cluster an agent on a workload cluster of the organization, in every later call of a tool that takes them; namespace is only for the installation's own platform namespaces and, with cluster, the namespace on the cluster. public: true with organization addresses the organization's public namespace, where it shares agents with every person; list_agents with public: true alone lists the agents of every public namespace. Talk to an agent with start_session and get_session. Organizations: list_organizations lists the organizations you manage or belong to; the *_organization* tools manage organizations, their members, models, connectors and egress policies as you, and never take a secret value."),
 	)...)
 	t := &tools{svc: svc, orgs: o.orgs}
 
@@ -323,6 +324,8 @@ func NewMCPServer(svc *agents.Service, version string, opts ...Option) *mcpserve
 	orgProp := mcp.WithString(argOrganization, mcp.Description("The organization's name (list_organizations): its agents, in the namespace agent-manager finds. With cluster: on that workload cluster of it."))
 	clusterProp := mcp.WithString(argCluster, mcp.Description("With organization: the workload cluster the agent runs on; its HelmRelease stays on the installation. namespace is on the cluster."))
 	sessionOrgProp := mcp.WithString(argOrganization, mcp.Description("The organization's name (list_organizations) whose agent it is; omit for the installation's own agents."))
+	publicProp := mcp.WithBoolean(argPublic, mcp.Description("With organization: its public namespace, shared with every person, in place of its own (default false). Not with namespace or cluster."))
+	sessionPublicProp := mcp.WithBoolean(argPublic, mcp.Description("With organization: an agent of its public namespace, which every person may start (default false)."))
 	modeProp := mcp.WithString(argMode, mcp.Enum(agents.ModeApply, agents.ModeCommit), mcp.Description("apply (default): write live as you; a release applied from git is refused with gitops_owned. commit: open a pull request as you."))
 	dryRunProp := mcp.WithBoolean(argDryRun, mcp.Description("Return what the write would do, the manifests and with mode commit the pull request's files, and write nothing (default false)."))
 	repositoryProp := mcp.WithString(argRepository, mcp.Description("mode commit: the repository (owner/name) to commit to where no Flux Kustomization owns the namespace yet. Needs branch."))
@@ -348,6 +351,7 @@ func NewMCPServer(svc *agents.Service, version string, opts ...Option) *mcpserve
 			"managed: helmrelease is writable here; gitops needs mode commit; platform is read-only; none is a bare Agent; unknown means Flux unreadable and ownership unknown (releaseWithheld explains). default: true marks the default agent to preselect. implicitFullAccess: true means every gateway tool is visible and a toolset is still needed (update_agent). toolsetBound: true binds the toolset at session start; else the runtime declares it. Prompt, skills, plugins and values come from get_agent."),
 		nsProp,
 		orgProp,
+		mcp.WithBoolean(argPublic, mcp.Description("With organization: its public namespace. Alone: the agents of every public namespace you may list, each with its organization (default false).")),
 		clusterProp,
 		mcp.WithBoolean(argDetails, mcp.Description("Report every agent in full, as get_agent does (default false). Large: prefer get_agent for the agents you need.")),
 		tagsFilterProp,
@@ -363,6 +367,7 @@ func NewMCPServer(svc *agents.Service, version string, opts ...Option) *mcpserve
 		mcp.WithString(argName, mcp.Required(), mcp.Description("Agent name")),
 		nsProp,
 		orgProp,
+		publicProp,
 		clusterProp,
 		mcp.WithReadOnlyHintAnnotation(true),
 		mcp.WithDestructiveHintAnnotation(false),
@@ -396,6 +401,7 @@ func NewMCPServer(svc *agents.Service, version string, opts ...Option) *mcpserve
 		annotationsProp,
 		nsProp,
 		orgProp,
+		publicProp,
 		clusterProp,
 		modeProp, dryRunProp, createRepositoryProp, branchProp, pathProp,
 		mcp.WithReadOnlyHintAnnotation(false),
@@ -421,6 +427,7 @@ func NewMCPServer(svc *agents.Service, version string, opts ...Option) *mcpserve
 		mcp.WithBoolean(argForce, mcp.Description("Write even when the HelmRelease is suspended (default false). A GitOps-owned release is never written live: use mode commit")),
 		nsProp,
 		orgProp,
+		publicProp,
 		clusterProp,
 		modeProp, dryRunProp, repositoryProp, branchProp, pathProp,
 		mcp.WithReadOnlyHintAnnotation(false),
@@ -450,6 +457,7 @@ func NewMCPServer(svc *agents.Service, version string, opts ...Option) *mcpserve
 		mcp.WithBoolean(argForce, mcp.Description("Write even when the HelmRelease is suspended (default false). A GitOps-owned release is never written live: use mode commit")),
 		nsProp,
 		orgProp,
+		publicProp,
 		clusterProp,
 		modeProp, dryRunProp, repositoryProp, branchProp, pathProp,
 		mcp.WithReadOnlyHintAnnotation(false),
@@ -470,6 +478,7 @@ func NewMCPServer(svc *agents.Service, version string, opts ...Option) *mcpserve
 		mcp.WithBoolean(argForce, mcp.Description("Write even when the HelmRelease is suspended (default false)")),
 		nsProp,
 		orgProp,
+		publicProp,
 		clusterProp,
 		modeProp, dryRunProp, repositoryProp, branchProp, pathProp,
 		mcp.WithReadOnlyHintAnnotation(false),
@@ -484,6 +493,7 @@ func NewMCPServer(svc *agents.Service, version string, opts ...Option) *mcpserve
 			"Each grant names the agent and its display name, the entry (or default), the connector, the tools it covers, who granted it and when. Read as you: without namespace every managed namespace incl. organizations you may list HelmReleases in (unreadable names configured ones you may not, unreadableCount counts failed organizations); with namespace or organization, those agents."),
 		mcp.WithString(argNamespace, mcp.Description("Only this installation platform namespace of agents; omit for every managed namespace you may read. Never an organization's: use organization")),
 		mcp.WithString(argOrganization, mcp.Description("Only this organization's agents: its name (list_organizations)")),
+		publicProp,
 		mcp.WithString(argServer, mcp.Description("Only grants on this connector: its muster server key")),
 		mcp.WithReadOnlyHintAnnotation(true),
 		mcp.WithDestructiveHintAnnotation(false),
@@ -498,6 +508,7 @@ func NewMCPServer(svc *agents.Service, version string, opts ...Option) *mcpserve
 		mcp.WithBoolean(argForce, mcp.Description("Also delete bare Agent objects and suspended releases (default false). A GitOps-owned release is never deleted live: use mode commit")),
 		nsProp,
 		orgProp,
+		publicProp,
 		clusterProp,
 		modeProp, dryRunProp, repositoryProp, branchProp, pathProp,
 		mcp.WithReadOnlyHintAnnotation(false),
@@ -512,6 +523,7 @@ func NewMCPServer(svc *agents.Service, version string, opts ...Option) *mcpserve
 		mcp.WithString(argName, mcp.Required(), mcp.Description("Agent name")),
 		nsProp,
 		orgProp,
+		publicProp,
 		clusterProp,
 		mcp.WithReadOnlyHintAnnotation(true),
 		mcp.WithDestructiveHintAnnotation(false),
@@ -548,6 +560,7 @@ func NewMCPServer(svc *agents.Service, version string, opts ...Option) *mcpserve
 		mcp.WithBoolean(argForce, mcp.Description("With update: validate a change to a suspended HelmRelease anyway (default false). A GitOps-owned release is never written live: use mode commit")),
 		nsProp,
 		orgProp,
+		publicProp,
 		clusterProp,
 		modeProp,
 		mcp.WithReadOnlyHintAnnotation(true),
@@ -562,6 +575,7 @@ func NewMCPServer(svc *agents.Service, version string, opts ...Option) *mcpserve
 			"Each with provider, model, its Accepted and ResolvedRefs conditions, who manages it, and default: the one create_agent writes when modelConfig is omitted (the single ModelConfig annotated "+apov1alpha1.DefaultModelConfigAnnotation+"=true; none or several is no default), and its settings: displayName, maxTokens, promptCaching (with cacheTTL while on; omitted for a provider without it), credentialSecret/credentialKey of its key (names only). Organization admins write them with set_organization_model."),
 		nsProp,
 		orgProp,
+		publicProp,
 		clusterProp,
 		mcp.WithReadOnlyHintAnnotation(true),
 		mcp.WithDestructiveHintAnnotation(false),
@@ -574,6 +588,7 @@ func NewMCPServer(svc *agents.Service, version string, opts ...Option) *mcpserve
 			"Each with its origins and, where the egress gateway adds a credential, credentialHeader, credentialSecret and credentialKey: names only, never a value. Read as you; organization admins write them with set_organization_egress_policy. A change to a policy reaches every agent that picks it from its next Session on."),
 		nsProp,
 		orgProp,
+		publicProp,
 		clusterProp,
 		mcp.WithReadOnlyHintAnnotation(true),
 		mcp.WithDestructiveHintAnnotation(false),
@@ -600,6 +615,7 @@ func NewMCPServer(svc *agents.Service, version string, opts ...Option) *mcpserve
 		mcp.WithString(argName, mcp.Required(), mcp.Description("Agent name")),
 		nsProp,
 		sessionOrgProp,
+		sessionPublicProp,
 		mcp.WithBoolean(argAllCreators, mcp.Description("Include every person's sessions of the agent, when the controller authorizes the caller for it (default false)")),
 		mcp.WithString(argPageToken, mcp.MaxLength(agents.MaxPageTokenLength), mcp.Description("nextPageToken of the previous answer, with the same name, namespace and allCreators; empty lists from the start")),
 		mcp.WithReadOnlyHintAnnotation(true),
@@ -642,6 +658,7 @@ func NewMCPServer(svc *agents.Service, version string, opts ...Option) *mcpserve
 		mcp.WithString(argName, mcp.Required(), mcp.Description("Agent name")),
 		nsProp,
 		sessionOrgProp,
+		sessionPublicProp,
 		mcp.WithString(argMessage, mcp.Description(fmt.Sprintf("The first user message, text only, at most %d characters; omit it to send the first message yourself.", agents.MaxSessionMessageLength))),
 		mcp.WithString(argRequestID, mcp.Description("Idempotency key (max 128 chars): reuse it on a retry after a lost answer, else a second session starts; a refused start spends it: use a new one.")),
 		mcp.WithString(argSessionName, mcp.Description("Display name of the conversation (at most 200 characters); default: unnamed")),
@@ -716,6 +733,13 @@ func (t *tools) listAgents(ctx context.Context, req mcp.CallToolRequest) (*mcp.C
 	if err != nil {
 		return errResult(err), nil
 	}
+	public, err := publicArg(req)
+	if err != nil {
+		return errResult(err), nil
+	}
+	if public && req.GetString(argOrganization, "") == "" && req.GetString(argNamespace, "") == "" && req.GetString(argCluster, "") == "" {
+		return t.listPublicAgents(ctx, filter, req.GetBool(argDetails, false))
+	}
 	loc, org, err := t.place(ctx, req, true)
 	if err != nil {
 		return errResult(err), nil
@@ -725,9 +749,9 @@ func (t *tools) listAgents(ctx context.Context, req mcp.CallToolRequest) (*mcp.C
 		return errResult(err), nil
 	}
 	if req.GetBool(argDetails, false) {
-		return jsonResultIn(map[string]any{"agents": list}, org)
+		return jsonResultIn(map[string]any{fieldAgents: list}, org)
 	}
-	return jsonResultIn(map[string]any{"agents": agents.Summaries(list)}, org)
+	return jsonResultIn(map[string]any{fieldAgents: agents.Summaries(list)}, org)
 }
 
 func (t *tools) getAgent(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
@@ -760,7 +784,7 @@ func (t *tools) createAgent(ctx context.Context, req mcp.CallToolRequest) (*mcp.
 	if err != nil {
 		return errResult(err), nil
 	}
-	var org string
+	var org addressed
 	if s.Location, org, err = t.place(ctx, req, true); err != nil {
 		return errResult(err), nil
 	}
@@ -904,10 +928,12 @@ func (t *tools) setAgentApproval(ctx context.Context, req mcp.CallToolRequest) (
 
 func (t *tools) listApprovalGrants(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 	var (
-		ns, org string
-		err     error
+		ns  string
+		org addressed
+		err error
 	)
-	if req.GetString(argNamespace, "") != "" || req.GetString(argOrganization, "") != "" {
+	// public alone is refused by place, never read as every namespace.
+	if req.GetString(argNamespace, "") != "" || req.GetString(argOrganization, "") != "" || req.GetArguments()[argPublic] != nil {
 		var loc agents.Location
 		if loc, org, err = t.place(ctx, req, false); err != nil {
 			return errResult(err), nil

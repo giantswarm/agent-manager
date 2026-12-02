@@ -700,6 +700,11 @@ copies, the WorkerPool, the object quota). A Giant Swarm Organization's
 `org-<name>`, labelled `giantswarm.io/organization`, is not an organization
 namespace and is not managed. `--kagent-namespace` is never one.
 
+Each organization also has a public namespace, `public-agents-<name>`, where
+it shares agents and MCP servers with every person on the installation. The
+tools reach it with `public: true` beside `organization`; see
+[docs/public-namespaces.md](docs/public-namespaces.md).
+
 agent-manager keeps nothing in an organization namespace. Its ServiceAccount
 only finds the organization namespaces: RBAC cannot narrow a list by label, so it
 may get and list namespaces, read-only, and keeps the labelled ones. The
