@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"errors"
 	"maps"
 	"strings"
@@ -8,6 +9,8 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -18,6 +21,7 @@ import (
 	"github.com/giantswarm/agent-manager/internal/approvalgrants"
 	"github.com/giantswarm/agent-manager/internal/idtoken"
 	"github.com/giantswarm/agent-manager/internal/kagent"
+	apiv1alpha1 "github.com/giantswarm/agent-manager/internal/kagent/gen/kagent/api/v1alpha1"
 	"github.com/giantswarm/agent-manager/internal/kagent/kagenttest"
 	"github.com/giantswarm/agent-manager/internal/tags/tagstest"
 )
@@ -28,14 +32,25 @@ import (
 // carries an IdP token, as the session calls need.
 func moveFixture(t *testing.T, objs ...runtime.Object) (*orgFixture, *kagenttest.Controller, *approvalgrants.MemoryStore) {
 	t.Helper()
+	return moveFixtureWith(t, nil, objs...)
+}
+
+// moveFixtureWith is moveFixture whose kagent client is wrap of the fake
+// controller's, when wrap is given.
+func moveFixtureWith(t *testing.T, wrap func(agents.SessionClient) agents.SessionClient, objs ...runtime.Object) (*orgFixture, *kagenttest.Controller, *approvalgrants.MemoryStore) {
+	t.Helper()
 	kept := orgChartSource()
 	kept.SetLabels(map[string]string{agents.OperatorObjectLabel: "payments"})
 	f := newPublicFixture(t, append([]runtime.Object{kept, in(kept, pubNS)}, objs...)...)
 	ctrl, conn := kagenttest.New(t)
 	grants := approvalgrants.NewMemoryStore()
+	var sessions agents.SessionClient = kagent.NewClient(conn)
+	if wrap != nil {
+		sessions = wrap(sessions)
+	}
 	svc := agents.New(f.provider, approvalChart{}, nil, agents.InProcessPinner(pinner{}), agents.Config{
 		DefaultNamespace: "kagent", Version: "test", Tags: tagstest.Rule(), Tenants: f.cfg.Namespaces,
-		Sessions: kagent.NewClient(conn), Bindings: sendingBinder{}, Grants: grants,
+		Sessions: sessions, Bindings: sendingBinder{}, Grants: grants,
 	}, nil)
 	f.srv = NewMCPServer(svc, "test", WithOrganizations(f.orgs), WithLifecycle(t.Context()))
 	f.ctx = idtoken.ContextWith(f.ctx, "id-token-of-alice")
@@ -88,10 +103,11 @@ func TestAnAgentMovesToThePublicNamespaceAndBack(t *testing.T) {
 }
 
 // The dry run states what the move ends and what works only in part, and
-// writes nothing: the caller's Sessions of the agent (kagent deletes the
-// Sessions of a deleted Agent), the selectors of its tool list that name an
-// MCP server outside the public namespaces and muster's own namespace, and
-// its approval grants, which do not move.
+// writes nothing: the agent's Sessions (kagent deletes the Sessions of a
+// deleted Agent), the caller's by name and every other person's counted,
+// where kagent lets the caller list them; the selectors of its tool list that
+// name an MCP server outside the public namespaces and muster's own
+// namespace; and its approval grants, which do not move.
 func TestTheMoveDryRunNamesWhatGoesAndWhatStaysBehind(t *testing.T) {
 	f, ctrl, grants := moveFixture(t)
 	createAgent(t, f, false, map[string]any{"toolset": []string{
@@ -104,7 +120,8 @@ func TestTheMoveDryRunNamesWhatGoesAndWhatStaysBehind(t *testing.T) {
 	grants.Put(approvalgrants.Agent{UID: "uid-sre", Namespace: orgNS, Name: "sre"}, approvalgrants.Grant{Entry: "server:" + orgNS + "/jira", Server: orgNS + "/jira", Generation: hr.GetGeneration()})
 	mine := ctrl.AddSession(orgNS, "sre")
 	ctrl.AddSessionOf("bob@example.com", orgNS, "sre")
-	ctrl.AddSession(pubNS, "sre")
+	ctrl.AddSessionOf("carol@example.com", orgNS, "sre").State = apiv1alpha1.RuntimeState_RUNTIME_STATE_SUSPENDED
+	ctrl.AddSessionOf("bob@example.com", pubNS, "sre")
 	clearActions(f)
 
 	text, isErr := f.call(t, ToolMoveAgent, map[string]any{"organization": "payments", "name": "sre", "to": "public", "dryRun": true})
@@ -113,7 +130,8 @@ func TestTheMoveDryRunNamesWhatGoesAndWhatStaysBehind(t *testing.T) {
 	assert.Equal(t, false, got["moved"])
 	sessions := got["sessions"].(map[string]any)
 	assert.Equal(t, []any{map[string]any{"id": mine.GetId(), "state": "READY"}}, sessions["yours"], "the caller's own Session of the source agent")
-	assert.Contains(t, sessions["note"], "those of every other person who ran the agent go too")
+	assert.Equal(t, map[string]any{"running": float64(1), "stopped": float64(1)}, sessions["others"], "every other person's Sessions of the source agent, counted")
+	assert.NotContains(t, text, "bob@example.com", "no other person is named")
 	assert.Equal(t, []any{"server:" + orgNS + "/jira", "tool:x_" + orgNS + "_jira_list_issues"}, got["privateServers"])
 	assert.Contains(t, got["warnings"].([]any)[0], "move_agent moves no MCP server")
 	assert.Contains(t, got["notes"].([]any)[0], "1 approval grant(s), keyed to its release in "+orgNS+", which do not move")
@@ -121,6 +139,45 @@ func TestTheMoveDryRunNamesWhatGoesAndWhatStaysBehind(t *testing.T) {
 	assert.Empty(t, liveWrites(f), "a dry run writes nothing")
 	assert.NotNil(t, f.get(t, hrGVR, orgNS, "sre"))
 	assert.Nil(t, f.get(t, hrGVR, pubNS, "sre"))
+}
+
+// ownSessionsOnly is the kagent client of a caller whom kagent does not let
+// list every person's Sessions: it reviews that list as a cluster-wide list
+// of Sessions, which no role of an organization grants.
+type ownSessionsOnly struct{ agents.SessionClient }
+
+func (c ownSessionsOnly) ListSessions(ctx context.Context, token string, agent kagent.Ref, allCreators bool, pageToken string) (*kagent.SessionPage, error) {
+	if allCreators {
+		return nil, status.Error(codes.PermissionDenied, "listing the Sessions of every creator is not allowed")
+	}
+	return c.SessionClient.ListSessions(ctx, token, agent, allCreators, pageToken)
+}
+
+// When kagent does not let the caller, an organization's admin, list every
+// person's Sessions, the dry run names the caller's own, states that every
+// other person's go too and gives kagent's refusal as the reason they are
+// not counted. It does so in both directions.
+func TestTheMoveDryRunStatesOtherPeoplesSessionsItMayNotCount(t *testing.T) {
+	for _, tc := range []struct {
+		to     string
+		public bool
+		from   string
+	}{{"public", false, orgNS}, {"private", true, pubNS}} {
+		t.Run(tc.to, func(t *testing.T) {
+			f, ctrl, _ := moveFixtureWith(t, func(c agents.SessionClient) agents.SessionClient { return ownSessionsOnly{c} })
+			createAgent(t, f, tc.public, nil)
+			mine := ctrl.AddSession(tc.from, "sre")
+			ctrl.AddSessionOf("bob@example.com", tc.from, "sre")
+
+			text, isErr := f.call(t, ToolMoveAgent, map[string]any{"organization": "payments", "name": "sre", "to": tc.to, "dryRun": true})
+			require.False(t, isErr, text)
+			sessions := decode(t, text)["sessions"].(map[string]any)
+			assert.Equal(t, []any{map[string]any{"id": mine.GetId(), "state": "READY"}}, sessions["yours"])
+			assert.Nil(t, sessions["others"])
+			assert.Equal(t, "the Sessions of every other person who ran the agent go too, and are not counted: kagent answered PermissionDenied: listing the Sessions of every creator is not allowed", sessions["othersUnavailable"])
+			assert.Equal(t, "kagent deletes every Session of the agent's Agent in "+tc.from+" with it, running and stopped ones: yours, and those of every other person who ran the agent", sessions["note"])
+		})
+	}
 }
 
 // A move that cannot complete changes nothing: a write the API server

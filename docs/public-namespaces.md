@@ -108,8 +108,17 @@ an MCP server where it belongs, with its credential entered again.
 The answer, and its dry run, say what the move ends and what stays behind:
 
 - `sessions`: kagent deletes the Sessions of a deleted Agent, running and
-  stopped ones, so the agent's Sessions in the source go. `sessions.yours`
-  names the caller's own, as kagent lists them to the caller.
+  stopped ones, so the agent's Sessions in the source go, the caller's and
+  every other person's, in both directions. `sessions.yours` names the
+  caller's own, as kagent lists them to the caller. `sessions.others` counts
+  every other person's, running and stopped, with no name and no content, as
+  `delete_organization`'s preview counts them: agent-manager asks kagent as
+  the caller for every person's Sessions of the agent. kagent allows that
+  only to a caller who may list Sessions in the whole cluster, which no role
+  of an organization grants, so for an organization's admin `others` is null
+  and `sessions.othersUnavailable` states that every other person's Sessions
+  go too, with kagent's refusal as the reason they are not counted. No new
+  right is given to anybody for this.
 - `privateServers` and `warnings`, on a move to the public namespace: the
   selectors of the agent's tool list that name an MCP server outside the
   public namespaces and muster's own namespace, a `server:` selector with

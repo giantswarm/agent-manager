@@ -519,7 +519,7 @@ func NewMCPServer(svc *agents.Service, version string, opts ...Option) *mcpserve
 
 	addStrict(s, mcp.NewTool(ToolMoveAgent,
 		tooldescmcpgo.Describe("Move an organization's agent between its organization namespace and its public namespace, as you.",
-			"to: public shares it with every person, private takes it back. Writes its HelmRelease in the target with the same values, then deletes the source: kagent deletes the agent's Sessions there, every person's. Needs writes in both namespaces (the organization's admins). Moves no MCP server and keeps the tool list. dryRun names your Sessions that go, the tool list's servers outside the public namespaces and approval grants, which stay behind. A name the target holds is refused."),
+			"to: public shares it with every person, private takes it back. Writes its HelmRelease in the target with the same values, then deletes the source, and kagent its Sessions, every person's. Needs writes in both namespaces (the organization's admins). Moves no MCP server, keeps the tool list. dryRun names your Sessions that go, counts others' where kagent lets you, names tool-list servers outside the public namespaces and grants, which stay. A name the target holds is refused."),
 		mcp.WithString(argName, mcp.Required(), mcp.Description("Agent name, in both namespaces")),
 		mcp.WithString(argOrganization, mcp.Required(), mcp.Description("The organization's name (list_organizations)")),
 		mcp.WithString(argTo, mcp.Required(), mcp.Enum(moveToPublic, moveToPrivate), mcp.Description("public: from the organization namespace to its public namespace; private: back")),

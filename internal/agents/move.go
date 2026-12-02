@@ -8,6 +8,8 @@ import (
 
 	"github.com/giantswarm/gitops-commit/commit"
 	"github.com/giantswarm/gitops-commit/layout"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -16,6 +18,7 @@ import (
 	"github.com/giantswarm/agent-manager/internal/approvalgrants"
 	"github.com/giantswarm/agent-manager/internal/idtoken"
 	"github.com/giantswarm/agent-manager/internal/kagent"
+	apiv1alpha1 "github.com/giantswarm/agent-manager/internal/kagent/gen/kagent/api/v1alpha1"
 )
 
 // An organization's agent moves between its two namespaces, the organization
@@ -92,6 +95,12 @@ type MoveSessions struct {
 	More bool `json:"more,omitempty"`
 	// Unavailable says why the caller's Sessions could not be listed.
 	Unavailable string `json:"unavailable,omitempty"`
+	// Others counts the Sessions of every other person who ran the agent,
+	// as kagent lists every person's Sessions to a caller it lets do so:
+	// counts only, no names and no content. Null when they are not counted,
+	// and then OthersUnavailable says why: they go all the same.
+	Others            *SessionCount `json:"others"`
+	OthersUnavailable string        `json:"othersUnavailable,omitempty"`
 	// Note says whose Sessions go.
 	Note string `json:"note"`
 }
@@ -101,6 +110,13 @@ type MovedSession struct {
 	ID    string `json:"id"`
 	Name  string `json:"name,omitempty"`
 	State string `json:"state"`
+}
+
+// SessionCount counts Sessions by their state: Running are CREATING or
+// READY, Stopped are SUSPENDED or FAILED.
+type SessionCount struct {
+	Running int `json:"running"`
+	Stopped int `json:"stopped"`
 }
 
 // Move moves the agent m.Name from m.From to m.To, two namespaces of one
@@ -329,10 +345,14 @@ func (s *Service) moveCommit(ctx context.Context, m Move, from, to *site, hr *un
 	return res, nil
 }
 
-// movedSessions are the caller's Sessions of the agent ns/name, listed as
-// the caller, with what the move ends.
+// movedSessions are the Sessions of the agent ns/name that the move ends,
+// read as the caller: the caller's own by name, and every other person's
+// counted where kagent lets the caller list every person's Sessions, as
+// delete_organization's preview counts them. kagent reviews that list as a
+// cluster-wide list of Sessions, which no role of an organization grants:
+// an organization's admin gets the refusal as the reason for no count.
 func (s *Service) movedSessions(ctx context.Context, ns, name string) MoveSessions {
-	out := MoveSessions{Note: fmt.Sprintf("kagent deletes every Session of the agent's Agent in %s with it, running and stopped ones: yours are listed, and those of every other person who ran the agent go too", ns)}
+	out := MoveSessions{Note: fmt.Sprintf("kagent deletes every Session of the agent's Agent in %s with it, running and stopped ones: yours, and those of every other person who ran the agent", ns)}
 	if !s.SessionsAvailable() {
 		out.Unavailable = "agent-manager has no agent runtime target (--kagent-target), so it lists no sessions"
 		return out
@@ -342,17 +362,62 @@ func (s *Service) movedSessions(ctx context.Context, ns, name string) MoveSessio
 		out.Unavailable = "the request carries no identity token, and sessions are listed as the caller"
 		return out
 	}
-	page, err := s.cfg.Sessions.ListSessions(ctx, token, kagent.Ref{Namespace: ns, Name: name}, false, "")
+	ref := kagent.Ref{Namespace: ns, Name: name}
+	page, err := s.cfg.Sessions.ListSessions(ctx, token, ref, false, "")
 	if err != nil {
 		out.Unavailable = kagentError(err, fmt.Sprintf("sessions of agent %s/%s", ns, name)).Error()
 		return out
 	}
 	out.Yours = []MovedSession{}
 	out.More = page.NextPageToken != ""
+	yours := make(map[string]bool, len(page.Sessions))
 	for _, session := range page.Sessions {
+		yours[session.GetId()] = true
 		out.Yours = append(out.Yours, MovedSession{ID: session.GetId(), Name: session.GetName(), State: strings.TrimPrefix(session.GetState().String(), "RUNTIME_STATE_")})
 	}
+	const uncounted = "the Sessions of every other person who ran the agent go too, and are not counted: "
+	if out.More {
+		out.OthersUnavailable = uncounted + fmt.Sprintf("your own Sessions of the agent number more than %d, the most read for one agent", kagent.MaxListedSessions)
+		return out
+	}
+	all, err := s.cfg.Sessions.ListSessions(ctx, token, ref, true, "")
+	switch {
+	case err != nil:
+		out.OthersUnavailable = uncounted + sessionsRefusal(err)
+	case all.NextPageToken != "":
+		out.OthersUnavailable = uncounted + fmt.Sprintf("they number more than %d, the most read for one agent", kagent.MaxListedSessions)
+	default:
+		count := SessionCount{}
+		for _, session := range all.Sessions {
+			if yours[session.GetId()] {
+				continue
+			}
+			switch session.GetState() {
+			case apiv1alpha1.RuntimeState_RUNTIME_STATE_CREATING, apiv1alpha1.RuntimeState_RUNTIME_STATE_READY:
+				count.Running++
+			case apiv1alpha1.RuntimeState_RUNTIME_STATE_SUSPENDED, apiv1alpha1.RuntimeState_RUNTIME_STATE_FAILED:
+				count.Stopped++
+			}
+		}
+		out.Others = &count
+	}
 	return out
+}
+
+// sessionsRefusal says why kagent did not list every person's Sessions: its
+// own words for a refusal of the caller, the status code alone for anything
+// else, whose message may name the runtime's address.
+func sessionsRefusal(err error) string {
+	st, ok := status.FromError(err)
+	if !ok {
+		return "the agent runtime could not be asked"
+	}
+	switch st.Code() {
+	case codes.PermissionDenied, codes.Unauthenticated, codes.NotFound:
+		return fmt.Sprintf("kagent answered %s: %s", st.Code(), st.Message())
+	default:
+		return fmt.Sprintf("the agent runtime answered %s", st.Code())
+	}
 }
 
 // warnPrivateServers names the selectors of the agent's tool list that name
