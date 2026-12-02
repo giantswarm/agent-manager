@@ -179,6 +179,45 @@ Secret. Commits, over MCP and REST, use the configured RFC 8693 manager App gran
   a caller who can read the organization's Kustomization: for other callers,
   agent-manager cannot see its `spec.targetNamespace` or its inventory.
 
+## Objects that Flux applies
+
+The organization tools hold an existing object to the rule of the agent tools (see
+"Write modes" in the README): the object is applied from git when its
+`kustomize.toolkit.fluxcd.io/name|namespace` labels name a Kustomization that lists it
+in its `status.inventory`, read as the caller. Whoever may write an object may set its
+labels, so labels alone do not count. This holds for a model, a connector, an egress
+policy, a member binding and a credential's consumer, in the organization namespace
+and in the public namespace, and for the `Organization` in `update_organization`.
+Where the object's file lives stays the layout above: the objects path, the content
+path or the public path.
+
+| The Kustomization that the labels name | Mode `apply` | Mode `commit` |
+|---|---|---|
+| lists the object | refused (`gitops_owned`), naming the Kustomization | the pull request changes its file |
+| does not list it (forged labels), or the object carries no labels | written live | refused (`conflict`: written live, use mode `apply`), naming the cause |
+| is gone, or has recorded no inventory yet | refused (`gitops_owned`), naming the cause | refused (`conflict`), naming the cause: call again once Flux applied the Kustomization |
+| lists it and applies it from a source that is not a `GitRepository` | refused (`gitops_owned`), naming that source | refused (`invalid_request`), naming that source |
+| may not be read: by the caller, and, for the organization's own Kustomization, by agent-manager's ServiceAccount either | refused (`gitops_owned`): Flux may apply it | the pull request changes its file, as before the inventory rule: the labels alone count |
+
+- An organization's members may not read the organization's own Kustomization
+  (`agents-<name>`, `public-agents-<name>` in the Flux namespace). Where the caller's
+  read of it is refused, agent-manager reads it with its ServiceAccount, as for the
+  agent tools, and its inventory decides. The ServiceAccount reads no Kustomization of
+  another name for the caller, and never the installation's Kustomization of an
+  `Organization`. So where the caller may not read such a Kustomization, mode commit
+  takes the labels alone (the last row above), and mode apply refuses. The agent tools
+  answer `forbidden` there instead.
+- A credential follows its consumer: the credential form's mode is `commit` where the
+  consumer's Kustomization lists it or cannot be confirmed, and `apply` where it does
+  not list it, and the form's save in mode `apply` is refused only for a consumer that
+  Flux applies, or may.
+- `delete_organization` reads the `Organization`'s label alone, not the inventory: its
+  second step, Erase now, follows the merge that takes the organization out of the
+  installation Kustomization's inventory. So mode `apply` refuses the delete of a
+  labelled organization, and mode `commit` refuses an organization without the label.
+- What a listing reports (`fromGit` of a credential's consumer, `gitops` of an
+  organization) is the label alone: the listings do not read the inventory.
+
 ## The public path
 
 A write with `public: true` and `mode: commit` lands in the organization's public

@@ -10,8 +10,10 @@
 // schemas, CEL rules and admission policies answer, never a copy of them
 // here. The privileged work (namespaces, `bind` of the operator's roles,
 // erasure) is agent-platform-operator's. Only the picker reads with
-// agent-manager's ServiceAccount, and only the namespaces' labels; what a
-// person may do in one is asked as the person.
+// agent-manager's ServiceAccount, and only the namespaces' labels, and a
+// write reads an organization's own Flux Kustomization with it where the
+// person may not (fluxGate); what a person may do in one is asked as the
+// person.
 //
 // No tool takes or returns a secret value: models, connectors and egress
 // policies name their credential Secret by reference, and a missing or
@@ -92,6 +94,14 @@ type Config struct {
 	// erase preview, as the caller; nil: the preview says they could not
 	// be listed.
 	Sessions SessionLister
+	// KustomizationReader is agent-manager's own ServiceAccount client on
+	// the installation, as the agent tools' (agents.Config). Where the caller
+	// may not read an organization's own Flux Kustomization, a write of an
+	// object of its namespaces reads it with this client, so that its
+	// inventory decides whether Flux applies the object (fluxGate). Nil, or a
+	// read refused as well: the labels that name that Kustomization count
+	// unconfirmed.
+	KustomizationReader dynamic.Interface
 }
 
 // SessionLister lists an Agent's sessions in the agent runtime as the

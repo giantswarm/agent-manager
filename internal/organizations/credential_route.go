@@ -30,7 +30,9 @@ type CredentialReference struct {
 	URL string `json:"url,omitempty"`
 	// Origins are where an EgressPolicy sends the value.
 	Origins []string `json:"origins,omitempty"`
-	// FromGit: a Flux Kustomization applies the object from git.
+	// FromGit: the object carries the label of a Flux Kustomization. It is
+	// the label alone: whether that Kustomization's inventory lists the
+	// object, which decides a write (fluxGate), is not read for a listing.
 	FromGit bool `json:"fromGit,omitempty"`
 }
 
@@ -129,15 +131,16 @@ func writesFor(result ResourceResult, reference CredentialReference) bool {
 }
 
 // writeMode is the mode of a credential write for object: the one asked for,
-// else commit where git applies the object, or where the object is not live
-// (a commit-mode write not merged yet) and commit mode is configured, else
+// else commit where Flux applies the object from git, or may (fluxGate's
+// mayApply: labels it cannot confirm), or where the object is not live (a
+// commit-mode write not merged yet) and commit mode is configured, else
 // apply. A credential Secret lives in its consumer's content path, so the
 // consumer decides; the Secret itself is never read.
-func (s *Service) writeMode(requested string, object *unstructured.Unstructured) (string, error) {
+func (s *Service) writeMode(ctx context.Context, gate fluxGate, requested string, object *unstructured.Unstructured) (string, error) {
 	if requested != "" {
 		return s.mode(requested)
 	}
-	if s.cfg.Commit != nil && (object == nil || fromGit(object)) {
+	if s.cfg.Commit != nil && (object == nil || gate.mayApply(ctx, object)) {
 		return agents.ModeCommit, nil
 	}
 	return agents.ModeApply, nil
@@ -176,7 +179,7 @@ func (s *Service) CredentialReferences(ctx context.Context, organization string,
 		if !slices.Contains(credentialKinds, kind) {
 			return nil, invalidf("kind %q: %s", kind, strings.Join(credentialKinds, ", "))
 		}
-		if out.Mode, err = s.writeMode("", live[kind+"/"+name]); err != nil {
+		if out.Mode, err = s.writeMode(ctx, s.gateFor(c, org), "", live[kind+"/"+name]); err != nil {
 			return nil, err
 		}
 	}

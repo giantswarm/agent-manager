@@ -11,6 +11,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 
+	"github.com/giantswarm/agent-manager/internal/kube/kubetest"
 	"github.com/giantswarm/agent-manager/internal/organizations"
 )
 
@@ -158,6 +159,7 @@ func TestCommitModeWriteAfterAnEndedPullRequestUsesANewBranch(t *testing.T) {
 					live.SetLabels(fromGitLabels("payments"))
 					_, err = fixture.dyn.Resource(mcGVR).Namespace(orgNS).Create(t.Context(), live, metav1.CreateOptions{})
 					require.NoError(t, err)
+					require.NoError(t, fixture.dyn.Tracker().Add(kubetest.Kustomization(fluxNS, "payments", live)))
 					arguments["create"], arguments["model"] = false, "gpt-5-mini"
 				} else {
 					require.NoError(t, forge.Close(t.Context(), first.PullRequest, false))

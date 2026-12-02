@@ -77,8 +77,10 @@ type Organization struct {
 	// AgentPlatformErasing while that is True.
 	Deleting    bool   `json:"deleting,omitempty"`
 	ErasureStep string `json:"erasureStep,omitempty"`
-	// GitOps names the Flux Kustomization that applies the object: it is
-	// changed in git, not live.
+	// GitOps names the Flux Kustomization whose label the object carries: it
+	// is changed in git, not live. It is the label alone (fromGit): whether
+	// that Kustomization's inventory lists the object, which decides
+	// update_organization (fluxGate), is not read for a listing.
 	GitOps string `json:"gitops,omitempty"`
 }
 
@@ -673,7 +675,7 @@ func (s *Service) Update(ctx context.Context, req UpdateRequest) (*UpdateResult,
 	if mode == agents.ModeCommit {
 		return s.updateCommit(ctx, c, u, org, req)
 	}
-	if err := refuseLive(org); err != nil {
+	if err := organizationGate(c).liveRefusal(ctx, u, "Organization "+org.Name); err != nil {
 		return nil, err
 	}
 	res := &UpdateResult{Before: s.summary(org), DryRun: req.DryRun, RequestedBy: agents.RequestedBy(ctx)}
@@ -778,11 +780,28 @@ func changedAdmins(cur []orgv1alpha1.OrganizationAdmin, groups, users *[]string)
 	return subjectsOf(g, u)
 }
 
-// refuseLive refuses a live write to an organization Flux applies from git:
-// Flux would undo it.
+// refuseLive refuses a live delete of an organization that carries the label
+// of a Flux Kustomization: delete_organization takes it out of git with mode
+// commit, then erases it (Erase now). It reads the label alone, not the
+// Kustomization's inventory: once the delete pull request merged, the
+// inventory no longer lists the organization, and the live delete would skip
+// the commit mode's checks of the merge (fromGit). update_organization
+// decides with fluxGate.
 func refuseLive(org *orgv1alpha1.Organization) error {
 	if ks := org.Labels[agents.KustomizationNameLabel]; ks != "" {
 		return fmt.Errorf("%w: Organization %s is applied from git by the Flux Kustomization %s, which would revert a live change: use mode commit to change it with a pull request", agents.ErrGitOpsOwned, org.Name, ks)
+	}
+	return nil
+}
+
+// labelledFromGit refuses delete_organization in mode commit of an
+// organization that carries no label of a Flux Kustomization. Like
+// refuseLive it reads the label alone: the second step, Erase now, follows
+// the merge that takes the organization out of the installation
+// Kustomization's inventory (fromGit).
+func labelledFromGit(u *unstructured.Unstructured) error {
+	if !fromGit(u) {
+		return fmt.Errorf("%w: Organization %s was written live, not applied from git: use mode apply", agents.ErrConflict, u.GetName())
 	}
 	return nil
 }

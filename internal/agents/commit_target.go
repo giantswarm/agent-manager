@@ -168,16 +168,14 @@ func (s *Service) ownKustomization(ctx context.Context, st *site, obj *unstructu
 	if st.kustomizationReader == nil {
 		return own, true, nil
 	}
-	t, readErr := target.NewFlux(st.kustomizationReader).ForObject(ctx, obj)
+	read, readErr := classifyFlux(target.NewFlux(st.kustomizationReader).ForObject(ctx, obj))
 	switch {
-	case refusedRead(readErr, target.KustomizationGVR):
+	case read.Unread:
 		return own, true, nil
-	case readErr == nil:
-		own.loc, own.confirmed = targetLocation(t), true
+	case read.Resolved:
+		own.loc, own.confirmed = targetLocation(read.Target), true
 		return own, true, nil
-	case errors.Is(readErr, provenance.ErrNotGit):
-		return own, true, readErr
-	case noCommitSource(readErr), refusedRead(readErr, target.GitRepositoryGVR):
+	case read.Listed && readErr == nil:
 		own.confirmed = true
 		return own, true, nil
 	}

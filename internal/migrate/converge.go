@@ -16,7 +16,8 @@ import (
 // ConvergeSources moves the agent chart's shared OCIRepository of each
 // namespace to the configured range and tag filter, the one a new source is
 // created with, when agent-manager starts. Only a source agent-manager created
-// in the cluster is written, and only within its major: a move to another
+// in the cluster, and that Flux does not apply from git or may (gitOpsOf, read
+// with dyn), is written, and only within its major: a move to another
 // major rewrites the releases' values first, which is this package's migrate
 // command. A source already on the range is not written. Each namespace's
 // outcome is returned and logged; nothing here fails the start.
@@ -41,7 +42,7 @@ func ConvergeSources(ctx context.Context, dyn dynamic.Interface, namespaces []st
 		}
 		rep.From, _, _ = unstructured.NestedString(obj.Object, "spec", "ref", "semver")
 		rep.FromSemverFilter, _, _ = unstructured.NestedString(obj.Object, "spec", "ref", "semverFilter")
-		rep.Action, rep.Reason = convergeAction(obj, url, rep)
+		rep.Action, rep.Reason = convergeAction(obj, url, rep, gitOpsOf(ctx, dyn, obj))
 		if rep.Action == SourceMoved {
 			if _, err := updateOnConflict(ctx, res.Namespace(ns), rep.Name, func(o *unstructured.Unstructured) error {
 				setRef(o, semver, filter)
@@ -55,13 +56,14 @@ func ConvergeSources(ctx context.Context, dyn dynamic.Interface, namespaces []st
 	return out
 }
 
-// convergeAction decides whether a source moves to rep.To within its major.
-func convergeAction(obj *unstructured.Unstructured, url string, rep SourceReport) (string, string) {
+// convergeAction decides whether a source moves to rep.To within its major;
+// g is whether Flux applies it from git (gitOpsOf).
+func convergeAction(obj *unstructured.Unstructured, url string, rep SourceReport, g gitOps) (string, string) {
 	if u, _, _ := unstructured.NestedString(obj.Object, "spec", "url"); u != url {
 		return SourceNotMoved, fmt.Sprintf("points at %s, not the agent chart %s", u, url)
 	}
-	if gitOpsOwned(obj) {
-		return SourceNotMoved, "its desired state lives in a GitOps repository: move the range there"
+	if g.owned {
+		return SourceNotMoved, "its desired state lives in a GitOps repository (" + g.via + "): move the range there"
 	}
 	if agents.PlatformOwned(obj) {
 		return SourceNotMoved, "it ships with the Agent Platform and moves with the platform release"
