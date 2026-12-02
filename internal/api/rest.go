@@ -165,6 +165,10 @@ func (h *REST) getAgent(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *REST) createAgent(w http.ResponseWriter, r *http.Request) {
+	if err := refusePublicQuery(r.URL.Query()); err != nil {
+		h.writeError(w, err)
+		return
+	}
 	var s agents.Spec
 	if !h.decode(w, r, &s) {
 		return
@@ -183,6 +187,10 @@ func (h *REST) createAgent(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *REST) validateAgent(w http.ResponseWriter, r *http.Request) {
+	if err := refusePublicQuery(r.URL.Query()); err != nil {
+		h.writeError(w, err)
+		return
+	}
 	var req validateRequest
 	if !h.decode(w, r, &req) {
 		return
