@@ -658,12 +658,17 @@ func (c *agentCommit) open(ctx context.Context, write map[string][]byte, remove 
 // plan decides the files of a write in agent-manager's directory against the
 // base (layout.Build). A target path whose kustomization file has another
 // name than kustomization.yaml must list agent-manager's directory
-// (listedAbove). A write that empties the directory keeps the target's path
-// (keepTargetPath), or, where that other file lists the directory, the
-// directory itself (keepDirectory).
+// (listedAbove), and agent-manager's directory itself must have no
+// kustomization file but a kustomization.yaml (ownKustomization). A write
+// that empties the directory keeps the target's path (keepTargetPath), or,
+// where that other file lists the directory, the directory itself
+// (keepDirectory).
 func (c *agentCommit) plan(ctx context.Context, write map[string][]byte, remove []string) (commit.Change, []layout.File, error) {
 	listed, err := c.listedAbove(ctx)
 	if err != nil {
+		return commit.Change{}, nil, err
+	}
+	if err := c.ownKustomization(ctx); err != nil {
 		return commit.Change{}, nil, err
 	}
 	plan, err := layout.Build(ctx, c.remote, c.loc.directory(), write, remove)
@@ -755,14 +760,37 @@ func (c *agentCommit) listedAbove(ctx context.Context) (bool, error) {
 	if err != nil || other == nil {
 		return false, err
 	}
-	resources, err := layout.Resources(other.Content)
-	if err != nil {
+	// Read as Kustomize reads it (sigs.k8s.io/yaml): aliases resolve, and of
+	// two resources keys the last counts.
+	var kustomization struct {
+		Resources []string `json:"resources"`
+	}
+	if err := yaml.Unmarshal(other.Content, &kustomization); err != nil {
 		return false, conflictf("%s in %s does not parse as a kustomization (%v): fix it, or rename it to %s, then call again; nothing was written", other.Path, c.loc.Repository, err, layout.KustomizationFile)
 	}
-	if slices.ContainsFunc(resources, func(r string) bool { return strings.TrimSuffix(strings.TrimPrefix(r, "./"), "/") == CommitDirectory }) {
+	if slices.ContainsFunc(kustomization.Resources, func(r string) bool { return path.Clean(r) == CommitDirectory }) {
 		return true, nil
 	}
 	return false, conflictf("%s has %s and no %s, and %s does not list agent-manager's directory %s: Flux builds only what it lists, so it would not apply that directory, and agent-manager lists the directory only in a %s. Rename %s to %s, or add %s to its resources, then call again; nothing was written", KustomizedDirectory("the target path", c.loc.Location), other.Path, layout.KustomizationFile, path.Base(other.Path), c.loc.directory().Path(), layout.KustomizationFile, other.Path, layout.KustomizationFile, CommitDirectory)
+}
+
+// ownKustomization refuses a write while agent-manager's directory has a
+// kustomization file other than a kustomization.yaml, or more than one
+// (OtherKustomization): layout.Build reads and writes the directory's
+// kustomization.yaml only, so it would add one beside the other file, and
+// Kustomize refuses a directory with two.
+func (c *agentCommit) ownKustomization(ctx context.Context) error {
+	own := c.loc.Location
+	own.Directory = c.loc.directory().Path()
+	found, err := ReadKustomizations(ctx, c.remote, own)
+	if err != nil {
+		return commitError(c.gh, err)
+	}
+	other, err := OtherKustomization(found, "agent-manager's directory", own)
+	if err != nil || other == nil {
+		return err
+	}
+	return conflictf("%s has %s and no %s: agent-manager lists its files only in a %s, and would add one beside %s, which Kustomize refuses. Rename %s to %s, then call again; nothing was written", KustomizedDirectory("agent-manager's directory", own), other.Path, layout.KustomizationFile, layout.KustomizationFile, path.Base(other.Path), other.Path, layout.KustomizationFile)
 }
 
 // keepDirectory keeps agent-manager's kustomization.yaml in change, the plan

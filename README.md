@@ -614,8 +614,10 @@ standard manifests a kubectl or GitOps user would apply, returns them on
   rename the file to `kustomization.yaml`, or list `agent-manager` in it.
   agent-manager never changes that file. Where it lists the directory, a
   delete of the last agent keeps `agent-manager/kustomization.yaml` with an
-  empty list, so Flux builds the directory and prunes the release. A Kustomization
-  that does not prune leaves a removed release in
+  empty list, so Flux builds the directory and prunes the release. A
+  `kustomization.yml` or `Kustomization` in `agent-manager/` itself is refused
+  the same way: agent-manager would add a `kustomization.yaml` beside it. A
+  Kustomization that does not prune leaves a removed release in
   place, which the answer's `liveSteps` names. Each pull request has a head
   branch of its own, cut from the base: the agent's branch name
   (`agent-manager/<verb>-<namespace>-<name>`, verb `create`, `update` or

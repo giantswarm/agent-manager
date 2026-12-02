@@ -104,6 +104,14 @@ Secret. Commits, over MCP and REST, use the configured RFC 8693 manager App gran
   subdirectory, so without one the organization's own Kustomization would apply
   `public/` into the organization namespace. A public write into such a content path
   is refused (see [The public path](#the-public-path)).
+- `delete_agent` in mode commit of the last agent in such a content path (one with no
+  kustomization file) also adds `<contentPrefix>/<name>/.gitkeep` when git does not
+  have it. Without it, the merge removes `agent-manager/` and with it the content path,
+  and the organization's Kustomization fails on a path that does not exist before it
+  prunes the agent's HelmRelease. With it, Flux builds the path as an empty
+  kustomization and prunes the HelmRelease. This holds for every target of the agent
+  tools, not only a content path (see "Write modes" in the README). A dry run shows the
+  `.gitkeep` in `commit.files`.
 - An organization write in mode commit into a content path whose kustomization file is
   a `kustomization.yml` or a `Kustomization`, with no `kustomization.yaml`, is refused
   (`conflict`), also on a dry run, and nothing is written. agent-manager lists and
@@ -119,15 +127,9 @@ Secret. Commits, over MCP and REST, use the configured RFC 8693 manager App gran
   modes" in the README): where the content path's kustomization file is a
   `kustomization.yml` or a `Kustomization`, an agent write in mode commit goes on only
   when that file lists `agent-manager` in its resources, and it never changes that
-  file.
-- `delete_agent` in mode commit of the last agent in such a content path (one with no
-  `kustomization.yaml`) also adds `<contentPrefix>/<name>/.gitkeep` when git does not
-  have it. Without it, the merge removes `agent-manager/` and with it the content path,
-  and the organization's Kustomization fails on a path that does not exist before it
-  prunes the agent's HelmRelease. With it, Flux builds the path as an empty
-  kustomization and prunes the HelmRelease. This holds for every target of the agent
-  tools, not only a content path (see "Write modes" in the README). A dry run shows the
-  `.gitkeep` in `commit.files`.
+  file. There `delete_agent` of the last agent adds no `.gitkeep`: it keeps
+  `agent-manager/kustomization.yaml` with an empty list, so the directory that the file
+  lists stays, and Flux prunes the HelmRelease.
 - The admins are not a file of the content path: they are `spec.admins` of the
   organization's file, and agent-platform-operator binds them to `agent-platform:admin`
   in the organization namespace.
