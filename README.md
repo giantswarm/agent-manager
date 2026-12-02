@@ -501,7 +501,10 @@ unknown` and one sentence:
   with `gitops_owned`, `force` or not; mode `commit` changes it with a pull
   request in the repository that owns it, and `validate_agent` (`update:
   true`) follows the same rule, so the dry run of such a change names mode
-  `commit`. The
+  `commit`. A write also checks the Kustomization that the labels name: a
+  release that its `status.inventory` does not list is written live in mode
+  `apply` and refused in mode `commit` (`conflict`), although `list_agents`
+  reports it as `gitops` (see [Write modes](#write-modes-apply-and-commit)). The
   release may live in another namespace (the fleet's `sre-agent` releases sit
   in `flux-giantswarm` with `targetNamespace: kagent`); the Agent's
   provenance labels lead to it.

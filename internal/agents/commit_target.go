@@ -4,7 +4,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 
+	"github.com/giantswarm/gitops-commit/provenance"
 	"github.com/giantswarm/gitops-commit/target"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -65,11 +67,10 @@ func kustomizationRefused(err error) bool {
 // namespace's objects elsewhere, are conflicts that name the way out. A read
 // the API server refused, did not authenticate or did not find is
 // ErrForbidden, ErrUnauthenticated or ErrNotFound, as wrapKube answers; the
-// resolver's message names the read. A Kustomization
-// whose source gives no commit target (no GitRepository, no branch, not on
-// GitHub) is invalid.
+// resolver's message names the read. A Kustomization whose source gives no
+// commit target (sourceErrors) is invalid. Any other failure, such as a read
+// that timed out, is the backend's.
 func targetError(err error) error {
-	var status apierrors.APIStatus
 	switch {
 	case notApplied(err):
 		return err
@@ -83,12 +84,17 @@ func targetError(err error) error {
 		return fmt.Errorf("%w: %w", ErrUnauthenticated, err)
 	case apierrors.IsNotFound(err):
 		return fmt.Errorf("%w: %w", ErrNotFound, err)
-	case errors.As(err, &status):
-		return err
-	default:
+	case slices.ContainsFunc(sourceErrors, func(sentinel error) bool { return errors.Is(err, sentinel) }):
 		return invalidf("no commit target: %v", err)
+	default:
+		return fmt.Errorf("find the commit target: %w", err)
 	}
 }
+
+// sourceErrors are provenance's answers for a Kustomization whose source gives
+// no commit target: its GitRepository is gone, it is not a GitRepository, it
+// follows no branch, it is not on GitHub, or the path leaves the repository.
+var sourceErrors = []error{provenance.ErrNotFound, provenance.ErrNotGit, provenance.ErrNoBranch, provenance.ErrNotGitHub, provenance.ErrInvalidPath, provenance.ErrUnknownObject}
 
 // gitOpsRefusal is apply mode's answer for a release that Flux may apply from
 // git, nil for one it does not. The release is applied when its Flux labels
@@ -105,13 +111,9 @@ func (s *Service) gitOpsRefusal(ctx context.Context, st *site, hr *unstructured.
 		return nil
 	}
 	release, ks := hr.GetNamespace()+"/"+hr.GetName(), hr.GetLabels()[KustomizationNameLabel]
-	switch {
-	case err == nil:
+	if err == nil {
 		loc := commitLocation{Location: t.Location}
 		return gitOpsOwnedf("HelmRelease %s is applied from git by Flux Kustomization %q: a live write would be undone on the next reconciliation. Use mode commit to change it with a pull request in %s", release, ks, loc.describe())
-	case errors.Is(err, target.ErrUnconfirmed):
-		return gitOpsOwnedf("HelmRelease %s carries the labels of Flux Kustomization %q, which cannot confirm them (%v): Flux may still apply it and undo a live write. Use mode commit with the target named (repository, branch and path)", release, ks, err)
-	default:
-		return gitOpsOwnedf("HelmRelease %s is applied from git by Flux Kustomization %q: a live write would be undone on the next reconciliation. Use mode commit to change it with a pull request in the repository that owns it", release, ks)
 	}
+	return gitOpsOwnedf("HelmRelease %s carries the labels of Flux Kustomization %q, which agent-manager cannot confirm or follow to a commit target (%v): Flux may apply it and undo a live write. Use mode commit, and name the target with repository, branch and path where it finds none", release, ks, err)
 }

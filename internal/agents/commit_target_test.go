@@ -2,13 +2,17 @@ package agents
 
 import (
 	"context"
+	"errors"
 	"testing"
 
 	"github.com/giantswarm/gitops-commit/commit"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime"
+	k8stesting "k8s.io/client-go/testing"
 )
 
 // releaseID, sourceID and namespaceID are the inventory ids Flux records for
@@ -75,20 +79,24 @@ func withOtherKustomization(t *testing.T, f *fixture) {
 // Kustomization does not list it, is written live in mode apply, and mode
 // commit opens no pull request where the labels lead, even where git carries
 // the release's file. Labels that cannot be confirmed, because the
-// Kustomization is gone, still refuse the live write: Flux may still apply
-// the release.
+// Kustomization is gone or the caller may not read it, still refuse the live
+// write and delete: Flux may still apply the release.
 func TestAnAgentItsKustomizationDoesNotListIsWrittenLive(t *testing.T) {
 	for _, tc := range []struct {
 		name string
-		// kustomization is the Kustomization of flux-system the labels name.
+		// kustomization is the Kustomization of flux-system the labels name;
+		// refused: the caller may not read it.
 		kustomization string
+		refused       bool
 		live          bool
-		// refusal is what mode commit's conflict says.
-		refusal string
+		// commitErr and refusal are what mode commit answers.
+		commitErr error
+		refusal   string
 	}{
-		{"forged labels name another Kustomization", "other", true, "use mode apply"},
-		{"its Kustomization does not list it", "agents", true, "use mode apply"},
-		{"its Kustomization is gone", "gone", false, "repository, branch and path"},
+		{"forged labels name another Kustomization", "other", false, true, ErrConflict, "use mode apply"},
+		{"its Kustomization does not list it", "agents", false, true, ErrConflict, "use mode apply"},
+		{"its Kustomization is gone", "gone", false, false, ErrConflict, "repository, branch and path"},
+		{"the caller may not read its Kustomization", "agents", true, false, ErrForbidden, "get Kustomization flux-system/agents"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f, fake, ctx := gitOpsFixture(t, true)
@@ -101,26 +109,52 @@ func TestAnAgentItsKustomizationDoesNotListIsWrittenLive(t *testing.T) {
 				"other/agent-manager/kustomization.yaml": []byte("resources:\n  - unlisted.yaml\n"),
 				"other/agent-manager/unlisted.yaml":      file,
 			})
+			if tc.refused {
+				refuse(f, "get", ksGVR)
+			}
 
-			_, err := f.svc.Update(ctx, Update{Name: "unlisted", Description: str("in git"), WriteOptions: WriteOptions{Mode: ModeCommit}})
-			require.ErrorIs(t, err, ErrConflict)
+			commitMode := WriteOptions{Mode: ModeCommit}
+			_, err := f.svc.Update(ctx, Update{Name: "unlisted", Description: str("in git"), WriteOptions: commitMode})
+			require.ErrorIs(t, err, tc.commitErr)
 			assert.Contains(t, err.Error(), tc.refusal)
+			_, err = f.svc.Delete(ctx, In(""), "unlisted", false, commitMode)
+			require.ErrorIs(t, err, tc.commitErr)
 			assert.Empty(t, fake.PullRequests(), "no pull request where the labels lead")
 
-			_, err = f.svc.Update(ctx, Update{Name: "unlisted", Description: str("live")})
+			_, updateErr := f.svc.Update(ctx, Update{Name: "unlisted", Description: str("live")})
 			hr, getErr := f.dyn.Resource(hrGVR).Namespace("kagent").Get(ctx, "unlisted", metav1.GetOptions{})
 			require.NoError(t, getErr)
 			description, _, _ := unstructured.NestedString(hr.Object, "spec", "values", "agent", "description")
+			_, deleteErr := f.svc.Delete(ctx, In(""), "unlisted", false, WriteOptions{})
+			_, getErr = f.dyn.Resource(hrGVR).Namespace("kagent").Get(ctx, "unlisted", metav1.GetOptions{})
 			if !tc.live {
-				require.ErrorIs(t, err, ErrGitOpsOwned)
-				assert.Contains(t, err.Error(), "mode commit")
+				require.ErrorIs(t, updateErr, ErrGitOpsOwned)
+				assert.Contains(t, updateErr.Error(), "mode commit")
 				assert.Empty(t, description, "nothing is written live")
+				require.ErrorIs(t, deleteErr, ErrGitOpsOwned)
+				require.NoError(t, getErr, "nothing is deleted live")
 				return
 			}
-			require.NoError(t, err)
+			require.NoError(t, updateErr)
 			assert.Equal(t, "live", description)
+			require.NoError(t, deleteErr)
+			require.True(t, apierrors.IsNotFound(getErr), "the release is deleted live: %v", getErr)
 		})
 	}
+}
+
+// A read of the Flux objects that fails on the way, a timeout and not an
+// answer of the API server, is a failure of the backend, not an invalid
+// request: the caller calls again.
+func TestAFailedFluxReadIsNoInvalidRequest(t *testing.T) {
+	f, fake, ctx := gitOpsFixture(t, true)
+	f.dyn.PrependReactor("get", "kustomizations", func(k8stesting.Action) (bool, runtime.Object, error) {
+		return true, nil, errors.New("dial tcp 10.0.0.1:443: i/o timeout")
+	})
+	_, err := f.svc.Update(ctx, Update{Name: "gitops", Description: str("x"), WriteOptions: WriteOptions{Mode: ModeCommit}})
+	require.ErrorContains(t, err, "i/o timeout")
+	assert.False(t, isDomainError(err), "%v", err)
+	assert.Empty(t, fake.PullRequests())
 }
 
 // A new agent's commit target comes only from Flux objects that a
