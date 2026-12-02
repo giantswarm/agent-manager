@@ -28,14 +28,32 @@ Secret. Commits, over MCP and REST, use the configured RFC 8693 manager App gran
 | A model, connector, egress policy or member binding (`editor`, `user`) | `<contentPrefix>/<name>/<kind>-<object>.yaml` (`modelconfig-claude.yaml`, `rolebinding-organization-editors.yaml`) | the organization's own Kustomization, which agent-platform-operator creates |
 | A credential Secret | `<contentPrefix>/<name>/<secret>-secret.enc.yaml` | the organization's own Kustomization, decrypted with the installation's SOPS key |
 | An agent's HelmRelease (`create_agent` with `organization` and `mode: commit`) | `<contentPrefix>/<name>/agent-manager/<agent>.yaml`, listed by the content path's `kustomization.yaml` | the organization's own Kustomization |
+| The public path, for the public namespace's objects (agent-manager writes no object there yet) | `<contentPrefix>/<name>/public/`, with a `kustomization.yaml` of its own | the Kustomization `public-agents-<name>`, which agent-platform-operator creates, into the public namespace `public-agents-<name>` |
 
 - `objectsPath` (`--organizations-objects-path`) is a directory that the installation's
   Kustomization builds. Its `kustomization.yaml` lists one file per organization. It
   stays, with `resources: []`, when the last organization goes, and agent-manager never
   changes a `kustomization.yaml` above it.
 - A create writes the organization's content path with an empty `kustomization.yaml`,
-  so the organization's own Kustomization builds it before it has content. The removal
-  of the last object keeps that file, with `resources: []`.
+  so the organization's own Kustomization (`agents-<name>`) builds it before it has
+  content. The removal of the last object keeps that file, with `resources: []`.
+- In the same pull request, a create writes the public path's
+  `<contentPrefix>/<name>/public/kustomization.yaml`, also with `resources: []`. The
+  Kustomization `public-agents-<name>` applies that path into the public namespace
+  `public-agents-<name>`, so it builds from agent-platform-operator's first reconcile
+  and does not fail on a path that does not exist. A dry run shows both files in
+  `commit.files`. Its `commit.liveSteps` and the pull request's body name each path
+  and the Kustomization that applies it. agent-manager writes no object into `public/`
+  yet, and it does not add `public/` to a content path that exists already.
+- The content path's `kustomization.yaml` never lists `public`. Kustomize builds only
+  what that file lists, so the organization's own Kustomization never applies the
+  public files into the organization namespace. agent-manager writes both files
+  beside gitops-commit's `layout.Build`, because the parent step of `layout.Build`
+  lists a directory in its parent's `kustomization.yaml`. Whatever writes into
+  `public/` must keep the content path's list unchanged.
+- A create refuses a content path that holds files, also when only `public/` holds
+  them: an earlier organization of that name left them, and the new organization
+  would get them. Remove them first.
 - `contentPrefix` (`--organizations-content-prefix`, default
   `agent-platform/organizations`) must be agent-platform-operator's `commitMode.path`
   without its `{name}`. The installation's Kustomization must never include it,
@@ -82,7 +100,12 @@ Secret. Commits, over MCP and REST, use the configured RFC 8693 manager App gran
   or `Kustomization` also gets no `kustomization.yaml`, because Kustomize refuses a
   directory with two kustomization files; but no write lists its objects in that file,
   so Flux does not apply them. Where the content path has a `kustomization.yaml`, the
-  write lists its objects there, as before.
+  write lists its objects there, as before. Keep a `kustomization.yaml` in a content
+  path that has a `public/`: Flux's generated kustomization takes in every
+  subdirectory, so without one the organization's own Kustomization would apply
+  `public/` into the organization namespace. agent-manager writes `public/` only in a
+  create, which writes the content path's `kustomization.yaml` in the same pull
+  request.
 - `delete_agent` in mode commit of the last agent in such a content path (one with no
   `kustomization.yaml`) also adds `<contentPrefix>/<name>/.gitkeep` when git does not
   have it. Without it, the merge removes `agent-manager/` and with it the content path,
@@ -161,7 +184,7 @@ giantswarm/agent-platform-operator#15 is the long-term fix.
 
 1. Without `confirm`, it opens the pull request that removes the organization's file and
    its whole content path (every file listed under it, nested `kustomization.yaml`
-   files included), and marks the live object with
+   files and the public path `public/` included), and marks the live object with
    `agent-platform.giantswarm.io/delete-pull-request: <url>`. Nothing is erased.
    agent-platform-operator reports the organization `AgentPlatformOrphaned` with
    reason `DeleteMerged` once the file has left the installation Kustomization's inventory.

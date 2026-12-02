@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"path"
 	"slices"
 	"strings"
@@ -37,6 +38,10 @@ import (
 //     <content prefix>/<name>, which the organization's own Flux
 //     Kustomization applies into the organization namespace
 //     (agent-platform-operator's --organization-path);
+//   - its public path, <content prefix>/<name>/public, is applied by the
+//     Kustomization of its public namespace, public-agents-<name>; the
+//     content path's kustomization.yaml never lists public, so the
+//     organization's own Kustomization never applies the public files;
 //   - a Secret is one file of its own named by gitops-commit's secret-file
 //     convention (<name>-secret.enc.yaml), encrypted for the recipients of
 //     the repository's .sops.yaml and refused when no creation rule covers
@@ -319,7 +324,9 @@ type fileChange struct {
 	// pull request's branch once it is cut from the base.
 	create []string
 	// add are files added beside layout.Build, which takes object files
-	// only: the empty kustomization.yaml of a new content path.
+	// only: the empty kustomization.yaml of a new content path and of its
+	// public path. Build's parent step does not run for them, so the
+	// kustomization.yaml above an added one does not list its directory.
 	add map[string][]byte
 	// content marks an organization's content path. Its own
 	// kustomization.yaml stays, with an empty list, when its last object
@@ -378,7 +385,9 @@ func (c *orgCommit) open(ctx context.Context, changes []fileChange, object, titl
 				return nil, err
 			}
 		}
-		for p, content := range ch.add {
+		// By path, so commit.files keeps one order.
+		for _, p := range slices.Sorted(maps.Keys(ch.add)) {
+			content := ch.add[p]
 			old, err := c.remote.ReadFile(ctx, c.cfg.Objects.Repository, c.cfg.Objects.Branch, p)
 			switch {
 			case err == nil && bytes.Equal(old, content):
