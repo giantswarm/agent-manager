@@ -139,10 +139,14 @@ The answer, and its dry run, say what the move ends and what stays behind:
 
 In mode commit the move is one pull request as the caller: it adds the
 release's file under `agent-manager/` of the target's path (the public path,
-or the content path) and removes the source's, with the rules of every public
-write: public files only in the public path, a content path with a
-kustomization file, and a content path whose `kustomization.yaml` never lists
-`public`. Both files must be in one repository and on one branch, in two
+or the content path) and removes the source's. The target's file takes
+`spec.values` of the source's file in git, as every agent write in mode
+commit starts from the file: a change that is merged and that Flux has not
+applied yet moves too, and a difference from the live release is not
+refused. The checks above judge those values. The pull request follows the
+rules of every public write: public files only in the public path, a content
+path with a kustomization file, and a content path whose `kustomization.yaml`
+never lists `public`. Both files must be in one repository and on one branch, in two
 directories, and the target's path must not hold the agent's file already.
 Nothing is written live; after the merge Flux installs the agent
 in the target and uninstalls it from the source.

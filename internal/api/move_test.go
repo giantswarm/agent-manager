@@ -16,6 +16,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	k8stesting "k8s.io/client-go/testing"
+	"sigs.k8s.io/yaml"
 
 	"github.com/giantswarm/agent-manager/internal/agents"
 	"github.com/giantswarm/agent-manager/internal/approvalgrants"
@@ -387,6 +388,27 @@ func TestAMoveInModeCommitIsOnePullRequest(t *testing.T) {
 			assert.NotNil(t, f.get(t, hrGVR, map[bool]string{false: orgNS, true: pubNS}[tc.public], "sre"), "the source stays until the merge")
 		})
 	}
+}
+
+// In mode commit git is the source of an agent's values: a move writes the
+// values of the source's file in git to the target, so a change merged there
+// that Flux has not applied to the live release yet moves too.
+func TestAMoveInModeCommitKeepsTheValuesInGit(t *testing.T) {
+	f, fake := publicCommitFixture(t, privateAgentInGit(), orgChartSource())
+	applyAgent(t, f, false)
+	merged := releaseValues(t, f, orgNS)
+	require.NoError(t, unstructured.SetNestedField(merged, "merged in git", "agent", "description"))
+	file, err := yaml.Marshal(map[string]any{"apiVersion": "helm.toolkit.fluxcd.io/v2", "kind": "HelmRelease", "metadata": map[string]any{"name": "sre", "namespace": orgNS}, "spec": map[string]any{"values": merged}})
+	require.NoError(t, err)
+	require.NoError(t, fake.Commit(t.Context(), mcRepo, "main", "a merged change", map[string][]byte{paymentsPath + "/agent-manager/sre.yaml": file}))
+
+	text, isErr := f.call(t, ToolMoveAgent, map[string]any{"organization": "payments", "name": "sre", "to": "public", "mode": "commit"})
+	require.False(t, isErr, text)
+	require.Len(t, fake.PullRequests(), 1)
+	moved := parseFile(t, fake.Files(mcRepo, fake.PullRequests()[0].Head)[publicPath+"/agent-manager/sre.yaml"])
+	description, _, _ := unstructured.NestedString(moved.Object, "spec", "values", "agent", "description")
+	assert.Equal(t, "merged in git", description, "the target has the values of the source's file in git")
+	assert.NotEqual(t, "merged in git", releaseValues(t, f, orgNS)["agent"].(map[string]any)["description"], "the live release lacks the change")
 }
 
 // In mode commit a target whose path in git holds the agent's file already,

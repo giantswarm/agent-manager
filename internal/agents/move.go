@@ -125,8 +125,9 @@ type SessionCount struct {
 // deletes the source's, after a dry run of both writes: a write the API
 // server refuses, or a name the target holds, writes and deletes nothing,
 // and a failed write in the target deletes nothing. Mode commit opens one
-// pull request that adds the release's file under the target's path and
-// removes the source's. Every read and write runs as the caller.
+// pull request that adds the release's file under the target's path, with
+// the values of the source's file in git, and removes the source's. Every
+// read and write runs as the caller.
 func (s *Service) Move(ctx context.Context, m Move) (*MoveResult, error) {
 	if err := ValidateName(m.Name); err != nil {
 		return nil, err
@@ -158,6 +159,15 @@ func (s *Service) Move(ctx context.Context, m Move) (*MoveResult, error) {
 		return nil, conflictf("HelmRelease %s/%s takes values from spec.valuesFrom, objects of its namespace that a move does not take along: move those values into the release first; nothing was written", hr.GetNamespace(), hr.GetName())
 	}
 	values, _, _ := unstructured.NestedMap(hr.Object, "spec", "values")
+	// Mode commit moves the values of the source's file in git, the source
+	// of an agent's values there: every check below judges those.
+	var git *moveInGit
+	if mode == ModeCommit {
+		if git, err = s.planMoveCommit(ctx, from, to, hr); err != nil {
+			return nil, err
+		}
+		values = git.values
+	}
 	if values == nil {
 		values = map[string]any{}
 	}
@@ -187,7 +197,7 @@ func (s *Service) Move(ctx context.Context, m Move) (*MoveResult, error) {
 		res.Notes = append(res.Notes, fmt.Sprintf("the agent fetches its git skills and plugins with the Secret %s of its namespace, which the move does not copy: %s needs a Secret of that name (key token), or its Sessions cannot fetch them", secret, to.ns()))
 	}
 	if mode == ModeCommit {
-		return s.moveCommit(ctx, m, from, to, hr, res)
+		return s.moveCommit(ctx, m, from, to, hr, git, res)
 	}
 	return s.moveLive(ctx, m, from, to, hr, obj, res)
 }
@@ -297,21 +307,35 @@ func publicArgument(public bool) string {
 	return ""
 }
 
-// moveCommit is Move in mode commit: one pull request, as the caller, that
-// adds the release's file under agent-manager's directory of the target's
-// path and removes it from the source's, with the rules of every write of a
-// public namespace (its public path alone, and a content path with a
-// kustomization file). Both must be in one repository and on one branch.
-// Nothing is written live.
-func (s *Service) moveCommit(ctx context.Context, m Move, from, to *site, hr *unstructured.Unstructured, res *MoveResult) (*MoveResult, error) {
-	if err := s.requireOwnFile(to.releaseName(m.Name)); err != nil {
+// moveInGit is where a move in mode commit lands, and what it moves: the
+// commit of the target's directory and of the source's, which share the
+// caller's remote, the path of the source's release file and the target's,
+// and spec.values of the source's file on the base branch.
+type moveInGit struct {
+	add, drop          *agentCommit
+	sourceFile, target string
+	values             map[string]any
+}
+
+// planMoveCommit is the part of Move in mode commit that reads git before
+// anything is checked: the source's release file in git (releaseInGit, with
+// the rules of every write of a public namespace: its public path alone, and
+// a content path with a kustomization file), and the target's directory,
+// found as for a create (namespaceLocation) under the same rules. In mode
+// commit git is the source of an agent's values: the move writes the values
+// of the source's file, also when they differ from the live release's (a
+// merged change Flux has not applied yet). Both directories must be in one
+// repository and on one branch, and the target's must not hold the agent's
+// file yet.
+func (s *Service) planMoveCommit(ctx context.Context, from, to *site, hr *unstructured.Unstructured) (*moveInGit, error) {
+	if err := s.requireOwnFile(to.releaseName(hr.GetName())); err != nil {
 		return nil, err
 	}
-	toPublic, err := s.publicPath(ctx, to)
+	drop, sourceFile, values, err := s.releaseInGit(ctx, from, hr, WriteOptions{})
 	if err != nil {
 		return nil, err
 	}
-	fromPublic, err := s.publicPath(ctx, from)
+	toPublic, err := s.publicPath(ctx, to)
 	if err != nil {
 		return nil, err
 	}
@@ -319,44 +343,42 @@ func (s *Service) moveCommit(ctx context.Context, m Move, from, to *site, hr *un
 	if err != nil {
 		return nil, err
 	}
-	source, err := s.releaseLocation(ctx, from, hr, WriteOptions{})
-	if err != nil {
-		return nil, err
-	}
+	source := drop.loc
 	if !strings.EqualFold(target.Repository.String(), source.Repository.String()) || target.Branch != source.Branch {
 		return nil, conflictf("mode commit moves the agent in one pull request, and its release in %s is in %s on %s while the target %s takes it in %s on %s: create it in the target with create_agent and mode commit, then delete it with delete_agent and mode commit, two pull requests; nothing was written", from.ns(), source.Repository, source.Branch, to.ns(), target.Repository, target.Branch)
 	}
 	if samePath(target.Location, source.Location) {
 		return nil, conflictf("the agents of %s and %s are in one directory, %s of %s: a file there cannot move between them; move the agents of one namespace to a directory of their own first; nothing was written", from.ns(), to.ns(), source.Directory, source.Repository)
 	}
-	add, err := s.siteCommit(ctx, to, target, toPublic, false)
-	if err != nil {
+	if err := requirePublicPath(to, target, toPublic, false); err != nil {
 		return nil, err
 	}
-	if err := requirePublicPath(from, source, fromPublic, false); err != nil {
-		return nil, err
-	}
-	drop := &agentCommit{loc: source, remote: add.remote, gh: add.gh, log: s.log}
-	if fromPublic != nil {
-		if err := drop.requireContentKustomized(ctx, source); err != nil {
+	add := &agentCommit{loc: target, remote: drop.remote, gh: drop.gh, log: s.log}
+	if toPublic != nil {
+		if err := add.requireContentKustomized(ctx, target); err != nil {
 			return nil, err
 		}
 	}
-	p, err := drop.requireReleaseFile(ctx, hr)
-	if err != nil {
-		return nil, err
-	}
-	remove := []string{p}
-	if name, _ := s.sourceToRemove(ctx, from.flux, hr); name != "" {
-		remove = append(remove, drop.file(kindOCIRepository, name))
-	}
-	file := add.file("HelmRelease", to.releaseName(m.Name))
+	file := add.file("HelmRelease", to.releaseName(hr.GetName()))
 	if taken, err := add.exists(ctx, file); err != nil {
 		return nil, err
 	} else if taken {
 		return nil, conflictf("%s in %s on %s already holds the agent's file in %s, though no release of that name runs there: a merged pull request Flux has not applied yet, or a file it does not apply. The agent moves only into a namespace where its name is free; nothing was written", file, target.Repository, target.Branch, to.ns())
 	}
-	added, addedFiles, err := add.plan(ctx, map[string][]byte{file: []byte(res.Manifests.HelmRelease)}, nil)
+	return &moveInGit{add: add, drop: drop, sourceFile: sourceFile, target: file, values: values}, nil
+}
+
+// moveCommit is the rest of Move in mode commit: one pull request, as the
+// caller, that adds the release's file, with the values of the source's
+// file in git, under agent-manager's directory of the target's path and
+// removes the source's. Nothing is written live.
+func (s *Service) moveCommit(ctx context.Context, m Move, from, to *site, hr *unstructured.Unstructured, git *moveInGit, res *MoveResult) (*MoveResult, error) {
+	add, drop := git.add, git.drop
+	remove := []string{git.sourceFile}
+	if name, _ := s.sourceToRemove(ctx, from.flux, hr); name != "" {
+		remove = append(remove, drop.file(kindOCIRepository, name))
+	}
+	added, addedFiles, err := add.plan(ctx, map[string][]byte{git.target: []byte(res.Manifests.HelmRelease)}, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -366,18 +388,18 @@ func (s *Service) moveCommit(ctx context.Context, m Move, from, to *site, hr *un
 	}
 	for p := range added.Files {
 		if _, both := removed.Files[p]; both {
-			return nil, conflictf("the move would both write and remove %s in %s: use mode apply; nothing was written", p, source.Repository)
+			return nil, conflictf("the move would both write and remove %s in %s: use mode apply; nothing was written", p, drop.loc.Repository)
 		}
 	}
 	files := append(addedFiles, removedFiles...)
 	slices.SortFunc(files, func(a, b layout.File) int { return strings.Compare(a.Path, b.Path) })
 	title := fmt.Sprintf("feat(agents): move agent %s from %s to %s", m.Name, from.ns(), to.ns())
-	body := fmt.Sprintf("Moves the agent `%s` of organization `%s` from namespace `%s` to `%s`: its HelmRelease, with the same values, from `%s` to `%s`. After the merge Flux installs it in `%s` and uninstalls it from `%s`, and kagent deletes the Sessions of the agent there.",
-		m.Name, m.Organization, from.ns(), to.ns(), source.directory().Path(), target.directory().Path(), to.ns(), from.ns())
+	body := fmt.Sprintf("Moves the agent `%s` of organization `%s` from namespace `%s` to `%s`: its HelmRelease, with the values of its file, from `%s` to `%s`. After the merge Flux installs it in `%s` and uninstalls it from `%s`, and kagent deletes the Sessions of the agent there.",
+		m.Name, m.Organization, from.ns(), to.ns(), drop.loc.directory().Path(), add.loc.directory().Path(), to.ns(), from.ns())
 	if res.Commit, err = add.land(ctx, []commit.Change{added, removed}, files, commitBranch("move", from.ns(), m.Name), title, body, m.DryRun); err != nil {
 		return nil, err
 	}
-	if !source.prune && source.kustomization != "" {
+	if source := drop.loc; !source.prune && source.kustomization != "" {
 		res.Commit.LiveSteps = append(res.Commit.LiveSteps, fmt.Sprintf("Kustomization %s does not prune: after the merge, delete HelmRelease %s/%s by hand (kubectl delete helmrelease -n %s %s)", source.kustomization, hr.GetNamespace(), hr.GetName(), hr.GetNamespace(), hr.GetName()))
 	}
 	res.Moved = !m.DryRun && res.Commit.PullRequest != ""
