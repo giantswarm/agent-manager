@@ -5,6 +5,7 @@ import (
 	"errors"
 	"maps"
 	"net/http"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -118,8 +119,13 @@ func TestCreateOrganizationInCommitModeOpensOnePullRequest(t *testing.T) {
 	f, fake := commitFixture(t, nil)
 	f.dropOrganization(t, "payments")
 	args := map[string]any{"name": "payments", "displayName": "Payments", "adminGroups": []any{"payments-leads"}, "mode": "commit"}
-	// Each Kustomization of the organization, and the path it applies.
-	kustomizations := []string{paymentsPath, "agents-payments", paymentsPath + "/public", "public-agents-payments"}
+	// namesBoth checks that said names each path with the Kustomization
+	// that applies it.
+	namesBoth := func(said, what string) {
+		t.Helper()
+		assert.Equal(t, "agents-payments", appliedBy(said, paymentsPath), "%s names the content path's Kustomization: %s", what, said)
+		assert.Equal(t, "public-agents-payments", appliedBy(said, paymentsPath+"/public"), "%s names the public path's Kustomization: %s", what, said)
+	}
 
 	// A dry run shows both kustomization files as they would land.
 	d, dfake := commitFixture(t, nil)
@@ -142,9 +148,7 @@ func TestCreateOrganizationInCommitModeOpensOnePullRequest(t *testing.T) {
 	for _, s := range planned["liveSteps"].([]any) {
 		steps = append(steps, s.(string))
 	}
-	for _, s := range kustomizations {
-		assert.Contains(t, strings.Join(steps, " "), s, "the dry run names each path and the Kustomization that applies it")
-	}
+	namesBoth(strings.Join(steps, " "), "the dry run")
 
 	text, isErr = f.call(t, ToolCreateOrganization, args)
 	require.False(t, isErr, text)
@@ -180,9 +184,7 @@ func TestCreateOrganizationInCommitModeOpensOnePullRequest(t *testing.T) {
 	assert.Equal(t, []string{contentKustomization, publicKustomization}, content)
 	assert.Equal(t, "resources: []\n", string(head[contentKustomization]), "the content path lists no public")
 	assert.Equal(t, "resources: []\n", string(head[publicKustomization]))
-	for _, s := range kustomizations {
-		assert.Contains(t, pr.Body, s, "the pull request names each path and the Kustomization that applies it")
-	}
+	namesBoth(pr.Body, "the pull request")
 	var dry []string
 	for _, d := range f.dryRuns.Received() {
 		dry = append(dry, d.Object.GetKind()+"/"+d.Object.GetName())
@@ -208,6 +210,17 @@ func TestCreateOrganizationInCommitModeOpensOnePullRequest(t *testing.T) {
 	require.True(t, isErr)
 	assert.True(t, strings.HasPrefix(text, "forbidden:"), text)
 	assert.Empty(t, hfake.PullRequests())
+}
+
+// appliedBy is the Kustomization that said names first after the path p
+// itself (p followed by " starts"), "" when it names none: the one it says
+// applies p.
+func appliedBy(said, p string) string {
+	m := regexp.MustCompile(regexp.QuoteMeta(p) + ` starts .*?Kustomization (\S+) `).FindStringSubmatch(said)
+	if m == nil {
+		return ""
+	}
+	return m[1]
 }
 
 // A create in commit mode refuses a content path that holds files an earlier
