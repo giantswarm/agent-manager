@@ -69,7 +69,8 @@ type fluxReadsNamespace struct {
 }
 
 // Get is the request's first answer for the object. A GET of a subresource
-// or of a resource version goes to the client.
+// or of a resource version goes to the client. A GitRepository read that
+// fails is a sourceReadError.
 func (r fluxReadsNamespace) Get(ctx context.Context, name string, opts metav1.GetOptions, subresources ...string) (*unstructured.Unstructured, error) {
 	if len(subresources) > 0 || opts.ResourceVersion != "" {
 		return r.ResourceInterface.Get(ctx, name, opts, subresources...)
@@ -82,6 +83,17 @@ func (r fluxReadsNamespace) Get(ctx context.Context, name string, opts metav1.Ge
 		return read.obj, read.err
 	}
 	obj, err := r.ResourceInterface.Get(ctx, name, opts)
+	if err != nil && key.gvr == target.GitRepositoryGVR {
+		err = sourceReadError{err}
+	}
 	r.reads.gets[key] = fluxRead{obj: obj, err: err}
 	return obj, err
 }
+
+// sourceReadError is a failed read of a Kustomization's GitRepository, the
+// error as the client answered it (errors.As and the apierrors checks reach
+// it). gitops-commit's resolver reads the GitRepository only once the
+// Kustomization's inventory listed the object (fluxOwner.listed).
+type sourceReadError struct{ error }
+
+func (e sourceReadError) Unwrap() error { return e.error }

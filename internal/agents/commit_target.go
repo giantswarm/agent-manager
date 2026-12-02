@@ -335,9 +335,11 @@ func (o fluxOwner) live() bool { return notApplied(o.err) }
 // listed reports whether the Kustomization lists the release in its
 // inventory: the resolver found the target, or failed only after the
 // inventory listed the release, on a source that gives no commit target
-// (sourceErrors) or on a GitRepository that the reader may not read.
+// (sourceErrors) or on a read of its GitRepository that failed, refused or
+// not (sourceReadError).
 func (o fluxOwner) listed() bool {
-	return o.err == nil || noCommitSource(o.err) || refusedRead(o.err, target.GitRepositoryGVR)
+	var source sourceReadError
+	return o.err == nil || noCommitSource(o.err) || errors.As(o.err, &source)
 }
 
 // gitOpsRefusal is apply mode's answer for a release that Flux may apply from

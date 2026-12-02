@@ -181,6 +181,27 @@ func TestAnAgentItsKustomizationDoesNotListIsWrittenLive(t *testing.T) {
 	}
 }
 
+// The resolver reads a Kustomization's GitRepository only once the
+// Kustomization's inventory listed the release: a read of it that fails,
+// refused or not, leaves the release GitOps-owned in list_agents, get_agent
+// and get_agent_status, and mode apply refuses it.
+func TestAListedReleaseWhoseSourceCannotBeReadStaysGitOpsOwned(t *testing.T) {
+	for name, failure := range map[string]error{
+		"refused":   apierrors.NewForbidden(gitRepoGVR.GroupResource(), "fleet", errors.New("platform-user may not read GitRepositories")),
+		"timed out": errors.New("dial tcp 10.0.0.1:443: i/o timeout"),
+	} {
+		t.Run(name, func(t *testing.T) {
+			f, _, ctx := gitOpsFixture(t, true)
+			f.dyn.PrependReactor("get", gitRepoGVR.Resource, func(k8stesting.Action) (bool, runtime.Object, error) {
+				return true, nil, failure
+			})
+			requireOwnership(t, ctx, f.svc, In(""), "gitops", ManagedGitOps)
+			_, err := f.svc.Update(ctx, Update{Name: "gitops", Description: str("live")})
+			require.ErrorIs(t, err, ErrGitOpsOwned)
+		})
+	}
+}
+
 // fluxGets counts the GETs of Kustomizations and of GitRepositories that
 // client received since its actions were cleared.
 func fluxGets(client *dynamicfake.FakeDynamicClient) (kustomizations, gitRepositories int) {
