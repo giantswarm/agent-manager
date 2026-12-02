@@ -1816,8 +1816,9 @@ func mergeSkillsGitAuth(values map[string]any, own *string, cfg ComposeConfig) {
 }
 
 // mergedValues applies an Update to current, the release's current values,
-// and returns (after, before): the live release's in mode apply, its file's
-// in git in mode commit (releaseInGit). The other reads of the live release
+// and returns (after, before): the live release's in mode apply and in
+// ValidateUpdate, its file's in git in a write in mode commit
+// (releaseInGit). The other reads of the live release
 // hr (its generation, its spec.valuesFrom, the chart version it runs) stay
 // the live release's. Skills or plugins given replace their list and are
 // pinned; refreshSkills re-pins every git skill and git plugin to the head of

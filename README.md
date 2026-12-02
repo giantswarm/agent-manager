@@ -580,8 +580,11 @@ standard manifests a kubectl or GitOps user would apply, returns them on
   change that is merged and that Flux has not applied yet stays, and the
   write's own change goes on top of it; the answer's `before` is the file's.
   A file there that does not hold the agent's HelmRelease is refused with
-  `conflict`, naming the file. A delete that removes the last file of
-  `agent-manager/` also adds
+  `conflict`, naming the file. agent-manager does not resolve Flux's
+  `postBuild` variables: a value that holds one is checked as it is written.
+  `validate_agent` for an update checks the change against the live values
+  and needs no GitHub grant; `dryRun: true` on the write shows the file that
+  it commits. A delete that removes the last file of `agent-manager/` also adds
   `.gitkeep` to the path above it when that path is not the repository's root
   and has no `kustomization.yaml` and no `.gitkeep` in git: git keeps no empty
   directory, and the Kustomization

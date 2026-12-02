@@ -718,9 +718,10 @@ func TestCommitUpdateRewritesTheReleaseFile(t *testing.T) {
 // In mode commit git is the source of an agent's values: a write that
 // rewrites the release's file starts from spec.values of that file on the
 // base branch, not from the live release's. A change merged that Flux has not
-// applied yet stays, and the write's own change goes on top of it; the
-// answer's before is git's (giantswarm/agent-manager#530). update_agent_access
-// saves through update_agent's path.
+// applied yet stays, what it added and what it removed, and the write's own
+// change goes on top of it; the answer's before is git's
+// (giantswarm/agent-manager#530). update_agent_access saves through
+// update_agent's path.
 func TestCommitWritesStartFromTheReleaseFileInGit(t *testing.T) {
 	const file = "agents/agent-manager/alert-review.yaml"
 	commitMode := WriteOptions{Mode: ModeCommit}
@@ -755,11 +756,13 @@ func TestCommitWritesStartFromTheReleaseFileInGit(t *testing.T) {
 			hr, err := a.dyn.Resource(hrGVR).Namespace("kagent").Get(t.Context(), "alert-review", metav1.GetOptions{})
 			require.NoError(t, err)
 			hr.SetLabels(map[string]string{KustomizationNameLabel: "agents", KustomizationNamespaceLabel: "flux-system"})
+			require.NoError(t, unstructured.SetNestedField(hr.Object, "https://example.com/old.png", "spec", "values", "agent", "iconUrl"))
 			_, err = a.dyn.Resource(hrGVR).Namespace("kagent").Update(t.Context(), hr, metav1.UpdateOptions{})
 			require.NoError(t, err)
-			// Merged, and not applied by Flux yet: a description and a tool
-			// entry the live release lacks.
+			// Merged, and not applied by Flux yet: the icon the live release
+			// has is gone, and a description and a tool entry it lacks are new.
 			merged := runtime.DeepCopyJSON(mustValues(hr))
+			delete(merged["agent"].(map[string]any), "iconUrl")
 			merged["agent"].(map[string]any)["description"] = "Reviews the alerts"
 			merged[ToolsValuesKey] = append(merged[ToolsValuesKey].([]any), map[string]any{"tool:x_github_create_issue": "Ask"})
 			fake.AddBranch(fleetRepo, "main", map[string][]byte{
@@ -776,7 +779,9 @@ func TestCommitWritesStartFromTheReleaseFileInGit(t *testing.T) {
 				} `json:"spec"`
 			}
 			require.NoError(t, yaml.Unmarshal(fake.Files(fleetRepo, pr.Branch)[file], &written))
-			assert.Equal(t, "Reviews the alerts", written.Spec.Values["agent"].(map[string]any)["description"], "the merged change stays")
+			agent := written.Spec.Values["agent"].(map[string]any)
+			assert.Equal(t, "Reviews the alerts", agent["description"], "the merged change stays")
+			assert.NotContains(t, agent, "iconUrl", "what the merged change removed stays removed")
 			tc.own(t, written.Spec.Values)
 		})
 	}
@@ -784,18 +789,34 @@ func TestCommitWritesStartFromTheReleaseFileInGit(t *testing.T) {
 
 // A write in mode commit starts from the release's file in git, so a file
 // there that does not hold the agent's HelmRelease is refused, naming the
-// file, and no pull request opens.
-func TestCommitUpdateRefusesAReleaseFileThatIsNotTheAgents(t *testing.T) {
-	for _, tc := range []struct{ name, content string }{
-		{"not YAML", "spec: [\n"},
-		{"another kind", "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: gitops\n  namespace: kagent\n"},
-		{"another release", "apiVersion: helm.toolkit.fluxcd.io/v2\nkind: HelmRelease\nmetadata:\n  name: other\n  namespace: kagent\n"},
-		{"values that are no map", "apiVersion: helm.toolkit.fluxcd.io/v2\nkind: HelmRelease\nmetadata:\n  name: gitops\n  namespace: kagent\nspec:\n  values: none\n"},
+// file, and no pull request opens. The file holds it when it is a
+// HelmRelease of its API group and of its name: a namespace that the
+// Kustomization's targetNamespace overrides is no other release, and null
+// values are none.
+func TestCommitUpdateStartsOnlyFromTheAgentsReleaseFile(t *testing.T) {
+	const release = "apiVersion: helm.toolkit.fluxcd.io/v2\nkind: HelmRelease\nmetadata:\n  name: gitops\n"
+	for _, tc := range []struct {
+		name, content string
+		refused       bool
+	}{
+		{"not YAML", "spec: [\n", true},
+		{"another kind", "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: gitops\n  namespace: kagent\n", true},
+		{"no apiVersion", "kind: HelmRelease\nmetadata:\n  name: gitops\n", true},
+		{"another group", "apiVersion: example.com/v1\nkind: HelmRelease\nmetadata:\n  name: gitops\n", true},
+		{"another release", "apiVersion: helm.toolkit.fluxcd.io/v2\nkind: HelmRelease\nmetadata:\n  name: other\n  namespace: kagent\n", true},
+		{"values that are no map", release + "spec:\n  values: none\n", true},
+		{"another namespace", release + "  namespace: default\nspec:\n  values:\n    agent:\n      name: gitops\n    modelConfig:\n      name: default-model-config\n", false},
+		{"null values", release + "spec:\n  values:\n", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f, fake, ctx := gitOpsFixture(t, true)
 			require.NoError(t, fake.Commit(ctx, fleetRepo, "main", "hand-made", map[string][]byte{"agents/agent-manager/gitops.yaml": []byte(tc.content)}))
 			_, err := f.svc.Update(ctx, Update{Name: "gitops", Description: str("reviews"), WriteOptions: WriteOptions{Mode: ModeCommit}})
+			if !tc.refused {
+				require.NoError(t, err)
+				assert.Len(t, fake.PullRequests(), 1)
+				return
+			}
 			require.ErrorIs(t, err, ErrConflict)
 			assert.Contains(t, err.Error(), "agents/agent-manager/gitops.yaml")
 			assert.Empty(t, fake.PullRequests())

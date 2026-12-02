@@ -599,9 +599,8 @@ func (c *agentCommit) releaseFileMissing(hr *unstructured.Unstructured, p string
 // {} when it has none. In mode commit git is the source of an agent's
 // values: a write that rewrites the release's file starts from these, not
 // from the live release's, which lack a merged change until Flux applies it.
-// A file that does not hold hr, a HelmRelease of its name (and of its
-// namespace, when the file names one) whose spec.values is a map, is refused
-// with a conflict that names the file.
+// A file that does not hold hr (decodeReleaseValues) is refused with a
+// conflict that names the file.
 func (c *agentCommit) releaseFileValues(ctx context.Context, hr *unstructured.Unstructured) (string, map[string]any, error) {
 	p := c.file("HelmRelease", hr.GetName())
 	content, err := c.remote.ReadFile(ctx, c.loc.Repository, c.loc.Branch, p)
@@ -619,8 +618,13 @@ func (c *agentCommit) releaseFileValues(ctx context.Context, hr *unstructured.Un
 }
 
 // decodeReleaseValues decodes content as the HelmRelease hr and returns its
-// spec.values, {} when it has none. Numbers decode as the API server gives
-// them (int64 or float64), as the live release's do.
+// spec.values. The file holds hr when it is an object of hr's API group, of
+// kind HelmRelease and of hr's name, and its spec.values is a map, or absent
+// or null, which is {}. Nothing else is compared: the namespace is the one
+// the Kustomization applies the file into (its spec.targetNamespace wins
+// over the file's), and the version may be any the group serves. Numbers
+// decode as the API server gives them (int64 or float64), as the live
+// release's do.
 func decodeReleaseValues(content []byte, hr *unstructured.Unstructured) (map[string]any, error) {
 	doc, err := yaml.YAMLToJSON(content)
 	if err != nil {
@@ -631,15 +635,20 @@ func decodeReleaseValues(content []byte, hr *unstructured.Unstructured) (map[str
 		// The decoder's message quotes the whole file.
 		return nil, errors.New("it holds no Kubernetes object")
 	}
-	if obj.GetKind() != "HelmRelease" || obj.GetName() != hr.GetName() || (obj.GetNamespace() != "" && obj.GetNamespace() != hr.GetNamespace()) {
-		return nil, fmt.Errorf("it holds %s %s", obj.GetKind(), path.Join(obj.GetNamespace(), obj.GetName()))
+	gvk := obj.GroupVersionKind()
+	if gvk.Group != hr.GroupVersionKind().Group || gvk.Kind != "HelmRelease" || obj.GetName() != hr.GetName() {
+		return nil, fmt.Errorf("it holds %s %s", path.Join(obj.GetAPIVersion(), obj.GetKind()), obj.GetName())
 	}
-	values, _, err := unstructured.NestedMap(obj.Object, "spec", "values")
+	raw, _, err := unstructured.NestedFieldNoCopy(obj.Object, "spec", "values")
 	if err != nil {
 		return nil, err
 	}
-	if values == nil {
-		values = map[string]any{}
+	if raw == nil {
+		return map[string]any{}, nil
+	}
+	values, ok := raw.(map[string]any)
+	if !ok {
+		return nil, fmt.Errorf("its spec.values is a %T, not a map", raw)
 	}
 	return values, nil
 }
