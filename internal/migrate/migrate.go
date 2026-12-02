@@ -374,6 +374,8 @@ type source struct {
 	ns, name, semver string
 	semverFilter     string
 	gitops, external bool
+	// gitopsVia says what applies it from git, where gitops (gitOps.via).
+	gitopsVia string
 	// platform: the source, or a release it serves, ships with the Agent
 	// Platform.
 	platform bool
@@ -388,6 +390,8 @@ type release struct {
 	ns, name         string
 	source           *source
 	gitops, external bool
+	// gitopsVia says what applies it from git, where gitops (gitOps.via).
+	gitopsVia string
 	// platform: the release ships with the Agent Platform.
 	platform bool
 	// org: the release lives in an organization namespace.
@@ -497,7 +501,7 @@ func (r *Runner) discoverIn(ctx context.Context, ns string, org bool) (*nsState,
 		return nil, fmt.Errorf("list ocirepositories in %s: %w", ns, err)
 	}
 	for i := range ociList.Items {
-		if s := r.sourceOfIn(&ociList.Items[i], false, org); s != nil {
+		if s := r.sourceOfIn(ctx, &ociList.Items[i], false, org); s != nil {
 			sources[s.name] = s
 			st.sources = append(st.sources, s)
 		}
@@ -519,7 +523,7 @@ func (r *Runner) discoverIn(ctx context.Context, ns string, org bool) (*nsState,
 			}
 			continue
 		}
-		st.addRelease(hr, src, false)
+		st.addRelease(hr, src, false, gitOpsOf(ctx, dyn, hr))
 	}
 
 	if r.hop.hasLeftover() {
@@ -611,25 +615,28 @@ func listServed(ctx context.Context, dyn dynamic.Interface, gvr schema.GroupVers
 }
 
 // sourceOf reads an OCIRepository of the agent chart; nil for another chart.
-func (r *Runner) sourceOf(obj *unstructured.Unstructured, external bool) *source {
-	return r.sourceOfIn(obj, external, false)
+func (r *Runner) sourceOf(ctx context.Context, obj *unstructured.Unstructured, external bool) *source {
+	return r.sourceOfIn(ctx, obj, external, false)
 }
 
 // sourceOfIn is sourceOf; byName also takes a source whose URL names the
 // chart by the same last path segment (another registry or mirror).
-func (r *Runner) sourceOfIn(obj *unstructured.Unstructured, external, byName bool) *source {
+func (r *Runner) sourceOfIn(ctx context.Context, obj *unstructured.Unstructured, external, byName bool) *source {
 	url, _, _ := unstructured.NestedString(obj.Object, "spec", "url")
 	if url != r.opts.ChartOCIURL && (!byName || url == "" || path.Base(url) != path.Base(r.opts.ChartOCIURL)) {
 		return nil
 	}
-	s := &source{obj: obj, ns: obj.GetNamespace(), name: obj.GetName(), gitops: gitOpsOwned(obj), external: external, platform: agents.PlatformOwned(obj)}
+	g := gitOpsOf(ctx, r.client.Dynamic(), obj)
+	s := &source{obj: obj, ns: obj.GetNamespace(), name: obj.GetName(), gitops: g.owned, gitopsVia: g.via, external: external, platform: agents.PlatformOwned(obj)}
 	s.semver, _, _ = unstructured.NestedString(obj.Object, "spec", "ref", "semver")
 	s.semverFilter, _, _ = unstructured.NestedString(obj.Object, "spec", "ref", "semverFilter")
 	return s
 }
 
-func (st *nsState) addRelease(hr *unstructured.Unstructured, src *source, external bool) *release {
-	rel := &release{obj: hr, ns: hr.GetNamespace(), name: hr.GetName(), source: src, gitops: gitOpsOwned(hr), external: external, platform: agents.PlatformOwnedRelease(hr),
+// addRelease adds hr, a release on src; g is whether Flux applies hr from
+// git (gitOpsOf).
+func (st *nsState) addRelease(hr *unstructured.Unstructured, src *source, external bool, g gitOps) *release {
+	rel := &release{obj: hr, ns: hr.GetNamespace(), name: hr.GetName(), source: src, gitops: g.owned, gitopsVia: g.via, external: external, platform: agents.PlatformOwnedRelease(hr),
 		version: ReleaseVersion{UID: string(hr.GetUID()), Generation: hr.GetGeneration()}}
 	if rel.platform {
 		src.platform = true // moving it would move the platform's chart
@@ -668,12 +675,12 @@ func (r *Runner) discoverExternal(ctx context.Context, st *nsState, hrNs, hrName
 		if err != nil {
 			return fmt.Errorf("get ocirepository %s/%s: %w", srcNs, ref.Name, err)
 		}
-		if src = r.sourceOf(obj, true); src == nil {
+		if src = r.sourceOf(ctx, obj, true); src == nil {
 			return nil // another chart
 		}
 		sources[srcNs+"/"+ref.Name] = src
 	}
-	st.addRelease(hr, src, true)
+	st.addRelease(hr, src, true, gitOpsOf(ctx, dyn, hr))
 	return nil
 }
 
@@ -790,12 +797,12 @@ func (r *Runner) planRelease(ctx context.Context, st *nsState, rel *release, cha
 		rep.Action = ActionDiff
 		rep.Diff = manifestDiff(rel.obj, rewrittenHR)
 		rep.Reason = "never written by this command: its desired state lives in git — apply the diff in the owning repository"
-		if rel.org {
-			rep.Reason = fmt.Sprintf("in an organization namespace and applied from git (Flux Kustomization %q), never written by this command: apply the diff in the organization's repository (replace muster.requireApproval: true with default: Ask, never just delete it), then run migrate again; the agent-platform-operator keeps the namespace's chart source on its major until a run finds every release there on %d.x values", rel.obj.GetLabels()[agents.KustomizationNameLabel], to)
+		if rel.org && rel.gitops {
+			rep.Reason = fmt.Sprintf("in an organization namespace and %s, never written by this command: apply the diff in the organization's repository (replace muster.requireApproval: true with default: Ask, never just delete it), then run migrate again; the agent-platform-operator keeps the namespace's chart source on its major until a run finds every release there on %d.x values", rel.gitopsVia, to)
 		} else if rel.platform {
 			rep.Reason = "ships with the Agent Platform, never written by this command: it moves with the platform release"
 		} else if rel.gitops && !rel.external {
-			rep.Reason = fmt.Sprintf("applied by Flux Kustomization %q, never written by this command: apply the diff in the owning repository", rel.obj.GetLabels()[agents.KustomizationNameLabel])
+			rep.Reason = fmt.Sprintf("%s, never written by this command: apply the diff in the owning repository", rel.gitopsVia)
 		}
 		return rep
 	}
@@ -1030,6 +1037,9 @@ func (r *Runner) moveSource(ctx context.Context, st *nsState, dyn dynamic.Interf
 	if src.gitops || src.external || src.platform {
 		rep.Action, rep.Diff = ActionDiff, manifestDiff(src.obj, moved)
 		rep.Reason = "never written by this command: move the range in the owning repository together with its releases' values"
+		if src.gitops && !src.external {
+			rep.Reason = fmt.Sprintf("%s, never written by this command: move the range in the owning repository together with its releases' values", src.gitopsVia)
+		}
 		if src.platform {
 			rep.Reason = "never written by this command: it, or a release it serves, ships with the Agent Platform and moves with the platform release"
 		}
@@ -1564,9 +1574,41 @@ func ownerOf(obj *unstructured.Unstructured) (name, namespace string) {
 	return labels[agents.HelmReleaseNameLabel], labels[agents.HelmReleaseNamespaceLabel]
 }
 
-func gitOpsOwned(obj *unstructured.Unstructured) bool {
-	_, ok := obj.GetLabels()[agents.KustomizationNameLabel]
-	return ok
+// gitOps is whether Flux applies a release or a chart source from git, so
+// that this command never writes it.
+type gitOps struct {
+	owned bool
+	// via says what applies it, for the report's reasons: the Kustomization
+	// and, where the run found it, the repository, branch and path its file
+	// lives in; or why its labels count although the run cannot confirm
+	// them.
+	via string
+}
+
+// gitOpsOf is the agent tools' rule (agents.ResolveFlux) for obj, read with
+// dyn, the run's identity: obj's Flux labels count only when the
+// Kustomization they name lists obj in its inventory. Forged labels, or
+// labels that name another Kustomization's objects, leave obj to this
+// command. Labels the run cannot confirm (the Kustomization is gone, has
+// recorded no inventory yet, may not be read, or the read failed) keep obj
+// unwritten, with the cause in via: Flux may apply it and undo a write. A
+// read never fails the run.
+func gitOpsOf(ctx context.Context, dyn dynamic.Interface, obj *unstructured.Unstructured) gitOps {
+	read, err := agents.ResolveFlux(ctx, dyn, nil, obj, "")
+	labels := obj.GetLabels()
+	ks := labels[agents.KustomizationNamespaceLabel] + "/" + labels[agents.KustomizationNameLabel]
+	switch {
+	case agents.NotApplied(err):
+		return gitOps{}
+	case err == nil && read.Resolved:
+		loc := read.Target.Location
+		return gitOps{owned: true, via: fmt.Sprintf("applied by Flux Kustomization %s from %s, branch %s, path %q", ks, loc.Repository, loc.Branch, loc.Directory)}
+	case err == nil:
+		return gitOps{owned: true, via: "applied by Flux Kustomization " + ks}
+	case read.Source != "":
+		return gitOps{owned: true, via: read.Source}
+	}
+	return gitOps{owned: true, via: fmt.Sprintf("labelled as applied by Flux Kustomization %s, which this run cannot confirm (%v), so Flux may apply it", ks, err)}
 }
 
 func chartRefOf(hr *unstructured.Unstructured) *agents.ChartRef {

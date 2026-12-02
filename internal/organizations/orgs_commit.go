@@ -114,12 +114,11 @@ func contentPaths(name, content string) string {
 	return fmt.Sprintf("The content path %s starts with an empty kustomization.yaml, which the Flux Kustomization agents-%s applies into the organization namespace agents-%s. The public path %s starts with an empty kustomization.yaml too, which the Flux Kustomization public-agents-%s applies into the public namespace public-agents-%s. The content path's kustomization.yaml does not list %s, so the organization namespace never gets the public path's files.", content, name, name, path.Join(content, publicDir), name, name, publicDir)
 }
 
-// gitObject is the file of a git-owned organization: refused when the
-// object was written live, or when another file defines it.
+// gitObject is the file of a git-owned organization, nil when the base
+// branch does not carry it. The caller decides first whether git applies
+// the object: updateCommit by the installation Kustomization's inventory
+// (fluxGate), deleteCommit by its label (labelledFromGit).
 func (s *Service) gitObject(ctx context.Context, cm *orgCommit, u *unstructured.Unstructured) (string, *unstructured.Unstructured, error) {
-	if !fromGit(u) {
-		return "", nil, fmt.Errorf("%w: Organization %s was written live, not applied from git: use mode apply", agents.ErrConflict, u.GetName())
-	}
 	p := cm.objectFile(u.GetName())
 	file, err := cm.read(ctx, p)
 	if err != nil {
@@ -133,6 +132,9 @@ func (s *Service) gitObject(ctx context.Context, cm *orgCommit, u *unstructured.
 func (s *Service) updateCommit(ctx context.Context, c kube.Client, u *unstructured.Unstructured, org *orgv1alpha1.Organization, req UpdateRequest) (*UpdateResult, error) {
 	cm, err := s.newCommit(ctx)
 	if err != nil {
+		return nil, err
+	}
+	if err := organizationGate(c).commitRefusal(ctx, u, "Organization "+u.GetName()); err != nil {
 		return nil, err
 	}
 	p, file, err := s.gitObject(ctx, cm, u)
@@ -187,6 +189,9 @@ func (s *Service) updateCommit(ctx context.Context, c kube.Client, u *unstructur
 func (s *Service) deleteCommit(ctx context.Context, c kube.Client, u *unstructured.Unstructured, org *orgv1alpha1.Organization, req DeleteRequest, res *DeleteResult) (answered bool, err error) {
 	cm, err := s.newCommit(ctx)
 	if err != nil {
+		return false, err
+	}
+	if err := labelledFromGit(u); err != nil {
 		return false, err
 	}
 	p, file, err := s.gitObject(ctx, cm, u)

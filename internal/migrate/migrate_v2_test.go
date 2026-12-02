@@ -14,6 +14,7 @@ import (
 
 	"github.com/giantswarm/agent-manager/internal/agents"
 	"github.com/giantswarm/agent-manager/internal/kube"
+	"github.com/giantswarm/agent-manager/internal/kube/kubetest"
 	"github.com/giantswarm/agent-manager/internal/skills"
 )
 
@@ -102,15 +103,23 @@ func (c *cluster) writes(ns string) []string {
 	return out
 }
 
+// gitOpsLabeled gives obj the Flux labels of the Kustomization
+// flux-giantswarm/flux, which listedByFlux lists it in.
 func gitOpsLabeled(obj *unstructured.Unstructured) *unstructured.Unstructured {
 	labels := obj.GetLabels()
 	if labels == nil {
 		labels = map[string]string{}
 	}
 	labels[agents.KustomizationNameLabel] = "flux"
-	labels["kustomize.toolkit.fluxcd.io/namespace"] = "flux-giantswarm"
+	labels[agents.KustomizationNamespaceLabel] = "flux-giantswarm"
 	obj.SetLabels(labels)
 	return obj
+}
+
+// listedByFlux is the Kustomization flux-giantswarm/flux, whose labels
+// gitOpsLabeled sets, with listed in its inventory: Flux applies them.
+func listedByFlux(listed ...*unstructured.Unstructured) *unstructured.Unstructured {
+	return kubetest.Kustomization("flux-giantswarm", "flux", listed...)
 }
 
 // subAgentValues are 1.x values binding two sub-agents: one raw in
@@ -216,8 +225,9 @@ func TestV2GitOpsOwnedReleaseGetsTheDiff(t *testing.T) {
 	}
 	hr := gitOpsLabeled(helmRelease("flux-giantswarm", "sre-agent", values, "1.5.3"))
 	require.NoError(t, unstructured.SetNestedField(hr.Object, kagentNS, "spec", "targetNamespace"))
+	source := gitOpsLabeled(ociRepository("flux-giantswarm", v1Range))
 	c := newCluster(
-		gitOpsLabeled(ociRepository("flux-giantswarm", v1Range)), hr,
+		source, hr, listedByFlux(source, hr),
 		agentTemplate(kagentNS, "sre-agent", "sre-agent", "flux-giantswarm", true),
 	)
 

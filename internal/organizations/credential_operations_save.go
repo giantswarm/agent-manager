@@ -217,6 +217,9 @@ func (s *Service) saveCredentialOperation(ctx context.Context, id, version strin
 	if err != nil {
 		return nil, err
 	}
+	// gate holds each consumer to the rule of the operation's mode, as at
+	// the preparation.
+	gate := &contentWriter{mode: operation.Mode, flux: s.gateFor(caller, operation.Namespace)}
 	seen := map[string]bool{}
 	// created are the Secrets this save creates: only those it may take back.
 	var created []string
@@ -260,12 +263,15 @@ func (s *Service) saveCredentialOperation(ctx context.Context, id, version strin
 				// The Secret lands where its consumers live, as at the
 				// preparation: a consumer written live since then is refused
 				// in commit mode, one Flux applies in apply mode.
-				if err := (&contentWriter{mode: operation.Mode}).owned(live[reference.Kind+"/"+reference.Name], reference.Kind); err != nil {
+				if err := gate.owned(ctx, live[reference.Kind+"/"+reference.Name], reference.Kind); err != nil {
 					return nil, err
 				}
-			}
-			if operation.Mode == agents.ModeApply && reference.FromGit {
-				return nil, fmt.Errorf("%w: a credential whose consumer Flux applies must be changed in Git", agents.ErrGitOpsOwned)
+			} else if consumer := live[reference.Kind+"/"+reference.Name]; operation.Mode == agents.ModeApply && consumer != nil {
+				// The operation's own object: a credential whose consumer
+				// Flux applies, or may, is changed in git.
+				if err := gate.flux.liveRefusal(ctx, consumer, reference.Kind+" "+consumer.GetNamespace()+"/"+consumer.GetName()); err != nil {
+					return nil, err
+				}
 			}
 		}
 		if credential.Exists && !credential.Replace {
