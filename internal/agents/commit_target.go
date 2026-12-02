@@ -18,7 +18,8 @@ import (
 
 // fluxResolver is gitops-commit's Flux resolver of the site: it reads the
 // Namespace, the Kustomization and its GitRepository with the caller's client
-// on the installation (site.flux).
+// on the installation (site.flux), each Kustomization and GitRepository once
+// in the request.
 func fluxResolver(st *site) target.Resolver {
 	return target.NewFlux(st.flux)
 }
@@ -49,7 +50,7 @@ func (s *Service) resolvedLocation(ctx context.Context, st *site, obj *unstructu
 	own, ok, ownErr := s.ownKustomization(ctx, st, obj, err)
 	switch {
 	case ok && noCommitSource(ownErr):
-		return commitLocation{}, sourceRefusal(ctx, s.cfg.KustomizationReader, obj, ownErr)
+		return commitLocation{}, sourceRefusal(ctx, st.kustomizationReader, obj, ownErr)
 	case ok && ownErr != nil:
 		return commitLocation{}, targetError(ownErr)
 	case ok, ownErr != nil:
@@ -135,7 +136,8 @@ type ownKustomizationRead struct {
 // that Kustomization is the organization's own: agent-platform-operator keeps
 // it in its Flux namespace, named after the organization namespace, the site.
 // An organization's members may not read it. agent-manager's own
-// ServiceAccount (Config.KustomizationReader) then reads it, after the
+// ServiceAccount (Config.KustomizationReader, once in the request as
+// site.kustomizationReader) then reads it, after the
 // caller's refused read (readFirst's two readers, in the other order: the
 // caller's read is the resolver's own), and holds the labels to its
 // inventory as the resolver holds them for a caller who reads it. Its error is then the resolver's: an
@@ -163,10 +165,10 @@ func (s *Service) ownKustomization(ctx context.Context, st *site, obj *unstructu
 		return own, false, orgErr
 	}
 	own.loc = loc
-	if s.cfg.KustomizationReader == nil {
+	if st.kustomizationReader == nil {
 		return own, true, nil
 	}
-	t, readErr := target.NewFlux(s.cfg.KustomizationReader).ForObject(ctx, obj)
+	t, readErr := target.NewFlux(st.kustomizationReader).ForObject(ctx, obj)
 	switch {
 	case refusedRead(readErr, target.KustomizationGVR):
 		return own, true, nil
@@ -190,8 +192,9 @@ func (s *Service) ownKustomization(ctx context.Context, st *site, obj *unstructu
 // path found when the caller may not read the organization's Kustomization,
 // stay as they are, and so does a target whose Kustomization the caller may
 // not read. The resolver (gitops-commit v0.12.1) reads the Kustomization but
-// returns neither field, so this is a second read; one read needs them in
-// target.Target. Another failed read is targetError's.
+// returns neither field, so this reads it again, from the request's first
+// read (fluxReads) and with no second GET. Another failed read is
+// targetError's.
 func (s *Service) withKustomization(ctx context.Context, st *site, loc commitLocation) (commitLocation, error) {
 	namespace, name, ok := strings.Cut(loc.kustomization, "/")
 	if !ok {
@@ -288,42 +291,110 @@ func noCommitSource(err error) bool {
 	return slices.ContainsFunc(sourceErrors, func(sentinel error) bool { return errors.Is(err, sentinel) })
 }
 
-// gitOpsRefusal is apply mode's answer for a release that Flux may apply from
-// git, nil for one it does not. The release is applied when its Flux labels
-// name a Kustomization that lists it in its inventory (gitops-commit's
-// target.Flux, read as the caller): the answer names mode commit and the
-// target. A release with no labels, or with labels that its Kustomization
-// does not list (forged, or left out of the inventory), is written live.
-// Labels that cannot be confirmed still refuse: the Kustomization is gone or
-// has recorded no inventory yet, the caller may not read it, or the read
-// failed. Flux may apply the release then, and would undo a live write. A
-// release that its Kustomization applies from a source that is no
-// GitRepository is refused naming that source (nonGitSource). Where
-// the caller may not read the organization's own Kustomization,
-// agent-manager's ServiceAccount reads it (ownKustomization), as for mode
-// commit: the rule is then the same as for a caller who reads it.
-func (s *Service) gitOpsRefusal(ctx context.Context, st *site, hr *unstructured.Unstructured) error {
+// fluxOwner is what agent-manager finds about the Flux Kustomization that a
+// release's labels name (fluxOwnerOf): mode apply's rule (gitOpsRefusal) and
+// the ownership that the views report (ownership).
+type fluxOwner struct {
+	// err is the resolver's answer for the release, read as the caller, or
+	// agent-manager's ServiceAccount's in the organization fallback
+	// (ownKustomization). nil: a Kustomization lists the release, and loc is
+	// its target.
+	err error
+	loc commitLocation
+	// reader is the client that read the Kustomization.
+	reader dynamic.Interface
+}
+
+// fluxOwnerOf finds the Kustomization that applies hr: gitops-commit's
+// target.Flux read as the caller, then, where the caller may not read the
+// organization's own Kustomization, agent-manager's ServiceAccount
+// (ownKustomization), so that the rule is the same as for a caller who reads
+// it.
+func (s *Service) fluxOwnerOf(ctx context.Context, st *site, hr *unstructured.Unstructured) fluxOwner {
 	t, err := fluxResolver(st).ForObject(ctx, hr)
-	release, ks := hr.GetNamespace()+"/"+hr.GetName(), hr.GetLabels()[KustomizationNameLabel]
-	loc, reader := commitLocation{Location: t.Location}, st.flux
+	owner := fluxOwner{err: err, loc: commitLocation{Location: t.Location}, reader: st.flux}
 	own, ok, ownErr := s.ownKustomization(ctx, st, hr, err)
 	switch {
 	case ownErr != nil:
-		err = ownErr
+		owner.err = ownErr
 		if ok {
-			reader = s.cfg.KustomizationReader
+			owner.reader = st.kustomizationReader
 		}
 	case ok && own.confirmed:
-		err, loc = nil, own.loc
+		owner.err, owner.loc = nil, own.loc
 	}
-	if notApplied(err) {
+	return owner
+}
+
+// live reports whether Flux does not apply the release: it has no labels, or
+// labels that its Kustomization does not list (forged, or left out of the
+// inventory) or that name a Kustomization of another cluster. Mode apply
+// writes it.
+func (o fluxOwner) live() bool { return notApplied(o.err) }
+
+// listed reports whether the Kustomization lists the release in its
+// inventory: the resolver found the target, or failed only after the
+// inventory listed the release, on a source that gives no commit target
+// (sourceErrors) or on a GitRepository that the reader may not read.
+func (o fluxOwner) listed() bool {
+	return o.err == nil || noCommitSource(o.err) || refusedRead(o.err, target.GitRepositoryGVR)
+}
+
+// gitOpsRefusal is apply mode's answer for a release that Flux may apply from
+// git, nil for one it does not. The release is applied when its Flux labels
+// name a Kustomization that lists it in its inventory (fluxOwnerOf): the
+// answer names mode commit and the target. A live release (fluxOwner.live) is
+// written live. Labels that cannot be confirmed still refuse: the
+// Kustomization is gone or has recorded no inventory yet, the caller may not
+// read it, or the read failed. Flux may apply the release then, and would undo
+// a live write. A release that its Kustomization applies from a source that
+// is no GitRepository is refused naming that source (nonGitSource).
+func (s *Service) gitOpsRefusal(ctx context.Context, st *site, hr *unstructured.Unstructured) error {
+	owner := s.fluxOwnerOf(ctx, st, hr)
+	release, ks := hr.GetNamespace()+"/"+hr.GetName(), hr.GetLabels()[KustomizationNameLabel]
+	if owner.live() {
 		return nil
 	}
-	if err == nil {
-		return gitOpsOwnedf("HelmRelease %s is applied from git by Flux Kustomization %q: a live write would be undone on the next reconciliation. Use mode commit to change it with a pull request in %s", release, ks, loc.describe())
+	if owner.err == nil {
+		return gitOpsOwnedf("HelmRelease %s is applied from git by Flux Kustomization %q: a live write would be undone on the next reconciliation. Use mode commit to change it with a pull request in %s", release, ks, owner.loc.describe())
 	}
-	if source, ok := nonGitSource(ctx, reader, hr, err); ok {
+	if source, ok := nonGitSource(ctx, owner.reader, hr, owner.err); ok {
 		return gitOpsOwnedf("%s: a live write would be undone on the next reconciliation. Change it in that source", source)
 	}
-	return gitOpsOwnedf("HelmRelease %s carries the labels of Flux Kustomization %q, which agent-manager cannot confirm or follow to a commit target (%v): Flux may apply it and undo a live write. Use mode commit, and name the target with repository, branch and path where it finds none", release, ks, err)
+	return gitOpsOwnedf("HelmRelease %s carries the labels of Flux Kustomization %q, which agent-manager cannot confirm or follow to a commit target (%v): Flux may apply it and undo a live write. Use mode commit, and name the target with repository, branch and path where it finds none", release, ks, owner.err)
+}
+
+// releaseOwnership is who applies an agent's release, as the views report it
+// (Agent.Managed, HelmReleaseRef.GitOpsOwned and
+// HelmReleaseStatus.GitOpsOwned): as the writes decide it (fluxOwnerOf).
+type releaseOwnership struct {
+	// gitOps: a Flux Kustomization lists the release in its inventory. Mode
+	// apply refuses it, mode commit changes it.
+	gitOps bool
+	// unconfirmed says why agent-manager can confirm neither: the release's
+	// labels name a Kustomization that is gone, that has recorded no
+	// inventory yet, or that no reader may read, or the read failed. Flux may
+	// apply the release, so mode apply refuses it.
+	unconfirmed string
+}
+
+// ownership is who applies hr, a release of the site, as the writes decide it
+// (fluxOwnerOf): a release that a Kustomization lists is GitOps-owned; a
+// release that mode apply writes (fluxOwner.live) is not; any other is
+// unconfirmed, never reported as either. Its reads are the request's
+// (fluxReads): one read of each Kustomization serves every agent of the
+// answer. A release without labels costs no read.
+func (s *Service) ownership(ctx context.Context, st *site, hr *unstructured.Unstructured) releaseOwnership {
+	if hr == nil {
+		return releaseOwnership{}
+	}
+	owner := s.fluxOwnerOf(ctx, st, hr)
+	switch {
+	case owner.live():
+		return releaseOwnership{}
+	case owner.listed():
+		return releaseOwnership{gitOps: true}
+	}
+	labels := hr.GetLabels()
+	return releaseOwnership{unconfirmed: fmt.Sprintf("agent-manager cannot confirm that the Flux Kustomization %s/%s, which the release's labels name, applies it (%v): Flux may apply it, so mode apply refuses it", labels[KustomizationNamespaceLabel], labels[KustomizationNameLabel], owner.err)}
 }

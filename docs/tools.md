@@ -836,7 +836,7 @@ detail: transcript (default) clips tool arguments and gives tool results as stub
 ```text
 List the agents of a namespace, one summary each: model, Harness, toolset, readiness and how it is managed.
 
-managed: helmrelease is writable here; gitops needs mode commit; platform is read-only; none is a bare Agent; unknown means Flux unreadable and ownership unknown (releaseWithheld explains). default: true marks the default agent to preselect. implicitFullAccess: true means every gateway tool is visible and a toolset is still needed (update_agent). toolsetBound: true binds the toolset at session start; else the runtime declares it. Prompt, skills, plugins and values come from get_agent.
+managed: helmrelease is writable; gitops, and unconfirmed (Flux labels unconfirmed, gitOpsUnconfirmed says why), need mode commit; platform is read-only; none is a bare Agent; unknown: Flux unreadable (releaseWithheld). default: true marks the agent to preselect. implicitFullAccess: true: every gateway tool is visible, a toolset is needed (update_agent). toolsetBound: true binds the toolset at session start, else the runtime declares it. Prompt, skills, plugins and values: get_agent.
 ```
 
 ```json

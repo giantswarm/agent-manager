@@ -36,8 +36,10 @@ info:
     Write modes: every write takes `dryRun` (return what would be written,
     write nothing) and `mode`. `apply` (the default) writes live as the caller
     and never writes an agent whose HelmRelease is applied by a Flux
-    Kustomization (`managed: gitops`): that is `409 gitops_owned`, naming
-    `mode: commit` and the repository and directory it would write. `commit`
+    Kustomization (`managed: gitops`), or whose Flux labels the Kustomization
+    cannot confirm (`managed: unconfirmed`): that is `409 gitops_owned`, naming
+    `mode: commit` and, for `gitops`, the repository and directory it would
+    write. `commit`
     writes the manifests as files into `agent-manager/` under the directory the
     owning Kustomization builds from (or under `path` of the `repository` and
     `branch` the caller names, only where agent-manager finds no target of its
@@ -1246,7 +1248,8 @@ components:
         chartVersion: { type: string }
         lastAttemptedRevision: { type: string }
         suspended: { type: boolean }
-        gitOpsOwned: { type: boolean }
+        gitOpsOwned: { type: boolean, description: "The Flux Kustomization that the release's labels (kustomize.toolkit.fluxcd.io/name and /namespace) name lists it in its inventory, read as the caller, or by agent-manager's ServiceAccount for an organization's own Kustomization the caller may not read: mode apply refuses it (managed is gitops unless platform). False for labels that the Kustomization does not list (forged or left over), which mode apply writes" }
+        gitOpsUnconfirmed: { type: string, description: "Why the release's Flux labels cannot be confirmed: the Kustomization they name is gone, has recorded no inventory yet, or no reader may read it, or the read failed. Flux may apply the release, so mode apply refuses it (gitops_owned): use mode commit. managed is unconfirmed unless platform, and gitOpsOwned is false. Absent when the labels are confirmed either way, or when the release carries none" }
         deleting: { type: boolean, description: helm-controller is uninstalling the release; the Agent disappears with it }
         chartRef:
           type: object
@@ -1273,8 +1276,9 @@ components:
         connectors: { $ref: "#/components/schemas/Connectors" }
         implicitFullAccess: { type: boolean }
         ready: { type: [boolean, "null"] }
-        managed: { type: string, enum: [helmrelease, gitops, platform, none, unknown] }
+        managed: { type: string, enum: [helmrelease, gitops, unconfirmed, platform, none, unknown] }
         default: { type: boolean, description: "The installation's default agent (label agent-platform.giantswarm.io/default); clients preselect it. Absent when not" }
+        gitOpsUnconfirmed: { type: string, description: "The HelmRelease's gitOpsUnconfirmed: why its Flux labels cannot be confirmed (managed is unconfirmed)" }
         suspended: { type: boolean, description: The HelmRelease is suspended (absent when not) }
         deleting: { type: boolean, description: helm-controller is uninstalling the release (absent when not) }
         releaseReason: { type: string, description: The HelmRelease's Ready reason, when it is not Ready }
@@ -1314,7 +1318,10 @@ components:
         approvalEnforced: { type: boolean, description: "approvalEnforcement as a boolean: true when enforced, false when not-enforced, absent while pending" }
         ready: { type: [boolean, "null"], description: The Agent's verdict (Ready and the desired revision is the latest successful one); null while unreported }
         status: { $ref: "#/components/schemas/ObjectStatus" }
-        managed: { type: string, enum: [helmrelease, gitops, platform, none, unknown] }
+        managed:
+          type: string
+          enum: [helmrelease, gitops, unconfirmed, platform, none, unknown]
+          description: "helmrelease: writable in mode apply, also where Flux labels name a Kustomization that does not list the release. gitops: the Kustomization that the release's Flux labels name lists it; mode apply refuses it, mode commit changes it. unconfirmed: that Kustomization cannot confirm the labels (helmRelease.gitOpsUnconfirmed says why); mode apply refuses it, use mode commit. platform: shipped with the Agent Platform, read-only. none: a bare Agent. unknown: a required Flux read was forbidden (releaseWithheld). The ownership is the one the writes decide: one request reads each Kustomization once"
         default: { type: boolean, description: "The installation's default agent (label agent-platform.giantswarm.io/default); clients preselect it. Absent when not" }
         helmRelease: { $ref: "#/components/schemas/HelmReleaseRef" }
         values: { type: object, description: The HelmRelease's inline values (the chart contract) }
@@ -1427,7 +1434,8 @@ components:
             exists: { type: boolean }
             ready: { type: [boolean, "null"] }
             suspended: { type: boolean }
-            gitOpsOwned: { type: boolean }
+            gitOpsOwned: { type: boolean, description: "As HelmReleaseRef.gitOpsOwned" }
+            gitOpsUnconfirmed: { type: string, description: "As HelmReleaseRef.gitOpsUnconfirmed" }
             deleting: { type: boolean }
             conditions: { type: array, items: { $ref: "#/components/schemas/Condition" } }
             history:
