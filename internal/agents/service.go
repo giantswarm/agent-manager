@@ -1765,9 +1765,10 @@ func (s *Service) createCommit(ctx context.Context, st *site, spec Spec, values 
 
 // writableHelmRelease fetches the HelmRelease an update or delete targets and
 // applies the ownership rules: a bare Agent object has nothing to write to; a
-// suspended release is refused unless force; a GitOps-owned one is refused
-// with gitops_owned, naming mode commit, unless allowGitOps (commit mode,
-// which changes it in git). A platform-owned one is refused in every mode.
+// suspended release is refused unless force; one Flux may apply from git is
+// refused with gitops_owned, naming mode commit (gitOpsRefusal), unless
+// allowGitOps (commit mode, which changes it in git). A platform-owned one is
+// refused in every mode.
 func (s *Service) writableHelmRelease(ctx context.Context, st *site, name string, force, allowGitOps bool) (*unstructured.Unstructured, *unstructured.Unstructured, error) {
 	obj, hr, err := s.agentObjects(ctx, st, name)
 	if errorsIs(err, ErrNotFound) {
@@ -1784,8 +1785,10 @@ func (s *Service) writableHelmRelease(ctx context.Context, st *site, name string
 	if hr == nil {
 		return nil, obj, conflictf("Agent %s is a bare Agent with no HelmRelease behind it; agent-manager only writes HelmRelease values (recreate it with create_agent, or delete it with force)", st.describe(name))
 	}
-	if gitOpsOwnedHR(hr) && !allowGitOps {
-		return nil, obj, s.gitOpsRefusal(ctx, st.flux, hr)
+	if !allowGitOps {
+		if err := s.gitOpsRefusal(ctx, st, hr); err != nil {
+			return nil, obj, err
+		}
 	}
 	if !force {
 		if suspended, _, _ := unstructured.NestedBool(hr.Object, "spec", "suspend"); suspended {

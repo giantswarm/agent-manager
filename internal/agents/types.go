@@ -16,6 +16,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+
+	"github.com/giantswarm/gitops-commit/target"
 )
 
 // Sentinel errors the API layers map to HTTP statuses and MCP error codes.
@@ -101,10 +103,12 @@ const (
 	// labels helm-controller stamps on every object a release renders.
 	HelmReleaseNameLabel      = "helm.toolkit.fluxcd.io/name"
 	HelmReleaseNamespaceLabel = "helm.toolkit.fluxcd.io/namespace"
-	// KustomizationNameLabel marks a HelmRelease whose desired state lives in
-	// git (applied by a Flux Kustomization): a live write would be undone on
-	// the next reconciliation.
-	KustomizationNameLabel = "kustomize.toolkit.fluxcd.io/name"
+	// KustomizationNameLabel names the Flux Kustomization that applies an
+	// object from git, beside KustomizationNamespaceLabel. Whoever may write an
+	// object may set it, so the writes count it only when that Kustomization
+	// lists the object in its inventory (gitOpsRefusal, ownerLocation); the
+	// views report a release that carries it as ManagedGitOps.
+	KustomizationNameLabel = target.LabelKustomizeName
 	// PlatformManagedByLabel / PlatformManagedByValue mark a HelmRelease or
 	// an Agent the Agent Platform ships: no write of agent-manager reaches it.
 	PlatformManagedByLabel = "agent-platform.giantswarm.io/managed-by"
@@ -139,8 +143,10 @@ const (
 const (
 	// ManagedHelmRelease: a HelmRelease owns the agent and can be written live.
 	ManagedHelmRelease = "helmrelease"
-	// ManagedGitOps: the owning HelmRelease is applied by a Flux Kustomization;
-	// changes belong in git (the meta agent opens a PR instead).
+	// ManagedGitOps: the owning HelmRelease carries the label of a Flux
+	// Kustomization (KustomizationNameLabel); changes belong in git (the meta
+	// agent opens a PR instead). A write checks the Kustomization's inventory:
+	// a release that it does not list is written live.
 	ManagedGitOps = "gitops"
 	// ManagedNone: a bare Agent object with no HelmRelease behind it.
 	ManagedNone = "none"

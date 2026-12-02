@@ -62,16 +62,18 @@ Secret. Commits, over MCP and REST, use the configured RFC 8693 manager App gran
 - `create_agent` writes into the content path only when nothing else names the
   target: a `repository` that the caller names comes first, then the Flux Kustomization
   that applies the namespace's agent chart source, one of its agent releases or the
-  Namespace. So the content path is the target of an organization's first agent. The
-  agent chart source is never a file there: the organization's Kustomization cannot
+  Namespace, and lists it in its inventory. So the content path is the target of an
+  organization's first agent. The agent chart source is never a file there: the
+  organization's Kustomization cannot
   apply an `OCIRepository`, and agent-platform-operator keeps one in each organization
   namespace. Until it exists, `create_agent` refuses.
 - An organization's members may not read the organization Namespace, which is
   cluster-scoped. When the caller's read of it is refused, `create_agent` uses the Flux
   labels that agent-manager's ServiceAccount reads on the Namespace, and no other label:
-  labels to a Kustomization give that Kustomization's target, read as the caller, as
-  for a caller who can read the Namespace. A caller who may not read that Kustomization
-  gets an error that names it, not the content path, unless it is the organization's own
+  labels to a Kustomization that lists the Namespace in its inventory give that
+  Kustomization's target, read as the caller, as for a caller who can read the
+  Namespace. A caller who may not read that Kustomization gets an error that names
+  it, not the content path, unless it is the organization's own
   Kustomization (see the next item). A Namespace without the labels
   leaves the target to the content path. A read of the Namespace that fails for another
   reason is an error.

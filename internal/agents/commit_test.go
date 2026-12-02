@@ -28,8 +28,9 @@ var (
 
 // gitOpsFixture is seeded() with the namespace's agents applied from git:
 // Kustomization flux-system/agents builds ./agents of giantswarm/fleet on
-// main, and it applies the chart source and the release "gitops", whose file
-// agent-manager's directory carries. The caller holds a GitHub grant.
+// main, and it applies, and lists in its inventory, the chart source and the
+// release "gitops", whose file agent-manager's directory carries. The caller
+// holds a GitHub grant.
 func gitOpsFixture(t *testing.T, prune bool) (*fixture, *commit.Fake, context.Context) {
 	t.Helper()
 	f := seeded(t)
@@ -42,6 +43,7 @@ func gitOpsFixture(t *testing.T, prune bool) (*fixture, *commit.Fake, context.Co
 		"apiVersion": "kustomize.toolkit.fluxcd.io/v1", "kind": "Kustomization",
 		"metadata": map[string]any{"name": "agents", "namespace": "flux-system"},
 		"spec":     map[string]any{"path": "./agents", "prune": prune, "sourceRef": map[string]any{"kind": "GitRepository", "name": "fleet"}},
+		"status":   fluxInventory(sourceID("kagent"), releaseID("kagent", "gitops")),
 	}})
 	mustCreate(t, f, gitRepoGVR, &unstructured.Unstructured{Object: map[string]any{
 		"apiVersion": "source.toolkit.fluxcd.io/v1", "kind": "GitRepository",
@@ -288,6 +290,7 @@ func TestCommitCreatePutsAnOrganizationsFirstAgentInItsContentPath(t *testing.T)
 	src.SetLabels(map[string]string{KustomizationNameLabel: "agents", KustomizationNamespaceLabel: "flux-system"})
 	_, err = f.dyn.Resource(ociGVR).Namespace(orgNS).Update(ctx, src, metav1.UpdateOptions{})
 	require.NoError(t, err)
+	listIn(t, f, "flux-system", "agents", sourceID(orgNS))
 	spec.Repository, spec.Branch, spec.Path = "", "", ""
 	dry, err = f.svc.Create(ctx, spec)
 	require.NoError(t, err)
@@ -320,6 +323,7 @@ func TestCommitInAnOrganizationGoesToItsContentPathWhenItsKustomizationCannotBeR
 		"apiVersion": "kustomize.toolkit.fluxcd.io/v1", "kind": "Kustomization",
 		"metadata": map[string]any{"name": orgNS, "namespace": "flux-giantswarm"},
 		"spec":     map[string]any{"path": "./" + orgContent, "prune": true, "sourceRef": map[string]any{"kind": "GitRepository", "name": "fleet", "namespace": "flux-system"}},
+		"status":   fluxInventory(releaseID(orgNS, "first")),
 	}})
 	dry := WriteOptions{Mode: ModeCommit, DryRun: true}
 	create := Spec{Location: In(orgNS), Name: "second", ModelConfig: "own", Toolset: []string{"preset:read-only"}, WriteOptions: dry}
@@ -466,6 +470,7 @@ func testCommitInAPublicNamespace(t *testing.T, configured bool) {
 		"apiVersion": "kustomize.toolkit.fluxcd.io/v1", "kind": "Kustomization",
 		"metadata": map[string]any{"name": pubNS, "namespace": "flux-giantswarm"},
 		"spec":     map[string]any{"path": "./" + pubPath, "prune": true, "sourceRef": map[string]any{"kind": "GitRepository", "name": "mc-config"}},
+		"status":   fluxInventory(releaseID(pubNS, "first")),
 	}}
 	mustCreate(t, f, ksGVR, publicKustomization)
 	update := Update{Location: In(pubNS), Name: "first", Description: str("shared"), WriteOptions: dry}
@@ -574,6 +579,7 @@ func TestCommitDeleteOfTheLastAgentKeepsItsTargetPath(t *testing.T) {
 					"apiVersion": "kustomize.toolkit.fluxcd.io/v1", "kind": "Kustomization",
 					"metadata": map[string]any{"name": ks, "namespace": "flux-giantswarm"},
 					"spec":     map[string]any{"path": "./" + target, "prune": true, "sourceRef": map[string]any{"kind": "GitRepository", "name": "mc-config"}},
+					"status":   fluxInventory(releaseID(orgNS, "first")),
 				}})
 			default:
 				refuse(f, "get", ksGVR)
@@ -694,6 +700,7 @@ func TestCommitUpdateRewritesTheReleaseFile(t *testing.T) {
 	// A GitOps release defined elsewhere in the repository is refused.
 	flux := map[string]any{KustomizationNameLabel: "agents", KustomizationNamespaceLabel: "flux-system"}
 	mustCreate(t, f, hrGVR, helmRelease("kagent", "handmade", map[string]any{"agent": map[string]any{"name": "handmade"}}, true, flux))
+	listIn(t, f, "flux-system", "agents", releaseID("kagent", "handmade"))
 	_, err = f.svc.Update(ctx, Update{Name: "handmade", Description: str("x"), WriteOptions: WriteOptions{Mode: ModeCommit}})
 	require.ErrorIs(t, err, ErrConflict)
 	assert.Contains(t, err.Error(), "not in agent-manager's directory")

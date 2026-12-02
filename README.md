@@ -559,13 +559,23 @@ standard manifests a kubectl or GitOps user would apply, returns them on
 
 - `apply` (default) writes live as the caller. It never writes a release
   applied from git: that answer is `gitops_owned`, naming `mode: commit` and
-  the repository and directory it would write.
+  the repository and directory it would write. A release is applied from git
+  when its `kustomize.toolkit.fluxcd.io/name|namespace` labels name a
+  Kustomization that lists it in its `status.inventory`. Whoever may write a
+  release may set its labels, so labels that the Kustomization does not list
+  do not count, and the release is written live. Labels that cannot be
+  confirmed still refuse: the Kustomization is gone, has recorded no inventory
+  yet, or the caller may not read it.
 - `commit` writes the manifests as files and opens a pull request **as the
-  caller**; nothing is written live. The target is derived from Flux: the
-  `kustomize.toolkit.fluxcd.io/name|namespace` labels of the release (update,
+  caller**; nothing is written live. The target is derived from Flux by
+  [gitops-commit](https://github.com/giantswarm/gitops-commit)'s `target`
+  package: the Kustomization that the labels of the release name (update,
   delete) or, for a new agent, of the namespace's chart source, one of its
-  agent releases or the Namespace → the Kustomization's `spec.path` → its
-  GitRepository's URL and branch. Where nothing GitOps-owned lives yet,
+  agent releases or the Namespace, when its inventory lists that object → the
+  Kustomization's `spec.path` → its GitRepository's URL and branch. A release
+  that no Kustomization lists is refused (`conflict`: use mode apply), and so
+  is a Namespace whose Kustomization moves objects to another namespace
+  (`spec.targetNamespace`). Where nothing GitOps-owned lives yet,
   `repository` (owner/name), `branch` and `path` name it. The files follow
   [gitops-commit](https://github.com/giantswarm/gitops-commit)'s `layout`, the
   one cluster-manager and model-manager write: an `agent-manager/` directory
