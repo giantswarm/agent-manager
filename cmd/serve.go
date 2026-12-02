@@ -585,6 +585,9 @@ func runServe(ctx context.Context, o *serveOptions) error {
 		// An organization's first agent in commit mode goes where the
 		// organization tools commit its contents.
 		OrganizationContent: organizationContentOrNil(orgs),
+		// The organization's own Kustomization, which its members may not
+		// read, read with the ServiceAccount where the platform grants it.
+		KustomizationReader: clients.Dynamic(),
 	}, log)
 
 	srvCfg := server.Config{Addr: o.listen, MCPEnabled: o.mcpEnabled, MCPPath: o.mcpPath}

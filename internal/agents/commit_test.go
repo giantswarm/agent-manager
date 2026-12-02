@@ -256,9 +256,10 @@ func organizationFixture(t *testing.T) (*fixture, *commit.Fake, context.Context)
 // the organization tools commit its contents: no chart source, agent release or
 // Namespace of its namespace is applied from git yet. The organization's
 // Kustomization cannot apply a chart source, so the namespace must have
-// agent-platform-operator's live one. A repository the caller names wins over
-// the content path, and so does the Kustomization that applies the
-// namespace's chart source.
+// agent-platform-operator's live one. The content path is a target that
+// agent-manager finds: a target the caller names must be that one, and
+// another is refused naming it. The Kustomization that applies the
+// namespace's chart source wins over the content path.
 func TestCommitCreatePutsAnOrganizationsFirstAgentInItsContentPath(t *testing.T) {
 	f, fake, ctx := organizationFixture(t)
 	fake.AddBranch(orgRepo, "main", map[string][]byte{orgContent + "/kustomization.yaml": []byte("resources: []\n")})
@@ -292,10 +293,15 @@ func TestCommitCreatePutsAnOrganizationsFirstAgentInItsContentPath(t *testing.T)
 
 	spec.DryRun = true
 	spec.Repository, spec.Branch, spec.Path = "giantswarm/fleet", "main", "tenants"
+	_, err = f.svc.Create(ctx, spec)
+	require.ErrorIs(t, err, ErrConflict, "a target other than the content path")
+	assert.Contains(t, err.Error(), `repository giantswarm/mc-config, branch main, path "agent-platform/organizations/pay"`)
+	spec.Repository, spec.Branch, spec.Path = "giantswarm/mc-config", "main", orgContent
 	dry, err = f.svc.Create(ctx, spec)
 	require.NoError(t, err)
-	assert.Equal(t, "giantswarm/fleet", dry.Commit.Repository, "the caller's target wins")
-	assert.Equal(t, "tenants/agent-manager", dry.Commit.Directory)
+	assert.Equal(t, "agent-platform/organizations/pay/agent-manager", dry.Commit.Directory, "the content path, named by the caller")
+	assert.NotContains(t, filesByPath(dry.Commit), "agent-platform/organizations/pay/agent-manager/agent.yaml", "the content path takes no chart source")
+	assert.Len(t, fake.PullRequests(), 1, "a refused create opens nothing")
 
 	src, err := f.dyn.Resource(ociGVR).Namespace(orgNS).Get(ctx, "agent", metav1.GetOptions{})
 	require.NoError(t, err)
@@ -427,9 +433,10 @@ func publicFixture(t *testing.T) (*fixture, *commit.Fake, context.Context) {
 // namespace names a target, or when the caller may not read the
 // Kustomization named after the namespace, and that Kustomization's target
 // when the caller reads it. Its files land nowhere else: a target that the
-// caller names, or that the Flux labels lead to, is refused when it is not
-// the public path, and so is a public namespace whose public path no
-// organizations commit mode names. The public path takes no chart source:
+// caller names is refused where agent-manager finds the public path, one
+// that the Flux labels lead to is refused when it is not the public path,
+// and so is a public namespace whose public path no organizations commit
+// mode names. The public path takes no chart source:
 // agent-platform-operator keeps it live. A public namespace that the
 // configuration names is held to the same rules.
 func TestCommitInAPublicNamespaceGoesToItsPublicPath(t *testing.T) {
@@ -476,8 +483,8 @@ func testCommitInAPublicNamespace(t *testing.T, configured bool) {
 	} {
 		named.Repository, named.Branch, named.Path = elsewhere.Repository, elsewhere.Branch, elsewhere.Path
 		_, err = f.svc.Create(ctx, named)
-		require.ErrorIs(t, err, ErrInvalid, "%+v", elsewhere)
-		assert.Contains(t, err.Error(), "only into its public path "+pubPath+" of giantswarm/mc-config on main")
+		require.ErrorIs(t, err, ErrConflict, "%+v", elsewhere)
+		assert.Contains(t, err.Error(), `agent-manager finds the commit target of this write itself: repository giantswarm/mc-config, branch main, path "`+pubPath+`"`)
 	}
 
 	// A merged public agent's release carries the labels of the Kustomization
@@ -602,7 +609,13 @@ func TestCommitDeleteOfTheLastAgentKeepsItsTargetPath(t *testing.T) {
 			maps.Copy(base, tc.more)
 			fake.AddBranch(orgRepo, "main", base)
 			mustCreate(t, f, ociGVR, ociRepository(orgNS, "2.x"))
-			mustCreate(t, f, hrGVR, helmRelease(orgNS, "first", values, true, map[string]any{KustomizationNameLabel: ks, KustomizationNamespaceLabel: "flux-giantswarm"}))
+			labels := map[string]any{KustomizationNameLabel: ks, KustomizationNamespaceLabel: "flux-giantswarm"}
+			if tc.target == "named" {
+				// agent-manager takes the caller's target where it finds
+				// none: no Kustomization applies this release.
+				labels = nil
+			}
+			mustCreate(t, f, hrGVR, helmRelease(orgNS, "first", values, true, labels))
 			switch tc.target {
 			case "own", "other", "root":
 				mustCreate(t, f, gitRepoGVR, &unstructured.Unstructured{Object: map[string]any{

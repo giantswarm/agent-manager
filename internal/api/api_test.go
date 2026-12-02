@@ -460,6 +460,11 @@ func TestMCPToolsMirrorREST(t *testing.T) {
 				assert.Contains(t, tool.InputSchema.Properties, arg, "%s takes %s", tool.Name, arg)
 			}
 			assert.Equal(t, []any{agents.ModeApply, agents.ModeCommit}, tool.InputSchema.Properties["mode"].(map[string]any)["enum"])
+		case ToolMoveAgent:
+			// Both sides of a move take the target agent-manager finds.
+			for _, arg := range []string{"repository", "branch", "path"} {
+				assert.NotContains(t, tool.InputSchema.Properties, arg, "%s takes no commit target", tool.Name)
+			}
 		case ToolStartSession:
 			assert.ElementsMatch(t, []string{"name"}, tool.InputSchema.Required, "message is optional")
 			assert.Contains(t, tool.InputSchema.Properties, "message")

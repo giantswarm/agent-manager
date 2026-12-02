@@ -342,7 +342,7 @@ func (s *Service) planMoveCommit(ctx context.Context, from, to *site, name strin
 	if err != nil {
 		return nil, err
 	}
-	target, err := s.namespaceLocation(ctx, to, WriteOptions{})
+	target, _, err := s.namespaceLocation(ctx, to, WriteOptions{})
 	if err != nil {
 		return nil, err
 	}
