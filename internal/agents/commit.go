@@ -424,27 +424,46 @@ func (s *Service) newCommit(ctx context.Context, loc commitLocation) (*agentComm
 // which lists what the organization's own Kustomization applies
 // (ContentKustomized).
 func (s *Service) siteCommit(ctx context.Context, st *site, loc commitLocation, public *provenance.Location, named bool) (*agentCommit, error) {
-	if public != nil && !samePath(loc.Location, *public) {
-		msg := fmt.Sprintf("mode commit writes the agents of the public namespace %s only into its public path %s of %s on %s, which the Kustomization %s applies, so that public objects never land in the organization's content path", st.fluxNS, public.Directory, public.Repository, public.Branch, st.fluxNS)
-		if named {
-			return nil, invalidf("%s. The target you named, %s of %s on %s, is another: name the public path, or leave repository, branch and path out; nothing was written", msg, loc.Directory, loc.Repository, loc.Branch)
-		}
-		return nil, conflictf("%s. The Flux labels of its objects lead to %s of %s on %s, another target: nothing was written", msg, loc.Directory, loc.Repository, loc.Branch)
+	if err := requirePublicPath(st, loc, public, named); err != nil {
+		return nil, err
 	}
 	c, err := s.newCommit(ctx, loc)
 	if err != nil {
 		return nil, err
 	}
 	if public != nil {
-		listed, err := ContentKustomized(ctx, c.remote, loc.Location)
-		if err != nil {
-			return nil, commitError(c.gh, err)
-		}
-		if !listed {
-			return nil, ContentNotKustomized(loc.Location)
+		if err := c.requireContentKustomized(ctx, loc); err != nil {
+			return nil, err
 		}
 	}
 	return c, nil
+}
+
+// requirePublicPath refuses loc, the target of a write of the site, when the
+// site is an organization's public namespace whose public path (public) is
+// another directory (siteCommit). named: the caller named loc.
+func requirePublicPath(st *site, loc commitLocation, public *provenance.Location, named bool) error {
+	if public == nil || samePath(loc.Location, *public) {
+		return nil
+	}
+	msg := fmt.Sprintf("mode commit writes the agents of the public namespace %s only into its public path %s of %s on %s, which the Kustomization %s applies, so that public objects never land in the organization's content path", st.fluxNS, public.Directory, public.Repository, public.Branch, st.fluxNS)
+	if named {
+		return invalidf("%s. The target you named, %s of %s on %s, is another: name the public path, or leave repository, branch and path out; nothing was written", msg, loc.Directory, loc.Repository, loc.Branch)
+	}
+	return conflictf("%s. The Flux labels of its objects lead to %s of %s on %s, another target: nothing was written", msg, loc.Directory, loc.Repository, loc.Branch)
+}
+
+// requireContentKustomized refuses a write into the public path loc while
+// its content path has no kustomization file (ContentKustomized).
+func (c *agentCommit) requireContentKustomized(ctx context.Context, loc commitLocation) error {
+	listed, err := ContentKustomized(ctx, c.remote, loc.Location)
+	if err != nil {
+		return commitError(c.gh, err)
+	}
+	if !listed {
+		return ContentNotKustomized(loc.Location)
+	}
+	return nil
 }
 
 // samePath reports whether a and b are the same directory of the same
@@ -602,15 +621,33 @@ func decodeReleaseValues(content []byte, hr *unstructured.Unstructured, loc comm
 // that empties agent-manager's directory keeps the target's path
 // (keepTargetPath).
 func (c *agentCommit) open(ctx context.Context, write map[string][]byte, remove []string, object, title, body string, dryRun bool) (*CommitResult, error) {
+	change, files, err := c.plan(ctx, write, remove)
+	if err != nil {
+		return nil, err
+	}
+	return c.land(ctx, []commit.Change{change}, files, object, title, body, dryRun)
+}
+
+// plan decides the files of a write in agent-manager's directory against the
+// base (layout.Build), and keeps the target's path when the write empties
+// the directory (keepTargetPath).
+func (c *agentCommit) plan(ctx context.Context, write map[string][]byte, remove []string) (commit.Change, []layout.File, error) {
 	plan, err := layout.Build(ctx, c.remote, c.loc.directory(), write, remove)
 	if err != nil {
-		return nil, commitError(c.gh, err)
+		return commit.Change{}, nil, commitError(c.gh, err)
 	}
 	change := plan.Change()
 	files, err := c.keepTargetPath(ctx, &change, plan.Files)
 	if err != nil {
-		return nil, err
+		return commit.Change{}, nil, err
 	}
+	return change, files, nil
+}
+
+// land lands changes, the planned changes of one repository and branch, the
+// location of c, as one pull request as the caller, or reports files on a
+// dry run (open).
+func (c *agentCommit) land(ctx context.Context, changes []commit.Change, files []layout.File, object, title, body string, dryRun bool) (*CommitResult, error) {
 	out := &CommitResult{
 		Repository: c.loc.Repository.String(), Base: c.loc.Branch, Directory: c.loc.directory().Path(),
 		Kustomization: c.loc.kustomization, Prune: c.loc.prune, Branch: Head(object), Author: c.gh.Login,
@@ -622,7 +659,8 @@ func (c *agentCommit) open(ctx context.Context, write map[string][]byte, remove 
 			out.Files[i].Content = string(f.Content)
 		}
 	}
-	if dryRun || len(change.Files) == 0 {
+	changes = slices.DeleteFunc(slices.Clone(changes), func(ch commit.Change) bool { return len(ch.Files) == 0 })
+	if dryRun || len(changes) == 0 {
 		return out, nil
 	}
 	open, err := PullRequestsOf(ctx, c.remote, c.loc.Repository, object)
@@ -632,7 +670,7 @@ func (c *agentCommit) open(ctx context.Context, write map[string][]byte, remove 
 	if len(open) > 0 {
 		out.Branch = open[0].Head
 	}
-	prs, err := commit.Open(ctx, c.remote, commit.Request{Branch: out.Branch, Title: title, Body: body + "\n\nOpened by agent-manager as @" + c.gh.Login + "."}, []commit.Change{change})
+	prs, err := commit.Open(ctx, c.remote, commit.Request{Branch: out.Branch, Title: title, Body: body + "\n\nOpened by agent-manager as @" + c.gh.Login + "."}, changes)
 	if err != nil {
 		return nil, commitError(c.gh, err)
 	}

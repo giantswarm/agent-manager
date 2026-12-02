@@ -60,7 +60,7 @@ const (
 func ToolNames() []string {
 	return []string{
 		ToolGetInfo, ToolListAgents, ToolGetAgent, ToolCreateAgent, ToolUpdateAgent, ToolUpdateAgentAccess, ToolSetAgentApproval, ToolListApprovalGrants,
-		ToolDeleteAgent, ToolGetAgentStatus, ToolValidateAgent, ToolListModelConfigs, ToolListEgressPolicies, ToolListSkills,
+		ToolDeleteAgent, ToolMoveAgent, ToolGetAgentStatus, ToolValidateAgent, ToolListModelConfigs, ToolListEgressPolicies, ToolListSkills,
 		ToolListSessions, ToolGetSession, ToolGetSessionTurn, ToolStartSession, ToolDeleteSession, ToolToolchainUsers,
 	}
 }
@@ -516,6 +516,20 @@ func NewMCPServer(svc *agents.Service, version string, opts ...Option) *mcpserve
 		mcp.WithIdempotentHintAnnotation(false),
 		mcp.WithOpenWorldHintAnnotation(false),
 	), t.deleteAgent)
+
+	addStrict(s, mcp.NewTool(ToolMoveAgent,
+		tooldescmcpgo.Describe("Move an organization's agent between its organization namespace and its public namespace, as you.",
+			"to: public shares it with every person, private takes it back. Writes its HelmRelease in the target with the same values, then deletes the source, and kagent its Sessions, every person's. Needs writes in both namespaces (the organization's admins). Moves no MCP server, keeps the tool list. dryRun names your Sessions that go, counts others' where kagent lets you, names tool-list servers outside the public namespaces and grants, which stay. A name the target holds is refused."),
+		mcp.WithString(argName, mcp.Required(), mcp.Description("Agent name, in both namespaces")),
+		mcp.WithString(argOrganization, mcp.Required(), mcp.Description("The organization's name (list_organizations)")),
+		mcp.WithString(argTo, mcp.Required(), mcp.Enum(moveToPublic, moveToPrivate), mcp.Description("public: from the organization namespace to its public namespace; private: back")),
+		modeProp, dryRunProp,
+		mcp.WithReadOnlyHintAnnotation(false),
+		mcp.WithDestructiveHintAnnotation(true),
+		mcp.WithIdempotentHintAnnotation(false),
+		mcp.WithOpenWorldHintAnnotation(false),
+		mcp.WithSchemaAdditionalProperties(false),
+	), t.moveAgent)
 
 	s.AddTool(mcp.NewTool(ToolGetAgentStatus,
 		tooldescmcpgo.Describe("One readiness verdict for an agent: ready, progressing, failed or unknown, with a one-line summary.",
