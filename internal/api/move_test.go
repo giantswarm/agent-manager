@@ -1,0 +1,304 @@
+package api
+
+import (
+	"errors"
+	"maps"
+	"strings"
+	"testing"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/runtime/schema"
+	k8stesting "k8s.io/client-go/testing"
+
+	"github.com/giantswarm/agent-manager/internal/agents"
+	"github.com/giantswarm/agent-manager/internal/approvalgrants"
+	"github.com/giantswarm/agent-manager/internal/idtoken"
+	"github.com/giantswarm/agent-manager/internal/kagent"
+	"github.com/giantswarm/agent-manager/internal/kagent/kagenttest"
+	"github.com/giantswarm/agent-manager/internal/tags/tagstest"
+)
+
+// moveFixture is newPublicFixture with the agent chart source live in both
+// namespaces of payments, kept by agent-platform-operator, and the agent
+// tools over a kagent controller and an approval grants store. The caller
+// carries an IdP token, as the session calls need.
+func moveFixture(t *testing.T, objs ...runtime.Object) (*orgFixture, *kagenttest.Controller, *approvalgrants.MemoryStore) {
+	t.Helper()
+	kept := orgChartSource()
+	kept.SetLabels(map[string]string{agents.OperatorObjectLabel: "payments"})
+	f := newPublicFixture(t, append([]runtime.Object{kept, in(kept, pubNS)}, objs...)...)
+	ctrl, conn := kagenttest.New(t)
+	grants := approvalgrants.NewMemoryStore()
+	svc := agents.New(f.provider, approvalChart{}, nil, agents.InProcessPinner(pinner{}), agents.Config{
+		DefaultNamespace: "kagent", Version: "test", Tags: tagstest.Rule(), Tenants: f.cfg.Namespaces,
+		Sessions: kagent.NewClient(conn), Bindings: sendingBinder{}, Grants: grants,
+	}, nil)
+	f.srv = NewMCPServer(svc, "test", WithOrganizations(f.orgs), WithLifecycle(t.Context()))
+	f.ctx = idtoken.ContextWith(f.ctx, "id-token-of-alice")
+	return f, ctrl, grants
+}
+
+// createAgent creates the agent sre in payments' organization namespace, or
+// in its public namespace, with args on top of a model and a tool list.
+func createAgent(t *testing.T, f *orgFixture, public bool, args map[string]any) {
+	t.Helper()
+	call := map[string]any{"organization": "payments", "public": public, "name": "sre", "modelConfig": "own", "toolset": []string{"preset:read-only"}}
+	if _, ok := args["tools"]; ok {
+		delete(call, "toolset")
+	}
+	maps.Copy(call, args)
+	text, isErr := f.call(t, ToolCreateAgent, call)
+	require.False(t, isErr, text)
+}
+
+func releaseValues(t *testing.T, f *orgFixture, ns string) map[string]any {
+	t.Helper()
+	hr := f.get(t, hrGVR, ns, "sre")
+	require.NotNil(t, hr, "no HelmRelease sre in %s", ns)
+	values, _, _ := unstructured.NestedMap(hr.Object, "spec", "values")
+	return values
+}
+
+// An admin moves an agent from the organization namespace to the public
+// namespace and back: each move writes its HelmRelease in the target with
+// the source's values and deletes the source's, and answers both sides.
+func TestAnAgentMovesToThePublicNamespaceAndBack(t *testing.T) {
+	f, _, _ := moveFixture(t)
+	createAgent(t, f, false, map[string]any{"description": "triage", "tools": []any{map[string]any{"preset:read-only": "Ask"}}})
+	values := releaseValues(t, f, orgNS)
+
+	for _, step := range []struct {
+		to       string
+		from, at string
+	}{{"public", orgNS, pubNS}, {"private", pubNS, orgNS}} {
+		text, isErr := f.call(t, ToolMoveAgent, map[string]any{"organization": "payments", "name": "sre", "to": step.to})
+		require.False(t, isErr, text)
+		got := decode(t, text)
+		assert.Equal(t, "payments", got["organization"])
+		assert.Equal(t, true, got["moved"])
+		assert.Equal(t, map[string]any{"namespace": step.from, "public": step.from == pubNS}, got["from"])
+		assert.Equal(t, map[string]any{"namespace": step.at, "public": step.at == pubNS}, got["to"])
+		assert.Nil(t, f.get(t, hrGVR, step.from, "sre"), "the source is deleted")
+		assert.Equal(t, values, releaseValues(t, f, step.at), "the target has the source's values")
+	}
+}
+
+// The dry run states what the move ends and what works only in part, and
+// writes nothing: the caller's Sessions of the agent (kagent deletes the
+// Sessions of a deleted Agent), the selectors of its tool list that name an
+// MCP server outside the public namespaces and muster's own namespace, and
+// its approval grants, which do not move.
+func TestTheMoveDryRunNamesWhatGoesAndWhatStaysBehind(t *testing.T) {
+	f, ctrl, grants := moveFixture(t)
+	createAgent(t, f, false, map[string]any{"toolset": []string{
+		"preset:read-only", "server:github", "server:" + pubNS + "/wiki",
+		"server:" + orgNS + "/jira", "tool:x_" + orgNS + "_jira_list_issues",
+	}})
+	hr := f.get(t, hrGVR, orgNS, "sre")
+	hr.SetUID("uid-sre")
+	require.NoError(t, f.dyn.Tracker().Update(hrGVR, hr, orgNS))
+	grants.Put(approvalgrants.Agent{UID: "uid-sre", Namespace: orgNS, Name: "sre"}, approvalgrants.Grant{Entry: "server:" + orgNS + "/jira", Server: orgNS + "/jira", Generation: hr.GetGeneration()})
+	mine := ctrl.AddSession(orgNS, "sre")
+	ctrl.AddSessionOf("bob@example.com", orgNS, "sre")
+	ctrl.AddSession(pubNS, "sre")
+	clearActions(f)
+
+	text, isErr := f.call(t, ToolMoveAgent, map[string]any{"organization": "payments", "name": "sre", "to": "public", "dryRun": true})
+	require.False(t, isErr, text)
+	got := decode(t, text)
+	assert.Equal(t, false, got["moved"])
+	sessions := got["sessions"].(map[string]any)
+	assert.Equal(t, []any{map[string]any{"id": mine.GetId(), "state": "READY"}}, sessions["yours"], "the caller's own Session of the source agent")
+	assert.Contains(t, sessions["note"], "those of every other person who ran the agent go too")
+	assert.Equal(t, []any{"server:" + orgNS + "/jira", "tool:x_" + orgNS + "_jira_list_issues"}, got["privateServers"])
+	assert.Contains(t, got["warnings"].([]any)[0], "move_agent moves no MCP server")
+	assert.Contains(t, got["notes"].([]any)[0], "1 approval grant(s), keyed to its release in "+orgNS+", which do not move")
+
+	assert.Empty(t, liveWrites(f), "a dry run writes nothing")
+	assert.NotNil(t, f.get(t, hrGVR, orgNS, "sre"))
+	assert.Nil(t, f.get(t, hrGVR, pubNS, "sre"))
+}
+
+// A move that cannot complete changes nothing: a write the API server
+// refuses the caller (who may not write both namespaces), a name the target
+// holds, values that name what the target does not hold, no direction, and a
+// person who is no member of the organization. The source stays and the
+// target gets nothing.
+func TestARefusedMoveWritesAndDeletesNothing(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		setup func(t *testing.T, f *orgFixture)
+		args  map[string]any
+		want  string
+		// targetHolds: the target holds an agent of the name before the move.
+		targetHolds bool
+	}{{
+		name:  "the caller may not write the target",
+		setup: func(_ *testing.T, f *orgFixture) { denyIn(f, pubNS, "create") },
+		want:  "forbidden: create HelmRelease " + pubNS + "/sre: helmreleases.helm.toolkit.fluxcd.io \"sre\" is forbidden: RBAC: access denied; nothing was written",
+	}, {
+		name:  "the caller may not delete the source",
+		setup: func(_ *testing.T, f *orgFixture) { denyIn(f, orgNS, "delete") },
+		want:  "forbidden: delete HelmRelease " + orgNS + "/sre: helmreleases.helm.toolkit.fluxcd.io \"sre\" is forbidden: RBAC: access denied; nothing was written",
+	}, {
+		name:        "the target holds the name",
+		setup:       func(t *testing.T, f *orgFixture) { createAgent(t, f, true, nil) },
+		targetHolds: true,
+		want:        "conflict: HelmRelease " + pubNS + "/sre already exists; use update_agent to change it; the agent moves only into a namespace where its name is free; nothing was written",
+	}, {
+		name: "the target has not the agent's model",
+		setup: func(t *testing.T, f *orgFixture) {
+			require.NoError(t, f.dyn.Tracker().Add(model("claude", false)))
+			text, isErr := f.call(t, ToolUpdateAgent, map[string]any{"organization": "payments", "name": "sre", "modelConfig": "claude"})
+			require.False(t, isErr, text)
+		},
+		want: "invalid_request: modelConfig \"claude\" does not exist in namespace " + pubNS + "; valid: own; move_agent takes the agent's values unchanged, so the target namespace " + pubNS + " must hold what they name: change the agent, or add it there, first; nothing was written",
+	}, {
+		name: "no direction",
+		args: map[string]any{"to": nil},
+		want: "invalid_request: to is required: public moves the agent from the organization namespace to its public namespace, private moves it back; nothing was read",
+	}, {
+		name: "a person who is no member",
+		setup: func(_ *testing.T, f *orgFixture) {
+			f.deny = func(ns, _, resource, _ string) bool { return ns == orgNS || resource == "organizations" }
+		},
+		want: "not_found: organization payments not found; list_organizations lists yours",
+	}} {
+		t.Run(tc.name, func(t *testing.T) {
+			f, _, _ := moveFixture(t)
+			createAgent(t, f, false, nil)
+			if tc.setup != nil {
+				tc.setup(t, f)
+			}
+			values := releaseValues(t, f, orgNS)
+			args := map[string]any{"organization": "payments", "name": "sre", "to": "public"}
+			maps.Copy(args, tc.args)
+			if args["to"] == nil {
+				delete(args, "to")
+			}
+			text, isErr := f.call(t, ToolMoveAgent, args)
+			require.True(t, isErr, text)
+			assert.Equal(t, tc.want, text)
+			assert.Equal(t, values, releaseValues(t, f, orgNS), "the source stays as it was")
+			if !tc.targetHolds {
+				assert.Nil(t, f.get(t, hrGVR, pubNS, "sre"), "the target gets nothing")
+			}
+		})
+	}
+}
+
+// denyIn makes RBAC refuse the caller verb on HelmReleases in ns.
+func denyIn(f *orgFixture, ns, verb string) {
+	f.deny = func(n, v, resource, _ string) bool { return n == ns && v == verb && resource == "helmreleases" }
+}
+
+// When the delete of the source fails after the target's release was
+// written, the answer says that the agent is in both namespaces and how to
+// finish the move; a second move is refused while the target holds it.
+func TestAMoveWhoseSourceDeleteFailsSaysTheAgentIsInBoth(t *testing.T) {
+	f, _, _ := moveFixture(t)
+	createAgent(t, f, false, nil)
+	f.dyn.PrependReactor("delete", "helmreleases", func(a k8stesting.Action) (bool, runtime.Object, error) {
+		if del := a.(k8stesting.DeleteActionImpl); del.GetNamespace() == orgNS && len(del.DeleteOptions.DryRun) == 0 {
+			return true, nil, apierrors.NewInternalError(errors.New("etcd unavailable"))
+		}
+		return false, nil, nil
+	})
+
+	text, isErr := f.call(t, ToolMoveAgent, map[string]any{"organization": "payments", "name": "sre", "to": "public"})
+	require.True(t, isErr, text)
+	assert.Equal(t, "backend_error: delete HelmRelease "+orgNS+"/sre: Internal error occurred: etcd unavailable. The agent sre is now in both namespaces of organization payments: its HelmRelease was created in "+pubNS+", and the delete of its HelmRelease in "+orgNS+" failed. Finish the move with delete_agent, organization payments, name sre; move_agent refuses the agent while it is in "+pubNS, text)
+	assert.NotNil(t, f.get(t, hrGVR, orgNS, "sre"))
+	assert.NotNil(t, f.get(t, hrGVR, pubNS, "sre"))
+
+	text, isErr = f.call(t, ToolMoveAgent, map[string]any{"organization": "payments", "name": "sre", "to": "public"})
+	require.True(t, isErr, text)
+	assert.True(t, strings.HasPrefix(text, "conflict: HelmRelease "+pubNS+"/sre already exists"), text)
+}
+
+// applyAgent makes the agent sre one that Flux applied from git: in the
+// organization namespace from its content path, in the public namespace from
+// its public path. Its release carries the labels of the Kustomization named
+// after its namespace, which the caller may not read, as an organization's
+// members may not.
+func applyAgent(t *testing.T, f *orgFixture, public bool) {
+	t.Helper()
+	if public {
+		applyPublicAgent(t, f)
+		return
+	}
+	createAgent(t, f, false, nil)
+	hr := f.get(t, hrGVR, orgNS, "sre")
+	hr.SetLabels(fromGitLabels(orgNS))
+	require.NoError(t, f.dyn.Tracker().Update(hrGVR, hr, orgNS))
+	f.dyn.PrependReactor("get", "kustomizations", func(a k8stesting.Action) (bool, runtime.Object, error) {
+		return true, nil, apierrors.NewForbidden(schema.GroupResource{Group: "kustomize.toolkit.fluxcd.io", Resource: "kustomizations"}, orgNS, errors.New("RBAC: access denied"))
+	})
+}
+
+// privateAgentInGit is the agent sre in the content path, as a merged
+// create_agent left it.
+func privateAgentInGit() map[string][]byte {
+	return map[string][]byte{
+		contentKustomization: []byte("resources:\n  - agent-manager\n"),
+		paymentsPath + "/agent-manager/kustomization.yaml": []byte("resources:\n  - sre.yaml\n"),
+		paymentsPath + "/agent-manager/sre.yaml":           []byte("apiVersion: helm.toolkit.fluxcd.io/v2\nkind: HelmRelease\nmetadata:\n  name: sre\n"),
+	}
+}
+
+// In mode commit a move is one pull request, in both directions: it adds the
+// release's file under agent-manager's directory of the target's path (the
+// public path, or the content path) and removes the source's. The content
+// path's kustomization.yaml never lists public, and nothing is written live.
+func TestAMoveInModeCommitIsOnePullRequest(t *testing.T) {
+	for _, tc := range []struct {
+		to           string
+		public       bool
+		base         map[string][]byte
+		from, target string
+		targetNS     string
+	}{
+		{to: "public", base: privateAgentInGit(), from: paymentsPath, target: publicPath, targetNS: pubNS},
+		{to: "private", public: true, base: publicAgentInGit(), from: publicPath, target: paymentsPath, targetNS: orgNS},
+	} {
+		t.Run(tc.to, func(t *testing.T) {
+			f, fake := publicCommitFixture(t, tc.base, orgChartSource())
+			applyAgent(t, f, tc.public)
+			clearActions(f)
+
+			text, isErr := f.call(t, ToolMoveAgent, map[string]any{"organization": "payments", "name": "sre", "to": tc.to, "mode": "commit"})
+			require.False(t, isErr, text)
+			require.Len(t, fake.PullRequests(), 1)
+			head := fake.Files(mcRepo, fake.PullRequests()[0].Head)
+			main := fake.Files(mcRepo, "main")
+			added, removed := tc.target+"/agent-manager/sre.yaml", tc.from+"/agent-manager/sre.yaml"
+			require.Contains(t, head, added)
+			assert.Equal(t, tc.targetNS, parseFile(t, head[added]).GetNamespace())
+			assert.Contains(t, main, removed)
+			assert.NotContains(t, head, removed)
+			assert.Subset(t, commitFiles(t, text), []string{added, removed})
+			assert.NotContains(t, string(head[contentKustomization]), "public", "the content path's kustomization.yaml never lists public")
+			assert.Empty(t, liveWrites(f), "nothing is written live")
+			assert.NotNil(t, f.get(t, hrGVR, map[bool]string{false: orgNS, true: pubNS}[tc.public], "sre"), "the source stays until the merge")
+		})
+	}
+}
+
+// A move in mode commit writes the public path, so it is refused, as every
+// public write is, while the content path has no kustomization file; nothing
+// is written.
+func TestAMoveInModeCommitNeedsAKustomizationInTheContentPath(t *testing.T) {
+	base := privateAgentInGit()
+	base[contentKustomization] = nil
+	f, fake := publicCommitFixture(t, base, orgChartSource())
+	applyAgent(t, f, false)
+
+	text, isErr := f.call(t, ToolMoveAgent, map[string]any{"organization": "payments", "name": "sre", "to": "public", "mode": "commit"})
+	require.True(t, isErr, text)
+	assert.True(t, strings.HasPrefix(text, "conflict: the content path "+paymentsPath+" in "+mcRepo.String()+" has no kustomization file"), text)
+	assert.Empty(t, fake.PullRequests())
+}
