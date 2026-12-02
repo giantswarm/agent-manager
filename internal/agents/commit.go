@@ -221,31 +221,45 @@ func (s *Service) ownerLocation(ctx context.Context, st *site, obj *unstructured
 // that owns the namespace's agents — the shared chart source, then any agent
 // release applied from git, each followed by ownerLocation — else the
 // Namespace's (namespaceTarget). An object whose Kustomization does not list
-// it names no target.
+// it names no target. Neither does one that its Kustomization applies from a
+// source that gives no commit target (sourceRefusalError): the new agent is
+// not that object, so the caller's target is taken, and without one the
+// answer refuses, naming that source.
 func (s *Service) namespaceLocation(ctx context.Context, st *site, w WriteOptions) (commitLocation, bool, error) {
 	return commitTarget(w, func() (commitLocation, error) {
-		var candidates []*unstructured.Unstructured
-		if src, err := s.getObject(ctx, st.flux, s.ociRepositoryGVR(), st.fluxNS, s.cfg.Compose.ChartName, "ocirepository"); err != nil {
-			return commitLocation{}, err
-		} else if src != nil {
-			candidates = append(candidates, src)
+		loc, err := s.namespaceOwner(ctx, st)
+		var source sourceRefusalError
+		if errors.As(err, &source) {
+			return loc, noTargetError{err}
 		}
-		hrs, err := s.agentHelmReleases(ctx, st)
-		if err != nil {
-			return commitLocation{}, err
-		}
-		for _, name := range sortedKeys(hrs) {
-			candidates = append(candidates, hrs[name])
-		}
-		for _, obj := range candidates {
-			loc, err := s.ownerLocation(ctx, st, obj)
-			if notApplied(err) {
-				continue
-			}
-			return loc, err
-		}
-		return s.namespaceTarget(ctx, st)
+		return loc, err
 	})
+}
+
+// namespaceOwner is the target that agent-manager finds for a new agent of
+// the site (namespaceLocation).
+func (s *Service) namespaceOwner(ctx context.Context, st *site) (commitLocation, error) {
+	var candidates []*unstructured.Unstructured
+	if src, err := s.getObject(ctx, st.flux, s.ociRepositoryGVR(), st.fluxNS, s.cfg.Compose.ChartName, "ocirepository"); err != nil {
+		return commitLocation{}, err
+	} else if src != nil {
+		candidates = append(candidates, src)
+	}
+	hrs, err := s.agentHelmReleases(ctx, st)
+	if err != nil {
+		return commitLocation{}, err
+	}
+	for _, name := range sortedKeys(hrs) {
+		candidates = append(candidates, hrs[name])
+	}
+	for _, obj := range candidates {
+		loc, err := s.ownerLocation(ctx, st, obj)
+		if notApplied(err) {
+			continue
+		}
+		return loc, err
+	}
+	return s.namespaceTarget(ctx, st)
 }
 
 // namespaceTarget is where a new agent of the site goes when no agent object

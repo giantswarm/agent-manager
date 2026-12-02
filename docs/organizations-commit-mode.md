@@ -95,10 +95,15 @@ Secret. Commits, over MCP and REST, use the configured RFC 8693 manager App gran
   - it does not list the release, whose labels are therefore forged: mode commit refuses
     it (`conflict`: use mode apply), and mode apply writes it live;
   - it is gone or has recorded no inventory yet: both modes refuse, as for a caller who
-    reads it.
+    reads it;
+  - it lists the release and builds from a source that is not a GitRepository (an
+    OCIRepository, for one): both modes refuse it, naming that source, also with a
+    target that the caller names, as for a caller who reads it.
 
   The ServiceAccount needs `get` on Kustomizations in the Flux namespace. Where it may
-  not read the Kustomization either, mode commit uses the content path without the
+  read the Kustomization's GitRepository too, the target is the Kustomization's own, as
+  for a caller who reads it, and the answer names the Kustomization. Where it may not
+  read the Kustomization either, mode commit uses the content path without the
   inventory check, and mode apply refuses the release, as before. A refused read of a
   Kustomization of another name stays an error.
 - A content path can have no `kustomization.yaml`: git did not get it from

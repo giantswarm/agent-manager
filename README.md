@@ -591,13 +591,15 @@ standard manifests a kubectl or GitOps user would apply, returns them on
   or public path. Where agent-manager finds a target, the caller's must be the
   same repository, branch and path, and another is refused (`conflict`) with
   the found target named; so a caller cannot move the files of a release that
-  a Kustomization lists. A Flux read that fails, a refused one included, and a
-  Kustomization whose source gives no GitHub target are answered as without a
-  named target. A release that its Kustomization applies from a source that is
-  not a GitRepository (an OCIRepository, a Bucket) is refused in both modes,
-  naming that source: Flux applies it from there, so a file in a GitHub
-  repository would not be applied. This holds for every write tool;
-  `move_agent` takes no target. The files follow
+  a Kustomization lists. A Flux read that fails, a refused one included, is
+  answered as without a named target, and so is a release whose Kustomization's
+  source gives no GitHub target. A release that its Kustomization applies from a
+  source that is not a GitRepository (an OCIRepository, a Bucket) is refused in
+  both modes, naming that source: Flux applies it from there, so a file in a
+  GitHub repository would not be applied. A new agent is no such release: where
+  the namespace's chart source or agent releases come from such a source,
+  agent-manager finds no target for it, and the caller's target is taken. This
+  holds for every write tool; `move_agent` takes no target. The files follow
   [gitops-commit](https://github.com/giantswarm/gitops-commit)'s `layout`, the
   one cluster-manager and model-manager write: an `agent-manager/` directory
   under that path, one file per object (`<agent>.yaml` for the HelmRelease,

@@ -13,6 +13,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/client-go/dynamic"
 )
 
 // fluxResolver is gitops-commit's Flux resolver of the site: it reads the
@@ -39,40 +40,67 @@ func notApplied(err error) bool {
 // is the organization's content path, or the public path of its public
 // namespace, once agent-manager's ServiceAccount found that the Kustomization
 // lists obj, or could not read it either (ownKustomization). An object that a
-// Kustomization applies from a source that is no GitRepository is refused,
-// naming that source (nonGitSource): a target that the caller names does not
-// take its place.
+// Kustomization lists and applies from a source that gives no commit target
+// is refused (sourceRefusal).
 func (s *Service) resolvedLocation(ctx context.Context, st *site, obj *unstructured.Unstructured, t target.Target, err error) (commitLocation, error) {
 	if err == nil {
-		return commitLocation{Location: t.Location, kustomization: t.Kustomization.Namespace + "/" + t.Kustomization.Name, prune: t.Kustomization.Prune}, nil
+		return targetLocation(t), nil
 	}
 	own, ok, ownErr := s.ownKustomization(ctx, st, obj, err)
 	switch {
+	case ok && noCommitSource(ownErr):
+		return commitLocation{}, sourceRefusal(ctx, s.cfg.KustomizationReader, obj, ownErr)
 	case ok && ownErr != nil:
 		return commitLocation{}, targetError(ownErr)
 	case ok, ownErr != nil:
 		return own.loc, ownErr
 	}
-	if source, ok := nonGitSource(ctx, st, obj, err); ok {
-		return commitLocation{}, invalidf("%s: Flux applies it from there, so a file in a GitHub repository would not be applied. Change it in that source; nothing was written", source)
+	if noCommitSource(err) {
+		return commitLocation{}, sourceRefusal(ctx, st.flux, obj, err)
 	}
 	return commitLocation{}, targetError(err)
+}
+
+// targetLocation is the commit location of t, a target the resolver found.
+func targetLocation(t target.Target) commitLocation {
+	return commitLocation{Location: t.Location, kustomization: t.Kustomization.Namespace + "/" + t.Kustomization.Name, prune: t.Kustomization.Prune}
+}
+
+// sourceRefusalError refuses an object that a Kustomization lists and applies
+// from a source that gives no commit target (sourceErrors): the release of a
+// write in mode commit then has no file in a GitHub repository that Flux
+// applies, and a target that the caller names does not take its place (the
+// owner's decision of 2026-12-02). A new agent is no such object: where its
+// namespace's objects come from such a source, agent-manager finds no target
+// for it (namespaceLocation).
+type sourceRefusalError struct{ error }
+
+func (e sourceRefusalError) Unwrap() error { return e.error }
+
+// sourceRefusal is the refusal of obj for err, a source error of the
+// resolver: one that names the source that is no git source
+// (nonGitSource, read with reader), else targetError's.
+func sourceRefusal(ctx context.Context, reader dynamic.Interface, obj *unstructured.Unstructured, err error) error {
+	if source, ok := nonGitSource(ctx, reader, obj, err); ok {
+		return sourceRefusalError{invalidf("%s: Flux applies it from there, so a file in a GitHub repository would not be applied. Change it in that source; nothing was written", source)}
+	}
+	return sourceRefusalError{targetError(err)}
 }
 
 // nonGitSource describes where Flux applies obj from, when err, the
 // resolver's answer for obj, says that the Kustomization its labels name,
 // which lists it, builds from a source that is no GitRepository
 // (provenance.ErrNotGit), such as an OCIRepository or a Bucket: that
-// Kustomization and the source's kind, namespace and name, read again as
-// the caller. ok is false for another err, and where the Kustomization
-// cannot be read again.
-func nonGitSource(ctx context.Context, st *site, obj *unstructured.Unstructured, err error) (string, bool) {
-	if !errors.Is(err, provenance.ErrNotGit) {
+// Kustomization and the source's kind, namespace and name, read again with
+// reader, the client that read it for the resolver. ok is false for another
+// err, and where the Kustomization cannot be read again.
+func nonGitSource(ctx context.Context, reader dynamic.Interface, obj *unstructured.Unstructured, err error) (string, bool) {
+	if reader == nil || !errors.Is(err, provenance.ErrNotGit) {
 		return "", false
 	}
 	labels := obj.GetLabels()
 	namespace, name := labels[KustomizationNamespaceLabel], labels[KustomizationNameLabel]
-	ks, getErr := st.flux.Resource(target.KustomizationGVR).Namespace(namespace).Get(ctx, name, metav1.GetOptions{})
+	ks, getErr := reader.Resource(target.KustomizationGVR).Namespace(namespace).Get(ctx, name, metav1.GetOptions{})
 	if getErr != nil {
 		return "", false
 	}
@@ -93,6 +121,8 @@ func nonGitSource(ctx context.Context, st *site, obj *unstructured.Unstructured,
 type ownKustomizationRead struct {
 	// loc is the organization's content path, or the public path of its
 	// public namespace (organizationContent): what that Kustomization builds.
+	// It is the Kustomization's own target where the ServiceAccount resolved
+	// it, its GitRepository included.
 	loc commitLocation
 	// confirmed: agent-manager's ServiceAccount read the Kustomization, and
 	// its inventory lists the object.
@@ -116,9 +146,13 @@ type ownKustomizationRead struct {
 // configured, loc stays the answer, unconfirmed, as before. The resolver
 // reads the Kustomization's GitRepository only once the inventory listed obj,
 // and loc needs none of it: a refused read of the GitRepository (the
-// ServiceAccount holds no right on it), or a source that gives no commit
-// target, still lists obj. Where the fallback does not hold, the error is the
-// one of reading the organization namespace, if any.
+// ServiceAccount holds no right on it), or a GitRepository that gives no
+// commit target, still lists obj. Where the ServiceAccount resolves the
+// Kustomization's target, GitRepository included, loc is that target, as for
+// a caller who reads it. A Kustomization that builds from a source that is no
+// GitRepository is the resolver's provenance.ErrNotGit: Flux applies obj from
+// that source. Where the fallback does not hold, the error is the one of
+// reading the organization namespace, if any.
 func (s *Service) ownKustomization(ctx context.Context, st *site, obj *unstructured.Unstructured, err error) (ownKustomizationRead, bool, error) {
 	var own ownKustomizationRead
 	if !refusedRead(err, target.KustomizationGVR) || obj.GetLabels()[KustomizationNameLabel] != st.fluxNS {
@@ -132,11 +166,16 @@ func (s *Service) ownKustomization(ctx context.Context, st *site, obj *unstructu
 	if s.cfg.KustomizationReader == nil {
 		return own, true, nil
 	}
-	_, readErr := target.NewFlux(s.cfg.KustomizationReader).ForObject(ctx, obj)
+	t, readErr := target.NewFlux(s.cfg.KustomizationReader).ForObject(ctx, obj)
 	switch {
 	case refusedRead(readErr, target.KustomizationGVR):
 		return own, true, nil
-	case readErr == nil, noCommitSource(readErr), refusedRead(readErr, target.GitRepositoryGVR):
+	case readErr == nil:
+		own.loc, own.confirmed = targetLocation(t), true
+		return own, true, nil
+	case errors.Is(readErr, provenance.ErrNotGit):
+		return own, true, readErr
+	case noCommitSource(readErr), refusedRead(readErr, target.GitRepositoryGVR):
 		own.confirmed = true
 		return own, true, nil
 	}
@@ -266,11 +305,14 @@ func noCommitSource(err error) bool {
 func (s *Service) gitOpsRefusal(ctx context.Context, st *site, hr *unstructured.Unstructured) error {
 	t, err := fluxResolver(st).ForObject(ctx, hr)
 	release, ks := hr.GetNamespace()+"/"+hr.GetName(), hr.GetLabels()[KustomizationNameLabel]
-	loc := commitLocation{Location: t.Location}
+	loc, reader := commitLocation{Location: t.Location}, st.flux
 	own, ok, ownErr := s.ownKustomization(ctx, st, hr, err)
 	switch {
 	case ownErr != nil:
 		err = ownErr
+		if ok {
+			reader = s.cfg.KustomizationReader
+		}
 	case ok && own.confirmed:
 		err, loc = nil, own.loc
 	}
@@ -280,7 +322,7 @@ func (s *Service) gitOpsRefusal(ctx context.Context, st *site, hr *unstructured.
 	if err == nil {
 		return gitOpsOwnedf("HelmRelease %s is applied from git by Flux Kustomization %q: a live write would be undone on the next reconciliation. Use mode commit to change it with a pull request in %s", release, ks, loc.describe())
 	}
-	if source, ok := nonGitSource(ctx, st, hr, err); ok {
+	if source, ok := nonGitSource(ctx, reader, hr, err); ok {
 		return gitOpsOwnedf("%s: a live write would be undone on the next reconciliation. Change it in that source", source)
 	}
 	return gitOpsOwnedf("HelmRelease %s carries the labels of Flux Kustomization %q, which agent-manager cannot confirm or follow to a commit target (%v): Flux may apply it and undo a live write. Use mode commit, and name the target with repository, branch and path where it finds none", release, ks, err)
