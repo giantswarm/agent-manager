@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"slices"
 
+	"github.com/giantswarm/gitops-commit/provenance"
 	"golang.org/x/sync/errgroup"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime/schema"
@@ -181,21 +182,34 @@ func (s *Service) privateManaged(ctx context.Context) []string {
 	})
 }
 
-// refusePublicCommit refuses mode commit for an agent of a public namespace:
-// its files have no place in git yet, and the organization's content path,
-// where an organization's first agent goes, is the organization
-// namespace's. The namespace is read by its name now, so one created since
-// the list was read is refused too, and so is one the configuration names.
-func (s *Service) refusePublicCommit(ctx context.Context, st *site, mode string) error {
-	if mode != ModeCommit || st.loc.IsSet() || s.cfg.Tenants == nil {
-		return nil
+// publicPath is the public path of the site in mode commit,
+// <content path>/public, when the site is an organization's public
+// namespace: the only target of its agents' files, which the Kustomization
+// named after the namespace applies into it. Nil for any other site. The
+// namespace is read by its name now, so one created since the list was read
+// counts too, and so does one the configuration names. A public namespace
+// whose public path is unknown, without the organizations commit mode, is
+// refused: no target would keep its files out of the content path.
+func (s *Service) publicPath(ctx context.Context, st *site) (*provenance.Location, error) {
+	if st.loc.IsSet() {
+		return nil, nil
+	}
+	org, ok, err := s.organizationNamespace(ctx, st)
+	if err != nil {
+		return nil, err
+	}
+	if ok && org.Public {
+		return &org.Content, nil
+	}
+	if s.cfg.Tenants == nil {
+		return nil, nil
 	}
 	public, err := s.cfg.Tenants.Public(ctx, st.fluxNS)
 	if err != nil {
-		return fmt.Errorf("%w: whether %s is a public namespace: %v; nothing was written", ErrUnsupported, st.fluxNS, err)
+		return nil, fmt.Errorf("%w: whether %s is a public namespace: %v; nothing was written", ErrUnsupported, st.fluxNS, err)
 	}
 	if public {
-		return fmt.Errorf("%w: mode commit does not write the public namespace %s yet (a later release adds it): use mode apply; nothing was written", ErrUnsupported, st.fluxNS)
+		return nil, fmt.Errorf("%w: mode commit writes the public namespace %s into its organization's public path, which only the organizations commit mode names, and this installation has none: use mode apply; nothing was written", ErrUnsupported, st.fluxNS)
 	}
-	return nil
+	return nil, nil
 }

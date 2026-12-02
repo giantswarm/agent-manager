@@ -486,41 +486,6 @@ func TestOrganizationsAnswerThePublicNamespace(t *testing.T) {
 	assert.Contains(t, public["note"], "people who are not members of the organization")
 }
 
-// Mode commit does not write an organization's public namespace yet: the
-// organization tools refuse it before anything is written, in git or live,
-// and the content path the agent tools commit an organization's first agent
-// to is never a public namespace's.
-func TestModeCommitIsRefusedForThePublicNamespace(t *testing.T) {
-	f, fake := commitFixture(t, nil, ownModel(), in(ownModel(), pubNS))
-	reportPublic(t, f, "payments", pubNS)
-	addNamespace(t, f, pubNS, publicLabels("payments"))
-	clearActions(f)
-	const want = "unsupported: mode commit does not write the public namespace " + pubNS + " yet (a later release adds it): use mode apply; nothing was written"
-	for tool, args := range map[string]map[string]any{
-		ToolSetOrganizationConnector: {"name": "gh", "url": "https://mcp.example.com/mcp", "noCredential": true},
-		ToolSetOrganizationEgress:    {"name": "apis", "destinations": []any{map[string]any{"origin": "https://api.example.com"}}},
-		ToolSetOrganizationModel:     {"name": "own", "displayName": "Own"},
-		ToolDeleteOrganizationObject: {"kind": "model", "name": "own"},
-	} {
-		args["organization"], args["public"], args["mode"] = "payments", true, "commit"
-		text, isErr := f.call(t, tool, args)
-		require.True(t, isErr, text)
-		assert.Equal(t, want, text, tool)
-	}
-	assert.Empty(t, fake.PullRequests())
-	for _, a := range f.dyn.Actions() {
-		assert.Contains(t, []string{"get", "list", "watch"}, a.GetVerb(), "nothing is written, not even a dry run: %s %s", a.GetVerb(), a.GetResource().Resource)
-	}
-	_, ok, err := f.orgs.ContentLocation(t.Context(), pubNS)
-	require.ErrorContains(t, err, "mode commit does not write the public namespace")
-	assert.False(t, ok)
-
-	// The same write without public opens its pull request.
-	text, isErr := f.call(t, ToolSetOrganizationConnector, map[string]any{"organization": "payments", "name": "gh", "url": "https://mcp.example.com/mcp", "noCredential": true, "mode": "commit"})
-	require.False(t, isErr, text)
-	assert.Len(t, fake.PullRequests(), 1)
-}
-
 // set_organization_model with public writes the public namespace's own
 // ModelConfig, and the credential form saves its key there: the operation
 // keeps the namespace it was prepared for.

@@ -272,7 +272,8 @@ func (s *Service) namespaceLocation(ctx context.Context, st *site, w WriteOption
 // namespaceTarget is where a new agent of the site goes when no agent object
 // of the namespace names a target: the target of the Kustomization the
 // Namespace's Flux labels name (ownerLocation), else, in an organization
-// namespace, the organization's content path.
+// namespace, the organization's content path, and in its public namespace
+// the public path.
 //
 // The Namespace is read as the caller. It is cluster-scoped, and an
 // organization's members may not get it. In an organization namespace a
@@ -315,10 +316,14 @@ func (s *Service) namespaceTarget(ctx context.Context, st *site) (commitLocation
 // OrganizationNamespace is an organization namespace as agent-manager's own
 // ServiceAccount reads it (Config.OrganizationContent).
 type OrganizationNamespace struct {
-	// Content is where the organization tools commit the organization's
+	// Content is where the organization tools commit the namespace's
 	// contents: the organizations repository, its branch and the
-	// organization's content path.
+	// organization's content path, or for its public namespace the public
+	// path, <content path>/public.
 	Content provenance.Location
+	// Public: the namespace is the organization's public namespace, and
+	// Content its public path.
+	Public bool
 	// NamespaceLabels are the Flux Kustomization labels of the Namespace
 	// (KustomizationNameLabel and KustomizationNamespaceLabel), nil when it
 	// carries none. Commit mode follows them when the caller may not read the
@@ -337,10 +342,11 @@ func (s *Service) organizationNamespace(ctx context.Context, st *site) (Organiza
 }
 
 // organizationContent is the content path of the organization whose
-// namespace the site is, where the organization tools commit its contents:
-// the target of its first agent, which no Flux object of the namespace names
-// yet. The organization's Kustomization applies the content path into the
-// namespace, and the agent's directory beside its other files.
+// namespace the site is, or the public path of its public namespace, where
+// the organization tools commit the namespace's contents: the target of its
+// first agent, which no Flux object of the namespace names yet. The
+// Kustomization named after the namespace applies that path into it, and
+// the agent's directory beside its other files.
 func (s *Service) organizationContent(ctx context.Context, st *site) (commitLocation, bool, error) {
 	org, ok, err := s.organizationNamespace(ctx, st)
 	if err != nil || !ok {
@@ -349,7 +355,9 @@ func (s *Service) organizationContent(ctx context.Context, st *site) (commitLoca
 	return contentLocation(org), true, nil
 }
 
-// contentLocation is the commit target of org's content path.
+// contentLocation is the commit target of org's content path, or its public
+// path: agent-platform-operator keeps the agent chart source live in both
+// namespaces, and neither Kustomization applies one.
 func contentLocation(org OrganizationNamespace) commitLocation {
 	return commitLocation{Location: org.Content, liveChartSource: true}
 }
@@ -451,6 +459,77 @@ func (s *Service) newCommit(ctx context.Context, loc commitLocation) (*agentComm
 		return nil, err
 	}
 	return &agentCommit{loc: loc, remote: remote, gh: gh, log: s.log}, nil
+}
+
+// siteCommit is newCommit for a write of the site to loc, the target found
+// for it, or named by the caller (named). public is the site's public path
+// (publicPath), which the write reads before it finds its target: a write of
+// an organization's public namespace lands there alone, whichever way its
+// target was found, so public objects never land in the organization's
+// content path; and only while the content path has a kustomization file,
+// which lists what the organization's own Kustomization applies
+// (ContentKustomized).
+func (s *Service) siteCommit(ctx context.Context, st *site, loc commitLocation, public *provenance.Location, named bool) (*agentCommit, error) {
+	if public != nil && !samePath(loc.Location, *public) {
+		msg := fmt.Sprintf("mode commit writes the agents of the public namespace %s only into its public path %s of %s on %s, which the Kustomization %s applies, so that public objects never land in the organization's content path", st.fluxNS, public.Directory, public.Repository, public.Branch, st.fluxNS)
+		if named {
+			return nil, invalidf("%s. The target you named, %s of %s on %s, is another: name the public path, or leave repository, branch and path out; nothing was written", msg, loc.Directory, loc.Repository, loc.Branch)
+		}
+		return nil, conflictf("%s. The Flux labels of its objects lead to %s of %s on %s, another target: nothing was written", msg, loc.Directory, loc.Repository, loc.Branch)
+	}
+	c, err := s.newCommit(ctx, loc)
+	if err != nil {
+		return nil, err
+	}
+	if public != nil {
+		listed, err := ContentKustomized(ctx, c.remote, loc.Location)
+		if err != nil {
+			return nil, commitError(c.gh, err)
+		}
+		if !listed {
+			return nil, ContentNotKustomized(loc.Location)
+		}
+	}
+	return c, nil
+}
+
+// samePath reports whether a and b are the same directory of the same
+// repository and branch. GitHub's owner and repository names ignore case.
+func samePath(a, b provenance.Location) bool {
+	return strings.EqualFold(a.Repository.String(), b.Repository.String()) && a.Branch == b.Branch && a.Directory == b.Directory
+}
+
+// KustomizationFiles are the names Kustomize reads a directory's
+// kustomization from.
+var KustomizationFiles = []string{"kustomization.yaml", "kustomization.yml", "Kustomization"}
+
+// ContentKustomized reports whether the content path above public, an
+// organization's public path, has a kustomization file of any of
+// KustomizationFiles on the base branch. A write into the public path is
+// refused without one (ContentNotKustomized). A read that fails otherwise is
+// returned as it is.
+func ContentKustomized(ctx context.Context, r commit.Reader, public provenance.Location) (bool, error) {
+	for _, name := range KustomizationFiles {
+		_, err := r.ReadFile(ctx, public.Repository, public.Branch, path.Join(path.Dir(public.Directory), name))
+		if err == nil {
+			return true, nil
+		}
+		if !errors.Is(err, commit.ErrFileNotFound) {
+			return false, err
+		}
+	}
+	return false, nil
+}
+
+// ContentNotKustomized refuses a write into public, an organization's public
+// path, whose content path has no kustomization file: Flux then generates
+// the content path's kustomization from every file and subdirectory there,
+// so the organization's own Kustomization would apply the public path into
+// the organization namespace too. A kustomization file lists what Kustomize
+// builds, and agent-manager never lists the public path in it.
+func ContentNotKustomized(public provenance.Location) error {
+	content := path.Dir(public.Directory)
+	return conflictf("the content path %s in %s has no kustomization file (%s): Flux then generates its kustomization from every file and subdirectory, so the organization's own Kustomization would apply the public path %s into the organization namespace too. Add a kustomization.yaml to %s that lists its files and directories and not %s, then call again; nothing was written", content, public.Repository, strings.Join(KustomizationFiles, ", "), public.Directory, content, path.Base(public.Directory)+"/")
 }
 
 func (c *agentCommit) file(kind, name string) string {
@@ -556,8 +635,8 @@ func (c *agentCommit) open(ctx context.Context, write map[string][]byte, remove 
 // above: Flux generates that path's kustomization, and the merge could
 // otherwise remove the path, so the Kustomization that builds it would fail
 // before it prunes the agent's release. This holds for every target: an
-// organization's content path, the path of the Kustomization that applies
-// the agent, and a path the caller names. A path with a kustomization.yaml
+// organization's content path or its public path, the path of the
+// Kustomization that applies the agent, and a path the caller names. A path with a kustomization.yaml
 // stays: layout.Build takes agent-manager out of its list. So does the
 // repository's root, a target with no directory, which no merge removes. The
 // organization tools keep a content path the same way (organizations'

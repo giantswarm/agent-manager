@@ -44,10 +44,18 @@ example, `get_agent` with `organization: acme`, `name: triage` and
   reaches a public namespace.
 - `set_organization_model` with `public: true` writes the public namespace's
   own ModelConfig, and the credential form saves its key there.
-- Mode commit with `public: true` is refused (`unsupported`): a later release
-  writes the public namespace in git. Nothing is written, in git or live, and
-  the organization's content path is never the target. A namespace that
-  `--managed-namespaces` names is refused the same way when it is public.
+- Mode commit with `public: true` writes the organization's public path,
+  `<contentPrefix>/<name>/public`, which the Kustomization
+  `public-agents-<name>` applies into the public namespace: an agent's files
+  under `agent-manager/` there, a model, connector, egress policy or
+  credential as its counterpart goes in the content path. Public files never
+  land in the content path itself, and the content path's
+  `kustomization.yaml` never lists `public`. A content path without a
+  kustomization file refuses the write. [Organizations in commit
+  mode](organizations-commit-mode.md#the-public-path) has the rules. Without
+  the organizations commit mode, which names the public path, mode commit
+  refuses a public namespace (`unsupported`). A namespace that
+  `--managed-namespaces` names takes the same rules when it is public.
 
 The REST routes name their namespace, `public-agents-<name>` as
 `agents-<name>`, and refuse `?public=true`; their `organization` and

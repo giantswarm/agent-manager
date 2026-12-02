@@ -3,6 +3,7 @@ package organizations
 import (
 	"testing"
 
+	apov1alpha1 "github.com/giantswarm/agent-platform-operator/api/v1alpha1"
 	"github.com/giantswarm/gitops-commit/provenance"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -14,11 +15,12 @@ import (
 // The agent tools find an organization's content path where the organization
 // tools write its contents: the organizations repository and branch, and
 // <content prefix>/<organization>, the organization that the namespace's label
-// names. None for a namespace of no organization, and none without the
-// organizations commit mode.
+// names; for its public namespace the public path in it. None for a namespace
+// of no organization, and none without the organizations commit mode.
 func TestContentLocationIsTheOrganizationsContentPath(t *testing.T) {
 	finder := NewNamespaces(kubefake.NewClientset(
 		orgNamespace("agents-payments-x7k2q", "payments"),
+		&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "public-agents-payments", Labels: map[string]string{apov1alpha1.OrganizationLabel: "payments", SpaceLabel: SpacePublic}}},
 		orgNamespace("agents-unnamed-a1b2c", ""),
 		&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "org-acme", Labels: map[string]string{"giantswarm.io/organization": "acme"}}},
 	), nil, "kagent")
@@ -30,6 +32,13 @@ func TestContentLocationIsTheOrganizationsContentPath(t *testing.T) {
 	require.NoError(t, err)
 	require.True(t, ok)
 	assert.Equal(t, provenance.Location{Repository: provenance.Repository{Owner: "giantswarm", Name: "gazelle-config"}, Branch: "main", Directory: "agent-platform/organizations/payments"}, org.Content)
+	assert.False(t, org.Public)
+
+	org, ok, err = svc.ContentLocation(t.Context(), "public-agents-payments")
+	require.NoError(t, err)
+	require.True(t, ok)
+	assert.Equal(t, provenance.Location{Repository: provenance.Repository{Owner: "giantswarm", Name: "gazelle-config"}, Branch: "main", Directory: "agent-platform/organizations/payments/public"}, org.Content)
+	assert.True(t, org.Public)
 
 	for _, ns := range []string{"agents-unnamed-a1b2c", "org-acme", "kagent", "missing"} {
 		_, ok, err = svc.ContentLocation(t.Context(), ns)

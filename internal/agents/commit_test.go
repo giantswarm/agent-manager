@@ -356,6 +356,155 @@ func TestCommitInAnOrganizationGoesToItsContentPathWhenItsKustomizationCannotBeR
 	assert.Contains(t, err.Error(), "get Kustomization flux-giantswarm/agents")
 }
 
+// The public namespace of the organization pay, and its public path in pay's
+// content path.
+const (
+	pubNS   = "public-agents-pay"
+	pubPath = orgContent + "/public"
+)
+
+// publicFixture is organizationFixture with pay's public namespace pubNS, its
+// model config "own" and agent-platform-operator's chart source there; the
+// organizations commit mode finds pubPath for pubNS. The content path and
+// the public path start as create_organization leaves them.
+func publicFixture(t *testing.T) (*fixture, *commit.Fake, context.Context) {
+	t.Helper()
+	f, fake, ctx := organizationFixture(t)
+	withTenants(f, &fakeTenants{namespaces: []string{orgNS, pubNS}, owners: map[string]string{orgNS: "pay", pubNS: "pay"}, public: map[string]string{pubNS: "pay"}})
+	f.svc.cfg.OrganizationContent = func(_ context.Context, ns string) (OrganizationNamespace, bool, error) {
+		switch ns {
+		case orgNS:
+			return OrganizationNamespace{Content: provenance.Location{Repository: orgRepo, Branch: "main", Directory: orgContent}}, true, nil
+		case pubNS:
+			return OrganizationNamespace{Content: provenance.Location{Repository: orgRepo, Branch: "main", Directory: pubPath}, Public: true}, true, nil
+		}
+		return OrganizationNamespace{}, false, nil
+	}
+	mustCreate(t, f, mcGVR, modelConfig(pubNS, "own", "Anthropic", "claude-sonnet-4-6"))
+	mustCreate(t, f, ociGVR, ociRepository(pubNS, "2.x"))
+	fake.AddBranch(orgRepo, "main", map[string][]byte{
+		orgContent + "/kustomization.yaml": []byte("resources: []\n"),
+		pubPath + "/kustomization.yaml":    []byte("resources: []\n"),
+	})
+	return f, fake, ctx
+}
+
+// An agent of an organization's public namespace goes, in mode commit, to the
+// organization's public path, found as the content path is found for the
+// organization namespace: the public path itself while no Flux object of the
+// namespace names a target, or when the caller may not read the
+// Kustomization named after the namespace, and that Kustomization's target
+// when the caller reads it. Its files land nowhere else: a target that the
+// caller names, or that the Flux labels lead to, is refused when it is not
+// the public path, and so is a public namespace whose public path no
+// organizations commit mode names. The public path takes no chart source:
+// agent-platform-operator keeps it live. A public namespace that the
+// configuration names is held to the same rules.
+func TestCommitInAPublicNamespaceGoesToItsPublicPath(t *testing.T) {
+	for _, configured := range []bool{false, true} {
+		t.Run(fmt.Sprintf("configured=%v", configured), func(t *testing.T) {
+			testCommitInAPublicNamespace(t, configured)
+		})
+	}
+}
+
+func testCommitInAPublicNamespace(t *testing.T, configured bool) {
+	f, fake, ctx := publicFixture(t)
+	if configured {
+		f.svc.cfg.ManagedNamespaces = append(f.svc.cfg.ManagedNamespaces, pubNS)
+	}
+	dry := WriteOptions{Mode: ModeCommit, DryRun: true}
+	create := Spec{Location: In(pubNS), Name: "sre", ModelConfig: "own", Toolset: []string{"preset:read-only"}, WriteOptions: dry}
+
+	first, err := f.svc.Create(ctx, create)
+	require.NoError(t, err)
+	assert.Equal(t, orgRepo.String(), first.Commit.Repository)
+	assert.Equal(t, pubPath+"/agent-manager", first.Commit.Directory, "the first public agent goes to the public path")
+	assert.Empty(t, first.Commit.Kustomization)
+	files := filesByPath(first.Commit)
+	assert.Equal(t, "add", files[pubPath+"/agent-manager/sre.yaml"].Action)
+	assert.Contains(t, files[pubPath+"/kustomization.yaml"].Content, "agent-manager", "the public path lists the agent's directory")
+	assert.NotContains(t, files, pubPath+"/agent-manager/agent.yaml", "the public path takes no chart source")
+
+	named := create
+	named.Repository, named.Branch, named.Path = orgRepo.String(), "main", pubPath
+	got, err := f.svc.Create(ctx, named)
+	require.NoError(t, err)
+	assert.Equal(t, pubPath+"/agent-manager", got.Commit.Directory, "the public path, named by the caller")
+	assert.NotContains(t, filesByPath(got.Commit), pubPath+"/agent-manager/agent.yaml", "the public path takes no chart source")
+	require.NoError(t, f.dyn.Resource(ociGVR).Namespace(pubNS).Delete(ctx, "agent", metav1.DeleteOptions{}))
+	_, err = f.svc.Create(ctx, named)
+	require.ErrorIs(t, err, ErrConflict, "no chart source of agent-platform-operator yet")
+	assert.Contains(t, err.Error(), "agent-platform-operator")
+	mustCreate(t, f, ociGVR, ociRepository(pubNS, "2.x"))
+	for _, elsewhere := range []WriteOptions{
+		{Repository: orgRepo.String(), Branch: "main", Path: orgContent},
+		{Repository: orgRepo.String(), Branch: "staging", Path: pubPath},
+		{Repository: fleetRepo.String(), Branch: "main", Path: pubPath},
+	} {
+		named.Repository, named.Branch, named.Path = elsewhere.Repository, elsewhere.Branch, elsewhere.Path
+		_, err = f.svc.Create(ctx, named)
+		require.ErrorIs(t, err, ErrInvalid, "%+v", elsewhere)
+		assert.Contains(t, err.Error(), "only into its public path "+pubPath+" of giantswarm/mc-config on main")
+	}
+
+	// A merged public agent's release carries the labels of the Kustomization
+	// named after the public namespace.
+	values := map[string]any{"agent": map[string]any{"name": "first"}, "modelConfig": map[string]any{"name": "own"}, ToolsetValuesKey: []any{"preset:read-only"}}
+	require.NoError(t, fake.Commit(ctx, orgRepo, "main", "first public agent", map[string][]byte{
+		pubPath + "/kustomization.yaml":               []byte("resources:\n  - agent-manager\n"),
+		pubPath + "/agent-manager/kustomization.yaml": []byte("resources:\n  - first.yaml\n"),
+		pubPath + "/agent-manager/first.yaml":         []byte(ToYAML(BuildHelmRelease("first", pubNS, values, f.svc.cfg.Compose))),
+	}))
+	mustCreate(t, f, hrGVR, helmRelease(pubNS, "first", values, true, map[string]any{KustomizationNameLabel: pubNS, KustomizationNamespaceLabel: "flux-giantswarm"}))
+	mustCreate(t, f, gitRepoGVR, &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": "source.toolkit.fluxcd.io/v1", "kind": "GitRepository",
+		"metadata": map[string]any{"name": "mc-config", "namespace": "flux-giantswarm"},
+		"spec":     map[string]any{"url": "https://github.com/giantswarm/mc-config", "ref": map[string]any{"branch": "main"}},
+	}})
+	publicKustomization := &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": "kustomize.toolkit.fluxcd.io/v1", "kind": "Kustomization",
+		"metadata": map[string]any{"name": pubNS, "namespace": "flux-giantswarm"},
+		"spec":     map[string]any{"path": "./" + pubPath, "prune": true, "sourceRef": map[string]any{"kind": "GitRepository", "name": "mc-config"}},
+	}}
+	mustCreate(t, f, ksGVR, publicKustomization)
+	update := Update{Location: In(pubNS), Name: "first", Description: str("shared"), WriteOptions: dry}
+	updated, err := f.svc.Update(ctx, update)
+	require.NoError(t, err)
+	assert.Equal(t, "flux-giantswarm/"+pubNS, updated.Commit.Kustomization, "a caller who reads the public Kustomization gets its target")
+	assert.Equal(t, "update", filesByPath(updated.Commit)[pubPath+"/agent-manager/first.yaml"].Action)
+
+	// The Flux labels lead to the content path: refused.
+	require.NoError(t, unstructured.SetNestedField(publicKustomization.Object, "./"+orgContent, "spec", "path"))
+	_, err = f.dyn.Resource(ksGVR).Namespace("flux-giantswarm").Update(ctx, publicKustomization, metav1.UpdateOptions{})
+	require.NoError(t, err)
+	_, err = f.svc.Update(ctx, update)
+	require.ErrorIs(t, err, ErrConflict)
+	assert.Contains(t, err.Error(), "The Flux labels of its objects lead to "+orgContent+" of giantswarm/mc-config on main, another target")
+	_, err = f.svc.Delete(ctx, In(pubNS), "first", false, dry)
+	require.ErrorIs(t, err, ErrConflict)
+
+	refuse(f, "get", ksGVR)
+	updated, err = f.svc.Update(ctx, update)
+	require.NoError(t, err)
+	assert.Equal(t, pubPath+"/agent-manager", updated.Commit.Directory, "the public path, when the caller may not read its Kustomization")
+	assert.Empty(t, updated.Commit.Kustomization)
+	deleted, err := f.svc.Delete(ctx, In(pubNS), "first", false, dry)
+	require.NoError(t, err)
+	assert.Equal(t, "remove", filesByPath(deleted.Commit)[pubPath+"/agent-manager/first.yaml"].Action)
+
+	// Without the organizations commit mode no target is the public path.
+	f.svc.cfg.OrganizationContent = nil
+	named.Repository, named.Branch, named.Path = orgRepo.String(), "main", pubPath
+	for _, spec := range []Spec{create, named} {
+		_, err = f.svc.Create(ctx, spec)
+		require.ErrorIs(t, err, ErrUnsupported, "no organizations commit mode names the public path (target named: %v)", spec.Repository != "")
+	}
+	_, err = f.svc.Update(ctx, update)
+	require.ErrorIs(t, err, ErrUnsupported)
+	assert.Empty(t, fake.PullRequests())
+}
+
 // delete_agent of the last agent in a target path without a kustomization.yaml,
 // whose kustomization Flux generates, keeps the path with a .gitkeep: git
 // keeps no empty directory, and the Kustomization that builds the path would
