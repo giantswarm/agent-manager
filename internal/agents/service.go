@@ -2233,7 +2233,7 @@ func (s *Service) Delete(ctx context.Context, loc Location, name string, force b
 	if err != nil {
 		return nil, err
 	}
-	ns, dyn := st.ns(), st.flux
+	ns := st.ns()
 	res := &DeleteResult{Name: name, Namespace: ns, Target: st.loc.Target, RequestedBy: RequestedBy(ctx), WriteOutcome: WriteOutcome{Mode: mode, DryRun: w.DryRun}}
 	hr, obj, err := s.writableHelmRelease(ctx, st, name, force, mode == ModeCommit)
 	if err != nil {
@@ -2252,21 +2252,46 @@ func (s *Service) Delete(ctx context.Context, loc Location, name string, force b
 	if mode == ModeCommit {
 		return s.deleteCommit(ctx, st, hr, w, res)
 	}
+	if err := s.deleteLive(ctx, st, hr, obj, name, liveDelete{tool: "delete_agent", force: force, dryRun: w.DryRun}, res); err != nil {
+		return nil, err
+	}
+	return res, nil
+}
+
+// liveDelete is how deleteLive deletes: tool names the call in the
+// approval log; force removes the rendered objects of a suspended release;
+// dryRun deletes nothing; precondition deletes hr only while it is the
+// object that was read (move_agent), nil whatever it is now.
+type liveDelete struct {
+	tool          string
+	force, dryRun bool
+	precondition  *metav1.Preconditions
+}
+
+// deleteLive is Delete in mode apply, once writableHelmRelease admitted hr,
+// the release of the agent name at st (obj its Agent, nil when absent): it
+// deletes hr as the caller, then drops the agent's approval grants, removes
+// the rendered objects of a suspended release with force, and the shared
+// chart source when nothing else uses it. A failed delete of hr changes
+// nothing.
+func (s *Service) deleteLive(ctx context.Context, st *site, hr, obj *unstructured.Unstructured, name string, how liveDelete, res *DeleteResult) error {
+	ns, dyn := st.ns(), st.flux
+	force, dryRun := how.force, how.dryRun
 	suspended, _, _ := unstructured.NestedBool(hr.Object, "spec", "suspend")
-	if !w.DryRun {
-		if err := dyn.Resource(s.helmReleaseGVR()).Namespace(hr.GetNamespace()).Delete(ctx, hr.GetName(), metav1.DeleteOptions{}); err != nil && !apierrors.IsNotFound(err) {
-			return nil, wrapKube(err, fmt.Sprintf("delete HelmRelease %s/%s", hr.GetNamespace(), hr.GetName()))
+	if !dryRun {
+		if err := dyn.Resource(s.helmReleaseGVR()).Namespace(hr.GetNamespace()).Delete(ctx, hr.GetName(), metav1.DeleteOptions{Preconditions: how.precondition}); err != nil && !apierrors.IsNotFound(err) {
+			return wrapKube(err, fmt.Sprintf("delete HelmRelease %s/%s", hr.GetNamespace(), hr.GetName()))
 		}
 	}
 	res.HelmReleaseDeleted = true
-	if !w.DryRun {
-		res.SessionSync, res.Dropped = s.deleteGrants(ctx, approvalgrants.Agent{UID: string(hr.GetUID()), Namespace: ns, Name: name})
+	if !dryRun {
+		res.SessionSync, res.Dropped = s.deleteGrants(ctx, how.tool, approvalgrants.Agent{UID: string(hr.GetUID()), Namespace: ns, Name: name})
 	}
 	if suspended && force && obj != nil {
 		// Flux drops the finalizer of a suspended release without uninstalling:
 		// the rendered objects would stay behind, so remove them directly.
-		if err := s.deleteRendered(ctx, st.agent, ns, name, res, true, w.DryRun); err != nil {
-			return nil, err
+		if err := s.deleteRendered(ctx, st.agent, ns, name, res, true, dryRun); err != nil {
+			return err
 		}
 	}
 
@@ -2275,11 +2300,11 @@ func (s *Service) Delete(ctx context.Context, loc Location, name string, force b
 	source, kept := s.sourceToRemove(ctx, dyn, hr)
 	if source == "" {
 		res.OCIRepositoryKept = kept
-		return res, nil
+		return nil
 	}
-	if w.DryRun {
+	if dryRun {
 		res.OCIRepositoryDeleted = true
-		return res, nil
+		return nil
 	}
 	sourceNs := orDefault(chartRefOf(hr).Namespace, hr.GetNamespace())
 	if err := dyn.Resource(s.ociRepositoryGVR()).Namespace(sourceNs).Delete(ctx, source, metav1.DeleteOptions{}); err != nil {
@@ -2288,11 +2313,11 @@ func (s *Service) Delete(ctx context.Context, loc Location, name string, force b
 		} else {
 			res.OCIRepositoryKept = "delete refused: " + err.Error()
 		}
-		return res, nil
+		return nil
 	}
 	res.OCIRepositoryDeleted = true
 	s.log.Info("agent deleted", UserAttr(ctx), "namespace", ns, "name", name, "ociRepositoryDeleted", true)
-	return res, nil
+	return nil
 }
 
 // sourceToRemove is the shared chart source a delete of hr takes with it —

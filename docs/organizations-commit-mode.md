@@ -141,7 +141,7 @@ branch name of its own (`agent-manager/public-<verb>-<name>`), so a public objec
 and an organization namespace's object of the same name do not wait for each other.
 
 - The organization tools (`set_organization_model`, `set_organization_connector`,
-  `set_organization_egress`, `delete_organization_object`,
+  `set_organization_egress_policy`, `delete_organization_object`,
   `replace_organization_credential` and the credential form's save) write the
   public path as they write the content path: its `kustomization.yaml` lists their
   files where it has one, keeps an empty list when the last one goes, and Flux
