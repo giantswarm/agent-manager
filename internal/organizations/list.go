@@ -76,7 +76,9 @@ type Listing struct {
 // decide its Permissions, whether it is listed (manage or member) and what of
 // it: the API server decides on the caller's identity. A review that fails
 // answers no for manage and member, and leaves createAgents out (not known);
-// a refused token fails the call.
+// a refused token fails the call. Whether Flux applies an organization the
+// caller manages from git (gitops, gitOpsUnconfirmed) is update_organization's
+// rule (organizationGate).
 func (s *Service) List(ctx context.Context) (*Listing, error) {
 	if s.cfg.Namespaces == nil {
 		if s.cfg.PlatformNamespace == "" {
@@ -135,12 +137,21 @@ func (s *Service) List(ctx context.Context) (*Listing, error) {
 		return nil, err
 	}
 	out := &Listing{Organizations: []Listed{}}
+	// One gate for the listing: one read of each Kustomization, as the
+	// caller and, in the organizations' Flux namespace, as agent-manager's
+	// ServiceAccount, for every organization it reports gitops of.
+	gate := s.organizationGate(c)
 	for i := range objects {
 		p := permissions[i]
 		if !p.Manage && !p.Member {
 			continue
 		}
-		summary := s.summary(&objects[i])
+		// gitops is in the summary of a caller who manages it alone.
+		var flux fluxState
+		if p.Manage {
+			flux = gate.state(ctx, organizationRef(&objects[i]))
+		}
+		summary := s.summary(&objects[i], flux)
 		listed := Listed{
 			Name: summary.Name, DisplayName: summary.DisplayName, Namespace: summary.Namespace, PublicNamespace: summary.PublicNamespace,
 			Orphaned: summary.Orphaned, Deleting: summary.Deleting, Permissions: p,

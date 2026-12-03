@@ -1770,7 +1770,8 @@ components:
         location: { type: string, description: "Vertex AI location of the credential consumer" }
         url: { type: string, description: "RemoteMCPServer: where it sends the value; a credential in the URL shows as REDACTED" }
         origins: { type: array, items: { type: string }, description: "EgressPolicy: the origins it sends the value to" }
-        fromGit: { type: boolean, description: A Flux Kustomization applies the object from git }
+        fromGit: { type: boolean, description: "The Flux Kustomization that the object's labels name lists it in its inventory, as a write decides it. Absent where the labels are forged or absent, and where they cannot be confirmed (gitOpsUnconfirmed)" }
+        gitOpsUnconfirmed: { type: string, description: "Why the object's Flux labels cannot be confirmed: the Kustomization they name is gone, has recorded no inventory yet, or no reader may read it, or the read failed. Flux may apply the object, so its credential is written in mode commit; fromGit is absent. Absent when the labels are confirmed either way, or when the object carries none" }
     CredentialUse:
       type: object
       properties:

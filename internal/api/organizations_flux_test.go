@@ -48,6 +48,17 @@ func refuseKustomizations(dyn *dynamicfake.FakeDynamicClient) {
 	})
 }
 
+// kustomizationReads counts the reads of a Flux Kustomization through dyn.
+func kustomizationReads(dyn *dynamicfake.FakeDynamicClient) int {
+	reads := 0
+	for _, action := range dyn.Actions() {
+		if action.GetResource() == target.KustomizationGVR && action.GetVerb() == "get" {
+			reads++
+		}
+	}
+	return reads
+}
+
 // fluxOutcome is a write's answer: the prefix and a part of its error, or,
 // with no prefix, a write that goes through.
 type fluxOutcome struct{ prefix, contains string }
@@ -166,42 +177,111 @@ func TestAnOrganizationObjectsFluxLabelsCountOnlyWhenItsKustomizationListsIt(t *
 	}
 }
 
-// update_organization holds the Organization to the same rule, read as the
-// caller: the installation's Kustomization applies it, and agent-manager's
-// ServiceAccount does not read that one for the caller.
+// update_organization holds the Organization to the same rule, in both
+// modes. The installation's Kustomization applies it, which an
+// organizations-admin may not read: where the caller's read is refused,
+// agent-manager's ServiceAccount reads the Kustomization that the labels name,
+// whatever its name, only while the organizations' Flux namespace is
+// configured and only where the namespace label names it. get_organization
+// and list_organizations report the same answer (gitops, gitOpsUnconfirmed),
+// never the labels alone.
 func TestAnOrganizationsFluxLabelsCountOnlyWhenItsKustomizationListsIt(t *testing.T) {
 	file := organization("payments", nil)
 	delete(file.Object, "status")
 	file.SetAnnotations(map[string]string{organizations.PruneAnnotation: organizations.PruneDisabled})
 	fileYAML, err := yaml.Marshal(file.Object)
 	require.NoError(t, err)
+	// serviceAccount refuses the caller's reads of Kustomizations and gives
+	// agent-manager's ServiceAccount objs, with the organizations' Flux
+	// namespace fluxNamespace configured.
+	serviceAccount := func(fluxNamespace string, objs ...runtime.Object) func(*testing.T, *orgFixture) {
+		return func(t *testing.T, f *orgFixture) {
+			refuseKustomizations(f.dyn)
+			f.cfg.FluxNamespace = fluxNamespace
+			f.withKustomizationReader(t, kubetest.NewDynamicClient(objs...))
+		}
+	}
 	for _, tc := range []struct {
-		name          string
+		name string
+		// labels are the live Organization's; fromGitLabels("flux") when nil.
+		labels        map[string]string
 		more          []runtime.Object
 		setup         func(*testing.T, *orgFixture)
 		apply, commit fluxOutcome
+		// gitops and unconfirmed are what the answers report: the
+		// Kustomization's name, and whether gitOpsUnconfirmed is set.
+		gitops      string
+		unconfirmed bool
 	}{
-		{name: "listed by the installation's Kustomization",
+		{name: "listed by the installation's Kustomization", gitops: "flux",
 			apply: fluxOutcome{"gitops_owned:", "Organization payments is applied from git by the Flux Kustomization " + fluxNS + "/flux"}},
 		{name: "forged: its Kustomization does not list it", more: []runtime.Object{kubetest.Kustomization(fluxNS, "flux")},
 			commit: fluxOutcome{"conflict:", "does not list it in its inventory"}},
-		{name: "its Kustomization is gone",
+		{name: "its Kustomization is gone", unconfirmed: true,
 			setup: func(t *testing.T, f *orgFixture) {
 				require.NoError(t, f.dyn.Tracker().Delete(target.KustomizationGVR, fluxNS, "flux"))
 			},
 			apply: fluxOutcome{"gitops_owned:", "which does not exist"}, commit: fluxOutcome{"conflict:", "which does not exist"}},
-		{name: "the caller may not read it",
+		{name: "the caller may not read it, the ServiceAccount finds it listed", gitops: "flux",
+			setup: serviceAccount(fluxNS, kubetest.Kustomization(fluxNS, "flux", organization("payments", nil))),
+			apply: fluxOutcome{"gitops_owned:", "Organization payments is applied from git by the Flux Kustomization " + fluxNS + "/flux"}},
+		{name: "the caller may not read it, the ServiceAccount finds it forged",
+			setup:  serviceAccount(fluxNS, kubetest.Kustomization(fluxNS, "flux")),
+			commit: fluxOutcome{"conflict:", "does not list it in its inventory"}},
+		{name: "the caller may not read it, the ServiceAccount finds it gone", unconfirmed: true,
+			setup: serviceAccount(fluxNS),
+			apply: fluxOutcome{"gitops_owned:", "which does not exist"}, commit: fluxOutcome{"conflict:", "which does not exist"}},
+		{name: "neither may read it", unconfirmed: true,
 			setup: func(t *testing.T, f *orgFixture) {
+				reader := kubetest.NewDynamicClient()
+				refuseKustomizations(reader)
 				refuseKustomizations(f.dyn)
-				f.withKustomizationReader(t, kubetest.NewDynamicClient(kubetest.Kustomization(fluxNS, "flux")))
+				f.cfg.FluxNamespace = fluxNS
+				f.withKustomizationReader(t, reader)
 			},
 			apply: fluxOutcome{"gitops_owned:", "cannot confirm"}},
+		// The ServiceAccount reads none: its finding, forged, would write
+		// the organization live.
+		{name: "the caller may not read it, no Flux namespace configured", unconfirmed: true,
+			setup: serviceAccount("", kubetest.Kustomization(fluxNS, "flux")),
+			apply: fluxOutcome{"gitops_owned:", "cannot confirm"}},
+		{name: "the caller may not read it, its labels name another namespace", unconfirmed: true,
+			labels: map[string]string{agents.KustomizationNameLabel: "flux", agents.KustomizationNamespaceLabel: "flux-system"},
+			setup:  serviceAccount(fluxNS, kubetest.Kustomization("flux-system", "flux")),
+			apply:  fluxOutcome{"gitops_owned:", "cannot confirm"}},
 	} {
+		labels := tc.labels
+		if labels == nil {
+			labels = fromGitLabels("flux")
+		}
+		liveOrganization := func() *unstructured.Unstructured {
+			live := organization("payments", labels)
+			live.SetAnnotations(map[string]string{organizations.PruneAnnotation: organizations.PruneDisabled})
+			return live
+		}
+		t.Run(tc.name+"/answers", func(t *testing.T) {
+			f := newOrgFixture(t, append([]runtime.Object{liveOrganization()}, tc.more...)...)
+			if tc.setup != nil {
+				tc.setup(t, f)
+			}
+			one, isErr := f.call(t, ToolGetOrganization, map[string]any{"name": "payments"})
+			require.False(t, isErr, one)
+			list, isErr := f.call(t, ToolListOrganizations, nil)
+			require.False(t, isErr, list)
+			orgs := decode(t, list)["organizations"].([]any)
+			require.Len(t, orgs, 1, list)
+			for tool, got := range map[string]map[string]any{
+				ToolGetOrganization:   decode(t, one),
+				ToolListOrganizations: orgs[0].(map[string]any)["organization"].(map[string]any),
+			} {
+				gitops, _ := got["gitops"].(string)
+				assert.Equal(t, tc.gitops, gitops, tool)
+				assert.Equal(t, tc.unconfirmed, got["gitOpsUnconfirmed"] != nil, "%s: %v", tool, got["gitOpsUnconfirmed"])
+			}
+		})
 		for _, mode := range []string{agents.ModeApply, agents.ModeCommit} {
 			t.Run(tc.name+"/"+mode, func(t *testing.T) {
-				live := organization("payments", fromGitLabels("flux"))
-				live.SetAnnotations(map[string]string{organizations.PruneAnnotation: organizations.PruneDisabled})
-				objs := append([]runtime.Object{live}, tc.more...)
+				objs := append([]runtime.Object{liveOrganization()}, tc.more...)
 				var (
 					f            *orgFixture
 					pullRequests = func() int { return 0 }
@@ -236,10 +316,30 @@ func TestAnOrganizationsFluxLabelsCountOnlyWhenItsKustomizationListsIt(t *testin
 	}
 }
 
+// list_organizations reads each Kustomization once in a request: two
+// organizations that one Kustomization applies cost one read of it.
+func TestListOrganizationsReadsEachKustomizationOnce(t *testing.T) {
+	payments := organization("payments", fromGitLabels("flux"))
+	billing := organizationIn("billing", billingNS)
+	billing.SetLabels(fromGitLabels("flux"))
+	f := newOrgFixture(t, payments, billing)
+
+	text, isErr := f.call(t, ToolListOrganizations, nil)
+	require.False(t, isErr, text)
+	orgs := decode(t, text)["organizations"].([]any)
+	require.Len(t, orgs, 2, text)
+	for _, listed := range orgs {
+		assert.Equal(t, "flux", listed.(map[string]any)["organization"].(map[string]any)["gitops"], text)
+	}
+	assert.Equal(t, 1, kustomizationReads(f.dyn))
+}
+
 // A credential follows its consumer's Kustomization: the credential route
-// offers mode commit for a consumer that the Kustomization lists, and mode
-// apply for one whose labels it does not list, whose credential the form
-// then saves live.
+// offers mode commit for a consumer that the Kustomization lists, or that it
+// cannot confirm, and mode apply for one whose labels it does not list, whose
+// credential the form then saves live. The references report the same
+// answer (fromGit, gitOpsUnconfirmed), never the labels alone, with one read
+// of the Kustomization for the references and the mode.
 func TestACredentialFollowsTheInventoryOfItsConsumersKustomization(t *testing.T) {
 	consumer := func(ks string) *unstructured.Unstructured {
 		gh := connector("gh", ghSecret, "token")
@@ -248,18 +348,35 @@ func TestACredentialFollowsTheInventoryOfItsConsumersKustomization(t *testing.T)
 		return gh
 	}
 	for name, tc := range map[string]struct {
-		objs []runtime.Object
-		mode string
+		objs  []runtime.Object
+		setup func(*testing.T, *orgFixture)
+		mode  string
+		// fromGit and unconfirmed are what the consumer's reference reports.
+		fromGit, unconfirmed bool
 	}{
-		"listed": {[]runtime.Object{consumer("payments")}, agents.ModeCommit},
-		"forged": {[]runtime.Object{consumer("apps"), kubetest.Kustomization(fluxNS, "apps")}, agents.ModeApply},
+		"listed": {objs: []runtime.Object{consumer("payments")}, mode: agents.ModeCommit, fromGit: true},
+		"forged": {objs: []runtime.Object{consumer("apps"), kubetest.Kustomization(fluxNS, "apps")}, mode: agents.ModeApply},
+		"its Kustomization is gone": {objs: []runtime.Object{consumer("apps")}, mode: agents.ModeCommit, unconfirmed: true,
+			setup: func(t *testing.T, f *orgFixture) {
+				require.NoError(t, f.dyn.Tracker().Delete(target.KustomizationGVR, fluxNS, "apps"))
+			}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			f, _ := commitFixture(t, nil, tc.objs...)
+			if tc.setup != nil {
+				tc.setup(t, f)
+			}
 			r := newRoute(t, f)
 			status, text := r.do(t, r.ctx, http.MethodGet, credentialsPath+ghSecret+"?kind=RemoteMCPServer&name=gh", nil)
 			require.Equal(t, http.StatusOK, status, text)
-			assert.Equal(t, tc.mode, decode(t, text)["mode"])
+			use := decode(t, text)
+			assert.Equal(t, tc.mode, use["mode"])
+			references := use["references"].([]any)
+			require.Len(t, references, 1, text)
+			reference := references[0].(map[string]any)
+			assert.Equal(t, tc.fromGit, reference["fromGit"] == true, text)
+			assert.Equal(t, tc.unconfirmed, reference["gitOpsUnconfirmed"] != nil, text)
+			assert.Equal(t, 1, kustomizationReads(f.dyn), "one read of the Kustomization for the references and the mode")
 		})
 	}
 
@@ -270,6 +387,9 @@ func TestACredentialFollowsTheInventoryOfItsConsumersKustomization(t *testing.T)
 	require.NoError(t, json.Unmarshal([]byte(answer), &result))
 	require.True(t, result.Pending, answer)
 	confirmation := confirmOperation(t, f, result.CredentialOperation)
+	require.Len(t, confirmation.References, 1)
+	assert.False(t, confirmation.References[0].FromGit, "the form shows the forged consumer as written live")
+	assert.Empty(t, confirmation.References[0].GitOpsUnconfirmed)
 	status, answer, _ := operationHTTP(t, f, http.MethodPost, result.CredentialOperation, confirmation.Version, valuesBody(t, result, "synthetic-value"), nil)
 	require.Equal(t, http.StatusOK, status, answer)
 	assert.NotNil(t, f.get(t, secretGVR, orgNS, ghSecret), "the credential is saved live")

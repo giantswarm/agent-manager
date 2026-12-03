@@ -15,16 +15,21 @@ import (
 	"github.com/giantswarm/agent-manager/internal/kube"
 )
 
-// fluxGate holds an organization tool's write of an existing object to the
-// agent tools' rule on whether Flux applies it from git
-// (agents.ResolveFlux): the object's Flux labels count only when the
-// Kustomization they name lists it in its inventory, read as the caller.
-// Where the caller may not read the organization's own Kustomization, which
-// agent-platform-operator names after the namespace and an organization's
-// members may not read, agent-manager's ServiceAccount reads it
+// fluxGate holds an organization tool's write of an existing object, and
+// what its answers report of one (state), to the agent tools' rule on
+// whether Flux applies it from git (agents.ResolveFlux): the object's Flux
+// labels count only when the Kustomization they name lists it in its
+// inventory, read as the caller. Where the caller may not read the
+// organization's own Kustomization, which agent-platform-operator names
+// after the namespace and an organization's members may not read, or, for an
+// Organization, the installation's Kustomization, which an
+// organizations-admin may not read, agent-manager's ServiceAccount reads it
 // (Config.KustomizationReader). Where the object's file lives stays the
 // organization tools' own rule: the objects path for an Organization, the
-// content path or public path for what is in its namespaces.
+// content path or public path for what is in its namespaces. A gate is of one
+// request: its readers read each Kustomization and GitRepository once
+// (agents.NewFluxReads), so every object of an answer, and a write with its
+// answer, share one read.
 type fluxGate struct {
 	caller, reader dynamic.Interface
 	// own is the organization's own Kustomization, named after the
@@ -32,27 +37,74 @@ type fluxGate struct {
 	// organizations' Flux namespace (Config.FluxNamespace); none for an
 	// Organization and for the installation models.
 	own agents.OwnKustomization
+	// installation is the organizations' Flux namespace for the gate of an
+	// Organization (organizationGate): the ServiceAccount reads the
+	// Kustomization that an Organization's labels name, whatever its name,
+	// only where its namespace label names this namespace. Empty: it reads
+	// none for an Organization.
+	installation string
 }
 
-// gateFor is the fluxGate of a write as the caller c into the namespace org.
+// gateFor is the fluxGate of a request as the caller c in the namespace org.
 func (s *Service) gateFor(c kube.Client, org Namespace) fluxGate {
-	g := fluxGate{caller: c.Dynamic(), reader: s.cfg.KustomizationReader}
+	g := fluxGate{caller: agents.NewFluxReads(c.Dynamic()), reader: agents.NewFluxReads(s.cfg.KustomizationReader)}
 	if org.Scope != scopePlatform && org.Organization != "" {
 		g.own = agents.OwnKustomization{Name: org.Name, Namespace: s.cfg.FluxNamespace}
 	}
 	return g
 }
 
-// organizationGate is the gate of a write of an Organization as the caller
-// c: the installation's Kustomization applies it, which agent-manager's
-// ServiceAccount does not read for the caller.
-func organizationGate(c kube.Client) fluxGate {
-	return fluxGate{caller: c.Dynamic()}
+// organizationGate is the fluxGate of a request on Organizations as the
+// caller c. The installation's Kustomization applies an Organization, and an
+// organizations-admin may not read it: agent-manager's ServiceAccount reads it
+// for the caller only in the organizations' Flux namespace
+// (Config.FluxNamespace), where the agent-platform chart gives it get on
+// Kustomizations, and only while that namespace is configured. Labels that
+// name another namespace, or no namespace configured, are the caller's
+// refused read: the ServiceAccount makes no read for them.
+func (s *Service) organizationGate(c kube.Client) fluxGate {
+	return fluxGate{caller: agents.NewFluxReads(c.Dynamic()), reader: agents.NewFluxReads(s.cfg.KustomizationReader), installation: s.cfg.FluxNamespace}
 }
 
 // resolve is agents.ResolveFlux of obj with the gate's readers.
 func (g fluxGate) resolve(ctx context.Context, obj *unstructured.Unstructured) (agents.FluxRead, error) {
-	return agents.ResolveFlux(ctx, g.caller, g.reader, obj, g.own)
+	own := g.own
+	if g.installation != "" {
+		// The Kustomization that an Organization's labels name has no name
+		// of its own to check: its namespace alone decides
+		// (agents.OwnKustomization.names).
+		own = agents.OwnKustomization{Name: obj.GetLabels()[agents.KustomizationNameLabel], Namespace: g.installation}
+	}
+	return agents.ResolveFlux(ctx, g.caller, g.reader, obj, own)
+}
+
+// fluxState is whether Flux applies an object from git, as an answer reports
+// it: as the writes decide it (fluxGate.resolve), never the labels alone.
+type fluxState struct {
+	// listed: the Kustomization that the object's labels name lists it in its
+	// inventory, also from a source that is not git. Mode apply refuses a
+	// change of it, mode commit changes it.
+	listed bool
+	// unconfirmed says why agent-manager can confirm neither: the
+	// Kustomization that the labels name is gone, has recorded no inventory
+	// yet, or no reader may read it, or the read failed. Flux may apply the
+	// object, so mode apply refuses a change of it.
+	unconfirmed string
+}
+
+// state is how an answer reports obj, an existing object (fluxState): not
+// applied from git where it carries no labels or the Kustomization they name
+// does not list it (forged). A read that fails is unconfirmed, never a failed
+// answer.
+func (g fluxGate) state(ctx context.Context, obj *unstructured.Unstructured) fluxState {
+	read, err := g.resolve(ctx, obj)
+	switch {
+	case agents.NotApplied(err):
+		return fluxState{}
+	case err == nil, read.Listed:
+		return fluxState{listed: true}
+	}
+	return fluxState{unconfirmed: fmt.Sprintf("agent-manager cannot confirm that the Flux Kustomization %s, which its labels name, applies it (%v): Flux may apply it, so mode apply refuses a change of it; use mode commit", kustomizationOf(obj), err)}
 }
 
 // kustomizationOf names the Kustomization that obj's Flux labels name.
@@ -92,7 +144,8 @@ func (g fluxGate) liveRefusal(ctx context.Context, obj *unstructured.Unstructure
 // commitRefusal is mode commit's answer for obj, what, an existing object:
 // nil when the Kustomization that its labels name lists it, and nil, as
 // before the inventory rule, where neither the caller nor agent-manager's
-// ServiceAccount may read that Kustomization: the file the write changes is
+// ServiceAccount may read that Kustomization, or the ServiceAccount does not
+// read it (labels that name another namespace): the file the write changes is
 // then held to the path rules of the tool alone. An object that Flux does
 // not apply from git (no labels, or labels that the Kustomization does not
 // list) is refused: no file in git defines it, so it is changed with mode
