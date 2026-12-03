@@ -105,37 +105,54 @@ func requireOwnership(t *testing.T, ctx context.Context, svc *Service, loc Locat
 }
 
 // An agent's Flux labels count, as applied from git and as its commit target,
-// only when the Kustomization they name lists the release in its inventory.
-// A release whose labels name another Kustomization (forged), or whose
-// Kustomization does not list it, is written live in mode apply, and mode
-// commit opens no pull request where the labels lead, even where git carries
-// the release's file. Labels that cannot be confirmed, because the
-// Kustomization is gone or the caller may not read it, still refuse the live
-// write and delete: Flux may still apply the release. list_agents, get_agent
-// and get_agent_status report the release as the writes treat it: live as
-// helmrelease, the others as unconfirmed, none as gitops.
+// only when the Kustomization they name lists the release in its inventory
+// and applies to the cluster Flux runs on. A release whose labels name
+// another Kustomization (forged), whose Kustomization does not list it, or
+// whose Kustomization lists it but applies to another cluster
+// (spec.kubeConfig, through a Secret or a ConfigMap), is written live in mode
+// apply, and mode commit opens no pull request where the labels lead, even
+// where git carries the release's file. Labels that cannot be confirmed,
+// because the Kustomization is gone or the caller may not read it, still
+// refuse the live write and delete: Flux may still apply the release.
+// list_agents, get_agent and get_agent_status report the release as the
+// writes treat it: live as helmrelease, the others as unconfirmed, none as
+// gitops.
 func TestAnAgentItsKustomizationDoesNotListIsWrittenLive(t *testing.T) {
 	for _, tc := range []struct {
 		name string
 		// kustomization is the Kustomization of flux-system the labels name;
 		// refused: the caller may not read it.
 		kustomization string
-		refused       bool
-		live          bool
+		// kubeConfig, where set, is the spec.kubeConfig of the Kustomization
+		// agents, which then lists the release: it applies the release to
+		// another cluster.
+		kubeConfig map[string]any
+		refused    bool
+		live       bool
 		// commitErr and refusal are what mode commit answers.
 		commitErr error
 		refusal   string
 	}{
-		{"forged labels name another Kustomization", "other", false, true, ErrConflict, "use mode apply"},
-		{"its Kustomization does not list it", "agents", false, true, ErrConflict, "use mode apply"},
-		{"its Kustomization is gone", "gone", false, false, ErrConflict, "repository, branch and path"},
-		{"the caller may not read its Kustomization", "agents", true, false, ErrForbidden, "get Kustomization flux-system/agents"},
+		{"forged labels name another Kustomization", "other", nil, false, true, ErrConflict, "use mode apply"},
+		{"its Kustomization does not list it", "agents", nil, false, true, ErrConflict, "use mode apply"},
+		{"its Kustomization is gone", "gone", nil, false, false, ErrConflict, "repository, branch and path"},
+		{"the caller may not read its Kustomization", "agents", nil, true, false, ErrForbidden, "get Kustomization flux-system/agents"},
+		{"its Kustomization lists it and applies to another cluster through a Secret", "agents", map[string]any{"secretRef": map[string]any{"name": "wc1-kubeconfig", "key": "value"}}, false, true, ErrConflict, "applies to another cluster"},
+		{"its Kustomization lists it and applies to another cluster through a ConfigMap", "agents", map[string]any{"configMapRef": map[string]any{"name": "wc1-kubeconfig"}}, false, true, ErrConflict, "applies to another cluster"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f, fake, ctx := gitOpsFixture(t, true)
 			withOtherKustomization(t, f)
 			values := map[string]any{"agent": map[string]any{"name": "unlisted"}, "modelConfig": map[string]any{"name": "default-model-config"}, ToolsetValuesKey: []any{"preset:read-only"}}
 			mustCreate(t, f, hrGVR, helmRelease("kagent", "unlisted", values, true, map[string]any{KustomizationNameLabel: tc.kustomization, KustomizationNamespaceLabel: "flux-system"}))
+			if tc.kubeConfig != nil {
+				listIn(t, f, "flux-system", "agents", releaseID("kagent", "unlisted"))
+				ks, err := f.dyn.Resource(ksGVR).Namespace("flux-system").Get(ctx, "agents", metav1.GetOptions{})
+				require.NoError(t, err)
+				require.NoError(t, unstructured.SetNestedMap(ks.Object, tc.kubeConfig, "spec", "kubeConfig"))
+				_, err = f.dyn.Resource(ksGVR).Namespace("flux-system").Update(ctx, ks, metav1.UpdateOptions{})
+				require.NoError(t, err)
+			}
 			file := []byte(ToYAML(BuildHelmRelease("unlisted", "kagent", values, f.svc.cfg.Compose)))
 			require.NoError(t, fake.Commit(ctx, fleetRepo, "main", "unlisted", map[string][]byte{"agents/agent-manager/unlisted.yaml": file}))
 			fake.AddBranch(elsewhereRepo, "main", map[string][]byte{
