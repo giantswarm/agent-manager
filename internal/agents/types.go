@@ -863,7 +863,8 @@ type DeleteResult struct {
 	RemoteMCPServerDeleted bool `json:"remoteMcpServerDeleted"`
 	OCIRepositoryDeleted   bool `json:"ociRepositoryDeleted"`
 	// OCIRepositoryKept explains why the chart source stays (other agents
-	// reference it, or it could not be checked).
+	// reference it, or it could not be checked; in mode commit also a file
+	// of it in git that holds more than the chart source, or none).
 	OCIRepositoryKept string `json:"ociRepositoryKept,omitempty"`
 	// Dropped are the grants the delete removed.
 	Dropped []DroppedGrant `json:"dropped,omitempty"`
