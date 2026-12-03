@@ -1737,10 +1737,12 @@ func (s *Service) createCommit(ctx context.Context, st *site, spec Spec, values 
 	if err != nil {
 		return nil, err
 	}
-	if org != nil && org.Public {
+	if org != nil && (org.Public || (named && samePath(loc.Location, org.Content))) {
 		// agent-platform-operator keeps the public namespace's chart source
 		// live too, and its Kustomization applies none, whichever way the
-		// public path was found.
+		// public path was found; so it is for the content path where the
+		// caller names it, the only target named there
+		// (requireOrganizationPath).
 		loc.liveChartSource = true
 	}
 	source, err := s.getObject(ctx, dyn, s.ociRepositoryGVR(), ns, s.cfg.Compose.ChartName, "ocirepository")

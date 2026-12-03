@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/giantswarm/gitops-commit/commit"
+	"github.com/giantswarm/gitops-commit/provenance"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -485,7 +486,77 @@ func TestAnOrganizationNamespaceTakesOnlyItsContentPathAsANamedTarget(t *testing
 		_, err = create(WriteOptions{Mode: ModeCommit})
 		require.ErrorIs(t, err, ErrConflict, "no target named")
 		assert.Contains(t, err.Error(), nameContentPath)
+
+		// The content path, named, takes no chart source file, as the one
+		// agent-manager finds: the organization's Kustomization cannot apply
+		// one, and agent-platform-operator keeps it live.
+		require.NoError(t, f.dyn.Resource(ociGVR).Namespace(orgNS).Delete(ctx, "agent", metav1.DeleteOptions{}))
+		named := content
+		named.DryRun = false
+		_, err = create(named)
+		require.ErrorIs(t, err, ErrConflict, "no chart source of agent-platform-operator yet")
+		assert.Contains(t, err.Error(), "agent-platform-operator")
+		assert.Empty(t, fake.PullRequests())
 	})
+}
+
+// Where a Kustomization applies an object of an organization namespace from
+// a source that gives no commit target, the organization's content path does
+// not clear that refusal for a new agent, also where the organization
+// fallback answers it for a later object: a release whose labels name the
+// organization's own Kustomization, which the caller may not read and
+// agent-manager's ServiceAccount finds listing it with a GitRepository that
+// gives no target, or the Namespace whose labels do. create_agent answers the
+// refusal, naming the source, and opens no pull request.
+func TestAnOrganizationsPathDoesNotClearASourceRefusalForANewAgent(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		// release: the release first carries the labels of the organization's
+		// Kustomization, which lists it; else the Namespace does.
+		release bool
+	}{
+		{"a later release", true},
+		{"the Namespace", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f, fake, ctx := organizationFixture(t)
+			fake.AddBranch(orgRepo, "main", map[string][]byte{orgContent + "/kustomization.yaml": []byte("resources: []\n")})
+			mustCreate(t, f, ksGVR, &unstructured.Unstructured{Object: map[string]any{
+				"apiVersion": "kustomize.toolkit.fluxcd.io/v1", "kind": "Kustomization",
+				"metadata": map[string]any{"name": "apps", "namespace": "flux-system"},
+				"spec":     map[string]any{"path": "./", "prune": true, "sourceRef": map[string]any{"kind": "OCIRepository", "name": "apps"}},
+				"status":   fluxInventory(sourceID(orgNS)),
+			}})
+			chart := ociRepository(orgNS, "2.x")
+			chart.SetLabels(map[string]string{KustomizationNameLabel: "apps", KustomizationNamespaceLabel: "flux-system"})
+			mustCreate(t, f, ociGVR, chart)
+			// The caller may not read the organization's own Kustomization; the
+			// ServiceAccount reads it, and does not find its GitRepository.
+			f.dyn.PrependReactor("get", ksGVR.Resource, func(a k8stesting.Action) (bool, runtime.Object, error) {
+				if get, ok := a.(k8stesting.GetAction); !ok || get.GetName() != orgNS {
+					return false, nil, nil
+				}
+				return true, nil, apierrors.NewForbidden(ksGVR.GroupResource(), orgNS, errors.New("an organization's members may not read its Kustomization"))
+			})
+			own := map[string]string{KustomizationNameLabel: orgNS, KustomizationNamespaceLabel: "flux-giantswarm"}
+			listed := namespaceID(orgNS)
+			if tc.release {
+				listed = releaseID(orgNS, "first")
+				mustCreate(t, f, hrGVR, helmRelease(orgNS, "first", map[string]any{"agent": map[string]any{"name": "first"}}, true, map[string]any{KustomizationNameLabel: orgNS, KustomizationNamespaceLabel: "flux-giantswarm"}))
+			} else {
+				refuse(f, "get", namespaceGVR)
+				f.svc.cfg.OrganizationContent = func(_ context.Context, ns string) (OrganizationNamespace, bool, error) {
+					return OrganizationNamespace{Content: provenance.Location{Repository: orgRepo, Branch: "main", Directory: orgContent}, NamespaceLabels: own}, ns == orgNS, nil
+				}
+			}
+			f.svc.cfg.KustomizationReader = kubetest.NewDynamicClient(ownKustomization(orgContent, "GitRepository", "mc-config", fluxInventory(listed)))
+
+			_, err := f.svc.Create(ctx, Spec{Location: In(orgNS), Name: "sre", ModelConfig: "own", Toolset: []string{"preset:read-only"}, WriteOptions: WriteOptions{Mode: ModeCommit}})
+			require.ErrorIs(t, err, ErrInvalid)
+			assert.Contains(t, err.Error(), "OCIRepository "+orgNS+"/agent is applied by the Flux Kustomization flux-system/apps from the OCIRepository flux-system/apps, which is not a git source")
+			assert.Empty(t, fake.PullRequests())
+		})
+	}
 }
 
 // A new agent of a namespace that is no organization's takes a target that

@@ -130,6 +130,13 @@ func (l commitLocation) directory() layout.Directory {
 	return layout.Directory{Location: l.Location, Name: CommitDirectory}
 }
 
+// fromFlux reports whether l is the target of a Kustomization that the
+// resolver found (targetLocation), which names its Kustomization; not an
+// organization's content path or public path (contentLocation), which stands
+// in place of a Kustomization's target, also in the organization fallback
+// (ownKustomization), and not a target that the caller named.
+func (l commitLocation) fromFlux() bool { return l.kustomization != "" }
+
 // describe names the target in a refusal.
 func (l commitLocation) describe() string {
 	return fmt.Sprintf("%s, directory %s on %s", l.Repository, l.directory().Path(), l.Branch)
@@ -247,11 +254,14 @@ func (s *Service) namespaceLocation(ctx context.Context, st *site, w WriteOption
 // from a source that gives no commit target (sourceRefusalError) does not end
 // the search: the first such refusal is kept, the other candidates and the
 // Namespace are read, and the refusal is the answer only where none of them
-// gives a target. The organization's content path or public path, which
-// namespaceTarget answers where no Kustomization lists the Namespace, is not
-// such a target: the organization's own Kustomization may be the one that
-// applies the candidate from that source, and the new agent's file would not
-// be applied there either. A read that fails is an error, as before.
+// gives a target that a Kustomization's resolver found (fromFlux). The
+// organization's content path or public path is not such a target, whether
+// namespaceTarget answers it where no Kustomization lists the Namespace or
+// the organization fallback answers it for a later candidate or the
+// Namespace: the organization's own Kustomization may be the one that
+// applies the candidate from that source, or follow no branch, and the new
+// agent's file would not be applied there either. A read that fails is an
+// error, as before.
 func (s *Service) namespaceOwner(ctx context.Context, st *site) (commitLocation, error) {
 	var candidates []*unstructured.Unstructured
 	if src, err := s.getObject(ctx, st.flux, s.ociRepositoryGVR(), st.fluxNS, s.cfg.Compose.ChartName, "ocirepository"); err != nil {
@@ -278,11 +288,13 @@ func (s *Service) namespaceOwner(ctx context.Context, st *site) (commitLocation,
 				refusal = err
 			}
 			continue
+		case refusal != nil && err == nil && !loc.fromFlux():
+			continue
 		}
 		return loc, err
 	}
-	loc, fromFlux, err := s.namespaceTarget(ctx, st)
-	if refusal != nil && (foundNone(err) || (err == nil && !fromFlux)) {
+	loc, err := s.namespaceTarget(ctx, st)
+	if refusal != nil && (foundNone(err) || (err == nil && !loc.fromFlux())) {
 		return commitLocation{}, refusal
 	}
 	return loc, err
@@ -292,9 +304,7 @@ func (s *Service) namespaceOwner(ctx context.Context, st *site) (commitLocation,
 // of the namespace names a target: the directory of the Kustomization that
 // lists the Namespace in its inventory (gitops-commit's ForNamespace), else,
 // in an organization namespace, the organization's content path, and in its
-// public namespace the public path. The bool is true where the Namespace's
-// Flux labels gave the answer, false where the organization's path stands in
-// their place.
+// public namespace the public path.
 //
 // The Namespace is read as the caller. It is cluster-scoped, and an
 // organization's members may not get it. In an organization namespace a
@@ -316,23 +326,23 @@ func (s *Service) namespaceOwner(ctx context.Context, st *site) (commitLocation,
 // Kustomization that lists the Namespace would give another one. A read that
 // fails for any other reason, such as a timeout, is an error: it is no proof
 // that no Kustomization lists the Namespace.
-func (s *Service) namespaceTarget(ctx context.Context, st *site) (commitLocation, bool, error) {
+func (s *Service) namespaceTarget(ctx context.Context, st *site) (commitLocation, error) {
 	nsObj, readErr := st.flux.Resource(namespaceGVR).Get(ctx, st.fluxNS, metav1.GetOptions{})
 	if readErr == nil {
 		t, resolveErr := fluxResolver(st).ForNamespace(ctx, st.fluxNS)
 		if loc, err := s.resolvedLocation(ctx, st, nsObj, t, resolveErr); !notApplied(err) {
-			return loc, true, err
+			return loc, err
 		}
 	}
 	org, ok, err := s.organizationNamespace(ctx, st)
 	if err != nil {
-		return commitLocation{}, false, err
+		return commitLocation{}, err
 	}
 	if !ok {
 		if readErr != nil && !apierrors.IsForbidden(readErr) && !apierrors.IsNotFound(readErr) {
-			return commitLocation{}, false, wrapKube(readErr, "get Namespace "+st.fluxNS)
+			return commitLocation{}, wrapKube(readErr, "get Namespace "+st.fluxNS)
 		}
-		return commitLocation{}, false, noTargetError{invalidf("no Flux Kustomization owns the agents of namespace %s (none lists its agent chart source, an agent release or the Namespace in its inventory): name the target with repository, branch and path, or use mode apply", st.fluxNS)}
+		return commitLocation{}, noTargetError{invalidf("no Flux Kustomization owns the agents of namespace %s (none lists its agent chart source, an agent release or the Namespace in its inventory): name the target with repository, branch and path, or use mode apply", st.fluxNS)}
 	}
 	switch {
 	case readErr == nil, apierrors.IsNotFound(readErr):
@@ -343,12 +353,12 @@ func (s *Service) namespaceTarget(ctx context.Context, st *site) (commitLocation
 		labelled.SetName(st.fluxNS)
 		labelled.SetLabels(org.NamespaceLabels)
 		if loc, err := s.ownerLocation(ctx, st, labelled); !notApplied(err) {
-			return loc, true, err
+			return loc, err
 		}
 	default:
-		return commitLocation{}, false, wrapKube(readErr, "get Namespace "+st.fluxNS)
+		return commitLocation{}, wrapKube(readErr, "get Namespace "+st.fluxNS)
 	}
-	return contentLocation(org), false, nil
+	return contentLocation(org), nil
 }
 
 // OrganizationNamespace is an organization namespace as agent-manager's own
