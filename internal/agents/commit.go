@@ -1,12 +1,15 @@
 package agents
 
 import (
+	"bufio"
+	"bytes"
 	"cmp"
 	"context"
 	"crypto/rand"
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"net/http"
 	"path"
@@ -21,6 +24,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
+	kubeyaml "k8s.io/apimachinery/pkg/util/yaml"
 	"sigs.k8s.io/yaml"
 )
 
@@ -675,17 +679,16 @@ func (c *agentCommit) releaseFileMissing(hr *unstructured.Unstructured, p string
 // hold hr (decodeRelease): a file at hr's path whose object is another one,
 // such as a second release of another namespace, is refused with a conflict
 // that names the file, so that the delete does not remove that object and
-// leave hr in place. decodeRelease reads the file's first YAML document
-// only: a document after it is not checked, and the delete removes it with
-// the file. Its spec.values do not count: a delete removes the release
-// whatever they are.
+// leave hr in place; so is a file of more than one YAML document, whose
+// other objects the delete would remove with it (releaseFileRefused). Its
+// spec.values do not count: a delete removes the release whatever they are.
 func (c *agentCommit) requireReleaseFile(ctx context.Context, hr *unstructured.Unstructured) (string, error) {
 	p, content, err := c.readReleaseFile(ctx, hr)
 	if err != nil {
 		return "", err
 	}
 	if _, err := decodeRelease(content, hr, c.loc); err != nil {
-		return "", conflictf("%s in %s on %s does not hold HelmRelease %s/%s (%v), and a delete in mode commit removes that file: correct the file in git and call again, or remove the release from the file that defines it; nothing was written", p, c.loc.Repository, c.loc.Branch, hr.GetNamespace(), hr.GetName(), err)
+		return "", c.releaseFileRefused(p, hr, err, "a delete in mode commit removes that file: correct the file in git and call again, or remove the release from the file that defines it")
 	}
 	return p, nil
 }
@@ -696,7 +699,7 @@ func (c *agentCommit) requireReleaseFile(ctx context.Context, hr *unstructured.U
 // write that rewrites the release's file starts from these, not from the
 // live release's, which lack a merged change until Flux applies it. A file
 // that does not hold hr (decodeReleaseValues) is refused with a conflict
-// that names the file.
+// that names the file (releaseFileRefused).
 func (c *agentCommit) releaseFileValues(ctx context.Context, hr *unstructured.Unstructured) (string, map[string]any, error) {
 	p, content, err := c.readReleaseFile(ctx, hr)
 	if err != nil {
@@ -704,32 +707,61 @@ func (c *agentCommit) releaseFileValues(ctx context.Context, hr *unstructured.Un
 	}
 	values, err := decodeReleaseValues(content, hr, c.loc)
 	if err != nil {
-		return "", nil, conflictf("%s in %s on %s does not hold HelmRelease %s/%s (%v), and a write in mode commit starts from the values of that file: correct the file in git, then call again; nothing was written", p, c.loc.Repository, c.loc.Branch, hr.GetNamespace(), hr.GetName(), err)
+		return "", nil, c.releaseFileRefused(p, hr, err, "a write in mode commit starts from the values of that file: correct the file in git, then call again")
 	}
 	return p, values, nil
 }
 
+// releaseFileRefused is the conflict that refuses p, hr's file on the base
+// branch, which decodeRelease refused with err; why says what the write does
+// with the file and what the caller can do. A file of more than one YAML
+// document (documentsError) may hold hr and more, and its refusal says so:
+// agent-manager keeps a release alone in its file, so a write would rewrite
+// the file as the release alone and a delete or a move would remove it, and
+// the other objects would leave git.
+func (c *agentCommit) releaseFileRefused(p string, hr *unstructured.Unstructured, err error, why string) error {
+	if n, ok := errors.AsType[documentsError](err); ok {
+		return conflictf("%s in %s on %s holds %d YAML documents, and agent-manager keeps HelmRelease %s/%s alone in its file: a write in mode commit rewrites that file as the release alone, and a delete or a move removes it, so the other objects would leave git and Flux would prune them. Move them into a file of their own, then call again; nothing was written", p, c.loc.Repository, c.loc.Branch, int(n), hr.GetNamespace(), hr.GetName())
+	}
+	return conflictf("%s in %s on %s does not hold HelmRelease %s/%s (%v), and %s; nothing was written", p, c.loc.Repository, c.loc.Branch, hr.GetNamespace(), hr.GetName(), err, why)
+}
+
+// documentsError is decodeRelease's refusal of a release file of this many
+// YAML documents that are not empty, more than one.
+type documentsError int
+
+func (n documentsError) Error() string {
+	return fmt.Sprintf("it holds %d YAML documents", int(n))
+}
+
 // decodeRelease decodes content, the release's file of the target loc, as
-// the HelmRelease hr. The file holds hr when it is an object of hr's API
-// group, of kind HelmRelease and of hr's name, and it is not a second
-// release of another namespace. A second release names a namespace other
-// than hr's, loc's Kustomization sets no spec.targetNamespace that overrides
-// it, and the Kustomization's inventory lists it: a write that rewrote that
-// file as hr would define hr twice in the Kustomization's build, and a
-// delete that removed it would prune that release and leave hr. Flux's
+// the HelmRelease hr. The file holds hr when it has one YAML document that is
+// not empty (yamlDocuments), and that document is an object of hr's API
+// group, of kind HelmRelease and of hr's name, and not a second release of
+// another namespace. A file of more than one such document is refused
+// (documentsError), whatever they hold: agent-manager writes the release
+// alone in its file (gitops-commit's layout), and a write or a delete of the
+// file would take the other objects out of git. A second release names a
+// namespace other than hr's, loc's Kustomization sets no
+// spec.targetNamespace that overrides it, and the Kustomization's inventory
+// lists it: a write that rewrote that file as hr would define hr twice in
+// the Kustomization's build, and a delete that removed it would prune that
+// release and leave hr. Flux's
 // record decides, not the file alone: a kustomization.yaml, a postBuild
 // variable or a missing namespace can put the file into hr's namespace, and
 // agent-manager does not build the path. So a file of another namespace that
 // Flux has not applied yet is accepted, as is every file where the caller
-// read no Kustomization. The version may be any the group serves. Only the
-// file's first YAML document is decoded.
+// read no Kustomization. The version may be any the group serves.
 func decodeRelease(content []byte, hr *unstructured.Unstructured, loc commitLocation) (*unstructured.Unstructured, error) {
-	doc, err := yaml.YAMLToJSON(content)
+	docs, err := yamlDocuments(content)
 	if err != nil {
 		return nil, err
 	}
+	if len(docs) > 1 {
+		return nil, documentsError(len(docs))
+	}
 	obj := &unstructured.Unstructured{}
-	if err := obj.UnmarshalJSON(doc); err != nil {
+	if len(docs) == 0 || obj.UnmarshalJSON(docs[0]) != nil {
 		// The decoder's message quotes the whole file.
 		return nil, errors.New("it holds no Kubernetes object")
 	}
@@ -741,6 +773,31 @@ func decodeRelease(content []byte, hr *unstructured.Unstructured, loc commitLoca
 		return nil, fmt.Errorf("it holds HelmRelease %s/%s, a second release that the Kustomization %s applies: its inventory lists it, and it sets no spec.targetNamespace", ns, obj.GetName(), loc.kustomization)
 	}
 	return obj, nil
+}
+
+// yamlDocuments are the YAML documents of content, split at their "---"
+// lines as Kubernetes reads a file of manifests, each as JSON. A document
+// that is null, or of comments and blank lines alone, such as one after a
+// trailing "---", is empty and left out, as Kustomize leaves it out.
+func yamlDocuments(content []byte) ([][]byte, error) {
+	r := kubeyaml.NewYAMLReader(bufio.NewReader(bytes.NewReader(content)))
+	var docs [][]byte
+	for {
+		doc, err := r.Read()
+		if errors.Is(err, io.EOF) {
+			return docs, nil
+		}
+		if err != nil {
+			return nil, err
+		}
+		j, err := yaml.YAMLToJSON(doc)
+		if err != nil {
+			return nil, err
+		}
+		if !bytes.Equal(j, []byte("null")) {
+			docs = append(docs, j)
+		}
+	}
 }
 
 // decodeReleaseValues decodes content, the release's file of the target loc,
