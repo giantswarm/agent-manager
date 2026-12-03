@@ -918,8 +918,10 @@ func TestCommitWritesStartFromTheReleaseFileInGit(t *testing.T) {
 // the delete, which would remove that release and leave the agent's). A file
 // of another namespace that the build moves into the release's namespace,
 // and one that names no namespace, are accepted: the update rewrites it, the
-// delete removes it. Null values are {}; values that are no map refuse only
-// the update, which starts from them.
+// delete removes it. So is a file of the release alone with a leading "---",
+// with the release on that line, with a trailing "---", or with documents of
+// comments alone around it. Null values are
+// {}; values that are no map refuse only the update, which starts from them.
 func TestCommitUpdateAndDeleteTakeOnlyTheAgentsReleaseFile(t *testing.T) {
 	const file = "agents/agent-manager/gitops.yaml"
 	const release = "apiVersion: helm.toolkit.fluxcd.io/v2\nkind: HelmRelease\nmetadata:\n  name: gitops\n"
@@ -972,6 +974,10 @@ func TestCommitUpdateAndDeleteTakeOnlyTheAgentsReleaseFile(t *testing.T) {
 		{"another namespace that spec.targetNamespace overrides", otherNamespace, "", "kagent", true, false, false},
 		{"another namespace that a kustomization.yaml overrides", otherNamespace, "namespace: kagent\nresources:\n  - agent-manager\n", "", false, false, false},
 		{"no namespace and null values", release + "spec:\n  values:\n", "", "", false, false, false},
+		{"a leading document separator", "---\n" + release, "", "", false, false, false},
+		{"a trailing empty document", release + "---\n", "", "", false, false, false},
+		{"the release on the document marker's line", "--- {apiVersion: helm.toolkit.fluxcd.io/v2, kind: HelmRelease, metadata: {name: gitops}}\n", "", "", false, false, false},
+		{"documents of comments alone around the release", "# written by hand\n---\n" + release + "---\n# the end\n", "", "", false, false, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			for _, w := range writes {
@@ -1004,6 +1010,77 @@ func TestCommitUpdateAndDeleteTakeOnlyTheAgentsReleaseFile(t *testing.T) {
 					assert.Empty(t, fake.PullRequests())
 				})
 			}
+		})
+	}
+}
+
+// A write in mode commit starts from the values of the release's file as
+// they are in git: a block scalar that ends the file, with no newline after
+// it, keeps its value, and the check of the file's documents does not add
+// one.
+func TestCommitUpdateKeepsABlockScalarThatEndsTheReleaseFile(t *testing.T) {
+	const file = "agents/agent-manager/gitops.yaml"
+	f, fake, ctx := gitOpsFixture(t, true)
+	content := "apiVersion: helm.toolkit.fluxcd.io/v2\nkind: HelmRelease\nmetadata:\n  name: gitops\nspec:\n  values:\n    agent:\n      description: |\n        reviews"
+	require.NoError(t, fake.Commit(ctx, fleetRepo, "main", "hand-made", map[string][]byte{file: []byte(content)}))
+
+	res, err := f.svc.Update(ctx, Update{Name: "gitops", DisplayName: str("GitOps"), WriteOptions: WriteOptions{Mode: ModeCommit}})
+	require.NoError(t, err)
+	var written struct {
+		Spec struct {
+			Values map[string]any `json:"values"`
+		} `json:"spec"`
+	}
+	require.NoError(t, yaml.Unmarshal(fake.Files(fleetRepo, res.Commit.Branch)[file], &written))
+	assert.Equal(t, "reviews", written.Spec.Values["agent"].(map[string]any)["description"])
+}
+
+// A release's file of more than one YAML document is refused in mode commit,
+// naming the file, by every write that starts from it or removes it, and no
+// pull request opens. The file here is the agent's release, then a second
+// release of another namespace: agent-manager keeps the release alone in its
+// file, so each write would take the second one out of git, and Flux would
+// prune it (giantswarm/agent-manager#547).
+func TestCommitWritesRefuseAReleaseFileOfMoreThanOneDocument(t *testing.T) {
+	const file = "agents/agent-manager/alert-review.yaml"
+	const second = "apiVersion: helm.toolkit.fluxcd.io/v2\nkind: HelmRelease\nmetadata:\n  name: alert-review\n  namespace: default\n"
+	commitMode := WriteOptions{Mode: ModeCommit}
+	for _, tc := range []struct {
+		tool  string
+		write func(ctx context.Context, svc *Service) error
+	}{
+		{"update_agent", func(ctx context.Context, svc *Service) error {
+			_, err := svc.UpdateAs(ctx, "update_agent", Update{Name: "alert-review", DisplayName: str("Alert review"), WriteOptions: commitMode})
+			return err
+		}},
+		{"update_agent_access", func(ctx context.Context, svc *Service) error {
+			_, err := svc.UpdateAs(ctx, "update_agent_access", Update{Name: "alert-review", Tools: &ToolList{{Selector: "server:github"}}, WriteOptions: commitMode})
+			return err
+		}},
+		{"set_agent_approval", func(ctx context.Context, svc *Service) error {
+			_, err := svc.SetApproval(ctx, SetApproval{Name: "alert-review", Settings: map[string]string{"server:github": "Ask"}, WriteOptions: commitMode})
+			return err
+		}},
+		{"delete_agent", func(ctx context.Context, svc *Service) error {
+			_, err := svc.Delete(ctx, In(""), "alert-review", false, commitMode)
+			return err
+		}},
+		{"move_agent", func(ctx context.Context, svc *Service) error {
+			_, err := svc.Move(ctx, Move{Name: "alert-review", From: "kagent", To: "tenant", Mode: ModeCommit})
+			return err
+		}},
+	} {
+		t.Run(tc.tool, func(t *testing.T) {
+			a, fake := listedAgentFixture(t)
+			ctx := dana(t)
+			release := fake.Files(fleetRepo, "main")[file]
+			require.NotEmpty(t, release)
+			require.NoError(t, fake.Commit(ctx, fleetRepo, "main", "hand-made", map[string][]byte{file: []byte(string(release) + "\n---\n" + second)}))
+
+			err := tc.write(ctx, a.svc)
+			require.ErrorIs(t, err, ErrConflict)
+			assert.Contains(t, err.Error(), file+" in "+fleetRepo.String()+" on main holds 2 YAML documents")
+			assert.Empty(t, fake.PullRequests())
 		})
 	}
 }

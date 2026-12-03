@@ -638,7 +638,11 @@ standard manifests a kubectl or GitOps user would apply, returns them on
   release. A delete of that file would prune that release and leave the
   agent's. agent-manager reads the Kustomization as the caller for this check.
   `delete_agent` does not read the file's `spec.values`: it removes a file that
-  holds the agent's HelmRelease whatever its values are.
+  holds the agent's HelmRelease whatever its values are. A file of more than
+  one YAML document is refused the same way: agent-manager keeps the release
+  alone in its file, and these writes would take the other objects out of git.
+  An empty document, such as one after a trailing `---`, or one of comments
+  alone does not count.
   A target that the caller names where agent-manager finds none, and an
   organization's content path for a caller who may not read the
   organization's Kustomization, get no namespace check, and neither does a
@@ -1107,8 +1111,8 @@ range, and values the new chart or kagent API refuses are never rewritten.
 `create_agent` reuses a namespace's `OCIRepository` and only warns when its
 range differs. The connectivity chart of the
 [`agent-platform`](https://github.com/giantswarm/agent-platform) meta chart
-runs `migrate` once per installation as a Job under the platform's Flux
-identity, and it runs by hand with a kubeconfig the same way. Every phase is
+runs `migrate` once per installation as a Job under a ServiceAccount of its
+own, and it runs by hand with a kubeconfig the same way. Every phase is
 idempotent and gated on the previous one; re-running is always safe, and a
 second run on a migrated installation changes nothing and says so.
 
@@ -1363,8 +1367,9 @@ migration path, the target line's kagent API not served (on 2.x a dry run goes
 ahead and reports it), a read or write the API server refused, the report not
 writable.
 
-The Job's identity (the connectivity chart binds the platform's Flux
-ServiceAccount) needs, in the managed namespaces: `helmreleases` and
+The Job runs as its own ServiceAccount, `<chart>-agent-manager-migrate` in the
+kagent namespace, which the connectivity chart binds. It needs, in the
+managed namespaces: `helmreleases` and
 `ocirepositories` get/list/update/patch, `configmaps` get/create/update,
 `events` list (diagnostics; optional), and per path:
 
@@ -1384,7 +1389,10 @@ In the namespaces the provenance labels and `--gitops-namespaces` name:
 labels of the releases and sources name: `kustomizations` of
 `kustomize.toolkit.fluxcd.io` get, without which every labelled release and
 source stays unwritten, and `gitrepositories` of `source.toolkit.fluxcd.io`
-get, without which the report names no repository. Skill refs (0.x → 1.x) are
+get, without which the report names no repository. The connectivity chart
+grants these two `get` rights in `agentManager.migration.gitopsNamespaces`,
+and in `agentPlatformOrganizations.fluxNamespace` while the run reads the
+organization namespaces. Skill refs (0.x → 1.x) are
 resolved through the GitHub API (`--skills-github-api`, `GITHUB_TOKEN`) as
 `list_skills` does; without a token public repositories resolve and a private
 ref is reported as pending. The Job also needs egress to the chart registry,
