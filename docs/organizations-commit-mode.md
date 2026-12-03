@@ -61,7 +61,8 @@ Secret. Commits, over MCP and REST, use the configured RFC 8693 manager App gran
   with such a configuration).
 - `create_agent` writes into the content path only when no Flux Kustomization names
   the target: one that applies the namespace's agent chart source, one of its agent
-  releases or the Namespace, and lists it in its inventory, comes first. So the content
+  releases or the Namespace, lists it in its inventory and has no `spec.kubeConfig`,
+  comes first. So the content
   path is the target of an organization's first agent. The content path, like a
   Kustomization's target, is a target that agent-manager finds: a target that the caller
   names (`repository`, `branch`, `path`) must be that same one, and another is refused
@@ -209,18 +210,20 @@ Secret. Commits, over MCP and REST, use the configured RFC 8693 manager App gran
 The organization tools hold an existing object to the rule of the agent tools (see
 "Write modes" in the README): the object is applied from git when its
 `kustomize.toolkit.fluxcd.io/name|namespace` labels name a Kustomization that lists it
-in its `status.inventory`, read as the caller. Whoever may write an object may set its
-labels, so labels alone do not count. This holds for a model, a connector, an egress
-policy, a member binding and a credential's consumer, in the organization namespace
-and in the public namespace, and for the `Organization` in `update_organization`.
+in its `status.inventory` and has no `spec.kubeConfig`, read as the caller. A
+Kustomization with a `spec.kubeConfig` (a `secretRef` or a `configMapRef`) applies to
+another cluster, so it applies no object of this cluster, whatever its inventory
+lists. Whoever may write an object may set its labels, so labels alone do not count.
+This holds for a model, a connector, an egress policy, a member binding and a
+credential's consumer, in the organization namespace and in the public namespace, and for the `Organization` in `update_organization`.
 Where the object's file lives stays the layout above: the objects path, the content
 path or the public path.
 
 | The Kustomization that the labels name | Mode `apply` | Mode `commit` |
 |---|---|---|
 | lists the object | refused (`gitops_owned`), naming the Kustomization | the pull request changes its file |
-| does not list it (forged labels), or the object carries no labels | written live | refused (`conflict`: written live, use mode `apply`), naming the cause |
-| is gone, or has recorded no inventory yet | refused (`gitops_owned`), naming the cause | refused (`conflict`), naming the cause: call again once Flux applied the Kustomization |
+| does not list it (forged labels), has a `spec.kubeConfig` (another cluster, whatever its inventory lists, also before it has recorded one), or the object carries no labels | written live | refused (`conflict`: written live, use mode `apply`), naming the cause |
+| is gone, or has no `spec.kubeConfig` and has recorded no inventory yet | refused (`gitops_owned`), naming the cause | refused (`conflict`), naming the cause: call again once Flux applied the Kustomization |
 | lists it and applies it from a source that is not a `GitRepository` | refused (`gitops_owned`), naming that source | refused (`invalid_request`), naming that source |
 | may not be read: by the caller, and, for the organization's own Kustomization, by agent-manager's ServiceAccount either | refused (`gitops_owned`): Flux may apply it | the pull request changes its file, as before the inventory rule: the labels alone count |
 

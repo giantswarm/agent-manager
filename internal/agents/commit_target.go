@@ -212,7 +212,7 @@ func (s *Service) ownKustomization(ctx context.Context, st *site, obj *unstructu
 // a Kustomization: a target the caller names, and an organization's content
 // path found when the caller may not read the organization's Kustomization,
 // stay as they are, and so does a target whose Kustomization the caller may
-// not read. The resolver (gitops-commit v0.12.1) reads the Kustomization but
+// not read. The resolver (gitops-commit v0.13.0) reads the Kustomization but
 // returns neither field, so this reads it again, from the request's first
 // read (fluxReads) and with no second GET. Another failed read is
 // targetError's.
