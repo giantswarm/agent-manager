@@ -60,7 +60,7 @@ const (
 func ToolNames() []string {
 	return []string{
 		ToolGetInfo, ToolListAgents, ToolGetAgent, ToolCreateAgent, ToolUpdateAgent, ToolUpdateAgentAccess, ToolSetAgentApproval, ToolListApprovalGrants,
-		ToolDeleteAgent, ToolGetAgentStatus, ToolValidateAgent, ToolListModelConfigs, ToolListEgressPolicies, ToolListSkills,
+		ToolDeleteAgent, ToolMoveAgent, ToolGetAgentStatus, ToolValidateAgent, ToolListModelConfigs, ToolListEgressPolicies, ToolListSkills,
 		ToolListSessions, ToolGetSession, ToolGetSessionTurn, ToolStartSession, ToolDeleteSession, ToolToolchainUsers,
 	}
 }
@@ -328,8 +328,8 @@ func NewMCPServer(svc *agents.Service, version string, opts ...Option) *mcpserve
 	sessionPublicProp := mcp.WithBoolean(argPublic, mcp.Description("With organization: an agent of its public namespace, which every person may start (default false)."))
 	modeProp := mcp.WithString(argMode, mcp.Enum(agents.ModeApply, agents.ModeCommit), mcp.Description("apply (default): write live as you; a release applied from git is refused with gitops_owned. commit: open a pull request as you."))
 	dryRunProp := mcp.WithBoolean(argDryRun, mcp.Description("Return what the write would do, the manifests and with mode commit the pull request's files, and write nothing (default false)."))
-	repositoryProp := mcp.WithString(argRepository, mcp.Description("mode commit: the repository (owner/name) to commit to where no Flux Kustomization owns the namespace yet. Needs branch."))
-	createRepositoryProp := mcp.WithString(argRepository, mcp.Description("mode commit: the repository (owner/name). Omit it for the namespace's Flux Kustomization or, for an organization, its content path. Needs branch."))
+	repositoryProp := mcp.WithString(argRepository, mcp.Description("mode commit: the repository (owner/name), only where no Flux Kustomization lists the agent; another than the one found is refused. Needs branch."))
+	createRepositoryProp := mcp.WithString(argRepository, mcp.Description("mode commit: the repository (owner/name), only where agent-manager finds no target of its own (Flux, content path); another is refused. Needs branch."))
 	branchProp := mcp.WithString(argBranch, mcp.Description("mode commit with repository: the base branch the pull request goes to."))
 	pathProp := mcp.WithString(argPath, mcp.Description("mode commit with repository: the directory a Flux Kustomization builds from; files go into its agent-manager/ subdirectory."))
 
@@ -348,7 +348,7 @@ func NewMCPServer(svc *agents.Service, version string, opts ...Option) *mcpserve
 
 	s.AddTool(mcp.NewTool(ToolListAgents,
 		tooldescmcpgo.Describe("List the agents of a namespace, one summary each: model, Harness, toolset, readiness and how it is managed.",
-			"managed: helmrelease is writable here; gitops needs mode commit; platform is read-only; none is a bare Agent; unknown means Flux unreadable and ownership unknown (releaseWithheld explains). default: true marks the default agent to preselect. implicitFullAccess: true means every gateway tool is visible and a toolset is still needed (update_agent). toolsetBound: true binds the toolset at session start; else the runtime declares it. Prompt, skills, plugins and values come from get_agent."),
+			"managed: helmrelease is writable; gitops, and unconfirmed (Flux labels unconfirmed, gitOpsUnconfirmed says why), need mode commit; platform is read-only; none is a bare Agent; unknown: Flux unreadable (releaseWithheld). default: true marks the agent to preselect. implicitFullAccess: true: every gateway tool is visible, a toolset is needed (update_agent). toolsetBound: true binds the toolset at session start, else the runtime declares it. Prompt, skills, plugins and values: get_agent."),
 		nsProp,
 		orgProp,
 		mcp.WithBoolean(argPublic, mcp.Description("With organization: its public namespace. Alone: the agents of every public namespace you may list, each with its organization (default false).")),
@@ -516,6 +516,20 @@ func NewMCPServer(svc *agents.Service, version string, opts ...Option) *mcpserve
 		mcp.WithIdempotentHintAnnotation(false),
 		mcp.WithOpenWorldHintAnnotation(false),
 	), t.deleteAgent)
+
+	addStrict(s, mcp.NewTool(ToolMoveAgent,
+		tooldescmcpgo.Describe("Move an organization's agent between its organization namespace and its public namespace, as you.",
+			"to: public shares it with every person, private takes it back. Writes its HelmRelease in the target with the same values, then deletes the source, and kagent its Sessions, every person's. Needs writes in both namespaces (the organization's admins). Moves no MCP server, keeps the tool list. dryRun names your Sessions that go, counts others' where kagent lets you, names tool-list servers outside the public namespaces and grants, which stay. A name the target holds is refused."),
+		mcp.WithString(argName, mcp.Required(), mcp.Description("Agent name, in both namespaces")),
+		mcp.WithString(argOrganization, mcp.Required(), mcp.Description("The organization's name (list_organizations)")),
+		mcp.WithString(argTo, mcp.Required(), mcp.Enum(moveToPublic, moveToPrivate), mcp.Description("public: from the organization namespace to its public namespace; private: back")),
+		modeProp, dryRunProp,
+		mcp.WithReadOnlyHintAnnotation(false),
+		mcp.WithDestructiveHintAnnotation(true),
+		mcp.WithIdempotentHintAnnotation(false),
+		mcp.WithOpenWorldHintAnnotation(false),
+		mcp.WithSchemaAdditionalProperties(false),
+	), t.moveAgent)
 
 	s.AddTool(mcp.NewTool(ToolGetAgentStatus,
 		tooldescmcpgo.Describe("One readiness verdict for an agent: ready, progressing, failed or unknown, with a one-line summary.",

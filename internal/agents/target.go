@@ -3,6 +3,7 @@ package agents
 import (
 	"context"
 	"fmt"
+	"sync"
 
 	orgv1alpha1 "github.com/giantswarm/organization-operator/api/v1alpha1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -140,9 +141,24 @@ func (c ComposeConfig) ForTarget() ComposeConfig {
 // target), the rendered ones where the agent runs.
 type site struct {
 	loc Location
-	// flux reads and writes HelmReleases and OCIRepositories in fluxNS.
+	// flux reads and writes HelmReleases and OCIRepositories in fluxNS, as
+	// the caller. It reads each Flux Kustomization and GitRepository once in
+	// the request (fluxReads).
 	flux   dynamic.Interface
 	fluxNS string
+	// kustomizationReader is Config.KustomizationReader, agent-manager's own
+	// ServiceAccount, which reads an organization's own Kustomization where
+	// the caller may not (ownKustomization), once in the request as flux
+	// does. Nil without one.
+	kustomizationReader dynamic.Interface
+	// organization is Config.OrganizationContent's answer for fluxNS, read
+	// once in the request (organizationNamespace).
+	organizationOnce sync.Once
+	organization     struct {
+		ns  OrganizationNamespace
+		ok  bool
+		err error
+	}
 	// agent reads the Agents, RemoteMCPServers, ModelConfigs and
 	// Harnesses of loc.Namespace and dry-runs the rendered objects there;
 	// agentClient reads the events and reviews the caller's access there.
@@ -217,7 +233,7 @@ func (s *Service) site(ctx context.Context, loc Location) (*site, error) {
 	if err != nil {
 		return nil, err
 	}
-	st := &site{loc: loc, flux: dyn, fluxClient: client, fluxNS: ns, agent: dyn, agentClient: client, compose: s.cfg.Compose}
+	st := &site{loc: loc, flux: newFluxReads(dyn), fluxClient: client, fluxNS: ns, kustomizationReader: newFluxReads(s.cfg.KustomizationReader), agent: dyn, agentClient: client, compose: s.cfg.Compose}
 	if !loc.IsSet() {
 		tenant, err := s.isTenant(ctx, ns)
 		if err != nil {

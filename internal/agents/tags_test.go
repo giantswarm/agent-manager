@@ -62,11 +62,10 @@ func TestMergedValuesTags(t *testing.T) {
 			require.NoError(t, err)
 			values := mustValues(hr)
 			values["agent"].(map[string]any)["tags"] = tc.current
-			hr.Object["spec"].(map[string]any)["values"] = values
 			st, err := f.svc.site(ctx, Location{})
 			require.NoError(t, err)
 
-			after, before, err := f.svc.mergedValues(ctx, st, Update{Name: "verifier", Tags: tc.upd}, hr)
+			after, before, err := f.svc.mergedValues(ctx, st, Update{Name: "verifier", Tags: tc.upd}, hr, values)
 			require.NoError(t, err)
 			assert.Equal(t, tc.current, before["agent"].(map[string]any)["tags"])
 			got, ok := after["agent"].(map[string]any)["tags"]
@@ -92,7 +91,7 @@ func TestAgentReadsTags(t *testing.T) {
 
 	// No Agent yet: the release's values.
 	pending := Agent{Name: "pending", Namespace: "kagent", Managed: ManagedNone}
-	applyHelmRelease(&pending, helmRelease("kagent", "pending", map[string]any{"agent": map[string]any{"name": "pending", "tags": []any{"ops"}}}, false, nil), rule)
+	applyHelmRelease(&pending, helmRelease("kagent", "pending", map[string]any{"agent": map[string]any{"name": "pending", "tags": []any{"ops"}}}, false, nil), releaseOwnership{}, rule)
 	assert.Equal(t, []string{"ops"}, pending.Tags)
 }
 
@@ -123,7 +122,7 @@ func TestAgentReadsTagsFromTheValuesFirst(t *testing.T) {
 			if tc.valuesFrom != nil {
 				require.NoError(t, unstructured.SetNestedSlice(hr.Object, tc.valuesFrom, "spec", "valuesFrom"))
 			}
-			applyHelmRelease(&a, hr, rule)
+			applyHelmRelease(&a, hr, releaseOwnership{}, rule)
 			assert.Equal(t, tc.want, a.Tags)
 		})
 	}
@@ -154,7 +153,7 @@ func TestAgentReadsHandSetTagsNormalized(t *testing.T) {
 			}
 			hr := helmRelease("kagent", "sre", map[string]any{"agent": map[string]any{"name": "sre", "tags": tags}}, true, nil)
 			a := Agent{}
-			applyHelmRelease(&a, hr, rule)
+			applyHelmRelease(&a, hr, releaseOwnership{}, rule)
 			assert.Equal(t, tc.want, a.Tags)
 		})
 	}

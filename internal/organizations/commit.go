@@ -525,9 +525,10 @@ func (c *orgCommit) keepKustomization(ctx context.Context, dir layout.Directory,
 // and every other file (giantswarm/agent-manager#498). A kustomization.yaml
 // of the write's own files would leave them out, and the organization's
 // Kustomization would prune them. A content path with a kustomization.yml
-// or Kustomization gets no second kustomization file either, which Kustomize
-// refuses. Build decides the directory's kustomization.yaml on every write,
-// so a plan that does not create it either changes the one the base carries,
+// or Kustomization does not reach here: contentWriter refuses the write
+// (requireKustomizationYAML). Build decides the directory's
+// kustomization.yaml on every write, so a plan that does not create it
+// either changes the one the base carries,
 // which stays as planned, or finds none and writes none. With no
 // kustomization.yaml in the content path, the kustomization above it does
 // not list the directory either. A write that removes a file adds the
@@ -692,7 +693,13 @@ func setAnnotation(obj *unstructured.Unstructured, key, value string) {
 	obj.SetAnnotations(annotations)
 }
 
-// fromGit reports whether a Flux Kustomization applies obj.
+// fromGit reports whether obj carries the label of a Flux Kustomization,
+// without asking whether its inventory lists obj. Only what reports an
+// object (CredentialReference.FromGit, Organization.GitOps) and the delete
+// of an Organization read it: the delete's Erase now follows the merge that
+// takes the Organization out of the installation Kustomization's inventory,
+// so the inventory no longer says that git applied it. A write decides with
+// fluxGate.
 func fromGit(obj *unstructured.Unstructured) bool {
 	return obj.GetLabels()[agents.KustomizationNameLabel] != ""
 }
@@ -707,6 +714,8 @@ type contentWriter struct {
 	org    Namespace
 	commit *orgCommit
 	dir    layout.Directory
+	// flux decides whether Flux applies an existing object (owned).
+	flux fluxGate
 }
 
 // writable refuses a write into the organization of org while it is being
@@ -777,7 +786,9 @@ func (s *Service) erasing(o *orgv1alpha1.Organization, ns string) error {
 // contentWriter is the writer of a tool's writes into the namespace org in
 // mode. In commit mode the files go to the organization's content path, or
 // for its public namespace to the public path, which is refused while the
-// content path has no kustomization file (agents.ContentKustomized).
+// content path has no kustomization file (agents.ContentKustomized). Either
+// path is refused while its own kustomization file is not a
+// kustomization.yaml (requireKustomizationYAML).
 func (s *Service) contentWriter(ctx context.Context, org Namespace, mode string) (*contentWriter, error) {
 	mode, err := s.mode(mode)
 	if err != nil {
@@ -786,7 +797,11 @@ func (s *Service) contentWriter(ctx context.Context, org Namespace, mode string)
 	if err := s.writable(ctx, org); err != nil {
 		return nil, err
 	}
-	w := &contentWriter{mode: mode, org: org}
+	c, err := s.caller(ctx)
+	if err != nil {
+		return nil, err
+	}
+	w := &contentWriter{mode: mode, org: org, flux: s.gateFor(c, org)}
 	if mode != agents.ModeCommit {
 		return w, nil
 	}
@@ -811,25 +826,57 @@ func (s *Service) contentWriter(ctx context.Context, org Namespace, mode string)
 			return nil, agents.ContentNotKustomized(public)
 		}
 	}
+	if org.Scope != scopePlatform {
+		if err := w.commit.requireKustomizationYAML(ctx, w.dir, org.Public); err != nil {
+			return nil, err
+		}
+	}
 	return w, nil
 }
 
+// requireKustomizationYAML refuses a write into dir, an organization's
+// content path or, when public, its public path, whose one kustomization file
+// is a kustomization.yml or a Kustomization: layout.Build lists and unlists
+// the write's files only in a kustomization.yaml, and Flux builds only what
+// the other file lists. Flux would then not apply an added object, and a
+// removed one would stay listed there, which fails the build. A path with
+// more than one kustomization file is refused too
+// (agents.OtherKustomization). A path with a kustomization.yaml alone, or
+// with no kustomization file (leaveToFlux), is not refused.
+func (c *orgCommit) requireKustomizationYAML(ctx context.Context, dir layout.Directory, public bool) error {
+	loc := dir.Location
+	loc.Directory = dir.Path()
+	what := "the content path"
+	if public {
+		what = "the public path"
+	}
+	found, err := agents.ReadKustomizations(ctx, c.remote, loc)
+	if err != nil {
+		return commitError(c.gh, err)
+	}
+	other, err := agents.OtherKustomization(found, what, loc)
+	if err != nil || other == nil {
+		return err
+	}
+	return fmt.Errorf("%w: %s has %s and no %s: agent-manager lists the organization's objects only in a %s, and Flux builds only what %s lists, so it would not apply an object this write adds, and a file it removes would stay listed there and fail the build. Rename %s to %s, then call again; nothing was written", agents.ErrConflict, agents.KustomizedDirectory(what, loc), other.Path, layout.KustomizationFile, layout.KustomizationFile, path.Base(other.Path), other.Path, layout.KustomizationFile)
+}
+
 // owned protects operator copies and enforces where an object's content lives.
-// Apply mode cannot change objects applied by Flux; commit mode requires a Git source.
-func (w *contentWriter) owned(obj *unstructured.Unstructured, kind string) error {
+// Apply mode cannot change objects Flux applies from git, or may (labels it
+// cannot confirm); commit mode requires one the Kustomization lists
+// (fluxGate).
+func (w *contentWriter) owned(ctx context.Context, obj *unstructured.Unstructured, kind string) error {
 	if obj == nil {
 		return nil
 	}
 	if scope, ok := obj.GetLabels()[agents.OperatorObjectLabel]; ok {
 		return fmt.Errorf("%w: %s %s/%s is agent-platform-operator's (%s: %s), a copy of what the platform curates: it is changed where the platform curates it, not here", agents.ErrConflict, kind, obj.GetNamespace(), obj.GetName(), agents.OperatorObjectLabel, scope)
 	}
-	switch {
-	case w.mode == agents.ModeApply && fromGit(obj):
-		return fmt.Errorf("%w: %s %s/%s is applied from git by the Flux Kustomization %s, which would revert a live change: use mode commit to change it with a pull request", agents.ErrGitOpsOwned, kind, obj.GetNamespace(), obj.GetName(), obj.GetLabels()[agents.KustomizationNameLabel])
-	case w.mode == agents.ModeCommit && !fromGit(obj):
-		return fmt.Errorf("%w: %s %s/%s was written live, not applied from git, so no file in the organization's content path defines it: change it with mode apply", agents.ErrConflict, kind, obj.GetNamespace(), obj.GetName())
+	what := kind + " " + obj.GetNamespace() + "/" + obj.GetName()
+	if w.mode == agents.ModeCommit {
+		return w.flux.commitRefusal(ctx, obj, what)
 	}
-	return nil
+	return w.flux.liveRefusal(ctx, obj, what)
 }
 
 // source is the object a write of an existing obj changes: obj itself in
@@ -840,7 +887,7 @@ func (w *contentWriter) source(ctx context.Context, obj *unstructured.Unstructur
 	if obj == nil {
 		return nil, nil
 	}
-	if err := w.owned(obj, kind); err != nil {
+	if err := w.owned(ctx, obj, kind); err != nil {
 		return nil, err
 	}
 	if kind == kubeKindModelConfig {

@@ -59,19 +59,25 @@ Secret. Commits, over MCP and REST, use the configured RFC 8693 manager App gran
   without its `{name}`. The installation's Kustomization must never include it,
   so the two directories may not contain each other (agent-manager refuses to start
   with such a configuration).
-- `create_agent` writes into the content path only when nothing else names the
-  target: a `repository` that the caller names comes first, then the Flux Kustomization
-  that applies the namespace's agent chart source, one of its agent releases or the
-  Namespace. So the content path is the target of an organization's first agent. The
-  agent chart source is never a file there: the organization's Kustomization cannot
+- `create_agent` writes into the content path only when no Flux Kustomization names
+  the target: one that applies the namespace's agent chart source, one of its agent
+  releases or the Namespace, and lists it in its inventory, comes first. So the content
+  path is the target of an organization's first agent. The content path, like a
+  Kustomization's target, is a target that agent-manager finds: a target that the caller
+  names (`repository`, `branch`, `path`) must be that same one, and another is refused
+  (`conflict`) with the found target named. A caller's target is taken only where
+  agent-manager finds none (see "Write modes" in the README). The agent chart source is
+  never a file there: the
+  organization's Kustomization cannot
   apply an `OCIRepository`, and agent-platform-operator keeps one in each organization
   namespace. Until it exists, `create_agent` refuses.
 - An organization's members may not read the organization Namespace, which is
   cluster-scoped. When the caller's read of it is refused, `create_agent` uses the Flux
   labels that agent-manager's ServiceAccount reads on the Namespace, and no other label:
-  labels to a Kustomization give that Kustomization's target, read as the caller, as
-  for a caller who can read the Namespace. A caller who may not read that Kustomization
-  gets an error that names it, not the content path, unless it is the organization's own
+  labels to a Kustomization that lists the Namespace in its inventory give that
+  Kustomization's target, read as the caller, as for a caller who can read the
+  Namespace. A caller who may not read that Kustomization gets an error that names
+  it, not the content path, unless it is the organization's own
   Kustomization (see the next item). A Namespace without the labels
   leaves the target to the content path. A read of the Namespace that fails for another
   reason is an error.
@@ -79,10 +85,36 @@ Secret. Commits, over MCP and REST, use the configured RFC 8693 manager App gran
   organization's own Kustomization. agent-platform-operator keeps that Kustomization in
   its Flux namespace and names it after the organization namespace, and an organization's
   members may not read it. When the labels name that Kustomization and the caller's read
-  of it is refused, `create_agent`, `update_agent` and `delete_agent` in mode commit use
-  the content path, as for the first agent. The answer then names no Kustomization, and
-  a delete asks for no step by hand: the organization's Kustomization prunes. A refused
-  read of a Kustomization of another name stays an error.
+  of it is refused, agent-manager reads it with its own ServiceAccount, and its
+  inventory decides as for a caller who reads it:
+  - it lists the release (or, for a new agent, the Namespace): `create_agent`,
+    `update_agent`, `update_agent_access`, `set_agent_approval` and `delete_agent` in
+    mode commit use the content path, as for the first agent, and mode apply refuses
+    the release (`gitops_owned`). The answer names no Kustomization, and a delete asks
+    for no step by hand: the organization's Kustomization prunes;
+  - it does not list the release, whose labels are therefore forged: mode commit refuses
+    it (`conflict`: use mode apply), and mode apply writes it live;
+  - it is gone or has recorded no inventory yet: both modes refuse, as for a caller who
+    reads it;
+  - it lists the release and builds from a source that is not a GitRepository (an
+    OCIRepository, for one): both modes refuse it, naming that source, also with a
+    target that the caller names, as for a caller who reads it.
+
+  The ServiceAccount needs `get` on Kustomizations in the Flux namespace. Where it may
+  read the Kustomization's GitRepository too, the target is the Kustomization's own, as
+  for a caller who reads it, and the answer names the Kustomization. Where it may not
+  read the Kustomization either, mode commit uses the content path without the
+  inventory check, and mode apply refuses the release, as before. A refused read of a
+  Kustomization of another name stays an error.
+
+  `list_agents`, `get_agent`, `get_agent_status` and the answers of the writes report
+  the release as these writes treat it (see "Ownership" in the README): `managed:
+  gitops` where the inventory lists it, from a GitRepository or from another source;
+  `helmrelease` where its labels are forged; and `unconfirmed`, with
+  `helmRelease.gitOpsUnconfirmed`, where the Kustomization has no inventory yet or
+  neither the caller nor the ServiceAccount may read it. Until the ServiceAccount has
+  the right, an organization's members therefore see their GitOps agents as
+  `unconfirmed`.
 - A content path can have no `kustomization.yaml`: git did not get it from
   `create_organization` in mode commit, for example for an organization created in mode
   apply. Flux then generates its kustomization from the files there, with `agent-manager/`
@@ -96,23 +128,38 @@ Secret. Commits, over MCP and REST, use the configured RFC 8693 manager App gran
   directory, and the organization's Kustomization would fail on a path that does not
   exist and prune nothing. Flux's generator lists YAML files only, so the `.gitkeep`
   changes nothing that Flux applies, and a delete of the organization removes it with the
-  rest of the content path. A content path with a `kustomization.yml`
-  or `Kustomization` also gets no `kustomization.yaml`, because Kustomize refuses a
-  directory with two kustomization files; but no write lists its objects in that file,
-  so Flux does not apply them. Where the content path has a `kustomization.yaml`, the
+  rest of the content path. Where the content path has a `kustomization.yaml`, the
   write lists its objects there, as before. Keep a kustomization file in a content
   path that has a `public/`: Flux's generated kustomization takes in every
   subdirectory, so without one the organization's own Kustomization would apply
   `public/` into the organization namespace. A public write into such a content path
   is refused (see [The public path](#the-public-path)).
 - `delete_agent` in mode commit of the last agent in such a content path (one with no
-  `kustomization.yaml`) also adds `<contentPrefix>/<name>/.gitkeep` when git does not
+  kustomization file) also adds `<contentPrefix>/<name>/.gitkeep` when git does not
   have it. Without it, the merge removes `agent-manager/` and with it the content path,
   and the organization's Kustomization fails on a path that does not exist before it
   prunes the agent's HelmRelease. With it, Flux builds the path as an empty
   kustomization and prunes the HelmRelease. This holds for every target of the agent
   tools, not only a content path (see "Write modes" in the README). A dry run shows the
   `.gitkeep` in `commit.files`.
+- An organization write in mode commit into a content path whose kustomization file is
+  a `kustomization.yml` or a `Kustomization`, with no `kustomization.yaml`, is refused
+  (`conflict`), also on a dry run, and nothing is written. agent-manager lists and
+  unlists an organization's objects only in a `kustomization.yaml`, and Flux builds
+  only what the other file lists: it would not apply an object that the write adds,
+  and a file that the write removes would stay listed there and fail the build. The
+  answer names the file and the way out: rename it to `kustomization.yaml`, then call
+  again. A content path with more than one kustomization file is refused too, and the
+  answer names the files: Kustomize refuses such a directory, so Flux applies nothing
+  of it. Keep one, named `kustomization.yaml`. `create_organization` and
+  `delete_organization` are not refused: they write the whole content path.
+- The agent tools hold the path above `agent-manager/` to a similar rule (see "Write
+  modes" in the README): where the content path's kustomization file is a
+  `kustomization.yml` or a `Kustomization`, an agent write in mode commit goes on only
+  when that file lists `agent-manager` in its resources, and it never changes that
+  file. There `delete_agent` of the last agent adds no `.gitkeep`: it keeps
+  `agent-manager/kustomization.yaml` with an empty list, so the directory that the file
+  lists stays, and Flux prunes the HelmRelease.
 - The admins are not a file of the content path: they are `spec.admins` of the
   organization's file, and agent-platform-operator binds them to `agent-platform:admin`
   in the organization namespace.
@@ -124,6 +171,52 @@ Secret. Commits, over MCP and REST, use the configured RFC 8693 manager App gran
   non-Secret object whose file name would contain `secret` or `credential` is refused.
 - The values the files carry are what git says: an update starts from the file in git,
   not from the live object, so the API server's defaults do not enter the repository.
+  The agent tools follow the same rule: `update_agent`, `update_agent_access` and
+  `set_agent_approval` in mode commit start from `spec.values` of the agent's file, so
+  a change that is merged and that Flux has not applied yet stays (see "Write modes"
+  in the README). A file that holds a second release of another namespace is refused
+  by these writes and by `delete_agent` in mode commit, which would remove it, only for
+  a caller who can read the organization's Kustomization: for other callers,
+  agent-manager cannot see its `spec.targetNamespace` or its inventory.
+
+## Objects that Flux applies
+
+The organization tools hold an existing object to the rule of the agent tools (see
+"Write modes" in the README): the object is applied from git when its
+`kustomize.toolkit.fluxcd.io/name|namespace` labels name a Kustomization that lists it
+in its `status.inventory`, read as the caller. Whoever may write an object may set its
+labels, so labels alone do not count. This holds for a model, a connector, an egress
+policy, a member binding and a credential's consumer, in the organization namespace
+and in the public namespace, and for the `Organization` in `update_organization`.
+Where the object's file lives stays the layout above: the objects path, the content
+path or the public path.
+
+| The Kustomization that the labels name | Mode `apply` | Mode `commit` |
+|---|---|---|
+| lists the object | refused (`gitops_owned`), naming the Kustomization | the pull request changes its file |
+| does not list it (forged labels), or the object carries no labels | written live | refused (`conflict`: written live, use mode `apply`), naming the cause |
+| is gone, or has recorded no inventory yet | refused (`gitops_owned`), naming the cause | refused (`conflict`), naming the cause: call again once Flux applied the Kustomization |
+| lists it and applies it from a source that is not a `GitRepository` | refused (`gitops_owned`), naming that source | refused (`invalid_request`), naming that source |
+| may not be read: by the caller, and, for the organization's own Kustomization, by agent-manager's ServiceAccount either | refused (`gitops_owned`): Flux may apply it | the pull request changes its file, as before the inventory rule: the labels alone count |
+
+- An organization's members may not read the organization's own Kustomization
+  (`agents-<name>`, `public-agents-<name>` in the Flux namespace). Where the caller's
+  read of it is refused, agent-manager reads it with its ServiceAccount, as for the
+  agent tools, and its inventory decides. The ServiceAccount reads no Kustomization of
+  another name for the caller, and never the installation's Kustomization of an
+  `Organization`. So where the caller may not read such a Kustomization, mode commit
+  takes the labels alone (the last row above), and mode apply refuses. The agent tools
+  answer `forbidden` there instead.
+- A credential follows its consumer: the credential form's mode is `commit` where the
+  consumer's Kustomization lists it or cannot be confirmed, and `apply` where it does
+  not list it, and the form's save in mode `apply` is refused only for a consumer that
+  Flux applies, or may.
+- `delete_organization` reads the `Organization`'s label alone, not the inventory: its
+  second step, Erase now, follows the merge that takes the organization out of the
+  installation Kustomization's inventory. So mode `apply` refuses the delete of a
+  labelled organization, and mode `commit` refuses an organization without the label.
+- What a listing reports (`fromGit` of a credential's consumer, `gitops` of an
+  organization) is the label alone: the listings do not read the inventory.
 
 ## The public path
 
@@ -135,7 +228,7 @@ branch name of its own (`agent-manager/public-<verb>-<name>`), so a public objec
 and an organization namespace's object of the same name do not wait for each other.
 
 - The organization tools (`set_organization_model`, `set_organization_connector`,
-  `set_organization_egress`, `delete_organization_object`,
+  `set_organization_egress_policy`, `delete_organization_object`,
   `replace_organization_credential` and the credential form's save) write the
   public path as they write the content path: its `kustomization.yaml` lists their
   files where it has one, keeps an empty list when the last one goes, and Flux
@@ -144,13 +237,16 @@ and an organization namespace's object of the same name do not wait for each oth
   organization namespace, but from `public-agents-<name>` or the public path: the
   public path while no Flux object of the public namespace names a target, the
   Kustomization `public-agents-<name>` that the release's Flux labels name when the
-  caller may read it, and the public path when the caller may not. The files go
-  under `agent-manager/` there.
+  caller may read it, and the public path when the caller may not, with the inventory
+  of `public-agents-<name>` read by agent-manager's ServiceAccount as for the
+  organization namespace. The files go under `agent-manager/` there.
 - A public write never lands outside the public path. A target that the caller
-  names (`repository`, `branch`, `path`) and that is not the public path is refused
-  (`invalid_request`), and so is a target that the Flux labels lead to
-  (`conflict`). Without the organizations commit mode, which names the public path,
-  mode commit refuses a public namespace (`unsupported`).
+  names (`repository`, `branch`, `path`) is refused where agent-manager finds another
+  one (`conflict`, naming the found target), and, where it finds none, when it is not
+  the public path (`invalid_request`). A target that the Flux labels lead to and that
+  is not the public path is refused too (`conflict`). Without the organizations commit
+  mode, which names the public path, mode commit refuses a public namespace
+  (`unsupported`).
 - The content path's `kustomization.yaml` never lists `public`, whatever the public
   write: gitops-commit's `layout.Build` would list the public path in the
   `kustomization.yaml` above it, the content path's, and agent-manager leaves that
@@ -163,6 +259,11 @@ and an organization namespace's object of the same name do not wait for each oth
   way out: add a `kustomization.yaml` there that lists its files and directories and
   not `public/`. A `kustomization.yml` or a `Kustomization` lists what Kustomize
   builds too, so a content path with one is not refused.
+- The public path's own kustomization file is held to the rules of the content path's:
+  an organization write into a public path whose kustomization file is a
+  `kustomization.yml` or a `Kustomization`, or that has more than one kustomization
+  file, is refused (`conflict`), and an agent write is refused unless that file lists
+  `agent-manager`.
 - An organization created in mode commit before the public path has no public path
   in git. The first public write creates it with its own file, and the Kustomization
   `public-agents-<name>` builds it from then on; Flux generates its kustomization from

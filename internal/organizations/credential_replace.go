@@ -74,7 +74,7 @@ func (s *Service) ReplaceCredential(ctx context.Context, req CredentialRequest) 
 		}
 		// The Secret lands where its consumers live: in git for objects Flux
 		// applies, live for objects written live.
-		if err := w.owned(live[reference.Kind+"/"+reference.Name], reference.Kind); err != nil {
+		if err := w.owned(ctx, live[reference.Kind+"/"+reference.Name], reference.Kind); err != nil {
 			return nil, err
 		}
 	}

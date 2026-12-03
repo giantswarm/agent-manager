@@ -57,6 +57,7 @@ MCP-server-writer half.
 | Update: merge into the HelmRelease values (`refreshSkills` re-pins git skills), validate, update. Over MCP split in three: `update_agent` (what it is), `update_agent_access` (what it reaches), `set_agent_approval`; see [tool approval](docs/tool-approval.md) | `PATCH /api/v1/agents/{ns}/{name}[?force=true]` | `update_agent`, `update_agent_access`, `set_agent_approval` | HelmRelease, approval grants |
 | The approval grants of a namespace's agents (a connector admin's Allow over that connector's Ask), optionally of one connector | — | `list_approval_grants` | no |
 | Delete: the HelmRelease; the OCIRepository only when nothing else references it | `DELETE /api/v1/agents/{ns}/{name}[?force=true&mode=&dryRun=]` | `delete_agent` | HelmRelease, OCIRepository, (bare Agent with force) |
+| Move an organization's agent between its organization namespace and its public namespace: its HelmRelease written in the target with the same values, then the source's deleted; see [public namespaces](docs/public-namespaces.md#moving-an-agent-between-the-two-namespaces) | — | `move_agent` | HelmRelease (both namespaces) |
 | Status verdict: the Agent's conditions, HelmRelease conditions/history, Warning events | `GET /api/v1/agents/{ns}/{name}/status` | `get_agent_status` | no |
 | Dry run of create/update: pinned skills, composed manifests + every violation | `POST /api/v1/agents/validate` | `validate_agent` | no |
 | kagent ModelConfigs of a namespace, with the namespace default (`default`), their `accepted` and `resolvedRefs` conditions and their `displayName`, `maxTokens`, `promptCaching` and `cacheTTL`, and the `credentialSecret` and `credentialKey` of their API key (names only) | `GET /api/v1/modelconfigs?namespace=` | `list_model_configs` | no |
@@ -100,7 +101,8 @@ policy whose name is taken (`set_organization_model`,
 operation creates an object that exists by then;
 `conflict` (409) covers an agent that "exists already", "suspended" and "bare
 Agent", the cases `force` overrides where documented;
-`gitops_owned` (409) is an apply-mode write to a release applied from git,
+`gitops_owned` (409) is an apply-mode write to a release, or an
+organization's object, applied from git,
 `auth_required` (401) a commit without the caller's GitHub authorization.
 
 ## What an agent is made of
@@ -491,20 +493,39 @@ unknown` and one sentence:
 
 ## Ownership and the meta agent's rule
 
-`list_agents` says how each agent is managed:
+`list_agents` says how each agent is managed (`managed`), and so do
+`get_agent` and the answers of the writes; `get_agent_status` says it in
+`helmRelease.gitOpsOwned` and `helmRelease.gitOpsUnconfirmed`. They report
+the ownership as the writes decide it: the release's Flux labels
+(`kustomize.toolkit.fluxcd.io/name` and `/namespace`) count only when the
+Kustomization that they name lists the release in its `status.inventory`
+(see [Write modes](#write-modes-apply-and-commit)). Where the caller may not
+read the organization's own Kustomization, agent-manager's ServiceAccount
+reads it, as for the writes. One request reads each Kustomization, and its
+GitRepository, once, whatever the number of agents in the answer.
 
 - `helmrelease` — a HelmRelease agent-manager (or the portal, or a hand-applied
-  manifest) owns: writable here.
-- `gitops` — the HelmRelease carries `kustomize.toolkit.fluxcd.io/name`: its
+  manifest) owns: writable here. This includes a release whose Flux labels
+  name a Kustomization that does not list it (forged or left-over labels):
+  mode `apply` writes it, and mode `commit` refuses it (`conflict`).
+- `gitops` — the Kustomization that the release's labels name lists it: its
   desired state lives in git and a live write would be undone on the next
-  reconciliation. `update_agent` and `delete_agent` refuse it in mode `apply`
-  with `gitops_owned`, `force` or not; mode `commit` changes it with a pull
-  request in the repository that owns it, and `validate_agent` (`update:
-  true`) follows the same rule, so the dry run of such a change names mode
-  `commit`. The
-  release may live in another namespace (the fleet's `sre-agent` releases sit
-  in `flux-giantswarm` with `targetNamespace: kagent`); the Agent's
-  provenance labels lead to it.
+  reconciliation. `helmRelease.gitOpsOwned` is `true`. `update_agent` and
+  `delete_agent` refuse it in mode `apply` with `gitops_owned`, `force` or
+  not; mode `commit` changes it with a pull request in the repository that
+  owns it, and `validate_agent` (`update: true`) follows the same rule, so the
+  dry run of such a change names mode `commit`. The release may live in
+  another namespace (the fleet's `sre-agent` releases sit in
+  `flux-giantswarm` with `targetNamespace: kagent`); the Agent's provenance
+  labels lead to it.
+- `unconfirmed` — the release's labels name a Kustomization that cannot
+  confirm them: it is gone, it has recorded no inventory yet, no reader may
+  read it, or the read failed. `helmRelease.gitOpsUnconfirmed` (and
+  `gitOpsUnconfirmed` in the summary) says why, and `helmRelease.gitOpsOwned`
+  is `false`. Flux may apply the release, so mode `apply` refuses it with
+  `gitops_owned`. Use mode `commit`: where agent-manager finds no target, it
+  takes one that you name with `repository`, `branch` and `path`, and its
+  answer says what else it needs.
 - `none` — a bare Agent with no HelmRelease behind it: nothing to write to;
   `delete_agent` removes it only with `force`.
 - `unknown`: a required Flux read was forbidden. `list_agents`, `get_agent`
@@ -559,14 +580,43 @@ standard manifests a kubectl or GitOps user would apply, returns them on
 
 - `apply` (default) writes live as the caller. It never writes a release
   applied from git: that answer is `gitops_owned`, naming `mode: commit` and
-  the repository and directory it would write.
+  the repository and directory it would write. A release is applied from git
+  when its `kustomize.toolkit.fluxcd.io/name|namespace` labels name a
+  Kustomization that lists it in its `status.inventory`. Whoever may write a
+  release may set its labels, so labels that the Kustomization does not list
+  do not count, and the release is written live. Labels that cannot be
+  confirmed still refuse: the Kustomization is gone, has recorded no inventory
+  yet, or the caller may not read it. An organization's own Kustomization,
+  which its members may not read, is read with agent-manager's ServiceAccount
+  for them, so its inventory decides for them too (see
+  [Organizations in commit mode](docs/organizations-commit-mode.md)).
 - `commit` writes the manifests as files and opens a pull request **as the
-  caller**; nothing is written live. The target is derived from Flux: the
-  `kustomize.toolkit.fluxcd.io/name|namespace` labels of the release (update,
+  caller**; nothing is written live. The target is derived from Flux by
+  [gitops-commit](https://github.com/giantswarm/gitops-commit)'s `target`
+  package: the Kustomization that the labels of the release name (update,
   delete) or, for a new agent, of the namespace's chart source, one of its
-  agent releases or the Namespace → the Kustomization's `spec.path` → its
-  GitRepository's URL and branch. Where nothing GitOps-owned lives yet,
-  `repository` (owner/name), `branch` and `path` name it. The files follow
+  agent releases or the Namespace, when its inventory lists that object → the
+  Kustomization's `spec.path` → its GitRepository's URL and branch. A release
+  that no Kustomization lists is refused (`conflict`: use mode apply), and so
+  is a Namespace whose Kustomization moves objects to another namespace
+  (`spec.targetNamespace`). A target that the caller names, with
+  `repository` (owner/name), `branch` and `path`, is taken only where
+  agent-manager finds no target of its own: no Kustomization lists the release
+  (or, for a new agent, the namespace's chart source, an agent release or the
+  Namespace), its labels cannot be confirmed, the Namespace's Kustomization
+  moves objects elsewhere, and, for an organization, there is no content path
+  or public path. Where agent-manager finds a target, the caller's must be the
+  same repository, branch and path, and another is refused (`conflict`) with
+  the found target named; so a caller cannot move the files of a release that
+  a Kustomization lists. A Flux read that fails, a refused one included, is
+  answered as without a named target, and so is a release whose Kustomization's
+  source gives no GitHub target. A release that its Kustomization applies from a
+  source that is not a GitRepository (an OCIRepository, a Bucket) is refused in
+  both modes, naming that source: Flux applies it from there, so a file in a
+  GitHub repository would not be applied. A new agent is no such release: where
+  the namespace's chart source or agent releases come from such a source,
+  agent-manager finds no target for it, and the caller's target is taken. This
+  holds for every write tool; `move_agent` takes no target. The files follow
   [gitops-commit](https://github.com/giantswarm/gitops-commit)'s `layout`, the
   one cluster-manager and model-manager write: an `agent-manager/` directory
   under that path, one file per object (`<agent>.yaml` for the HelmRelease,
@@ -574,13 +624,48 @@ standard manifests a kubectl or GitOps user would apply, returns them on
   `kustomization.yaml` and the parent's entry. An update rewrites the
   release's file and a delete removes it (and the chart source's when no
   other release uses it); a release defined elsewhere in the repository is
-  refused. A delete that removes the last file of `agent-manager/` also adds
+  refused. Git is the source of the values: `update_agent`,
+  `update_agent_access` and `set_agent_approval` start from `spec.values` of
+  the release's file on the base branch, not from the live release, so a
+  change that is merged and that Flux has not applied yet stays, and the
+  write's own change goes on top of it; the answer's `before` is the file's.
+  A file there that does not hold the agent's HelmRelease is refused with
+  `conflict`, naming the file, by these writes, by `delete_agent`, which
+  would remove that file, and by `move_agent`, which removes its source's.
+  This includes a second release of another
+  namespace: the file names a namespace other than the agent's, the
+  Kustomization sets no `spec.targetNamespace`, and its inventory lists that
+  release. A delete of that file would prune that release and leave the
+  agent's. agent-manager reads the Kustomization as the caller for this check.
+  `delete_agent` does not read the file's `spec.values`: it removes a file that
+  holds the agent's HelmRelease whatever its values are.
+  A target that the caller names where agent-manager finds none, and an
+  organization's content path for a caller who may not read the
+  organization's Kustomization, get no namespace check, and neither does a
+  file of another namespace that Flux has not applied yet. agent-manager does not resolve Flux's `postBuild` variables: a
+  value that holds one is checked as it is written.
+  `validate_agent` for an update checks the change against the live values
+  and needs no GitHub grant; `dryRun: true` on the write shows the file that
+  it commits. A delete that removes the last file of `agent-manager/` also adds
   `.gitkeep` to the path above it when that path is not the repository's root
   and has no `kustomization.yaml` and no `.gitkeep` in git: git keeps no empty
   directory, and the Kustomization
   would fail on a path that does not exist before it prunes the release; Flux
-  builds a path with no YAML file as an empty kustomization. A Kustomization
-  that does not prune leaves a removed release in
+  builds a path with no YAML file as an empty kustomization. The path above
+  `agent-manager/` must have a `kustomization.yaml`, or no kustomization file
+  (Flux then generates one), or a `kustomization.yml` or `Kustomization` that
+  lists `agent-manager` in its resources: agent-manager lists its directory
+  only in a `kustomization.yaml`, and Flux builds only what a kustomization
+  file lists. Any other `kustomization.yml` or `Kustomization` there, and a
+  path with more than one kustomization file, which Kustomize refuses, is
+  answered `conflict`, also on a dry run, with the files and the way out:
+  rename the file to `kustomization.yaml`, or list `agent-manager` in it.
+  agent-manager never changes that file. Where it lists the directory, a
+  delete of the last agent keeps `agent-manager/kustomization.yaml` with an
+  empty list, so Flux builds the directory and prunes the release. A
+  `kustomization.yml` or `Kustomization` in `agent-manager/` itself is refused
+  the same way: agent-manager would add a `kustomization.yaml` beside it. A
+  Kustomization that does not prune leaves a removed release in
   place, which the answer's `liveSteps` names. Each pull request has a head
   branch of its own, cut from the base: the agent's branch name
   (`agent-manager/<verb>-<namespace>-<name>`, verb `create`, `update` or
@@ -1110,8 +1195,19 @@ elsewhere that the rendered objects' Flux provenance labels
 the fleet's GitOps-owned `sre-agent` releases live in `flux-giantswarm` with
 `targetNamespace: kagent` — and any Generic-chart release in
 `--gitops-namespaces` with a `targetNamespace` in the managed set. Releases
-outside the managed namespaces, and releases applied by a Flux Kustomization
-(`kustomize.toolkit.fluxcd.io/name`), are read and never written.
+outside the managed namespaces, and releases and chart sources applied by a
+Flux Kustomization, are read and never written. A release or source is
+applied by one when its `kustomize.toolkit.fluxcd.io/name|namespace` labels
+name a Kustomization that lists it in its `status.inventory`, the rule of the
+agent tools (see "Write modes"): labels that the inventory does not list do
+not count, and the release is rewritten, or the source moved, as one without
+them. Labels that the run cannot confirm (the Kustomization is gone, has
+recorded no inventory yet, or the Job may not read it) keep the release or
+source unwritten, and its reason names the cause. The reason of a listed one
+names the Kustomization and, where the Job may read its `GitRepository`, the
+repository, branch and path its file lives in. `serve`, which moves the agent
+chart source it created to the configured range on start, holds that source
+to the same rule.
 
 ### 1.x → 2.x values
 
@@ -1284,7 +1380,11 @@ ServiceAccount) needs, in the managed namespaces: `helmreleases` and
   the CRD deletion while objects exist outside the managed namespaces.
 
 In the namespaces the provenance labels and `--gitops-namespaces` name:
-`helmreleases` and `ocirepositories` get/list. Skill refs (0.x → 1.x) are
+`helmreleases` and `ocirepositories` get/list. In the namespaces the Flux
+labels of the releases and sources name: `kustomizations` of
+`kustomize.toolkit.fluxcd.io` get, without which every labelled release and
+source stays unwritten, and `gitrepositories` of `source.toolkit.fluxcd.io`
+get, without which the report names no repository. Skill refs (0.x → 1.x) are
 resolved through the GitHub API (`--skills-github-api`, `GITHUB_TOKEN`) as
 `list_skills` does; without a token public repositories resolve and a private
 ref is reported as pending. The Job also needs egress to the chart registry,

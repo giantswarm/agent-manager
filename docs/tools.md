@@ -26,6 +26,7 @@ Generated from the registered tools (`make tools-doc`); through muster every too
 | `list_organizations` | read-only |
 | `list_sessions` | read-only |
 | `list_skills` | read-only |
+| `move_agent` | write, destructive |
 | `remove_organization_member` | write, destructive |
 | `replace_organization_credential` | write, destructive |
 | `set_agent_approval` | write, destructive |
@@ -271,7 +272,7 @@ name is the DNS-1123 name the person chose, never derived from displayName. mode
       "type": "boolean"
     },
     "repository": {
-      "description": "mode commit: the repository (owner/name). Omit it for the namespace's Flux Kustomization or, for an organization, its content path. Needs branch.",
+      "description": "mode commit: the repository (owner/name), only where agent-manager finds no target of its own (Flux, content path); another is refused. Needs branch.",
       "type": "string"
     },
     "skills": {
@@ -493,7 +494,7 @@ The chart's shared OCIRepository goes too when nothing else in the namespace use
       "type": "boolean"
     },
     "repository": {
-      "description": "mode commit: the repository (owner/name) to commit to where no Flux Kustomization owns the namespace yet. Needs branch.",
+      "description": "mode commit: the repository (owner/name), only where no Flux Kustomization lists the agent; another than the one found is refused. Needs branch.",
       "type": "string"
     }
   },
@@ -835,7 +836,7 @@ detail: transcript (default) clips tool arguments and gives tool results as stub
 ```text
 List the agents of a namespace, one summary each: model, Harness, toolset, readiness and how it is managed.
 
-managed: helmrelease is writable here; gitops needs mode commit; platform is read-only; none is a bare Agent; unknown means Flux unreadable and ownership unknown (releaseWithheld explains). default: true marks the default agent to preselect. implicitFullAccess: true means every gateway tool is visible and a toolset is still needed (update_agent). toolsetBound: true binds the toolset at session start; else the runtime declares it. Prompt, skills, plugins and values come from get_agent.
+managed: helmrelease is writable; gitops, and unconfirmed (Flux labels unconfirmed, gitOpsUnconfirmed says why), need mode commit; platform is read-only; none is a bare Agent; unknown: Flux unreadable (releaseWithheld). default: true marks the agent to preselect. implicitFullAccess: true: every gateway tool is visible, a toolset is needed (update_agent). toolsetBound: true binds the toolset at session start, else the runtime declares it. Prompt, skills, plugins and values: get_agent.
 ```
 
 ```json
@@ -1123,6 +1124,56 @@ Per repository: the ref read, the commit it resolved to (what a skills entry pin
 }
 ```
 
+## `move_agent`
+
+```text
+Move an organization's agent between its organization namespace and its public namespace, as you.
+
+to: public shares it with every person, private takes it back. Writes its HelmRelease in the target with the same values, then deletes the source, and kagent its Sessions, every person's. Needs writes in both namespaces (the organization's admins). Moves no MCP server, keeps the tool list. dryRun names your Sessions that go, counts others' where kagent lets you, names tool-list servers outside the public namespaces and grants, which stay. A name the target holds is refused.
+```
+
+```json
+{
+  "additionalProperties": false,
+  "properties": {
+    "dryRun": {
+      "description": "Return what the write would do, the manifests and with mode commit the pull request's files, and write nothing (default false).",
+      "type": "boolean"
+    },
+    "mode": {
+      "description": "apply (default): write live as you; a release applied from git is refused with gitops_owned. commit: open a pull request as you.",
+      "enum": [
+        "apply",
+        "commit"
+      ],
+      "type": "string"
+    },
+    "name": {
+      "description": "Agent name, in both namespaces",
+      "type": "string"
+    },
+    "organization": {
+      "description": "The organization's name (list_organizations)",
+      "type": "string"
+    },
+    "to": {
+      "description": "public: from the organization namespace to its public namespace; private: back",
+      "enum": [
+        "public",
+        "private"
+      ],
+      "type": "string"
+    }
+  },
+  "required": [
+    "name",
+    "organization",
+    "to"
+  ],
+  "type": "object"
+}
+```
+
 ## `remove_organization_member`
 
 ```text
@@ -1301,7 +1352,7 @@ settings names entries of the agent's tools ({"tool:x": "Allow"}; "" removes a s
       "type": "boolean"
     },
     "repository": {
-      "description": "mode commit: the repository (owner/name) to commit to where no Flux Kustomization owns the namespace yet. Needs branch.",
+      "description": "mode commit: the repository (owner/name), only where no Flux Kustomization lists the agent; another than the one found is refused. Needs branch.",
       "type": "string"
     },
     "settings": {
@@ -1780,7 +1831,7 @@ Change what an agent is: name, description, prompt, model, tags, labels, annotat
       "type": "boolean"
     },
     "repository": {
-      "description": "mode commit: the repository (owner/name) to commit to where no Flux Kustomization owns the namespace yet. Needs branch.",
+      "description": "mode commit: the repository (owner/name), only where no Flux Kustomization lists the agent; another than the one found is refused. Needs branch.",
       "type": "string"
     },
     "systemMessage": {
@@ -1951,7 +2002,7 @@ Only fields passed change; a list replaces the whole value. Presets: preset:read
       "type": "boolean"
     },
     "repository": {
-      "description": "mode commit: the repository (owner/name) to commit to where no Flux Kustomization owns the namespace yet. Needs branch.",
+      "description": "mode commit: the repository (owner/name), only where no Flux Kustomization lists the agent; another than the one found is refused. Needs branch.",
       "type": "string"
     },
     "skills": {

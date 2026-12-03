@@ -36,11 +36,15 @@ info:
     Write modes: every write takes `dryRun` (return what would be written,
     write nothing) and `mode`. `apply` (the default) writes live as the caller
     and never writes an agent whose HelmRelease is applied by a Flux
-    Kustomization (`managed: gitops`): that is `409 gitops_owned`, naming
-    `mode: commit` and the repository and directory it would write. `commit`
+    Kustomization (`managed: gitops`), or whose Flux labels the Kustomization
+    cannot confirm (`managed: unconfirmed`): that is `409 gitops_owned`, naming
+    `mode: commit` and, for `gitops`, the repository and directory it would
+    write. `commit`
     writes the manifests as files into `agent-manager/` under the directory the
     owning Kustomization builds from (or under `path` of the `repository` and
-    `branch` the caller names) and opens a pull request as the caller, with
+    `branch` the caller names, only where agent-manager finds no target of its
+    own; another than the one it finds is `409 conflict`) and opens a pull
+    request as the caller, with
     the caller's grant of the GitHub App fetched from muster's broker; nothing
     is written live. Without that grant commit answers `401 auth_required`
     naming the App; where the
@@ -80,7 +84,10 @@ info:
     `organization` and `cluster` on them name a workload cluster, which a
     public namespace has none of. `GET /api/v1/agents?public=true`, without
     a namespace, lists every public namespace's agents, and the credential
-    route takes `public`. The MCP tools take `public` beside `organization`.
+    route takes `public`. The MCP tools take `public` beside `organization`,
+    but `move_agent`, which acts in both namespaces of an organization and
+    takes `to` (`public` or `private`) in its place. `move_agent` is an MCP
+    tool only: no route moves an agent.
 servers:
   - url: /
 tags:
@@ -367,7 +374,7 @@ paths:
           schema: { type: boolean }
         - { name: mode, in: query, schema: { type: string, enum: [apply, commit] } }
         - { name: dryRun, in: query, schema: { type: boolean } }
-        - { name: repository, in: query, description: "commit target owner/name where no Kustomization owns the namespace", schema: { type: string } }
+        - { name: repository, in: query, description: "commit target owner/name, only where no Kustomization lists the agent; another than the one found is 409 conflict", schema: { type: string } }
         - { name: branch, in: query, schema: { type: string } }
         - { name: path, in: query, schema: { type: string } }
       responses:
@@ -1166,7 +1173,7 @@ components:
         annotations: { type: object, additionalProperties: { type: string } }
         mode: { type: string, enum: [apply, commit], default: apply }
         dryRun: { type: boolean, description: Return what would be written and write nothing }
-        repository: { type: string, description: "mode commit: owner/name to commit to where no Flux Kustomization owns the namespace; needs branch" }
+        repository: { type: string, description: "mode commit: owner/name, only where agent-manager finds no target (a Flux Kustomization's, an organization's content path); another than the one found is 409 conflict; needs branch" }
         branch: { type: string, description: "mode commit with repository: the base branch" }
         path: { type: string, description: "mode commit with repository: the directory a Kustomization builds from; files go to its agent-manager/ subdirectory" }
     Update:
@@ -1196,7 +1203,7 @@ components:
         force: { type: boolean, description: Write a suspended release; a GitOps-owned one is never written live }
         mode: { type: string, enum: [apply, commit], default: apply }
         dryRun: { type: boolean, description: Return what would be written and write nothing }
-        repository: { type: string, description: "mode commit: owner/name to commit to where no Flux Kustomization owns the namespace; needs branch" }
+        repository: { type: string, description: "mode commit: owner/name, only where agent-manager finds no target (a Flux Kustomization's, an organization's content path); another than the one found is 409 conflict; needs branch" }
         branch: { type: string, description: "mode commit with repository: the base branch" }
         path: { type: string, description: "mode commit with repository: the directory a Kustomization builds from; files go to its agent-manager/ subdirectory" }
     Condition:
@@ -1241,7 +1248,8 @@ components:
         chartVersion: { type: string }
         lastAttemptedRevision: { type: string }
         suspended: { type: boolean }
-        gitOpsOwned: { type: boolean }
+        gitOpsOwned: { type: boolean, description: "The Flux Kustomization that the release's labels (kustomize.toolkit.fluxcd.io/name and /namespace) name lists it in its inventory, read as the caller, or by agent-manager's ServiceAccount for an organization's own Kustomization the caller may not read: mode apply refuses it (managed is gitops unless platform). False for labels that the Kustomization does not list (forged or left over), which mode apply writes" }
+        gitOpsUnconfirmed: { type: string, description: "Why the release's Flux labels cannot be confirmed: the Kustomization they name is gone, has recorded no inventory yet, or no reader may read it, or the read failed. Flux may apply the release, so mode apply refuses it (gitops_owned): use mode commit. managed is unconfirmed unless platform, and gitOpsOwned is false. Absent when the labels are confirmed either way, or when the release carries none" }
         deleting: { type: boolean, description: helm-controller is uninstalling the release; the Agent disappears with it }
         chartRef:
           type: object
@@ -1268,8 +1276,9 @@ components:
         connectors: { $ref: "#/components/schemas/Connectors" }
         implicitFullAccess: { type: boolean }
         ready: { type: [boolean, "null"] }
-        managed: { type: string, enum: [helmrelease, gitops, platform, none, unknown] }
+        managed: { type: string, enum: [helmrelease, gitops, unconfirmed, platform, none, unknown] }
         default: { type: boolean, description: "The installation's default agent (label agent-platform.giantswarm.io/default); clients preselect it. Absent when not" }
+        gitOpsUnconfirmed: { type: string, description: "The HelmRelease's gitOpsUnconfirmed: why its Flux labels cannot be confirmed (managed is unconfirmed)" }
         suspended: { type: boolean, description: The HelmRelease is suspended (absent when not) }
         deleting: { type: boolean, description: helm-controller is uninstalling the release (absent when not) }
         releaseReason: { type: string, description: The HelmRelease's Ready reason, when it is not Ready }
@@ -1309,7 +1318,10 @@ components:
         approvalEnforced: { type: boolean, description: "approvalEnforcement as a boolean: true when enforced, false when not-enforced, absent while pending" }
         ready: { type: [boolean, "null"], description: The Agent's verdict (Ready and the desired revision is the latest successful one); null while unreported }
         status: { $ref: "#/components/schemas/ObjectStatus" }
-        managed: { type: string, enum: [helmrelease, gitops, platform, none, unknown] }
+        managed:
+          type: string
+          enum: [helmrelease, gitops, unconfirmed, platform, none, unknown]
+          description: "helmrelease: writable in mode apply, also where Flux labels name a Kustomization that does not list the release. gitops: the Kustomization that the release's Flux labels name lists it; mode apply refuses it, mode commit changes it. unconfirmed: that Kustomization cannot confirm the labels (helmRelease.gitOpsUnconfirmed says why); mode apply refuses it, use mode commit. platform: shipped with the Agent Platform, read-only. none: a bare Agent. unknown: a required Flux read was forbidden (releaseWithheld). The ownership is the one the writes decide: one request reads each Kustomization once"
         default: { type: boolean, description: "The installation's default agent (label agent-platform.giantswarm.io/default); clients preselect it. Absent when not" }
         helmRelease: { $ref: "#/components/schemas/HelmReleaseRef" }
         values: { type: object, description: The HelmRelease's inline values (the chart contract) }
@@ -1422,7 +1434,8 @@ components:
             exists: { type: boolean }
             ready: { type: [boolean, "null"] }
             suspended: { type: boolean }
-            gitOpsOwned: { type: boolean }
+            gitOpsOwned: { type: boolean, description: "As HelmReleaseRef.gitOpsOwned" }
+            gitOpsUnconfirmed: { type: string, description: "As HelmReleaseRef.gitOpsUnconfirmed" }
             deleting: { type: boolean }
             conditions: { type: array, items: { $ref: "#/components/schemas/Condition" } }
             history:

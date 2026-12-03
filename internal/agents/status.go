@@ -86,7 +86,7 @@ func (s *Service) status(ctx context.Context, site *site, name string) (*Status,
 	}
 	st := &Status{Name: name, Namespace: ns, Target: site.loc.Target, Agent: objectStatusOf(obj), ReleaseWithheld: withheld}
 	if withheld == "" {
-		st.HelmRelease = helmReleaseStatus(hr)
+		st.HelmRelease = helmReleaseStatus(hr, s.ownership(ctx, site, hr))
 	}
 	st.Events = s.warningEvents(ctx, site.agentClient, ns, name)
 	if site.loc.IsSet() {
@@ -158,12 +158,13 @@ func objectReady(os *ObjectStatus) *bool {
 	return boolPtr(*os.Ready && os.DesiredRevision == os.LatestSuccessfulRevision)
 }
 
-func helmReleaseStatus(hr *unstructured.Unstructured) *HelmReleaseStatus {
+// helmReleaseStatus is the state of hr, whose ownership is own.
+func helmReleaseStatus(hr *unstructured.Unstructured, own releaseOwnership) *HelmReleaseStatus {
 	if hr == nil {
 		return &HelmReleaseStatus{Exists: false}
 	}
 	conds := conditionsOfObject(hr)
-	out := &HelmReleaseStatus{Exists: true, Conditions: conds, Ready: conditionStatus(conds, conditionReady), GitOpsOwned: gitOpsOwnedHR(hr), Deleting: hr.GetDeletionTimestamp() != nil}
+	out := &HelmReleaseStatus{Exists: true, Conditions: conds, Ready: conditionStatus(conds, conditionReady), GitOpsOwned: own.gitOps, GitOpsUnconfirmed: own.unconfirmed, Deleting: hr.GetDeletionTimestamp() != nil}
 	out.Suspended, _, _ = unstructured.NestedBool(hr.Object, "spec", "suspend")
 	out.LastAttemptedRevision, _, _ = unstructured.NestedString(hr.Object, "status", "lastAttemptedRevision")
 	if history, found, _ := unstructured.NestedSlice(hr.Object, "status", "history"); found {

@@ -200,6 +200,11 @@ func TestPublicReachesThePublicNamespaceOnEveryTool(t *testing.T) {
 		if _, ok := props[argOrganization]; !ok {
 			continue
 		}
+		if name == ToolMoveAgent {
+			// It acts in both namespaces: to names the target, never public.
+			require.NotContains(t, props, argPublic)
+			continue
+		}
 		require.Contains(t, props, argPublic, "%s takes organization and not public", name)
 		names = append(names, name)
 	}

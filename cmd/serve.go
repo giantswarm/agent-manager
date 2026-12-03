@@ -476,6 +476,10 @@ func runServe(ctx context.Context, o *serveOptions) error {
 			CredentialUIURL:       o.credentialUIURL,
 			CredentialOperations:  credentialOperations,
 			Sessions:              sessions,
+			// The organization's own Kustomization, which its members may
+			// not read, read with the ServiceAccount where the platform
+			// grants it, as for the agent tools.
+			KustomizationReader: clients.Dynamic(),
 		}, log)
 	} else if o.orgsRepository != "" {
 		return fmt.Errorf("--organizations-repository needs --multi-tenant or --credential-ui-url: it is where the organization and installation model tools commit")
@@ -585,6 +589,9 @@ func runServe(ctx context.Context, o *serveOptions) error {
 		// An organization's first agent in commit mode goes where the
 		// organization tools commit its contents.
 		OrganizationContent: organizationContentOrNil(orgs),
+		// The organization's own Kustomization, which its members may not
+		// read, read with the ServiceAccount where the platform grants it.
+		KustomizationReader: clients.Dynamic(),
 	}, log)
 
 	srvCfg := server.Config{Addr: o.listen, MCPEnabled: o.mcpEnabled, MCPPath: o.mcpPath}

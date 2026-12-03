@@ -16,6 +16,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+
+	"github.com/giantswarm/gitops-commit/target"
 )
 
 // Sentinel errors the API layers map to HTTP statuses and MCP error codes.
@@ -101,10 +103,12 @@ const (
 	// labels helm-controller stamps on every object a release renders.
 	HelmReleaseNameLabel      = "helm.toolkit.fluxcd.io/name"
 	HelmReleaseNamespaceLabel = "helm.toolkit.fluxcd.io/namespace"
-	// KustomizationNameLabel marks a HelmRelease whose desired state lives in
-	// git (applied by a Flux Kustomization): a live write would be undone on
-	// the next reconciliation.
-	KustomizationNameLabel = "kustomize.toolkit.fluxcd.io/name"
+	// KustomizationNameLabel names the Flux Kustomization that applies an
+	// object from git, beside KustomizationNamespaceLabel. Whoever may write an
+	// object may set it, so the writes count it only when that Kustomization
+	// lists the object in its inventory (gitOpsRefusal, ownerLocation), and
+	// the views report a release as the writes decide it (ownership).
+	KustomizationNameLabel = target.LabelKustomizeName
 	// PlatformManagedByLabel / PlatformManagedByValue mark a HelmRelease or
 	// an Agent the Agent Platform ships: no write of agent-manager reaches it.
 	PlatformManagedByLabel = "agent-platform.giantswarm.io/managed-by"
@@ -139,9 +143,18 @@ const (
 const (
 	// ManagedHelmRelease: a HelmRelease owns the agent and can be written live.
 	ManagedHelmRelease = "helmrelease"
-	// ManagedGitOps: the owning HelmRelease is applied by a Flux Kustomization;
-	// changes belong in git (the meta agent opens a PR instead).
+	// ManagedGitOps: the Flux Kustomization that the owning HelmRelease's
+	// labels name lists it in its inventory; changes belong in git (mode
+	// commit), and mode apply refuses it. A release whose labels that
+	// Kustomization does not list (forged or left over) is ManagedHelmRelease:
+	// mode apply writes it.
 	ManagedGitOps = "gitops"
+	// ManagedUnconfirmed: the owning HelmRelease's labels name a Flux
+	// Kustomization that cannot confirm them: it is gone, has recorded no
+	// inventory yet, or no reader may read it (HelmReleaseRef.GitOpsUnconfirmed
+	// says why). Flux may apply the release, so mode apply refuses it
+	// (gitops_owned): mode commit is the way to change it.
+	ManagedUnconfirmed = "unconfirmed"
 	// ManagedNone: a bare Agent object with no HelmRelease behind it.
 	ManagedNone = "none"
 	// ManagedUnknown: the caller may not read the HelmReleases, so whether
@@ -436,7 +449,13 @@ type HelmReleaseRef struct {
 	ChartVersion          string `json:"chartVersion,omitempty"`
 	LastAttemptedRevision string `json:"lastAttemptedRevision,omitempty"`
 	Suspended             bool   `json:"suspended"`
-	GitOpsOwned           bool   `json:"gitOpsOwned"`
+	// GitOpsOwned: the Flux Kustomization that the release's labels name
+	// lists it in its inventory (Agent.Managed is gitops unless platform).
+	GitOpsOwned bool `json:"gitOpsOwned"`
+	// GitOpsUnconfirmed says why the release's Flux labels cannot be
+	// confirmed (Agent.Managed is unconfirmed unless platform); absent when
+	// they can, or when it carries none.
+	GitOpsUnconfirmed string `json:"gitOpsUnconfirmed,omitempty"`
 	// Deleting is true while helm-controller uninstalls the release (the
 	// HelmRelease carries a deletionTimestamp); the template disappears with
 	// it.
@@ -590,7 +609,8 @@ type Agent struct {
 	Ready *bool `json:"ready"`
 	// Status is the Agent object's status, when it exists.
 	Status *ObjectStatus `json:"status,omitempty"`
-	// Managed is helmrelease, gitops, platform or none.
+	// Managed is helmrelease, gitops, unconfirmed, platform, none or
+	// unknown.
 	Managed string `json:"managed"`
 	// Default: the installation's default agent, which clients preselect.
 	Default     bool            `json:"default,omitempty"`
@@ -642,6 +662,8 @@ type AgentSummary struct {
 	ReleaseReason   string `json:"releaseReason,omitempty"`
 	ReleaseMessage  string `json:"releaseMessage,omitempty"`
 	ReleaseWithheld string `json:"releaseWithheld,omitempty"`
+	// GitOpsUnconfirmed is HelmReleaseRef.GitOpsUnconfirmed.
+	GitOpsUnconfirmed string `json:"gitOpsUnconfirmed,omitempty"`
 }
 
 // Summary is the agent as an AgentSummary.
@@ -680,6 +702,7 @@ func (a Agent) Summary() AgentSummary {
 	if hr := a.HelmRelease; hr != nil {
 		s.Suspended = hr.Suspended
 		s.Deleting = hr.Deleting
+		s.GitOpsUnconfirmed = hr.GitOpsUnconfirmed
 		if hr.Ready != nil && !*hr.Ready {
 			s.ReleaseReason = hr.Reason
 			s.ReleaseMessage = hr.Message
@@ -887,6 +910,7 @@ type HelmReleaseStatus struct {
 	Ready                 *bool                `json:"ready"`
 	Suspended             bool                 `json:"suspended"`
 	GitOpsOwned           bool                 `json:"gitOpsOwned"`
+	GitOpsUnconfirmed     string               `json:"gitOpsUnconfirmed,omitempty"`
 	Deleting              bool                 `json:"deleting"`
 	Conditions            []Condition          `json:"conditions,omitempty"`
 	History               []HelmReleaseHistory `json:"history,omitempty"`

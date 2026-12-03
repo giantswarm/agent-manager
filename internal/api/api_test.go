@@ -363,9 +363,11 @@ var wantHints = map[string]hints{
 	ToolSetAgentApproval:   annotations(writes, destructive, idempotent, closedWorld),
 	ToolListApprovalGrants: annotations(readOnly, additive, notIdempotent, closedWorld),
 	ToolDeleteAgent:        annotations(writes, destructive, notIdempotent, closedWorld),
-	ToolListSessions:       annotations(readOnly, additive, notIdempotent, closedWorld),
-	ToolGetSession:         annotations(readOnly, additive, notIdempotent, closedWorld),
-	ToolGetSessionTurn:     annotations(readOnly, additive, notIdempotent, closedWorld),
+	// move_agent deletes the source, and kagent the agent's Sessions with it.
+	ToolMoveAgent:      annotations(writes, destructive, notIdempotent, closedWorld),
+	ToolListSessions:   annotations(readOnly, additive, notIdempotent, closedWorld),
+	ToolGetSession:     annotations(readOnly, additive, notIdempotent, closedWorld),
+	ToolGetSessionTurn: annotations(readOnly, additive, notIdempotent, closedWorld),
 	// start_session messages an agent, which acts on the world with its tools.
 	ToolStartSession: annotations(writes, additive, notIdempotent, openWorld),
 	// delete_session ends a conversation for good, so clients ask first.
@@ -458,6 +460,11 @@ func TestMCPToolsMirrorREST(t *testing.T) {
 				assert.Contains(t, tool.InputSchema.Properties, arg, "%s takes %s", tool.Name, arg)
 			}
 			assert.Equal(t, []any{agents.ModeApply, agents.ModeCommit}, tool.InputSchema.Properties["mode"].(map[string]any)["enum"])
+		case ToolMoveAgent:
+			// Both sides of a move take the target agent-manager finds.
+			for _, arg := range []string{"repository", "branch", "path"} {
+				assert.NotContains(t, tool.InputSchema.Properties, arg, "%s takes no commit target", tool.Name)
+			}
 		case ToolStartSession:
 			assert.ElementsMatch(t, []string{"name"}, tool.InputSchema.Required, "message is optional")
 			assert.Contains(t, tool.InputSchema.Properties, "message")

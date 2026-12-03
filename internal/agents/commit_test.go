@@ -17,7 +17,9 @@ import (
 	"github.com/stretchr/testify/require"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
+	"sigs.k8s.io/yaml"
 )
 
 var (
@@ -28,26 +30,14 @@ var (
 
 // gitOpsFixture is seeded() with the namespace's agents applied from git:
 // Kustomization flux-system/agents builds ./agents of giantswarm/fleet on
-// main, and it applies the chart source and the release "gitops", whose file
-// agent-manager's directory carries. The caller holds a GitHub grant.
+// main, and it applies, and lists in its inventory, the chart source and the
+// release "gitops", whose file agent-manager's directory carries. The caller
+// holds a GitHub grant.
 func gitOpsFixture(t *testing.T, prune bool) (*fixture, *commit.Fake, context.Context) {
 	t.Helper()
 	f := seeded(t)
-	fake := commit.NewFake()
-	f.svc.cfg.GitHub = func(token string) (GitHubRemote, error) {
-		require.Equal(t, "ghu_person", token)
-		return fake, nil
-	}
-	mustCreate(t, f, ksGVR, &unstructured.Unstructured{Object: map[string]any{
-		"apiVersion": "kustomize.toolkit.fluxcd.io/v1", "kind": "Kustomization",
-		"metadata": map[string]any{"name": "agents", "namespace": "flux-system"},
-		"spec":     map[string]any{"path": "./agents", "prune": prune, "sourceRef": map[string]any{"kind": "GitRepository", "name": "fleet"}},
-	}})
-	mustCreate(t, f, gitRepoGVR, &unstructured.Unstructured{Object: map[string]any{
-		"apiVersion": "source.toolkit.fluxcd.io/v1", "kind": "GitRepository",
-		"metadata": map[string]any{"name": "fleet", "namespace": "flux-system"},
-		"spec":     map[string]any{"url": "https://github.com/giantswarm/fleet", "ref": map[string]any{"branch": "main"}},
-	}})
+	fake := fromGit(t, f, prune)
+	listIn(t, f, "flux-system", "agents", sourceID("kagent"), releaseID("kagent", "gitops"))
 	flux := map[string]any{KustomizationNameLabel: "agents", KustomizationNamespaceLabel: "flux-system"}
 	src, err := f.dyn.Resource(ociGVR).Namespace("kagent").Get(context.Background(), "agent", metav1.GetOptions{})
 	require.NoError(t, err)
@@ -62,10 +52,34 @@ func gitOpsFixture(t *testing.T, prune bool) (*fixture, *commit.Fake, context.Co
 		"agents/agent-manager/agent.yaml":         []byte(ToYAML(BuildOCIRepository("kagent", f.svc.cfg.Compose))),
 		"agents/agent-manager/gitops.yaml":        []byte(ToYAML(BuildHelmRelease("gitops", "kagent", values, f.svc.cfg.Compose))),
 	})
+	return f, fake, context.Background()
+}
+
+// fromGit gives f the Kustomization flux-system/agents, which builds ./agents
+// of giantswarm/fleet on main and has recorded no inventory yet (listIn adds
+// to it), and the caller a GitHub grant whose remote is the returned fake,
+// with no branch yet.
+func fromGit(t *testing.T, f *fixture, prune bool) *commit.Fake {
+	t.Helper()
+	fake := commit.NewFake()
+	f.svc.cfg.GitHub = func(token string) (GitHubRemote, error) {
+		require.Equal(t, "ghu_person", token)
+		return fake, nil
+	}
 	f.svc.cfg.GitHubUser = func(context.Context) (*GitHubUserAccessToken, error) {
 		return &GitHubUserAccessToken{Login: "jane", Token: "ghu_person", App: "agent-manager"}, nil // #nosec G101 -- fixture grant
 	}
-	return f, fake, context.Background()
+	mustCreate(t, f, ksGVR, &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": "kustomize.toolkit.fluxcd.io/v1", "kind": "Kustomization",
+		"metadata": map[string]any{"name": "agents", "namespace": "flux-system"},
+		"spec":     map[string]any{"path": "./agents", "prune": prune, "sourceRef": map[string]any{"kind": "GitRepository", "name": "fleet"}},
+	}})
+	mustCreate(t, f, gitRepoGVR, &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": "source.toolkit.fluxcd.io/v1", "kind": "GitRepository",
+		"metadata": map[string]any{"name": "fleet", "namespace": "flux-system"},
+		"spec":     map[string]any{"url": "https://github.com/giantswarm/fleet", "ref": map[string]any{"branch": "main"}},
+	}})
+	return fake
 }
 
 func filesByPath(c *CommitResult) map[string]CommitFile {
@@ -242,9 +256,10 @@ func organizationFixture(t *testing.T) (*fixture, *commit.Fake, context.Context)
 // the organization tools commit its contents: no chart source, agent release or
 // Namespace of its namespace is applied from git yet. The organization's
 // Kustomization cannot apply a chart source, so the namespace must have
-// agent-platform-operator's live one. A repository the caller names wins over
-// the content path, and so does the Kustomization that applies the
-// namespace's chart source.
+// agent-platform-operator's live one. The content path is a target that
+// agent-manager finds: a target the caller names must be that one, and
+// another is refused naming it. The Kustomization that applies the
+// namespace's chart source wins over the content path.
 func TestCommitCreatePutsAnOrganizationsFirstAgentInItsContentPath(t *testing.T) {
 	f, fake, ctx := organizationFixture(t)
 	fake.AddBranch(orgRepo, "main", map[string][]byte{orgContent + "/kustomization.yaml": []byte("resources: []\n")})
@@ -278,16 +293,22 @@ func TestCommitCreatePutsAnOrganizationsFirstAgentInItsContentPath(t *testing.T)
 
 	spec.DryRun = true
 	spec.Repository, spec.Branch, spec.Path = "giantswarm/fleet", "main", "tenants"
+	_, err = f.svc.Create(ctx, spec)
+	require.ErrorIs(t, err, ErrConflict, "a target other than the content path")
+	assert.Contains(t, err.Error(), `repository giantswarm/mc-config, branch main, path "agent-platform/organizations/pay"`)
+	spec.Repository, spec.Branch, spec.Path = "giantswarm/mc-config", "main", orgContent
 	dry, err = f.svc.Create(ctx, spec)
 	require.NoError(t, err)
-	assert.Equal(t, "giantswarm/fleet", dry.Commit.Repository, "the caller's target wins")
-	assert.Equal(t, "tenants/agent-manager", dry.Commit.Directory)
+	assert.Equal(t, "agent-platform/organizations/pay/agent-manager", dry.Commit.Directory, "the content path, named by the caller")
+	assert.NotContains(t, filesByPath(dry.Commit), "agent-platform/organizations/pay/agent-manager/agent.yaml", "the content path takes no chart source")
+	assert.Len(t, fake.PullRequests(), 1, "a refused create opens nothing")
 
 	src, err := f.dyn.Resource(ociGVR).Namespace(orgNS).Get(ctx, "agent", metav1.GetOptions{})
 	require.NoError(t, err)
 	src.SetLabels(map[string]string{KustomizationNameLabel: "agents", KustomizationNamespaceLabel: "flux-system"})
 	_, err = f.dyn.Resource(ociGVR).Namespace(orgNS).Update(ctx, src, metav1.UpdateOptions{})
 	require.NoError(t, err)
+	listIn(t, f, "flux-system", "agents", sourceID(orgNS))
 	spec.Repository, spec.Branch, spec.Path = "", "", ""
 	dry, err = f.svc.Create(ctx, spec)
 	require.NoError(t, err)
@@ -301,8 +322,10 @@ func TestCommitCreatePutsAnOrganizationsFirstAgentInItsContentPath(t *testing.T)
 // can read it gets its target. An organization's members may not read it:
 // create, update and delete in mode commit then go to the content path that
 // Kustomization builds from, as the first agent did, with no chart source file
-// and no Kustomization named in the answer. A refused read of a Kustomization
-// of another name stays forbidden.
+// and no Kustomization named in the answer; such an update keeps the rule of
+// before giantswarm/agent-manager#532 and does not compare the namespace of the
+// release's file. A refused read of a Kustomization of another name stays
+// forbidden.
 func TestCommitInAnOrganizationGoesToItsContentPathWhenItsKustomizationCannotBeRead(t *testing.T) {
 	f, fake, ctx := organizationFixture(t)
 	const dir = orgContent + "/agent-manager"
@@ -320,6 +343,7 @@ func TestCommitInAnOrganizationGoesToItsContentPathWhenItsKustomizationCannotBeR
 		"apiVersion": "kustomize.toolkit.fluxcd.io/v1", "kind": "Kustomization",
 		"metadata": map[string]any{"name": orgNS, "namespace": "flux-giantswarm"},
 		"spec":     map[string]any{"path": "./" + orgContent, "prune": true, "sourceRef": map[string]any{"kind": "GitRepository", "name": "fleet", "namespace": "flux-system"}},
+		"status":   fluxInventory(releaseID(orgNS, "first")),
 	}})
 	dry := WriteOptions{Mode: ModeCommit, DryRun: true}
 	create := Spec{Location: In(orgNS), Name: "second", ModelConfig: "own", Toolset: []string{"preset:read-only"}, WriteOptions: dry}
@@ -327,6 +351,20 @@ func TestCommitInAnOrganizationGoesToItsContentPathWhenItsKustomizationCannotBeR
 	created, err := f.svc.Create(ctx, create)
 	require.NoError(t, err)
 	assert.Equal(t, "flux-giantswarm/"+orgNS, created.Commit.Kustomization, "a caller who can read the Kustomization gets its target")
+
+	// The release's file holds a second release of another namespace, in the
+	// Kustomization's target and in the content path: the Kustomization lists
+	// it and sets no spec.targetNamespace. A caller who reads the
+	// Kustomization is refused, and a caller who may not read it is not (the
+	// update below).
+	otherNamespace := map[string][]byte{dir + "/first.yaml": []byte(ToYAML(BuildHelmRelease("first", "default", values("first"), f.svc.cfg.Compose)))}
+	require.NoError(t, fake.Commit(ctx, fleetRepo, "main", "hand-made", otherNamespace))
+	require.NoError(t, fake.Commit(ctx, orgRepo, "main", "hand-made", otherNamespace))
+	listIn(t, f, "flux-giantswarm", orgNS, releaseID("default", "first"))
+	_, err = f.svc.Update(ctx, Update{Location: In(orgNS), Name: "first", Description: str("reviews"), WriteOptions: dry})
+	require.ErrorIs(t, err, ErrConflict)
+	assert.Contains(t, err.Error(), dir+"/first.yaml in giantswarm/fleet")
+	assert.Contains(t, err.Error(), "a second release")
 
 	refuse(f, "get", ksGVR)
 	created, err = f.svc.Create(ctx, create)
@@ -395,9 +433,10 @@ func publicFixture(t *testing.T) (*fixture, *commit.Fake, context.Context) {
 // namespace names a target, or when the caller may not read the
 // Kustomization named after the namespace, and that Kustomization's target
 // when the caller reads it. Its files land nowhere else: a target that the
-// caller names, or that the Flux labels lead to, is refused when it is not
-// the public path, and so is a public namespace whose public path no
-// organizations commit mode names. The public path takes no chart source:
+// caller names is refused where agent-manager finds the public path, one
+// that the Flux labels lead to is refused when it is not the public path,
+// and so is a public namespace whose public path no organizations commit
+// mode names. The public path takes no chart source:
 // agent-platform-operator keeps it live. A public namespace that the
 // configuration names is held to the same rules.
 func TestCommitInAPublicNamespaceGoesToItsPublicPath(t *testing.T) {
@@ -444,8 +483,8 @@ func testCommitInAPublicNamespace(t *testing.T, configured bool) {
 	} {
 		named.Repository, named.Branch, named.Path = elsewhere.Repository, elsewhere.Branch, elsewhere.Path
 		_, err = f.svc.Create(ctx, named)
-		require.ErrorIs(t, err, ErrInvalid, "%+v", elsewhere)
-		assert.Contains(t, err.Error(), "only into its public path "+pubPath+" of giantswarm/mc-config on main")
+		require.ErrorIs(t, err, ErrConflict, "%+v", elsewhere)
+		assert.Contains(t, err.Error(), `agent-manager finds the commit target of this write itself: repository giantswarm/mc-config, branch main, path "`+pubPath+`"`)
 	}
 
 	// A merged public agent's release carries the labels of the Kustomization
@@ -466,6 +505,7 @@ func testCommitInAPublicNamespace(t *testing.T, configured bool) {
 		"apiVersion": "kustomize.toolkit.fluxcd.io/v1", "kind": "Kustomization",
 		"metadata": map[string]any{"name": pubNS, "namespace": "flux-giantswarm"},
 		"spec":     map[string]any{"path": "./" + pubPath, "prune": true, "sourceRef": map[string]any{"kind": "GitRepository", "name": "mc-config"}},
+		"status":   fluxInventory(releaseID(pubNS, "first")),
 	}}
 	mustCreate(t, f, ksGVR, publicKustomization)
 	update := Update{Location: In(pubNS), Name: "first", Description: str("shared"), WriteOptions: dry}
@@ -516,7 +556,10 @@ func testCommitInAPublicNamespace(t *testing.T, configured bool) {
 // and a path the caller names. A path with a kustomization.yaml, a .gitkeep
 // that git carries already, an agent-manager directory that keeps another
 // agent, and the repository's root, which no merge removes, get no new
-// .gitkeep.
+// .gitkeep. A path whose kustomization.yml lists agent-manager's directory
+// keeps the directory instead, with an empty kustomization.yaml: the
+// kustomization.yml goes on listing it, and Flux would fail on a directory
+// that does not exist before it prunes (giantswarm/agent-manager#502 item 2).
 func TestCommitDeleteOfTheLastAgentKeepsItsTargetPath(t *testing.T) {
 	const otherPath = "clusters/other"
 	const contentDir = orgContent + "/agent-manager"
@@ -531,18 +574,22 @@ func TestCommitDeleteOfTheLastAgentKeepsItsTargetPath(t *testing.T) {
 		target string
 		more   map[string][]byte
 		added  bool
+		// keepsDirectory: agent-manager's kustomization.yaml stays, with an
+		// empty list.
+		keepsDirectory bool
 	}{
-		{"content path, its Kustomization refused", "refused", nil, true},
-		{"content path, its Kustomization read", "own", nil, true},
-		{"another Kustomization's path", "other", nil, true},
-		{"a path the caller names", "named", nil, true},
-		{"the repository's root, which no merge removes", "root", map[string][]byte{"README.md": []byte("fleet\n")}, false},
-		{"content path with a kustomization.yaml", "refused", map[string][]byte{orgContent + "/kustomization.yaml": []byte("resources:\n  - agent-manager\n")}, false},
-		{"content path with a .gitkeep", "refused", map[string][]byte{orgContent + "/.gitkeep": []byte("\n")}, false},
+		{"content path, its Kustomization refused", "refused", nil, true, false},
+		{"content path, its Kustomization read", "own", nil, true, false},
+		{"another Kustomization's path", "other", nil, true, false},
+		{"a path the caller names", "named", nil, true, false},
+		{"the repository's root, which no merge removes", "root", map[string][]byte{"README.md": []byte("fleet\n")}, false, false},
+		{"content path with a kustomization.yaml", "refused", map[string][]byte{orgContent + "/kustomization.yaml": []byte("resources:\n  - agent-manager\n")}, false, false},
+		{"content path with a .gitkeep", "refused", map[string][]byte{orgContent + "/.gitkeep": []byte("\n")}, false, false},
 		{"content path with another agent", "refused", map[string][]byte{
 			contentDir + "/kustomization.yaml": []byte("resources:\n  - first.yaml\n  - second.yaml\n"),
 			contentDir + "/second.yaml":        []byte("kind: HelmRelease\n"),
-		}, false},
+		}, false, false},
+		{"content path with a kustomization.yml that lists the directory", "refused", map[string][]byte{orgContent + "/kustomization.yml": []byte("resources:\n  - agent-manager\n")}, false, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			target, ks := orgContent, orgNS
@@ -562,7 +609,13 @@ func TestCommitDeleteOfTheLastAgentKeepsItsTargetPath(t *testing.T) {
 			maps.Copy(base, tc.more)
 			fake.AddBranch(orgRepo, "main", base)
 			mustCreate(t, f, ociGVR, ociRepository(orgNS, "2.x"))
-			mustCreate(t, f, hrGVR, helmRelease(orgNS, "first", values, true, map[string]any{KustomizationNameLabel: ks, KustomizationNamespaceLabel: "flux-giantswarm"}))
+			labels := map[string]any{KustomizationNameLabel: ks, KustomizationNamespaceLabel: "flux-giantswarm"}
+			if tc.target == "named" {
+				// agent-manager takes the caller's target where it finds
+				// none: no Kustomization applies this release.
+				labels = nil
+			}
+			mustCreate(t, f, hrGVR, helmRelease(orgNS, "first", values, true, labels))
 			switch tc.target {
 			case "own", "other", "root":
 				mustCreate(t, f, gitRepoGVR, &unstructured.Unstructured{Object: map[string]any{
@@ -574,6 +627,7 @@ func TestCommitDeleteOfTheLastAgentKeepsItsTargetPath(t *testing.T) {
 					"apiVersion": "kustomize.toolkit.fluxcd.io/v1", "kind": "Kustomization",
 					"metadata": map[string]any{"name": ks, "namespace": "flux-giantswarm"},
 					"spec":     map[string]any{"path": "./" + target, "prune": true, "sourceRef": map[string]any{"kind": "GitRepository", "name": "mc-config"}},
+					"status":   fluxInventory(releaseID(orgNS, "first")),
 				}})
 			default:
 				refuse(f, "get", ksGVR)
@@ -606,6 +660,82 @@ func TestCommitDeleteOfTheLastAgentKeepsItsTargetPath(t *testing.T) {
 				assert.Equal(t, "add", filesByPath(res.Commit)[marker].Action)
 				assert.Contains(t, head, marker)
 			}
+			if tc.keepsDirectory {
+				assert.Equal(t, "update", filesByPath(dry.Commit)[dir+"/kustomization.yaml"].Action, "a dry run shows the kept kustomization.yaml")
+				assert.Equal(t, "resources: []\n", string(head[dir+"/kustomization.yaml"]), "agent-manager's directory stays, with an empty list")
+			}
+		})
+	}
+}
+
+// An agent write in mode commit whose target path, the directory above
+// agent-manager's, has a kustomization.yml or a Kustomization and no
+// kustomization.yaml is refused while that file does not list agent-manager's
+// directory: gitops-commit lists the directory only in a kustomization.yaml,
+// and Flux builds only what the other file lists, so it would never apply the
+// agent (giantswarm/agent-manager#502 item 2). One that lists the directory,
+// read as Kustomize reads it (as "./agent-manager/", "agent-manager/." or
+// through a YAML alias), lets the write go on and stays as it is; of two
+// resources keys the last counts. A path with two kustomization files is
+// refused: Kustomize refuses it. So is agent-manager's directory with a
+// kustomization file of another name, beside which layout.Build would add a
+// kustomization.yaml. A refusal names the files and the way out, and nothing
+// is written. An organization's public path is held to the same rule.
+func TestCommitChecksATargetPathWithAKustomizationFileOfAnotherName(t *testing.T) {
+	notListed := func(repo, target, file string) string {
+		return "conflict: the target path " + target + " in " + repo + " has " + target + "/" + file + " and no kustomization.yaml, and " + file + " does not list agent-manager's directory " + target + "/agent-manager: Flux builds only what it lists, so it would not apply that directory, and agent-manager lists the directory only in a kustomization.yaml. Rename " + target + "/" + file + " to kustomization.yaml, or add agent-manager to its resources, then call again; nothing was written"
+	}
+	for _, tc := range []struct {
+		name   string
+		public bool
+		// files change the target path's files on the base branch: a path
+		// below it and its content, "" to remove the file.
+		files map[string]string
+		// refused is the answer, "" when the write goes on.
+		refused string
+	}{
+		{"kustomization.yml without the directory", false, map[string]string{"kustomization.yaml": "", "kustomization.yml": "resources:\n  - apps.yaml\n"}, notListed("giantswarm/fleet", "agents", "kustomization.yml")},
+		{"Kustomization without the directory", false, map[string]string{"kustomization.yaml": "", "Kustomization": "resources:\n  - apps.yaml\n"}, notListed("giantswarm/fleet", "agents", "Kustomization")},
+		{"kustomization.yml that lists the directory", false, map[string]string{"kustomization.yaml": "", "kustomization.yml": "resources:\n  - apps.yaml\n  - ./agent-manager/\n"}, ""},
+		{"kustomization.yml that lists agent-manager/.", false, map[string]string{"kustomization.yaml": "", "kustomization.yml": "resources:\n  - agent-manager/.\n"}, ""},
+		{"kustomization.yml that lists the directory through an alias", false, map[string]string{"kustomization.yaml": "", "kustomization.yml": "metadata:\n  name: &dir agent-manager\nresources:\n  - *dir\n"}, ""},
+		{"kustomization.yml whose last resources key does not list the directory", false, map[string]string{"kustomization.yaml": "", "kustomization.yml": "resources:\n  - agent-manager\nresources:\n  - apps.yaml\n"}, notListed("giantswarm/fleet", "agents", "kustomization.yml")},
+		{"two kustomization files", false, map[string]string{"kustomization.yml": "resources:\n  - agent-manager\n"}, "conflict: the target path agents in giantswarm/fleet has more than one kustomization file (agents/kustomization.yaml, agents/kustomization.yml): Kustomize refuses such a directory, so Flux applies nothing of it. Keep one, named kustomization.yaml, then call again; nothing was written"},
+		{"agent-manager's directory with a kustomization.yml", false, map[string]string{"agent-manager/kustomization.yaml": "", "agent-manager/kustomization.yml": "resources:\n  - agent.yaml\n  - gitops.yaml\n"}, "conflict: agent-manager's directory agents/agent-manager in giantswarm/fleet has agents/agent-manager/kustomization.yml and no kustomization.yaml: agent-manager lists its files only in a kustomization.yaml, and would add one beside kustomization.yml, which Kustomize refuses. Rename agents/agent-manager/kustomization.yml to kustomization.yaml, then call again; nothing was written"},
+		{"a public path's kustomization.yml without the directory", true, map[string]string{"kustomization.yaml": "", "kustomization.yml": "resources: []\n"}, notListed("giantswarm/mc-config", pubPath, "kustomization.yml")},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			setup := func(t *testing.T) (*fixture, *commit.Fake, context.Context) { return gitOpsFixture(t, true) }
+			repo, target := fleetRepo, "agents"
+			spec := Spec{Name: "sre", ModelConfig: "default-model-config", Toolset: []string{"preset:read-only"}, WriteOptions: WriteOptions{Mode: ModeCommit}}
+			if tc.public {
+				setup, repo, target = publicFixture, orgRepo, pubPath
+				spec.Location, spec.ModelConfig = In(pubNS), "own"
+			}
+			f, fake, ctx := setup(t)
+			files := map[string][]byte{}
+			for name, content := range tc.files {
+				files[target+"/"+name] = nil
+				if content != "" {
+					files[target+"/"+name] = []byte(content)
+				}
+			}
+			require.NoError(t, fake.Commit(ctx, repo, "main", "kustomization files", files))
+			base := fake.Files(repo, "main")
+
+			res, err := f.svc.Create(ctx, spec)
+			if tc.refused != "" {
+				require.ErrorIs(t, err, ErrConflict)
+				assert.Equal(t, tc.refused, err.Error())
+				assert.Empty(t, fake.PullRequests())
+				return
+			}
+			require.NoError(t, err)
+			require.Len(t, fake.PullRequests(), 1)
+			head := fake.Files(repo, fake.PullRequests()[0].Head)
+			assert.Equal(t, res.Manifests.HelmRelease, string(head[target+"/agent-manager/sre.yaml"]))
+			assert.Equal(t, string(base[target+"/kustomization.yml"]), string(head[target+"/kustomization.yml"]), "the kustomization.yml stays as it is")
+			assert.NotContains(t, head, target+"/kustomization.yaml", "no second kustomization file")
 		})
 	}
 }
@@ -694,6 +824,7 @@ func TestCommitUpdateRewritesTheReleaseFile(t *testing.T) {
 	// A GitOps release defined elsewhere in the repository is refused.
 	flux := map[string]any{KustomizationNameLabel: "agents", KustomizationNamespaceLabel: "flux-system"}
 	mustCreate(t, f, hrGVR, helmRelease("kagent", "handmade", map[string]any{"agent": map[string]any{"name": "handmade"}}, true, flux))
+	listIn(t, f, "flux-system", "agents", releaseID("kagent", "handmade"))
 	_, err = f.svc.Update(ctx, Update{Name: "handmade", Description: str("x"), WriteOptions: WriteOptions{Mode: ModeCommit}})
 	require.ErrorIs(t, err, ErrConflict)
 	assert.Contains(t, err.Error(), "not in agent-manager's directory")
@@ -702,6 +833,179 @@ func TestCommitUpdateRewritesTheReleaseFile(t *testing.T) {
 	_, err = f.svc.Update(ctx, Update{Name: "verifier", Description: str("x"), WriteOptions: WriteOptions{Mode: ModeCommit}})
 	require.ErrorIs(t, err, ErrConflict)
 	assert.Contains(t, err.Error(), "use mode apply")
+}
+
+// In mode commit git is the source of an agent's values: a write that
+// rewrites the release's file starts from spec.values of that file on the
+// base branch, not from the live release's. A change merged that Flux has not
+// applied yet stays, what it added and what it removed, and the write's own
+// change goes on top of it; the answer's before is git's
+// (giantswarm/agent-manager#530). update_agent_access saves through
+// update_agent's path.
+func TestCommitWritesStartFromTheReleaseFileInGit(t *testing.T) {
+	const file = "agents/agent-manager/alert-review.yaml"
+	commitMode := WriteOptions{Mode: ModeCommit}
+	for _, tc := range []struct {
+		name string
+		// write saves the agent in mode commit, checks its answer's before
+		// and returns its pull request.
+		write func(t *testing.T, svc *Service) *CommitResult
+		// own checks the write's own change in the values of the file.
+		own func(t *testing.T, values map[string]any)
+	}{
+		{"update_agent", func(t *testing.T, svc *Service) *CommitResult {
+			res, err := svc.UpdateAs(dana(t), "update_agent", Update{Name: "alert-review", DisplayName: str("Alert review"), WriteOptions: commitMode})
+			require.NoError(t, err)
+			assert.Equal(t, "Reviews the alerts", res.Before["agent"].(map[string]any)["description"])
+			return res.Commit
+		}, func(t *testing.T, values map[string]any) {
+			assert.Equal(t, "Alert review", values["agent"].(map[string]any)["displayName"])
+		}},
+		{"set_agent_approval", func(t *testing.T, svc *Service) *CommitResult {
+			res, err := svc.SetApproval(dana(t), SetApproval{Name: "alert-review", Settings: map[string]string{"tool:x_github_create_issue": "Block"}, WriteOptions: commitMode})
+			require.NoError(t, err)
+			assert.Contains(t, res.Before.Tools, ToolEntry{Selector: "tool:x_github_create_issue", Setting: "Ask"})
+			return res.Commit
+		}, func(t *testing.T, values map[string]any) {
+			assert.Contains(t, values[ToolsValuesKey], map[string]any{"tool:x_github_create_issue": "Block"})
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			a := newApprovalFixture(t, nil)
+			fake := fromGit(t, a.fixture, true)
+			hr, err := a.dyn.Resource(hrGVR).Namespace("kagent").Get(t.Context(), "alert-review", metav1.GetOptions{})
+			require.NoError(t, err)
+			hr.SetLabels(map[string]string{KustomizationNameLabel: "agents", KustomizationNamespaceLabel: "flux-system"})
+			require.NoError(t, unstructured.SetNestedField(hr.Object, "https://example.com/old.png", "spec", "values", "agent", "iconUrl"))
+			_, err = a.dyn.Resource(hrGVR).Namespace("kagent").Update(t.Context(), hr, metav1.UpdateOptions{})
+			require.NoError(t, err)
+			listIn(t, a.fixture, "flux-system", "agents", releaseID("kagent", "alert-review"))
+			// Merged, and not applied by Flux yet: the icon the live release
+			// has is gone, and a description and a tool entry it lacks are new.
+			merged := runtime.DeepCopyJSON(mustValues(hr))
+			delete(merged["agent"].(map[string]any), "iconUrl")
+			merged["agent"].(map[string]any)["description"] = "Reviews the alerts"
+			merged[ToolsValuesKey] = append(merged[ToolsValuesKey].([]any), map[string]any{"tool:x_github_create_issue": "Ask"})
+			fake.AddBranch(fleetRepo, "main", map[string][]byte{
+				"agents/kustomization.yaml":               []byte("resources:\n  - agent-manager\n"),
+				"agents/agent-manager/kustomization.yaml": []byte("resources:\n  - alert-review.yaml\n"),
+				file: []byte(ToYAML(BuildHelmRelease("alert-review", "kagent", merged, a.svc.cfg.Compose))),
+			})
+
+			pr := tc.write(t, a.svc)
+			require.Len(t, fake.PullRequests(), 1)
+			var written struct {
+				Spec struct {
+					Values map[string]any `json:"values"`
+				} `json:"spec"`
+			}
+			require.NoError(t, yaml.Unmarshal(fake.Files(fleetRepo, pr.Branch)[file], &written))
+			agent := written.Spec.Values["agent"].(map[string]any)
+			assert.Equal(t, "Reviews the alerts", agent["description"], "the merged change stays")
+			assert.NotContains(t, agent, "iconUrl", "what the merged change removed stays removed")
+			tc.own(t, written.Spec.Values)
+		})
+	}
+}
+
+// A write in mode commit starts from the release's file in git, and a delete
+// removes that file, so a file there that does not hold the agent's
+// HelmRelease is refused, naming the file, and no pull request opens. The
+// file holds it when it is a HelmRelease of its API group and of its name,
+// and not a second release of another namespace that the Kustomization
+// applies too: one its inventory lists, while no spec.targetNamespace
+// overrides the file's namespace (giantswarm/agent-manager#532, and #538 for
+// the delete, which would remove that release and leave the agent's). A file
+// of another namespace that the build moves into the release's namespace,
+// and one that names no namespace, are accepted: the update rewrites it, the
+// delete removes it. Null values are {}; values that are no map refuse only
+// the update, which starts from them.
+func TestCommitUpdateAndDeleteTakeOnlyTheAgentsReleaseFile(t *testing.T) {
+	const file = "agents/agent-manager/gitops.yaml"
+	const release = "apiVersion: helm.toolkit.fluxcd.io/v2\nkind: HelmRelease\nmetadata:\n  name: gitops\n"
+	const otherNamespace = release + "  namespace: default\nspec:\n  values:\n    agent:\n      name: gitops\n    modelConfig:\n      name: default-model-config\n"
+	writes := []struct {
+		tool string
+		// startsFromValues: the write starts from spec.values of the file.
+		startsFromValues bool
+		// action is what the pull request does with a file it accepts.
+		action string
+		write  func(ctx context.Context, svc *Service) (*CommitResult, error)
+	}{
+		{"update_agent", true, "update", func(ctx context.Context, svc *Service) (*CommitResult, error) {
+			res, err := svc.Update(ctx, Update{Name: "gitops", Description: str("reviews"), WriteOptions: WriteOptions{Mode: ModeCommit}})
+			if err != nil {
+				return nil, err
+			}
+			return res.Commit, nil
+		}},
+		{"delete_agent", false, "remove", func(ctx context.Context, svc *Service) (*CommitResult, error) {
+			res, err := svc.Delete(ctx, In(""), "gitops", false, WriteOptions{Mode: ModeCommit})
+			if err != nil {
+				return nil, err
+			}
+			return res.Commit, nil
+		}},
+	}
+	for _, tc := range []struct {
+		name, content string
+		// kustomization is agents/kustomization.yaml in git, unchanged when
+		// empty.
+		kustomization string
+		// targetNamespace is spec.targetNamespace of the Kustomization that
+		// applies the file, and listed: its inventory lists the HelmRelease
+		// default/gitops.
+		targetNamespace string
+		listed          bool
+		// refused: the file does not hold the release, and every write
+		// refuses it; badValues: it holds the release, and only a write that
+		// starts from its values refuses it.
+		refused, badValues bool
+	}{
+		{"not YAML", "spec: [\n", "", "", false, true, false},
+		{"another kind", "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: gitops\n  namespace: kagent\n", "", "", false, true, false},
+		{"no apiVersion", "kind: HelmRelease\nmetadata:\n  name: gitops\n", "", "", false, true, false},
+		{"another group", "apiVersion: example.com/v1\nkind: HelmRelease\nmetadata:\n  name: gitops\n", "", "", false, true, false},
+		{"another release", "apiVersion: helm.toolkit.fluxcd.io/v2\nkind: HelmRelease\nmetadata:\n  name: other\n  namespace: kagent\n", "", "", false, true, false},
+		{"values that are no map", release + "spec:\n  values: none\n", "", "", false, false, true},
+		{"a second release of another namespace", otherNamespace, "", "", true, true, false},
+		{"another namespace that spec.targetNamespace overrides", otherNamespace, "", "kagent", true, false, false},
+		{"another namespace that a kustomization.yaml overrides", otherNamespace, "namespace: kagent\nresources:\n  - agent-manager\n", "", false, false, false},
+		{"no namespace and null values", release + "spec:\n  values:\n", "", "", false, false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			for _, w := range writes {
+				t.Run(w.tool, func(t *testing.T) {
+					f, fake, ctx := gitOpsFixture(t, true)
+					if tc.targetNamespace != "" {
+						ks, err := f.dyn.Resource(ksGVR).Namespace("flux-system").Get(ctx, "agents", metav1.GetOptions{})
+						require.NoError(t, err)
+						require.NoError(t, unstructured.SetNestedField(ks.Object, tc.targetNamespace, "spec", "targetNamespace"))
+						_, err = f.dyn.Resource(ksGVR).Namespace("flux-system").Update(ctx, ks, metav1.UpdateOptions{})
+						require.NoError(t, err)
+					}
+					if tc.listed {
+						listIn(t, f, "flux-system", "agents", releaseID("default", "gitops"))
+					}
+					files := map[string][]byte{file: []byte(tc.content)}
+					if tc.kustomization != "" {
+						files["agents/kustomization.yaml"] = []byte(tc.kustomization)
+					}
+					require.NoError(t, fake.Commit(ctx, fleetRepo, "main", "hand-made", files))
+					res, err := w.write(ctx, f.svc)
+					if refused := tc.refused || tc.badValues && w.startsFromValues; !refused {
+						require.NoError(t, err)
+						assert.Len(t, fake.PullRequests(), 1)
+						assert.Equal(t, w.action, filesByPath(res)[file].Action)
+						return
+					}
+					require.ErrorIs(t, err, ErrConflict)
+					assert.Contains(t, err.Error(), file)
+					assert.Empty(t, fake.PullRequests())
+				})
+			}
+		})
+	}
 }
 
 func TestCommitDeleteOpensTheRemovingPullRequest(t *testing.T) {

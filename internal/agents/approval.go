@@ -652,8 +652,9 @@ func isEmptyValue(v any) bool {
 // deleteGrants removes a deleted agent's grants: the record is emptied and
 // marked pending, muster is told to drop every mark of the agent (keep
 // empty), and the record goes once it confirmed; otherwise the empty record
-// stays pending and is sent again on the next read of the namespace.
-func (s *Service) deleteGrants(ctx context.Context, agent approvalgrants.Agent) (SessionSync, []DroppedGrant) {
+// stays pending and is sent again on the next read of the namespace. tool
+// is the call that deleted it, for the approval log.
+func (s *Service) deleteGrants(ctx context.Context, tool string, agent approvalgrants.Agent) (SessionSync, []DroppedGrant) {
 	if s.cfg.Grants == nil || agent.UID == "" {
 		return SessionSync{}, nil
 	}
@@ -683,11 +684,11 @@ func (s *Service) deleteGrants(ctx context.Context, agent approvalgrants.Agent) 
 	}
 	dropped := make([]DroppedGrant, 0, len(had))
 	for _, g := range had {
-		s.log.InfoContext(ctx, "approval grant dropped", append(s.approvalLogAttrs(ctx, "delete_agent", agent.Key()),
+		s.log.InfoContext(ctx, "approval grant dropped", append(s.approvalLogAttrs(ctx, tool, agent.Key()),
 			"entry", g.Entry, "server", g.Server, "connectorUid", g.ConnectorUID, "reason", "agent deleted")...)
 		dropped = append(dropped, DroppedGrant{Entry: g.Entry, Server: g.Server, Reason: "agent deleted", connectorUID: g.ConnectorUID})
 	}
-	return s.syncSessions(ctx, "delete_agent", rec, true), dropped
+	return s.syncSessions(ctx, tool, rec, true), dropped
 }
 
 // ListedGrant is a grant as list_approval_grants lists it: with its agent

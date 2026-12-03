@@ -648,6 +648,7 @@ muster:
         set_agent_approval: Allow
         list_approval_grants: Allow
         delete_agent: Allow
+        move_agent: Allow
         get_agent_status: Allow
         validate_agent: Allow
         list_model_configs: Allow

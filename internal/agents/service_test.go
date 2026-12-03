@@ -296,8 +296,8 @@ func TestReadModelFromTheRenderedObjects(t *testing.T) {
 	assert.False(t, none.ImplicitFullAccess)
 
 	// The owning release wins on the declaration and folds in the ownership.
-	hr := helmRelease("kagent", "sre", map[string]any{"agent": map[string]any{"name": "sre"}, "modelConfig": map[string]any{"name": "default-model-config"}, ToolsetValuesKey: []any{"preset:read-only"}}, true, map[string]any{KustomizationNameLabel: "flux-giantswarm"})
-	applyHelmRelease(&a, hr, nil)
+	hr := helmRelease("kagent", "sre", map[string]any{"agent": map[string]any{"name": "sre"}, "modelConfig": map[string]any{"name": "default-model-config"}, ToolsetValuesKey: []any{"preset:read-only"}}, true, nil)
+	applyHelmRelease(&a, hr, releaseOwnership{gitOps: true}, nil)
 	assert.Equal(t, ManagedGitOps, a.Managed)
 	assert.Equal(t, []string{"preset:read-only"}, a.Toolset)
 	assert.Equal(t, "1.0.0", a.HelmRelease.ChartVersion)
@@ -306,8 +306,9 @@ func TestReadModelFromTheRenderedObjects(t *testing.T) {
 func TestListMergesTemplatesAndHelmReleases(t *testing.T) {
 	f := seeded(t)
 	ctx := context.Background()
-	// A HelmRelease that has not rendered its Agent yet (GitOps-owned), a
-	// bare Agent with a toolset on its carrier, and a scoped agent.
+	// A HelmRelease that has not rendered its Agent yet (with a Kustomization
+	// name label alone, which the writes do not count), a bare Agent with a
+	// toolset on its carrier, and a scoped agent.
 	pending := map[string]any{"agent": map[string]any{"name": "pending", "displayName": "Pending", "harness": "claude"}, "modelConfig": map[string]any{"name": "qwen3-8-27b"},
 		"skills":  []any{map[string]any{"name": "runbooks", "git": map[string]any{"url": skillsRepo, "commit": tagHead}}},
 		"plugins": []any{map[string]any{"oci": kubectlRef + "@" + kubectlSum, "skills": []any{"k8s"}}}}
@@ -346,7 +347,7 @@ func TestListMergesTemplatesAndHelmReleases(t *testing.T) {
 	assert.False(t, p.Exists, "listed from its HelmRelease alone")
 	assert.Equal(t, "Pending", p.DisplayName)
 	assert.Equal(t, "qwen3-8-27b", p.ModelConfig)
-	assert.Equal(t, ManagedGitOps, p.Managed)
+	assert.Equal(t, ManagedHelmRelease, p.Managed, "a name label without the namespace label names no Kustomization: mode apply writes the release")
 	assert.Nil(t, p.Ready)
 	assert.False(t, *p.HelmRelease.Ready)
 	assert.True(t, p.ImplicitFullAccess, "reported before the Agent is rendered")
@@ -377,15 +378,27 @@ func TestListMergesTemplatesAndHelmReleases(t *testing.T) {
 }
 
 // TestGitOpsOwnedReleaseInAnotherNamespace is the fleet's sre-agent shape:
-// HelmRelease + OCIRepository in flux-giantswarm, targetNamespace kagent. The
-// Agent's provenance labels lead to the release; it is read-only.
+// HelmRelease + OCIRepository in flux-giantswarm, targetNamespace kagent,
+// listed by the Kustomization flux-giantswarm/flux-giantswarm. The Agent's
+// provenance labels lead to the release; it is read-only.
 func TestGitOpsOwnedReleaseInAnotherNamespace(t *testing.T) {
 	f := seeded(t)
 	ctx := context.Background()
 	values := map[string]any{"agent": map[string]any{"name": "sre-agent"}, "modelConfig": map[string]any{"name": "default-model-config"}, ToolsetValuesKey: []any{"preset:infrastructure"}}
-	hr := helmRelease("flux-giantswarm", "sre-agent", values, true, map[string]any{KustomizationNameLabel: "flux-giantswarm"})
+	hr := helmRelease("flux-giantswarm", "sre-agent", values, true, map[string]any{KustomizationNameLabel: "flux-giantswarm", KustomizationNamespaceLabel: "flux-giantswarm"})
 	require.NoError(t, unstructured.SetNestedField(hr.Object, "kagent", "spec", "targetNamespace"))
 	mustCreate(t, f, hrGVR, hr)
+	mustCreate(t, f, ksGVR, &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": "kustomize.toolkit.fluxcd.io/v1", "kind": "Kustomization",
+		"metadata": map[string]any{"name": "flux-giantswarm", "namespace": "flux-giantswarm"},
+		"spec":     map[string]any{"path": "./agents", "prune": true, "sourceRef": map[string]any{"kind": "GitRepository", "name": "management-clusters-fleet"}},
+		"status":   fluxInventory(releaseID("flux-giantswarm", "sre-agent")),
+	}})
+	mustCreate(t, f, gitRepoGVR, &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": "source.toolkit.fluxcd.io/v1", "kind": "GitRepository",
+		"metadata": map[string]any{"name": "management-clusters-fleet", "namespace": "flux-giantswarm"},
+		"spec":     map[string]any{"url": "https://github.com/giantswarm/management-clusters-fleet", "ref": map[string]any{"branch": "main"}},
+	}})
 	mustCreate(t, f, ociGVR, ociRepository("flux-giantswarm", ">=0.2.1 <1.0.0"))
 	mustCreate(t, f, agentGVR, agentObject("kagent", "sre-agent", "sre-agent", "flux-giantswarm", true, true))
 	mustCreate(t, f, serverGVR, remoteMCPServer("kagent", "sre-agent", "preset:infrastructure"))
@@ -824,7 +837,7 @@ func TestUpdateMergesIntoValuesAndHonorsOwnership(t *testing.T) {
 
 	// GitOps-owned: refused in apply mode, force or not; commit mode is the
 	// way (not offered by this service).
-	gitops := helmRelease("kagent", "gitops", map[string]any{"agent": map[string]any{"name": "gitops"}, "modelConfig": map[string]any{"name": "default-model-config"}}, true, map[string]any{KustomizationNameLabel: "flux-system"})
+	gitops := helmRelease("kagent", "gitops", map[string]any{"agent": map[string]any{"name": "gitops"}, "modelConfig": map[string]any{"name": "default-model-config"}}, true, map[string]any{KustomizationNameLabel: "flux-system", KustomizationNamespaceLabel: "flux-system"})
 	mustCreate(t, f, hrGVR, gitops)
 	_, err = f.svc.Update(ctx, Update{Name: "gitops", DisplayName: new("x")})
 	require.ErrorIs(t, err, ErrGitOpsOwned)
