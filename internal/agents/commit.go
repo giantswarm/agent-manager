@@ -1106,8 +1106,9 @@ func (c *agentCommit) open(ctx context.Context, write map[string][]byte, remove 
 // that empties the directory keeps the target's path (keepTargetPath), or,
 // where that other file lists the directory, the directory itself
 // (keepDirectory). Both checks run again on the branch that the write
-// commits to, and there the target path must also be listed as it is on
-// the base (listedChanged): the plan's change of the target path's
+// commits to, and there a target path that lists the directory in a
+// kustomization file of another name, where the base does not, must fit the
+// plan (listedNow): the plan's change of the target path's
 // kustomization.yaml and of agent-manager's own one is made for the base.
 func (c *agentCommit) plan(ctx context.Context, write map[string][]byte, remove []string) (commit.Change, []layout.File, error) {
 	listed, err := c.listedAbove(ctx)
@@ -1122,8 +1123,10 @@ func (c *agentCommit) plan(ctx context.Context, write map[string][]byte, remove 
 		if err != nil {
 			return err
 		}
-		if again != listed {
-			return b.listedChanged(again)
+		if again && !listed {
+			if err := b.listedNow(); err != nil {
+				return err
+			}
 		}
 		return b.ownKustomization(ctx)
 	})
@@ -1206,9 +1209,11 @@ func (c *agentCommit) land(ctx context.Context, changes []commit.Change, files [
 // reads, so the files checked are the ones the commit goes on: a head that
 // differs from the base (giantswarm/agent-manager#541), and a base that
 // changed after the plan read it and before the cut, are checked as they
-// are. A check that refuses commits nothing. A branch cut stays without a
-// commit, as when a later step fails: the remote deletes no branch, and no
-// later write uses it.
+// are. A check that refuses commits nothing of the write. A head that is
+// behind the base has the base merged into it first, by CreateBranch, also
+// when a check then refuses the write: the checks read the commit that the
+// write would go on. A branch cut stays without a commit, as when a later
+// step fails: the remote deletes no branch, and no later write uses it.
 func (c *agentCommit) commitOn(ctx context.Context, branch string, reused bool, changes []commit.Change, title, body string, others []*agentCommit) (commit.PullRequest, error) {
 	repo, base := c.loc.Repository, c.loc.Branch
 	files := map[string][]byte{}
@@ -1289,24 +1294,33 @@ func (c *agentCommit) listedAbove(ctx context.Context) (bool, error) {
 	return false, conflictf("%s has %s and no %s, and %s does not list agent-manager's directory %s: Flux builds only what it lists, so it would not apply that directory, and agent-manager lists the directory only in a %s. Rename %s to %s, or add %s to its resources, then call again; nothing was written", KustomizedDirectory("the target path", c.loc.Location), other.Path, layout.KustomizationFile, path.Base(other.Path), c.loc.directory().Path(), layout.KustomizationFile, other.Path, layout.KustomizationFile, CommitDirectory)
 }
 
-// listedChanged refuses a write whose target path lists agent-manager's
+// listedNow refuses a write whose target path lists agent-manager's
 // directory in a kustomization file of another name on b, the branch that
-// the write commits to, and not on the base, or the other way round
-// (listedAbove's listed is now): the plan, made against the base, lists the
-// directory in the target path's kustomization.yaml, and keeps or removes
-// agent-manager's own one (keepDirectory), as the base needs. On that
-// branch it could add a kustomization.yaml beside the other file, which
-// Kustomize refuses, or remove the directory that the other file lists.
-func (b branchRead) listedChanged(now bool) error {
+// the write commits to, and not on the base (listedAbove), where the plan,
+// made against the base, does not fit that file. A plan that writes the
+// target path's kustomization.yaml would add a second kustomization file
+// beside it, which Kustomize refuses. A plan that removes agent-manager's
+// kustomization.yaml with the directory's last file would remove the
+// directory that the file lists, and Flux would fail on a path that does
+// not exist: keepDirectory keeps it only where the base lists it so. Any
+// other plan changes no kustomization of the target path and fits. The
+// other way round, a target path that lists the directory so on the base and
+// not on b, fits every plan: the base then has no kustomization.yaml there
+// for the plan to change.
+func (b branchRead) listedNow() error {
+	var would string
+	if content, planned := b.files[path.Join(b.loc.Directory, layout.KustomizationFile)]; planned && content != nil {
+		would = "add a " + layout.KustomizationFile + " beside it, which Kustomize refuses"
+	} else if content, planned := b.files[path.Join(b.loc.directory().Path(), layout.KustomizationFile)]; planned && content == nil {
+		would = "remove agent-manager's directory, which it lists, so Flux would fail on a path that does not exist"
+	} else {
+		return nil
+	}
 	what := KustomizedDirectory("the target path", b.loc.Location)
-	has, had := "a kustomization file of another name that lists agent-manager's directory", "none"
-	if !now {
-		has, had = "no kustomization file of another name that lists agent-manager's directory", "one"
-	}
 	if b.reused {
-		return conflictf("%s has %s on %s, the head of the open pull request that this write adds to, and %s on the base branch %s, which agent-manager plans the write against: the planned change of the directory's kustomization does not fit that head. Make the two branches agree, then call again; nothing was written", what, has, b.branchName(), had, b.base)
+		return conflictf("%s has a kustomization file of another name that lists agent-manager's directory on %s, the head of the open pull request that this write adds to, and none on the base branch %s, which agent-manager plans the write against: on that head the write would %s. Make the two branches agree, then call again; nothing was written", what, b.branchName(), b.base, would)
 	}
-	return conflictf("%s has %s on %s now, and had %s when agent-manager planned this write: the planned change of the directory's kustomization does not fit. Call again; nothing was written", what, has, b.base, had)
+	return conflictf("%s has a kustomization file of another name that lists agent-manager's directory on %s now, and had none when agent-manager planned this write: the write would %s. Call again; nothing was written", what, b.base, would)
 }
 
 // ownKustomization refuses a write while agent-manager's directory has a

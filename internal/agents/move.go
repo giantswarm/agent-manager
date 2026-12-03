@@ -389,7 +389,8 @@ func targetTaken(file, repository, branch, ns string) error {
 // not carry it (targetTaken), so that the move never overwrites it. On the
 // head of the move's open pull request it may carry what the move writes
 // there: an earlier commit of that pull request wrote it, and nothing of it
-// is lost.
+// is lost. Another file there is refused, naming that head: the move would
+// overwrite it.
 func (b branchRead) targetFree(ctx context.Context, file, ns string) error {
 	content, err := b.remote.ReadFile(ctx, b.loc.Repository, b.loc.Branch, file)
 	switch {
@@ -397,10 +398,12 @@ func (b branchRead) targetFree(ctx context.Context, file, ns string) error {
 		return nil
 	case err != nil:
 		return commitError(b.gh, err)
-	case b.reused && bytes.Equal(content, b.files[file]):
+	case !b.reused:
+		return targetTaken(file, b.loc.Repository.String(), b.branchName(), ns)
+	case bytes.Equal(content, b.files[file]):
 		return nil
 	}
-	return targetTaken(file, b.loc.Repository.String(), b.branchName(), ns)
+	return conflictf("%s in %s on %s, the head of the open pull request that this move adds to, holds another file than the one the move writes in %s, and the move would overwrite it. Make that file the agent's release as the move writes it, or close the pull request, then call again; nothing was written", file, b.loc.Repository, b.branchName(), ns)
 }
 
 // moveCommit is the rest of Move in mode commit: one pull request, as the

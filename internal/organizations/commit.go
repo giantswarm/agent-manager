@@ -847,8 +847,10 @@ func (s *Service) contentWriter(ctx context.Context, org Namespace, mode string)
 
 // kustomized runs the kustomization-file checks of a write into w.dir at
 // ref: the base branch when contentWriter builds the writer, and one commit
-// of the branch that the write commits to, before the commit (land and
-// writeCredentialCommit). A public path is refused while its content path
+// of the branch that the write commits to, before the commit (land). A
+// credential save cuts its own branch and compares that branch's files with
+// its preparation instead (writeCredentialCommit). A public path is refused
+// while its content path
 // has no kustomization file (agents.ContentKustomized). An organization's
 // content path or public path is refused while its own kustomization file
 // is not a kustomization.yaml (requireKustomizationYAML).
