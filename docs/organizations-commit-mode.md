@@ -129,7 +129,10 @@ Secret. Commits, over MCP and REST, use the configured RFC 8693 manager App gran
   written, so no pull request of an organization's agent opens where the
   organization's own Kustomization does not apply it. The answers that ask for a
   target name the content path. A target that agent-manager finds, such as the
-  target of a Kustomization that lists the release, stays as it is. The public
+  target of a Kustomization that lists the release, stays as it is. Without the
+  organizations commit mode (`tenants.commit.repository`), which names the content
+  path, a target that the caller names in an organization namespace is refused
+  (`unsupported`), and nothing is written. The public
   namespace keeps its own rule (see [The public path](#the-public-path)), and
   `move_agent` takes no target.
 

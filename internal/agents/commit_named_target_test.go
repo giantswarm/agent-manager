@@ -500,6 +500,100 @@ func TestAnOrganizationNamespaceTakesOnlyItsContentPathAsANamedTarget(t *testing
 	})
 }
 
+// Without the organizations commit mode (tenants.commit.repository), which
+// names an organization's content path, an organization namespace takes no
+// target that the caller names (giantswarm/agent-manager#555). Where
+// agent-manager finds no target, for the release first, which carries no
+// Flux labels, or for a new agent, update_agent, delete_agent and
+// create_agent refuse another repository and path (unsupported) and open no
+// pull request there, although git holds the release's file. A target that a
+// Kustomization gives stays: the Kustomization flux-system/pay lists first,
+// and each write goes to its target, named or not; another target named is
+// refused, naming the found one.
+func TestAnOrganizationNamespaceWithoutTheOrganizationsCommitModeTakesNoNamedTarget(t *testing.T) {
+	// withoutCommitMode is what the organizations service answers for every
+	// namespace without the organizations commit mode
+	// (organizations.Service.ContentLocation).
+	withoutCommitMode := func(context.Context, string) (OrganizationNamespace, bool, error) {
+		return OrganizationNamespace{}, false, nil
+	}
+	elsewhere := WriteOptions{Mode: ModeCommit, Repository: elsewhereRepo.String(), Branch: "main", Path: "other"}
+	writes := []struct {
+		name  string
+		write func(ctx context.Context, svc *Service, w WriteOptions) (*CommitResult, error)
+	}{
+		{"update_agent", func(ctx context.Context, svc *Service, w WriteOptions) (*CommitResult, error) {
+			res, err := svc.Update(ctx, Update{Location: In(orgNS), Name: "first", Description: str("in git"), WriteOptions: w})
+			if err != nil {
+				return nil, err
+			}
+			return res.Commit, nil
+		}},
+		{"delete_agent", func(ctx context.Context, svc *Service, w WriteOptions) (*CommitResult, error) {
+			res, err := svc.Delete(ctx, In(orgNS), "first", false, w)
+			if err != nil {
+				return nil, err
+			}
+			return res.Commit, nil
+		}},
+		{"create_agent", func(ctx context.Context, svc *Service, w WriteOptions) (*CommitResult, error) {
+			res, err := svc.Create(ctx, Spec{Location: In(orgNS), Name: "second", ModelConfig: "own", Toolset: []string{"preset:read-only"}, WriteOptions: w})
+			if err != nil {
+				return nil, err
+			}
+			return res.Commit, nil
+		}},
+	}
+
+	for _, tool := range writes {
+		t.Run("a target that the caller names/"+tool.name, func(t *testing.T) {
+			f, fake, ctx := unfoundReleaseFixture(t, nil)
+			f.svc.cfg.OrganizationContent = withoutCommitMode
+
+			_, err := tool.write(ctx, f.svc, elsewhere)
+			require.ErrorIs(t, err, ErrUnsupported)
+			assert.Contains(t, err.Error(), "in the organization namespace "+orgNS+", mode commit takes a target that you name only where agent-manager finds none, and then only the organization's content path, which only the organizations commit mode names (tenants.commit.repository)")
+			assert.Empty(t, fake.PullRequests(), "no pull request where the caller's target leads")
+		})
+
+		t.Run("a target that a Kustomization gives/"+tool.name, func(t *testing.T) {
+			f, fake, ctx := unfoundReleaseFixture(t, map[string]any{KustomizationNameLabel: "pay", KustomizationNamespaceLabel: "flux-system"})
+			f.svc.cfg.OrganizationContent = withoutCommitMode
+			mustCreate(t, f, ksGVR, &unstructured.Unstructured{Object: map[string]any{
+				"apiVersion": "kustomize.toolkit.fluxcd.io/v1", "kind": "Kustomization",
+				"metadata": map[string]any{"name": "pay", "namespace": "flux-system"},
+				"spec":     map[string]any{"path": "./tenants/pay", "prune": true, "sourceRef": map[string]any{"kind": "GitRepository", "name": "fleet"}},
+				"status":   fluxInventory(releaseID(orgNS, "first")),
+			}})
+			// The release's file, as the fixture writes it elsewhere.
+			file := fake.Files(elsewhereRepo, "main")["other/agent-manager/first.yaml"]
+			require.NotEmpty(t, file)
+			require.NoError(t, fake.Commit(ctx, fleetRepo, "main", "the agents of pay", map[string][]byte{
+				"tenants/pay/kustomization.yaml":               []byte("resources:\n  - agent-manager\n"),
+				"tenants/pay/agent-manager/kustomization.yaml": []byte("resources:\n  - first.yaml\n"),
+				"tenants/pay/agent-manager/first.yaml":         file,
+			}))
+
+			named, err := tool.write(ctx, f.svc, WriteOptions{Mode: ModeCommit, DryRun: true, Repository: fleetRepo.String(), Branch: "main", Path: "tenants/pay"})
+			require.NoError(t, err, "the Kustomization's target, named")
+			assert.Equal(t, "tenants/pay/agent-manager", named.Directory)
+			assert.Equal(t, "flux-system/pay", named.Kustomization)
+
+			_, err = tool.write(ctx, f.svc, elsewhere)
+			require.ErrorIs(t, err, ErrConflict, "another target, named")
+			assert.Contains(t, err.Error(), `agent-manager finds the commit target of this write itself: repository giantswarm/fleet, branch main, path "tenants/pay", which the Flux Kustomization flux-system/pay applies`)
+			assert.Empty(t, fake.PullRequests())
+
+			found, err := tool.write(ctx, f.svc, WriteOptions{Mode: ModeCommit})
+			require.NoError(t, err, "the Kustomization's target, not named")
+			assert.Equal(t, fleetRepo.String(), found.Repository)
+			assert.Equal(t, "tenants/pay/agent-manager", found.Directory)
+			assert.Equal(t, "flux-system/pay", found.Kustomization)
+			require.Len(t, fake.PullRequests(), 1)
+		})
+	}
+}
+
 // Where a Kustomization applies an object of an organization namespace from
 // a source that gives no commit target, the organization's content path does
 // not clear that refusal for a new agent, also where the organization

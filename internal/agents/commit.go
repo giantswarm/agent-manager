@@ -379,6 +379,10 @@ type OrganizationNamespace struct {
 	NamespaceLabels map[string]string
 }
 
+// pathless reports whether o names no Content: organizationPath's answer for
+// an organization namespace without the organizations commit mode.
+func (o OrganizationNamespace) pathless() bool { return o.Content == (provenance.Location{}) }
+
 // pathName names Content in an answer: the content path, or the public path.
 func (o OrganizationNamespace) pathName() string {
 	if o.Public {
@@ -627,15 +631,20 @@ func (s *Service) siteCommit(ctx context.Context, st *site, loc commitLocation, 
 //     agent-manager finds none, must be the content path (the owner's
 //     decision of 2026-12-03): so a caller does not open the pull request of
 //     an organization's agent in a repository or directory that the
-//     organization's own Kustomization does not apply.
+//     organization's own Kustomization does not apply. Without the
+//     organizations commit mode, which names the content path (pathless), no
+//     target that the caller names is taken there (giantswarm/agent-manager#555).
 func requireOrganizationPath(st *site, loc commitLocation, org *OrganizationNamespace, named bool) error {
-	if org == nil || samePath(loc.Location, org.Content) {
+	if org == nil || (!org.pathless() && samePath(loc.Location, org.Content)) {
 		return nil
 	}
 	own := org.Content
 	if !org.Public {
-		if !named {
+		switch {
+		case !named:
 			return nil
+		case org.pathless():
+			return noOrganizationsCommit(fmt.Sprintf("in the organization namespace %s, mode commit takes a target that you name only where agent-manager finds none, and then only the organization's content path", st.fluxNS))
 		}
 		return invalidf("in the organization namespace %s, mode commit takes a target that you name only where agent-manager finds none, and then only the organization's content path %s of %s on %s, which the Kustomization %s applies. The target you named, %s of %s on %s, is another: name the content path, or leave repository, branch and path out; nothing was written", st.fluxNS, own.Directory, own.Repository, own.Branch, st.fluxNS, loc.Directory, loc.Repository, loc.Branch)
 	}
