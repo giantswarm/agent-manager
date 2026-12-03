@@ -1384,6 +1384,7 @@ components:
         status: { $ref: "#/components/schemas/Status" }
         modelConfig: { type: string, description: The ModelConfig written into the agent }
         modelConfigFromDefault: { type: boolean, description: "modelConfig is the namespace default: the request named none" }
+        ociRepositoryKept: { type: string, description: "Mode commit: the chart source's file in git that the create leaves as it is, and why (it holds more than the chart source alone)" }
         requestedBy: { type: string, description: The authenticated caller the write ran as (email, else subject); absent without OAuth }
         mode: { type: string, enum: [apply, commit] }
         dryRun: { type: boolean }

@@ -62,6 +62,68 @@ func TestCommitDeleteKeepsAChartSourceFileThatHoldsMore(t *testing.T) {
 	}
 }
 
+// create_agent in mode commit rewrites the chart source's file that
+// agent-manager's directory carries only while it holds that OCIRepository
+// alone. Where the namespace has the chart source, a file of two YAML
+// documents stays as it is, the release's file is added all the same, and
+// ociRepositoryKept names the file and why: the rewrite would take the other
+// object out of git, and Flux would prune it (giantswarm/agent-manager#561).
+// Where the namespace has no chart source, the new release would need the
+// file's, and the create is refused with a conflict that names the file.
+func TestCommitCreateKeepsAChartSourceFileThatHoldsMore(t *testing.T) {
+	const source = "agents/agent-manager/agent.yaml"
+	const release = "agents/agent-manager/sre.yaml"
+	const chartSource = "apiVersion: source.toolkit.fluxcd.io/v1\nkind: OCIRepository\nmetadata:\n  name: agent\n  namespace: kagent\n"
+	const twoDocuments = chartSource + "---\napiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: settings\n  namespace: kagent\n"
+	const configMap = "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: agent\n  namespace: kagent\n"
+	for _, tc := range []struct {
+		name    string
+		content string
+		// live: the namespace has its chart source.
+		live bool
+		// kept is part of ociRepositoryKept, "" when the create rewrites the
+		// file.
+		kept string
+		// refused is part of the conflict, "" when the create opens its pull
+		// request.
+		refused string
+	}{
+		{"the chart source alone", chartSource, true, "", ""},
+		{"the chart source and a second object", twoDocuments, true, "it holds 2 YAML documents", ""},
+		{"no chart source in the namespace, another object in the file", configMap, false, "", "it holds v1/ConfigMap agent"},
+		{"no chart source in the namespace, the chart source and a second object in the file", twoDocuments, false, "", "it holds 2 YAML documents"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f, fake, ctx := gitOpsFixture(t, true)
+			if !tc.live {
+				require.NoError(t, f.dyn.Resource(ociGVR).Namespace("kagent").Delete(ctx, "agent", metav1.DeleteOptions{}))
+			}
+			require.NoError(t, fake.Commit(ctx, fleetRepo, "main", "hand-made", map[string][]byte{source: []byte(tc.content)}))
+
+			res, err := f.svc.Create(ctx, Spec{Name: "sre", ModelConfig: "default-model-config", Toolset: []string{"preset:read-only"}, WriteOptions: WriteOptions{Mode: ModeCommit}})
+			if tc.refused != "" {
+				require.ErrorIs(t, err, ErrConflict)
+				assert.Contains(t, err.Error(), source)
+				assert.Contains(t, err.Error(), tc.refused)
+				assert.Empty(t, fake.PullRequests(), "nothing is written")
+				return
+			}
+			require.NoError(t, err)
+			require.Len(t, fake.PullRequests(), 1)
+			head := fake.Files(fleetRepo, fake.PullRequests()[0].Head)
+			assert.Equal(t, res.Manifests.HelmRelease, string(head[release]), "the release's file is added")
+			if tc.kept == "" {
+				assert.Equal(t, res.Manifests.OCIRepository, string(head[source]), "the file is rewritten as the chart source")
+				assert.Empty(t, res.OCIRepositoryKept)
+				return
+			}
+			assert.Equal(t, tc.content, string(head[source]), "the file stays as it is")
+			assert.Contains(t, res.OCIRepositoryKept, source)
+			assert.Contains(t, res.OCIRepositoryKept, tc.kept)
+		})
+	}
+}
+
 // An agent named like the chart source has the chart source's path as its
 // release's file: delete_agent removes that file as the release's, and the
 // answer names no file it removes as kept.

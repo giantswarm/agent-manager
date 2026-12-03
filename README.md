@@ -653,7 +653,13 @@ standard manifests a kubectl or GitOps user would apply, returns them on
   OCIRepository alone, in its namespace or with none: a file of more than one
   YAML document or of another object stays, the release's file goes all the
   same, and `ociRepositoryKept` (`notes` for `move_agent`) names the file and
-  why. Git is the source of the values: `update_agent`,
+  why. `create_agent` writes the chart source's file, where the directory
+  carries one, by the same rule. A file that holds more stays as it is where
+  the namespace has the chart source, and `ociRepositoryKept` names it and
+  why; the new release renders from the namespace's chart source. Where the
+  namespace has none, the new release would need that file's chart source, and
+  the create is refused with `conflict`, naming the file. Git is the source
+  of the values: `update_agent`,
   `update_agent_access` and `set_agent_approval` start from `spec.values` of
   the release's file on the base branch, not from the live release, so a
   change that is merged and that Flux has not applied yet stays, and the

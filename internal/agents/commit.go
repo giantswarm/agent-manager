@@ -974,6 +974,50 @@ func decodeChartSource(content []byte, group, ns, name string) error {
 	return nil
 }
 
+// chartSourceToWrite is the file of the chart source that a create in mode
+// commit at the target of c writes with the new release's file, empty for
+// none, and why a file of the chart source that agent-manager's directory
+// carries stays as it is, for the answer. ns is the namespace of the new
+// release and of its chart source; live: the namespace has that chart source.
+//
+// The create writes the file where the namespace has no chart source yet, or
+// where the directory carries the file already, while the file holds that
+// chart source alone (decodeChartSource), the rule of chartSourceFile: a
+// rewrite would take any other object out of git, and Flux would prune it
+// (giantswarm/agent-manager#561). A file that does not stays as it is:
+//
+//   - Where the namespace has the chart source, the new release renders from
+//     it after the merge, as where the directory has no file of it.
+//   - Where it has none, the new release needs a chart source from git, and
+//     agent-manager cannot write one into the file, nor tell what Flux builds
+//     of the file as it is. The create is refused with a conflict that names
+//     the file and how to go on.
+//
+// The file is read on the base branch, as layout.Build reads the files it
+// plans; a read that fails otherwise is an error.
+func (s *Service) chartSourceToWrite(ctx context.Context, c *agentCommit, ns string, live bool) (string, string, error) {
+	name := s.cfg.Compose.ChartName
+	p := c.file(kindOCIRepository, name)
+	content, err := c.remote.ReadFile(ctx, c.loc.Repository, c.loc.Branch, p)
+	switch {
+	case errors.Is(err, commit.ErrFileNotFound):
+		if live {
+			return "", "", nil
+		}
+		return p, "", nil
+	case err != nil:
+		return "", "", commitError(c.gh, err)
+	}
+	refused := decodeChartSource(content, s.ociRepositoryGVR().Group, ns, name)
+	switch {
+	case refused == nil:
+		return p, "", nil
+	case live:
+		return "", fmt.Sprintf("the file of the chart source OCIRepository %s/%s, %s in %s on %s, stays as it is: %v, and agent-manager writes it only while it holds that chart source alone, so that no other object leaves git. The new release renders from the chart source that the namespace has", ns, name, p, c.loc.Repository, c.loc.Branch, refused), nil
+	}
+	return "", "", conflictf("namespace %s has no agent chart source (OCIRepository %s) yet, and its file in agent-manager's directory, %s in %s on %s, does not hold it alone: %v. The new release needs that chart source from git, and agent-manager writes it only into a file that holds it alone, so that no other object leaves git and Flux does not prune it. Move the other objects of the file into a file of their own, then call again; if the file holds the chart source and Flux has not applied it yet, call again once Flux has applied it. Nothing was written", ns, name, p, c.loc.Repository, c.loc.Branch, refused)
+}
+
 // chartSourceFile is the file of the chart source name that a write in mode
 // commit of hr, a release of the target of c, removes with hr's file: the
 // delete of hr, or its move, takes the chart source with it (name is

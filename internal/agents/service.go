@@ -1721,9 +1721,11 @@ func (s *Service) Create(ctx context.Context, spec Spec) (*CreateResult, error) 
 // createCommit is Create in commit mode: the HelmRelease as a file of
 // agent-manager's directory in the repository that owns the namespace, with
 // the shared chart source beside it when the namespace has none yet (or the
-// directory carries it already), in one pull request as the caller. An
-// organization's content path never takes the chart source: the namespace
-// must have agent-platform-operator's. Nothing is written live.
+// directory carries it already), in one pull request as the caller. A file
+// of the chart source that holds more than that chart source stays as it is
+// (chartSourceToWrite). An organization's content path never takes the chart
+// source: the namespace must have agent-platform-operator's. Nothing is
+// written live.
 func (s *Service) createCommit(ctx context.Context, st *site, spec Spec, values map[string]any, res *CreateResult) (*CreateResult, error) {
 	ns, dyn := st.fluxNS, st.flux
 	if err := s.requireOwnFile(st.releaseName(spec.Name)); err != nil {
@@ -1758,14 +1760,14 @@ func (s *Service) createCommit(ctx context.Context, st *site, spec Spec, values 
 	}
 	write := map[string][]byte{c.file("HelmRelease", st.releaseName(spec.Name)): []byte(res.Manifests.HelmRelease)}
 	if !loc.liveChartSource {
-		sourceFile := c.file(kindOCIRepository, s.cfg.Compose.ChartName)
-		inDirectory, err := c.exists(ctx, sourceFile)
+		sourceFile, kept, err := s.chartSourceToWrite(ctx, c, ns, source != nil)
 		if err != nil {
 			return nil, err
 		}
-		if source == nil || inDirectory {
+		if sourceFile != "" {
 			write[sourceFile] = []byte(res.Manifests.OCIRepository)
 		}
+		res.OCIRepositoryKept = kept
 	}
 	res.Created.OCIRepository = source == nil
 	res.Created.HelmRelease = true
