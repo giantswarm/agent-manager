@@ -9,6 +9,7 @@ import (
 	"github.com/giantswarm/gitops-commit/commit"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
 
 const gitopsUpdate = "agent-manager/update-kagent-gitops"
@@ -52,11 +53,13 @@ func pullRequestWith(t *testing.T, fake *commit.Fake, branch string, files map[s
 // pull request's head, which can differ from the base. The write's file
 // checks run again on one commit of that head before the commit
 // (giantswarm/agent-manager#541): a head that fails one is refused with the
-// conflict that the base would get, and nothing is committed. So is a head
-// whose target path lists agent-manager's directory in a kustomization file
-// of another name where the base has a kustomization.yaml: the write's
-// change of that kustomization.yaml, planned against the base, would add a
-// second kustomization file there.
+// conflict that the base would get, and nothing is committed. A chart source
+// file that holds the chart source alone on the base is removed by a delete
+// planned there; where it holds more on the head, the delete is refused. So
+// is a head whose target path lists agent-manager's directory in a
+// kustomization file of another name where the base has a
+// kustomization.yaml: the write's change of that kustomization.yaml, planned
+// against the base, would add a second kustomization file there.
 func TestAgentWriteChecksTheHeadOfItsOpenPullRequest(t *testing.T) {
 	update := func(t *testing.T, ctx context.Context, f *fixture) error {
 		_, err := updateGitops(t, f, ctx, "reviews")
@@ -64,6 +67,13 @@ func TestAgentWriteChecksTheHeadOfItsOpenPullRequest(t *testing.T) {
 	}
 	create := func(_ *testing.T, ctx context.Context, f *fixture) error {
 		_, err := f.svc.Create(ctx, Spec{Name: "sre", ModelConfig: "default-model-config", Toolset: []string{"preset:read-only"}, WriteOptions: WriteOptions{Mode: ModeCommit}})
+		return err
+	}
+	deleteLast := func(t *testing.T, ctx context.Context, f *fixture) error {
+		// gitops is then the last release of the chart source, whose file
+		// the delete removes with the release's.
+		require.NoError(t, f.dyn.Resource(hrGVR).Namespace("kagent").Delete(ctx, "verifier", metav1.DeleteOptions{}))
+		_, err := f.svc.Delete(ctx, In(""), "gitops", false, WriteOptions{Mode: ModeCommit})
 		return err
 	}
 	for _, tc := range []struct {
@@ -92,6 +102,12 @@ func TestAgentWriteChecksTheHeadOfItsOpenPullRequest(t *testing.T) {
 			return map[string][]byte{"agents/agent-manager/gitops.yaml": []byte(string(main["agents/agent-manager/gitops.yaml"]) + "\n---\n" + second)}
 		}, func(head string) string {
 			return "conflict: agents/agent-manager/gitops.yaml in giantswarm/fleet on " + head + " holds 2 YAML documents, and agent-manager keeps HelmRelease kagent/gitops alone in its file: a write in mode commit rewrites that file as the release alone, and a delete or a move removes it, so the other objects would leave git and Flux would prune them. Move them into a file of their own, then call again; nothing was written"
+		}},
+		{"a chart source file of two documents", commitBranch("delete", "kagent", "gitops"), deleteLast, nil, func(main map[string][]byte) map[string][]byte {
+			configMap := "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: settings\n  namespace: kagent\n"
+			return map[string][]byte{"agents/agent-manager/agent.yaml": []byte(string(main["agents/agent-manager/agent.yaml"]) + "\n---\n" + configMap)}
+		}, func(head string) string {
+			return "conflict: agents/agent-manager/agent.yaml in giantswarm/fleet on " + head + ", the head of the open pull request that this write adds to, does not hold the chart source OCIRepository kagent/agent alone (it holds 2 YAML documents), and the write, planned against the base branch main, removes it: the other objects would leave git, and Flux would prune them. Move them into a file of their own, then call again; nothing was written"
 		}},
 		{"a kustomization.yml that lists agent-manager where the base has a kustomization.yaml", commitBranch("create", "kagent", "sre"), create, map[string][]byte{"agents/kustomization.yaml": []byte("resources: []\n")}, func(map[string][]byte) map[string][]byte {
 			return map[string][]byte{"agents/kustomization.yaml": nil, "agents/kustomization.yml": []byte("resources:\n  - agent-manager\n")}

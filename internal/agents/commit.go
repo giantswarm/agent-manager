@@ -987,7 +987,8 @@ func decodeChartSource(content []byte, group, ns, name string) error {
 // has the chart source's path as its file (requireOwnFile refuses such a
 // name for a new agent): that file is the release's, and the chart source
 // has no file of its own. A read that fails otherwise is an error, as
-// layout.Build's of the same file would be.
+// layout.Build's of the same file would be. A file to remove is checked
+// again on the branch that the write commits to (chartSourceAlone).
 func (s *Service) chartSourceFile(ctx context.Context, c *agentCommit, hr *unstructured.Unstructured, name, releaseFile string) (string, string, error) {
 	ns := orDefault(chartRefOf(hr).Namespace, hr.GetNamespace())
 	p := c.file(kindOCIRepository, name)
@@ -1001,10 +1002,39 @@ func (s *Service) chartSourceFile(ctx context.Context, c *agentCommit, hr *unstr
 	if err != nil {
 		return "", "", commitError(c.gh, err)
 	}
-	if refused := decodeChartSource(content, s.ociRepositoryGVR().Group, ns, name); refused != nil {
+	group := s.ociRepositoryGVR().Group
+	if refused := decodeChartSource(content, group, ns, name); refused != nil {
 		return "", fmt.Sprintf("the file of the chart source OCIRepository %s/%s, %s in %s on %s, stays: %v, and agent-manager removes it only while it holds that chart source alone, so that no other object leaves git", ns, name, p, c.loc.Repository, c.loc.Branch, refused), nil
 	}
+	c.recheck(func(ctx context.Context, b branchRead) error {
+		return b.chartSourceAlone(ctx, p, group, ns, name)
+	})
 	return p, "", nil
+}
+
+// chartSourceAlone checks p, the file of the chart source ns/name of group
+// that a write removes, on b, the branch that the write commits to, as
+// chartSourceFile checked it on the base: it must hold that chart source
+// alone (decodeChartSource). The write was planned against the base, which
+// keeps a file that holds more, so here it is refused: removing the file
+// would take its other objects out of git. A branch without the file loses
+// nothing by the removal.
+func (b branchRead) chartSourceAlone(ctx context.Context, p, group, ns, name string) error {
+	content, err := b.remote.ReadFile(ctx, b.loc.Repository, b.loc.Branch, p)
+	switch {
+	case errors.Is(err, commit.ErrFileNotFound):
+		return nil
+	case err != nil:
+		return commitError(b.gh, err)
+	}
+	refused := decodeChartSource(content, group, ns, name)
+	if refused == nil {
+		return nil
+	}
+	if b.reused {
+		return conflictf("%s in %s on %s, the head of the open pull request that this write adds to, does not hold the chart source OCIRepository %s/%s alone (%v), and the write, planned against the base branch %s, removes it: the other objects would leave git, and Flux would prune them. Move them into a file of their own, then call again; nothing was written", p, b.loc.Repository, b.branchName(), ns, name, refused, b.base)
+	}
+	return conflictf("%s in %s on %s does not hold the chart source OCIRepository %s/%s alone now (%v), and this write, planned before that, removes it: the other objects would leave git, and Flux would prune them. Call again: agent-manager then keeps the file; nothing was written", p, b.loc.Repository, b.base, ns, name, refused)
 }
 
 // yamlDocuments counts the YAML documents of content that are not empty. It
