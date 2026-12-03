@@ -898,11 +898,17 @@ func decodeChartSource(content []byte, group, ns, name string) error {
 // and Flux would prune it. A file that does not, or a chart source of which
 // agent-manager's directory has no file, is kept: the path returned is empty,
 // and the reason names the file and why, for the answer. The release's own
-// file goes all the same. A read that fails otherwise is an error, as
+// file, releaseFile, goes all the same. A release named like the chart source
+// has the chart source's path as its file (requireOwnFile refuses such a
+// name for a new agent): that file is the release's, and the chart source
+// has no file of its own. A read that fails otherwise is an error, as
 // layout.Build's of the same file would be.
-func (s *Service) chartSourceFile(ctx context.Context, c *agentCommit, hr *unstructured.Unstructured, name string) (string, string, error) {
+func (s *Service) chartSourceFile(ctx context.Context, c *agentCommit, hr *unstructured.Unstructured, name, releaseFile string) (string, string, error) {
 	ns := orDefault(chartRefOf(hr).Namespace, hr.GetNamespace())
 	p := c.file(kindOCIRepository, name)
+	if p == releaseFile {
+		return "", fmt.Sprintf("the chart source OCIRepository %s/%s stays: agent-manager's directory has no file of its own for it, since the release has its name", ns, name), nil
+	}
 	content, err := c.remote.ReadFile(ctx, c.loc.Repository, c.loc.Branch, p)
 	if errors.Is(err, commit.ErrFileNotFound) {
 		return "", fmt.Sprintf("the chart source OCIRepository %s/%s stays: agent-manager's directory has no file of it (%s in %s on %s)", ns, name, p, c.loc.Repository, c.loc.Branch), nil

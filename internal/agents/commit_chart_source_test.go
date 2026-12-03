@@ -61,3 +61,29 @@ func TestCommitDeleteKeepsAChartSourceFileThatHoldsMore(t *testing.T) {
 		})
 	}
 }
+
+// An agent named like the chart source has the chart source's path as its
+// release's file: delete_agent removes that file as the release's, and the
+// answer names no file it removes as kept.
+func TestCommitDeleteOfAnAgentNamedLikeTheChartSource(t *testing.T) {
+	const file = "agents/agent-manager/agent.yaml"
+	f, fake, ctx := gitOpsFixture(t, true)
+	// The release agent is then the last one of the chart source agent.
+	for _, name := range []string{"verifier", "gitops"} {
+		require.NoError(t, f.dyn.Resource(hrGVR).Namespace("kagent").Delete(ctx, name, metav1.DeleteOptions{}))
+	}
+	values := map[string]any{"agent": map[string]any{"name": "agent"}, "modelConfig": map[string]any{"name": "default-model-config"}, ToolsetValuesKey: []any{"preset:read-only"}}
+	mustCreate(t, f, hrGVR, helmRelease("kagent", "agent", values, true, map[string]any{KustomizationNameLabel: "agents", KustomizationNamespaceLabel: "flux-system"}))
+	listIn(t, f, "flux-system", "agents", releaseID("kagent", "agent"))
+	require.NoError(t, fake.Commit(ctx, fleetRepo, "main", "hand-made", map[string][]byte{
+		"agents/agent-manager/kustomization.yaml": []byte("resources:\n  - agent.yaml\n"),
+		"agents/agent-manager/gitops.yaml":        nil,
+		file:                                      []byte(ToYAML(BuildHelmRelease("agent", "kagent", values, f.svc.cfg.Compose))),
+	}))
+
+	res, err := f.svc.Delete(ctx, In(""), "agent", false, WriteOptions{Mode: ModeCommit})
+	require.NoError(t, err)
+	require.Len(t, fake.PullRequests(), 1)
+	assert.NotContains(t, fake.Files(fleetRepo, fake.PullRequests()[0].Head), file, "the release's file goes")
+	assert.NotContains(t, res.OCIRepositoryKept, file, "the answer names no file it removes as kept")
+}

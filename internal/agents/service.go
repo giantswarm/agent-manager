@@ -2390,7 +2390,7 @@ func (s *Service) deleteCommit(ctx context.Context, st *site, hr *unstructured.U
 	source, kept := s.sourceToRemove(ctx, st.flux, hr)
 	file := ""
 	if source != "" {
-		if file, kept, err = s.chartSourceFile(ctx, c, hr, source); err != nil {
+		if file, kept, err = s.chartSourceFile(ctx, c, hr, source, p); err != nil {
 			return nil, err
 		}
 	}

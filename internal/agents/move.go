@@ -383,7 +383,7 @@ func (s *Service) moveCommit(ctx context.Context, m Move, from, to *site, hr *un
 	add, drop := git.add, git.drop
 	remove := []string{git.sourceFile}
 	if name, _ := s.sourceToRemove(ctx, from.flux, hr); name != "" {
-		file, kept, err := s.chartSourceFile(ctx, drop, hr, name)
+		file, kept, err := s.chartSourceFile(ctx, drop, hr, name, git.sourceFile)
 		if err != nil {
 			return nil, err
 		}

@@ -1410,7 +1410,9 @@ names; and per path:
   namespaces it reads (`--organization-namespaces`; `auto` lists the
   `namespaces` labelled as an organization's, cluster-wide):
   `helmreleases` get/list/update, `ocirepositories` list, `agents` of
-  `api.kagent.dev` list and `configmaps` get/create/update.
+  `api.kagent.dev` list and `configmaps` get/create/update. It reads the
+  skills credential there as well; without `secrets` get, a release that
+  names a previous name keeps it.
 - 1.x → 2.x: `agents` of `api.kagent.dev` get/list and its `agenttemplates`
   list; `agenttemplates` of `kagent.dev` list/delete.
   To remove the 0.x CRDs: cluster-wide `customresourcedefinitions` get/delete
