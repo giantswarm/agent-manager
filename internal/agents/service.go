@@ -2371,9 +2371,10 @@ func (s *Service) sourceToRemove(ctx context.Context, dyn dynamic.Interface, hr 
 
 // deleteCommit is Delete in commit mode: the release's file removed from
 // agent-manager's directory, with the chart source's file when no other
-// release references it, in one pull request as the caller. The target is
-// found as for the other writes of the release (releaseCommit), and the file
-// must hold the release (requireReleaseFile). Nothing is deleted live; a
+// release references it and the file holds the chart source alone
+// (chartSourceFile), in one pull request as the caller. The target is found
+// as for the other writes of the release (releaseCommit), and the file must
+// hold the release (requireReleaseFile). Nothing is deleted live; a
 // Kustomization that does not prune leaves the release after the merge,
 // which the answer names.
 func (s *Service) deleteCommit(ctx context.Context, st *site, hr *unstructured.Unstructured, w WriteOptions, res *DeleteResult) (*DeleteResult, error) {
@@ -2387,8 +2388,14 @@ func (s *Service) deleteCommit(ctx context.Context, st *site, hr *unstructured.U
 	}
 	remove := []string{p}
 	source, kept := s.sourceToRemove(ctx, st.flux, hr)
+	file := ""
 	if source != "" {
-		remove = append(remove, c.file(kindOCIRepository, source))
+		if file, kept, err = s.chartSourceFile(ctx, c, hr, source); err != nil {
+			return nil, err
+		}
+	}
+	if file != "" {
+		remove = append(remove, file)
 	} else {
 		res.OCIRepositoryKept = kept
 	}

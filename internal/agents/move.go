@@ -70,7 +70,8 @@ type MoveResult struct {
 	PrivateServers []string `json:"privateServers,omitempty"`
 	// Warnings say what works only in part after the move.
 	Warnings []string `json:"warnings,omitempty"`
-	// Notes say what does not move with the agent.
+	// Notes say what does not move with the agent, and in mode commit the
+	// chart source's file that the pull request keeps (chartSourceFile).
 	Notes []string `json:"notes,omitempty"`
 	// Dropped are the source's approval grants the move dropped (mode
 	// apply); SessionSync whether the source's running Sessions were told.
@@ -374,12 +375,23 @@ func (s *Service) planMoveCommit(ctx context.Context, from, to *site, name strin
 // moveCommit is the rest of Move in mode commit: one pull request, as the
 // caller, that adds the release's file, with the values of the source's
 // file in git, under agent-manager's directory of the target's path and
-// removes the source's. Nothing is written live.
+// removes the source's, with the chart source's file there when no other
+// release of the source namespace uses it and the file holds the chart
+// source alone (chartSourceFile); a note names a file kept. Nothing is
+// written live.
 func (s *Service) moveCommit(ctx context.Context, m Move, from, to *site, hr *unstructured.Unstructured, git *moveInGit, res *MoveResult) (*MoveResult, error) {
 	add, drop := git.add, git.drop
 	remove := []string{git.sourceFile}
 	if name, _ := s.sourceToRemove(ctx, from.flux, hr); name != "" {
-		remove = append(remove, drop.file(kindOCIRepository, name))
+		file, kept, err := s.chartSourceFile(ctx, drop, hr, name)
+		if err != nil {
+			return nil, err
+		}
+		if file != "" {
+			remove = append(remove, file)
+		} else {
+			res.Notes = append(res.Notes, kept)
+		}
 	}
 	added, addedFiles, err := add.plan(ctx, map[string][]byte{git.target: []byte(res.Manifests.HelmRelease)}, nil)
 	if err != nil {

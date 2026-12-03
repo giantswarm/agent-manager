@@ -826,6 +826,27 @@ func (n documentsError) Error() string {
 // as is every file where the caller read no Kustomization. The version may
 // be any the group serves.
 func decodeRelease(content []byte, hr *unstructured.Unstructured, loc commitLocation) (*unstructured.Unstructured, error) {
+	obj, err := decodeObject(content)
+	if err != nil {
+		return nil, err
+	}
+	gvk := obj.GroupVersionKind()
+	if gvk.Group != hr.GroupVersionKind().Group || gvk.Kind != "HelmRelease" || obj.GetName() != hr.GetName() {
+		return nil, fmt.Errorf("it holds %s %s", path.Join(obj.GetAPIVersion(), obj.GetKind()), obj.GetName())
+	}
+	if ns := obj.GetNamespace(); loc.targetNamespace == "" && ns != hr.GetNamespace() && slices.Contains(loc.applied, strings.Join([]string{ns, obj.GetName(), gvk.Group, gvk.Kind}, "_")) {
+		return nil, fmt.Errorf("it holds HelmRelease %s/%s, a second release that the Kustomization %s applies: its inventory lists it, and it sets no spec.targetNamespace", ns, obj.GetName(), loc.kustomization)
+	}
+	return obj, nil
+}
+
+// decodeObject decodes content, a file that agent-manager keeps one object
+// in, as that object: the file must have one YAML document that is not empty
+// (yamlDocuments), its first, decoded from the file's own bytes. A file of
+// more than one such document is refused (documentsError), whatever they
+// hold: a write or a delete of the file would take the other objects out of
+// git.
+func decodeObject(content []byte) (*unstructured.Unstructured, error) {
 	n, err := yamlDocuments(content)
 	if err != nil {
 		return nil, err
@@ -843,18 +864,60 @@ func decodeRelease(content []byte, hr *unstructured.Unstructured, loc commitLoca
 		// The decoder's message quotes the whole file.
 		return nil, errors.New("it holds no Kubernetes object")
 	}
-	gvk := obj.GroupVersionKind()
-	if gvk.Group != hr.GroupVersionKind().Group || gvk.Kind != "HelmRelease" || obj.GetName() != hr.GetName() {
-		return nil, fmt.Errorf("it holds %s %s", path.Join(obj.GetAPIVersion(), obj.GetKind()), obj.GetName())
-	}
-	if ns := obj.GetNamespace(); loc.targetNamespace == "" && ns != hr.GetNamespace() && slices.Contains(loc.applied, strings.Join([]string{ns, obj.GetName(), gvk.Group, gvk.Kind}, "_")) {
-		return nil, fmt.Errorf("it holds HelmRelease %s/%s, a second release that the Kustomization %s applies: its inventory lists it, and it sets no spec.targetNamespace", ns, obj.GetName(), loc.kustomization)
-	}
 	return obj, nil
 }
 
+// decodeChartSource checks content, the file of the chart source ns/name in
+// agent-manager's directory, with the rule of decodeRelease: the file holds
+// the chart source when it has one YAML document that is not empty
+// (decodeObject), and that document is an object of group, of kind
+// OCIRepository and of name, in ns or of no namespace. ns is the chart
+// source's namespace, the release's own unless its chartRef names another.
+// Unlike decodeRelease it does not ask Flux's inventory about another
+// namespace: a file it refuses is kept, and an orphan chart source is inert.
+func decodeChartSource(content []byte, group, ns, name string) error {
+	obj, err := decodeObject(content)
+	if err != nil {
+		return err
+	}
+	if gvk := obj.GroupVersionKind(); gvk.Group != group || gvk.Kind != kindOCIRepository || obj.GetName() != name {
+		return fmt.Errorf("it holds %s %s", path.Join(obj.GetAPIVersion(), obj.GetKind()), obj.GetName())
+	}
+	if other := obj.GetNamespace(); other != "" && other != ns {
+		return fmt.Errorf("it holds OCIRepository %s/%s, of another namespace", other, name)
+	}
+	return nil
+}
+
+// chartSourceFile is the file of the chart source name that a write in mode
+// commit of hr, a release of the target of c, removes with hr's file: the
+// delete of hr, or its move, takes the chart source with it (name is
+// sourceToRemove's). The file is read on the base branch, as hr's file is
+// (readReleaseFile), and it is removed only while it holds that chart source
+// alone (decodeChartSource): another object in it would leave git with it,
+// and Flux would prune it. A file that does not, or a chart source of which
+// agent-manager's directory has no file, is kept: the path returned is empty,
+// and the reason names the file and why, for the answer. The release's own
+// file goes all the same. A read that fails otherwise is an error, as
+// layout.Build's of the same file would be.
+func (s *Service) chartSourceFile(ctx context.Context, c *agentCommit, hr *unstructured.Unstructured, name string) (string, string, error) {
+	ns := orDefault(chartRefOf(hr).Namespace, hr.GetNamespace())
+	p := c.file(kindOCIRepository, name)
+	content, err := c.remote.ReadFile(ctx, c.loc.Repository, c.loc.Branch, p)
+	if errors.Is(err, commit.ErrFileNotFound) {
+		return "", fmt.Sprintf("the chart source OCIRepository %s/%s stays: agent-manager's directory has no file of it (%s in %s on %s)", ns, name, p, c.loc.Repository, c.loc.Branch), nil
+	}
+	if err != nil {
+		return "", "", commitError(c.gh, err)
+	}
+	if refused := decodeChartSource(content, s.ociRepositoryGVR().Group, ns, name); refused != nil {
+		return "", fmt.Sprintf("the file of the chart source OCIRepository %s/%s, %s in %s on %s, stays: %v, and agent-manager removes it only while it holds that chart source alone, so that no other object leaves git", ns, name, p, c.loc.Repository, c.loc.Branch, refused), nil
+	}
+	return p, "", nil
+}
+
 // yamlDocuments counts the YAML documents of content that are not empty. It
-// reads them with the YAML parser of sigs.k8s.io/yaml, which decodeRelease
+// reads them with the YAML parser of sigs.k8s.io/yaml, which decodeObject
 // decodes the file's first document with, and it does not change the file's
 // bytes. A document that is null, or of comments alone, such as one after a
 // trailing "---", is empty, as Kustomize leaves it out.

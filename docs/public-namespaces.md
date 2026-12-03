@@ -141,7 +141,10 @@ The answer, and its dry run, say what the move ends and what stays behind:
 
 In mode commit the move is one pull request as the caller: it adds the
 release's file under `agent-manager/` of the target's path (the public path,
-or the content path) and removes the source's. The target's file takes
+or the content path) and removes the source's, with the source's chart
+source file when no other release uses that chart source and the file holds
+it alone; a file that holds more, or none, stays, and `notes` names it. The
+target's file takes
 `spec.values` of the source's file in git, as every agent write in mode
 commit starts from the file: a change that is merged and that Flux has not
 applied yet moves too, and a difference from the live release is not

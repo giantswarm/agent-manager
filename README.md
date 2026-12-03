@@ -648,7 +648,11 @@ standard manifests a kubectl or GitOps user would apply, returns them on
   `kustomization.yaml` and the parent's entry. An update rewrites the
   release's file and a delete removes it (and the chart source's when no
   other release uses it); a release defined elsewhere in the repository is
-  refused. Git is the source of the values: `update_agent`,
+  refused. The chart source's file goes only while it holds that
+  OCIRepository alone, in its namespace or with none: a file of more than one
+  YAML document or of another object stays, the release's file goes all the
+  same, and `ociRepositoryKept` (`notes` for `move_agent`) names the file and
+  why. Git is the source of the values: `update_agent`,
   `update_agent_access` and `set_agent_approval` start from `spec.values` of
   the release's file on the base branch, not from the live release, so a
   change that is merged and that Flux has not applied yet stays, and the
@@ -1394,23 +1398,33 @@ writable.
 
 The Job runs as its own ServiceAccount, `<chart>-agent-manager-migrate` in the
 kagent namespace, which the connectivity chart binds. It needs, in the
-managed namespaces: `helmreleases` and
-`ocirepositories` get/list/update/patch, `configmaps` get/create/update,
-`events` list (diagnostics; optional), and per path:
+managed namespaces: `helmreleases` get/list/update, and `create`, which it
+only asks about (a SelfSubjectAccessReview: the run covers the managed
+namespaces where it may create one, and creates none); `ocirepositories`
+get/list/update; `configmaps` get/create/update; `events` list (diagnostics;
+optional); `secrets` get on the skills credential
+(`--skills-git-auth-secret-name`) where a release names one of its previous
+names; and per path:
 
-- 1.x → 2.x: `agents`, `agenttemplates`, `harnesses` and `remotemcpservers` of
-  `api.kagent.dev` get/list; `agenttemplates` of `kagent.dev` list/delete.
+- 2.x → 3.x: `agents` of `api.kagent.dev` get/list. In the organization
+  namespaces it reads (`--organization-namespaces`; `auto` lists the
+  `namespaces` labelled as an organization's, cluster-wide):
+  `helmreleases` get/list/update, `ocirepositories` list, `agents` of
+  `api.kagent.dev` list and `configmaps` get/create/update.
+- 1.x → 2.x: `agents` of `api.kagent.dev` get/list and its `agenttemplates`
+  list; `agenttemplates` of `kagent.dev` list/delete.
   To remove the 0.x CRDs: cluster-wide `customresourcedefinitions` get/delete
   for the nine names above and list on their `kagent.dev` resources; without
   them the run goes on and reports those CRDs `unchecked`.
-- 0.x → 1.x: `agenttemplates`, `harnesses` and `remotemcpservers` of
-  `kagent.dev` get/list, `agents` (`kagent.dev/v1alpha2`) list/delete; and
+- 0.x → 1.x: `agenttemplates` of `kagent.dev` get/list, `agents`
+  (`kagent.dev/v1alpha2`) list/delete; and
   cluster-wide `customresourcedefinitions` get/delete for the five names
   above and, best effort (the run goes on without it), `agents` list to refuse
   the CRD deletion while objects exist outside the managed namespaces.
 
 In the namespaces the provenance labels and `--gitops-namespaces` name:
-`helmreleases` and `ocirepositories` get/list. In the namespaces the Flux
+`helmreleases` get (and list in `--gitops-namespaces`) and `ocirepositories`
+get. In the namespaces the Flux
 labels of the releases and sources name: `kustomizations` of
 `kustomize.toolkit.fluxcd.io` get, without which every labelled release and
 source stays unwritten, and `gitrepositories` of `source.toolkit.fluxcd.io`
@@ -1421,7 +1435,10 @@ organization namespaces. Skill refs (0.x → 1.x) are
 resolved through the GitHub API (`--skills-github-api`, `GITHUB_TOKEN`) as
 `list_skills` does; without a token public repositories resolve and a private
 ref is reported as pending. The Job also needs egress to the chart registry,
-and to the GitHub API on 0.x → 1.x.
+and to the GitHub API on 0.x → 1.x. The connectivity chart's start hook,
+which creates the run's Job from its CronJob, runs as the same
+ServiceAccount and gets `cronjobs` get and `jobs` get/create in the kagent
+namespace; the run uses neither.
 
 ## Helm chart
 
