@@ -104,7 +104,7 @@ func (g fluxGate) state(ctx context.Context, obj *unstructured.Unstructured) flu
 	case err == nil, read.Listed:
 		return fluxState{listed: true}
 	}
-	return fluxState{unconfirmed: fmt.Sprintf("agent-manager cannot confirm that the Flux Kustomization %s, which its labels name, applies it (%v): Flux may apply it, so mode apply refuses a change of it; use mode commit", kustomizationOf(obj), err)}
+	return fluxState{unconfirmed: fmt.Sprintf("agent-manager cannot confirm that the Flux Kustomization %s, which its labels name, applies it (%v): Flux may apply it, so mode apply refuses a change of it", kustomizationOf(obj), err)}
 }
 
 // kustomizationOf names the Kustomization that obj's Flux labels name.

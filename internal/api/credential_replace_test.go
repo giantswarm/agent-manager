@@ -245,6 +245,7 @@ func TestReplaceCredentialCommitsTheSecretOnly(t *testing.T) {
 				return
 			}
 			result := replaceCredential(t, fixture, map[string]any{"mode": "commit"})
+			require.Equal(t, 1, kustomizationReads(fixture.dyn), "the replace reads the consumers' Kustomization once")
 			confirmation := confirmOperation(t, fixture, result.CredentialOperation)
 			require.Len(t, confirmation.References, 2)
 			status, answer, _ := operationHTTP(t, fixture, http.MethodPost, result.CredentialOperation, confirmation.Version, valuesBody(t, result, "rotated-value"), nil)

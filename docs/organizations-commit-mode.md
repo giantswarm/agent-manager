@@ -265,7 +265,8 @@ path or the public path.
   Kustomization lists the object. Where it cannot confirm the labels (gone, no
   inventory yet, nobody may read it, or the read failed), the new
   `gitOpsUnconfirmed` says why, and `fromGit` and `gitops` are absent: Flux may apply
-  the object, so use mode `commit`, as the credential form's mode does. Forged labels
+  the object, so mode `apply` refuses it, and mode `commit` answers as the table above
+  says (the credential form offers mode `commit` for it). Forged labels
   report neither. One request reads each Kustomization once.
 - After an organization's delete pull request merged, the installation's
   Kustomization no longer lists it, so its answers carry no `gitops`;

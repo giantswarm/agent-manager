@@ -89,7 +89,8 @@ type Organization struct {
 	// either way: the Kustomization they name is gone, has recorded no
 	// inventory yet, or no reader may read it, or the read failed. Flux may
 	// apply the organization, so update_organization in mode apply refuses
-	// it: use mode commit. GitOps is absent then.
+	// it; mode commit changes its file where nobody may read the
+	// Kustomization, and names the cause otherwise. GitOps is absent then.
 	GitOpsUnconfirmed string `json:"gitOpsUnconfirmed,omitempty"`
 }
 

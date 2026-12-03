@@ -37,8 +37,8 @@ type CredentialReference struct {
 	// GitOpsUnconfirmed says why agent-manager cannot confirm the object's
 	// labels either way: the Kustomization they name is gone, has recorded no
 	// inventory yet, or no reader may read it, or the read failed. Flux may
-	// apply the object, so its credential is written in mode commit. FromGit
-	// is false then.
+	// apply the object, so mode apply refuses its credential and the
+	// credential form offers mode commit. FromGit is false then.
 	GitOpsUnconfirmed string `json:"gitOpsUnconfirmed,omitempty"`
 }
 

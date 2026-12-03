@@ -48,7 +48,8 @@ func (s *Service) ReplaceCredential(ctx context.Context, req CredentialRequest) 
 	}
 	// The caller reads first: one who may not gets forbidden, not the
 	// organization's state.
-	references, live, err := s.references(ctx, c, s.gateFor(c, org), org.Name, req.Secret)
+	gate := s.gateFor(c, org)
+	references, live, err := s.references(ctx, c, gate, org.Name, req.Secret)
 	if err != nil {
 		return nil, err
 	}
@@ -56,6 +57,9 @@ func (s *Service) ReplaceCredential(ctx context.Context, req CredentialRequest) 
 	if err != nil {
 		return nil, err
 	}
+	// One gate for the references and the writes: one read of each
+	// Kustomization in the request.
+	w.flux = gate
 	var users []string
 	for _, reference := range references {
 		if org.Scope == scopePlatform && reference.Kind != kubeKindModelConfig {
