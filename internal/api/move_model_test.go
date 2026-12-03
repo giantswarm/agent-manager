@@ -157,9 +157,11 @@ func TestAMoveRefusesAModelOverrideTheTargetLacks(t *testing.T) {
 }
 
 // The model that the chart renders decides: the moved Agent runs on the
-// override's model when the target holds it, and on none under an empty
-// override, so the move switches nothing, though the target lacks
+// override's model when the target holds it, and an empty override renders
+// an empty name, so the move switches nothing, though the target lacks
 // modelConfig.name and has a default model, and answers no modelChange.
+// (The Agent's CRD refuses an empty name; this fake API server does not run
+// its CEL rules, so the empty case moves here.)
 func TestAMoveKeepsTheModelOfAnOverride(t *testing.T) {
 	for _, tc := range []struct{ name, override string }{
 		{name: "the target holds the override's model", override: "claude-opus"},
