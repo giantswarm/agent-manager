@@ -194,6 +194,11 @@ func TestAgentWriteGoesOnWhereTheHeadRenamesTheTargetPathsKustomization(t *testi
 	}{
 		{"a kustomization.yml in place of the base's kustomization.yaml", nil, map[string][]byte{"agents/kustomization.yaml": nil, "agents/kustomization.yml": listsAgentManager}},
 		{"a kustomization.yaml in place of the base's kustomization.yml", map[string][]byte{"agents/kustomization.yaml": nil, "agents/kustomization.yml": listsAgentManager}, map[string][]byte{"agents/kustomization.yml": nil, "agents/kustomization.yaml": listsAgentManager}},
+		// Kustomize adds a kustomization's bases to its resources.
+		{"a kustomization.yaml that lists agent-manager in its bases in place of the base's kustomization.yml", map[string][]byte{"agents/kustomization.yaml": nil, "agents/kustomization.yml": listsAgentManager}, map[string][]byte{"agents/kustomization.yml": nil, "agents/kustomization.yaml": []byte("bases:\n  - agent-manager\n")}},
+		// Flux generates the path's kustomization from every file and
+		// directory in it.
+		{"no kustomization file in place of the base's kustomization.yml", map[string][]byte{"agents/kustomization.yaml": nil, "agents/kustomization.yml": listsAgentManager}, map[string][]byte{"agents/kustomization.yml": nil}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f, fake, ctx := gitOpsFixture(t, true)

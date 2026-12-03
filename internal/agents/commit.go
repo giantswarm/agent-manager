@@ -1356,8 +1356,8 @@ func (c *agentCommit) commitOn(ctx context.Context, branch string, reused bool, 
 // step lists agent-manager's directory only in a kustomization.yaml, and
 // Flux builds only what a directory's kustomization file lists. So a target
 // path whose one kustomization file is a kustomization.yml or a
-// Kustomization is refused while that file does not list the directory in
-// its resources: Flux would never apply it. When it lists the directory,
+// Kustomization is refused while that file does not list the directory
+// (listsCommitDirectory): Flux would never apply it. When it lists the directory,
 // listed is true and the write goes on: Flux applies the directory, and the
 // file stays as it is. The repository's root is checked too. A path with a
 // kustomization.yaml alone, or with no kustomization file, whose
@@ -1443,17 +1443,19 @@ func (b branchRead) stillListed(ctx context.Context) error {
 }
 
 // listsCommitDirectory reports whether content, a kustomization file, lists
-// agent-manager's directory in its resources. It reads the file as Kustomize
-// reads it (sigs.k8s.io/yaml): aliases resolve, and of two resources keys the
-// last counts.
+// agent-manager's directory in its resources, or in its bases, which
+// Kustomize adds to the resources (FixKustomization). It reads the file as
+// Kustomize reads it (sigs.k8s.io/yaml): aliases resolve, and of two keys of
+// one name the last counts.
 func listsCommitDirectory(content []byte) (bool, error) {
 	var kustomization struct {
 		Resources []string `json:"resources"`
+		Bases     []string `json:"bases"`
 	}
 	if err := yaml.Unmarshal(content, &kustomization); err != nil {
 		return false, err
 	}
-	return slices.ContainsFunc(kustomization.Resources, func(r string) bool { return path.Clean(r) == CommitDirectory }), nil
+	return slices.ContainsFunc(slices.Concat(kustomization.Resources, kustomization.Bases), func(r string) bool { return path.Clean(r) == CommitDirectory }), nil
 }
 
 // ownKustomization refuses a write while agent-manager's directory has a
