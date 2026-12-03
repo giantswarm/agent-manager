@@ -93,6 +93,10 @@ func chartSourceOfTwoDocuments(main map[string][]byte) map[string][]byte {
 	return map[string][]byte{"agents/agent-manager/agent.yaml": []byte(string(main["agents/agent-manager/agent.yaml"]) + "\n---\n" + configMap)}
 }
 
+// staleChartSource is a file of the chart source alone whose content is not
+// the chart source that a create composes: a create rewrites it.
+var staleChartSource = map[string][]byte{"agents/agent-manager/agent.yaml": []byte("apiVersion: source.toolkit.fluxcd.io/v1\nkind: OCIRepository\nmetadata:\n  name: agent\n  namespace: kagent\n")}
+
 // While a pull request of the agent is open, a write adds its commit to that
 // pull request's head, which can differ from the base. The write's file
 // checks run again on one commit of that head before the commit
@@ -135,6 +139,9 @@ func TestAgentWriteChecksTheHeadOfItsOpenPullRequest(t *testing.T) {
 		{"a chart source file of two documents", commitBranch("delete", "kagent", "gitops"), deleteLastGitops, nil, chartSourceOfTwoDocuments, func(head string) string {
 			return "conflict: agents/agent-manager/agent.yaml in giantswarm/fleet on " + head + ", the head of the open pull request that this write adds to, does not hold the chart source OCIRepository kagent/agent alone (it holds 2 YAML documents), and the write, planned against the base branch main, removes it: the other objects would leave git, and Flux would prune them. Move them into a file of their own, then call again; nothing was written"
 		}},
+		{"a chart source file of two documents that a create rewrites", commitBranch("create", "kagent", "sre"), createSre, staleChartSource, chartSourceOfTwoDocuments, func(head string) string {
+			return "conflict: agents/agent-manager/agent.yaml in giantswarm/fleet on " + head + ", the head of the open pull request that this write adds to, does not hold the chart source OCIRepository kagent/agent alone (it holds 2 YAML documents), and the write, planned against the base branch main, rewrites it: the other objects would leave git, and Flux would prune them. Move them into a file of their own, then call again; nothing was written"
+		}},
 		{"a kustomization.yml that lists agent-manager in place of the kustomization.yaml that the write changes", commitBranch("create", "kagent", "sre"), createSre, map[string][]byte{"agents/kustomization.yaml": []byte("resources: []\n")}, func(map[string][]byte) map[string][]byte {
 			return map[string][]byte{"agents/kustomization.yaml": nil, "agents/kustomization.yml": []byte("resources:\n  - agent-manager\n")}
 		}, func(head string) string {
@@ -175,6 +182,21 @@ func TestAgentWriteGoesOnWhereTheHeadRenamesTheTargetPathsKustomization(t *testi
 	head := fake.Files(fleetRepo, pr.Head)
 	assert.Contains(t, string(head["agents/agent-manager/gitops.yaml"]), "description: reviews")
 	assert.NotContains(t, head, "agents/kustomization.yaml", "no second kustomization file")
+}
+
+// A create goes on where the head of its open pull request has a chart
+// source file that holds more, while its commit does not change that file:
+// the base's file is the chart source that the create composes, and the
+// file stays as it is on the head.
+func TestAgentCreateGoesOnWhereItsCommitLeavesTheChartSourceFile(t *testing.T) {
+	f, fake, ctx := gitOpsFixture(t, true)
+	held := chartSourceOfTwoDocuments(fake.Files(fleetRepo, "main"))
+	pr := pullRequestWith(t, fake, Head(commitBranch("create", "kagent", "sre")), held)
+
+	require.NoError(t, createSre(t, ctx, f))
+	head := fake.Files(fleetRepo, pr.Head)
+	assert.Contains(t, head, "agents/agent-manager/sre.yaml", "the release's file is added")
+	assert.Equal(t, string(held["agents/agent-manager/agent.yaml"]), string(head["agents/agent-manager/agent.yaml"]), "the file stays as it is")
 }
 
 // baseMovingForge commits change, given the base's files, to the base once,

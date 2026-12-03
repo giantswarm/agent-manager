@@ -994,9 +994,10 @@ func decodeChartSource(content []byte, group, ns, name string) error {
 //     the file and how to go on.
 //
 // The file is read on the base branch, as layout.Build reads the files it
-// plans; a read that fails otherwise is an error.
+// plans; a read that fails otherwise is an error. A file to write is checked
+// again on the branch that the write commits to (chartSourceAlone).
 func (s *Service) chartSourceToWrite(ctx context.Context, c *agentCommit, ns string, live bool) (string, string, error) {
-	name := s.cfg.Compose.ChartName
+	name, group := s.cfg.Compose.ChartName, s.ociRepositoryGVR().Group
 	p := c.file(kindOCIRepository, name)
 	content, err := c.remote.ReadFile(ctx, c.loc.Repository, c.loc.Branch, p)
 	switch {
@@ -1004,18 +1005,22 @@ func (s *Service) chartSourceToWrite(ctx context.Context, c *agentCommit, ns str
 		if live {
 			return "", "", nil
 		}
-		return p, "", nil
 	case err != nil:
 		return "", "", commitError(c.gh, err)
+	default:
+		refused := decodeChartSource(content, group, ns, name)
+		switch {
+		case refused == nil:
+		case live:
+			return "", fmt.Sprintf("the file of the chart source OCIRepository %s/%s, %s in %s on %s, stays as it is: %v, and agent-manager writes it only while it holds that chart source alone, so that no other object leaves git. The new release renders from the chart source that the namespace has", ns, name, p, c.loc.Repository, c.loc.Branch, refused), nil
+		default:
+			return "", "", conflictf("namespace %s has no agent chart source (OCIRepository %s) yet, and its file in agent-manager's directory, %s in %s on %s, does not hold it alone: %v. The new release needs that chart source from git, and agent-manager writes it only into a file that holds it alone, so that no other object leaves git and Flux does not prune it. Move the other objects of the file into a file of their own, then call again; if the file holds the chart source and Flux has not applied it yet, call again once Flux has applied it. Nothing was written", ns, name, p, c.loc.Repository, c.loc.Branch, refused)
+		}
 	}
-	refused := decodeChartSource(content, s.ociRepositoryGVR().Group, ns, name)
-	switch {
-	case refused == nil:
-		return p, "", nil
-	case live:
-		return "", fmt.Sprintf("the file of the chart source OCIRepository %s/%s, %s in %s on %s, stays as it is: %v, and agent-manager writes it only while it holds that chart source alone, so that no other object leaves git. The new release renders from the chart source that the namespace has", ns, name, p, c.loc.Repository, c.loc.Branch, refused), nil
-	}
-	return "", "", conflictf("namespace %s has no agent chart source (OCIRepository %s) yet, and its file in agent-manager's directory, %s in %s on %s, does not hold it alone: %v. The new release needs that chart source from git, and agent-manager writes it only into a file that holds it alone, so that no other object leaves git and Flux does not prune it. Move the other objects of the file into a file of their own, then call again; if the file holds the chart source and Flux has not applied it yet, call again once Flux has applied it. Nothing was written", ns, name, p, c.loc.Repository, c.loc.Branch, refused)
+	c.recheck(func(ctx context.Context, b branchRead) error {
+		return b.chartSourceAlone(ctx, p, group, ns, name)
+	})
+	return p, "", nil
 }
 
 // chartSourceFile is the file of the chart source name that a write in mode
@@ -1057,13 +1062,23 @@ func (s *Service) chartSourceFile(ctx context.Context, c *agentCommit, hr *unstr
 }
 
 // chartSourceAlone checks p, the file of the chart source ns/name of group
-// that a write removes, on b, the branch that the write commits to, as
-// chartSourceFile checked it on the base: it must hold that chart source
-// alone (decodeChartSource). The write was planned against the base, which
-// keeps a file that holds more, so here it is refused: removing the file
-// would take its other objects out of git. A branch without the file loses
-// nothing by the removal.
+// that a write removes (chartSourceFile) or rewrites (chartSourceToWrite),
+// on b, the branch that the write commits to, as those checked it on the
+// base: it must hold that chart source alone (decodeChartSource). The write
+// was planned against the base, which keeps a file that holds more, so here
+// it is refused: removing or rewriting the file would take its other objects
+// out of git. A branch without the file loses nothing by the write, and
+// neither does a commit that does not change the file: layout.Build leaves
+// out a file that the write gives the base's content.
 func (b branchRead) chartSourceAlone(ctx context.Context, p, group, ns, name string) error {
+	written, planned := b.files[p]
+	if !planned {
+		return nil
+	}
+	does := "removes"
+	if written != nil {
+		does = "rewrites"
+	}
 	content, err := b.remote.ReadFile(ctx, b.loc.Repository, b.loc.Branch, p)
 	switch {
 	case errors.Is(err, commit.ErrFileNotFound):
@@ -1076,9 +1091,9 @@ func (b branchRead) chartSourceAlone(ctx context.Context, p, group, ns, name str
 		return nil
 	}
 	if b.reused {
-		return conflictf("%s in %s on %s, the head of the open pull request that this write adds to, does not hold the chart source OCIRepository %s/%s alone (%v), and the write, planned against the base branch %s, removes it: the other objects would leave git, and Flux would prune them. Move them into a file of their own, then call again; nothing was written", p, b.loc.Repository, b.branchName(), ns, name, refused, b.base)
+		return conflictf("%s in %s on %s, the head of the open pull request that this write adds to, does not hold the chart source OCIRepository %s/%s alone (%v), and the write, planned against the base branch %s, %s it: the other objects would leave git, and Flux would prune them. Move them into a file of their own, then call again; nothing was written", p, b.loc.Repository, b.branchName(), ns, name, refused, b.base, does)
 	}
-	return conflictf("%s in %s on %s does not hold the chart source OCIRepository %s/%s alone now (%v), and this write, planned before that, removes it: the other objects would leave git, and Flux would prune them. Call again: agent-manager then keeps the file; nothing was written", p, b.loc.Repository, b.base, ns, name, refused)
+	return conflictf("%s in %s on %s does not hold the chart source OCIRepository %s/%s alone now (%v), and this write, planned before that, %s it: the other objects would leave git, and Flux would prune them. Call again: agent-manager then keeps the file; nothing was written", p, b.loc.Repository, b.base, ns, name, refused, does)
 }
 
 // yamlDocuments counts the YAML documents of content that are not empty. It

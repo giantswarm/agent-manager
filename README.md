@@ -714,7 +714,8 @@ standard manifests a kubectl or GitOps user would apply, returns them on
   without a suffix that an older agent-manager opened, a write adds its
   commit to that pull request. The file checks above (the kustomization
   files, the release's file, the chart source's file that a delete or a move
-  removes, the target of a move, and the content path of a public write)
+  removes or that a create writes, the target of a move, and the content
+  path of a public write)
   read the base first, and then again the branch that the
   write commits to, the open pull request's head or the head cut from the
   base, at one commit of it, before the commit: a branch that fails one is
@@ -729,8 +730,9 @@ standard manifests a kubectl or GitOps user would apply, returns them on
   too where the write would add a `kustomization.yaml` beside that file, or
   remove the `agent-manager/` directory that it lists: the write's change of
   the directory's kustomization is planned against the base. So is a chart source's file
-  that holds the chart source alone on the base and more on that branch: the
-  write planned to remove it. A dry run reads the base alone.
+  that holds more than the chart source on that branch, where the write
+  planned against the base removes or rewrites it. A dry run reads the base
+  alone.
   When two writes arrive at almost the same
   time and each opens one, the lower number stays and the other write closes
   its own and answers `conflict`: call again to add the change. agent-manager
