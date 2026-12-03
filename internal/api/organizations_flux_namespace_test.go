@@ -3,7 +3,6 @@ package api
 import (
 	"testing"
 
-	"github.com/giantswarm/gitops-commit/target"
 	"github.com/stretchr/testify/assert"
 
 	"github.com/giantswarm/agent-manager/internal/agents"
@@ -44,12 +43,7 @@ func TestTheServiceAccountReadsAnOrganizationsKustomizationOnlyInTheFluxNamespac
 			text, isErr := f.call(t, ToolDeleteOrganizationObject, map[string]any{"organization": "payments", "kind": "model", "name": "claude", "mode": agents.ModeApply})
 			fluxOutcome{"gitops_owned:", "cannot confirm"}.check(t, text, isErr)
 			requireNothingWritten(t, f)
-			reads := 0
-			for _, action := range reader.Actions() {
-				if action.GetResource() == target.KustomizationGVR {
-					reads++
-				}
-			}
+			reads := kustomizationReads(reader)
 			if tc.saReads {
 				assert.NotZero(t, reads, "the ServiceAccount reads the Kustomization in the namespace the label names")
 			} else {

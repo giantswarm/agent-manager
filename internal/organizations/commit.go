@@ -720,12 +720,12 @@ func setAnnotation(obj *unstructured.Unstructured, key, value string) {
 }
 
 // fromGit reports whether obj carries the label of a Flux Kustomization,
-// without asking whether its inventory lists obj. Only what reports an
-// object (CredentialReference.FromGit, Organization.GitOps) and the delete
-// of an Organization read it: the delete's Erase now follows the merge that
-// takes the Organization out of the installation Kustomization's inventory,
-// so the inventory no longer says that git applied it. A write decides with
-// fluxGate.
+// without asking whether its inventory lists obj. Only the delete of an
+// Organization reads it: the delete's Erase now follows the merge that takes
+// the Organization out of the installation Kustomization's inventory, so the
+// inventory no longer says that git applied it. A write, and what an answer
+// reports of an object (CredentialReference.FromGit, Organization.GitOps),
+// decide with fluxGate.
 func fromGit(obj *unstructured.Unstructured) bool {
 	return obj.GetLabels()[agents.KustomizationNameLabel] != ""
 }

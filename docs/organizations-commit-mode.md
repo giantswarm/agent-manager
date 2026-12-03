@@ -229,17 +229,26 @@ path or the public path.
 | does not list it (forged labels), has a `spec.kubeConfig` (another cluster, whatever its inventory lists, also before it has recorded one), or the object carries no labels | written live | refused (`conflict`: written live, use mode `apply`), naming the cause |
 | is gone, or has no `spec.kubeConfig` and has recorded no inventory yet | refused (`gitops_owned`), naming the cause | refused (`conflict`), naming the cause: call again once Flux applied the Kustomization |
 | lists it and applies it from a source that is not a `GitRepository` | refused (`gitops_owned`), naming that source | refused (`invalid_request`), naming that source |
-| may not be read: by the caller, and, for the organization's own Kustomization, by agent-manager's ServiceAccount either | refused (`gitops_owned`): Flux may apply it | the pull request changes its file, as before the inventory rule: the labels alone count |
+| may not be read: by the caller, and, for the Kustomizations below, by agent-manager's ServiceAccount either | refused (`gitops_owned`): Flux may apply it | the pull request changes its file, as before the inventory rule: the labels alone count |
 
 - An organization's members may not read the organization's own Kustomization
   (`agents-<name>`, `public-agents-<name>` in the Flux namespace). Where the caller's
   read of it is refused, agent-manager reads it with its ServiceAccount, as for the
   agent tools, and its inventory decides; with `tenants.fluxNamespace` set, only where
-  the object's namespace label names that namespace. The ServiceAccount reads no Kustomization of
-  another name for the caller, and never the installation's Kustomization of an
-  `Organization`. So where the caller may not read such a Kustomization, mode commit
-  takes the labels alone (the last row above), and mode apply refuses. The agent tools
-  answer `forbidden` there instead.
+  the object's namespace label names that namespace.
+- An organizations-admin may not read the installation's Kustomization that applies
+  an `Organization`. Where the caller's read of it is refused, `update_organization`
+  (both modes), `get_organization`, `list_organizations` and `delete_organization`'s
+  answer read the Kustomization that the `Organization`'s labels name with the
+  ServiceAccount, whatever its name, only while `tenants.fluxNamespace` is set and only
+  where the namespace label names that namespace: the agent-platform chart's Role
+  (`agent-manager-kustomization-reader`) gives the ServiceAccount `get` on
+  Kustomizations there. Without the value, the ServiceAccount reads none for an
+  `Organization`.
+- The ServiceAccount reads no other Kustomization for the caller. So where the caller
+  may not read another one, or the ServiceAccount does not read it, mode commit takes
+  the labels alone (the last row above), and mode apply refuses. The agent tools answer
+  `forbidden` there instead.
 - A credential follows its consumer: the credential form's mode is `commit` where the
   consumer's Kustomization lists it or cannot be confirmed, and `apply` where it does
   not list it, and the form's save in mode `apply` is refused only for a consumer that
@@ -248,8 +257,21 @@ path or the public path.
   second step, Erase now, follows the merge that takes the organization out of the
   installation Kustomization's inventory. So mode `apply` refuses the delete of a
   labelled organization, and mode `commit` refuses an organization without the label.
-- What a listing reports (`fromGit` of a credential's consumer, `gitops` of an
-  organization) is the label alone: the listings do not read the inventory.
+- What an answer reports follows the same rule, as the writes decide it, never the
+  labels alone: `fromGit` of a credential's consumer (in the credential form's
+  references and a credential operation's) and `gitops` of an organization
+  (`list_organizations` for a caller who manages it, `get_organization`, and the
+  answers of `update_organization` and `delete_organization`) are set only where the
+  Kustomization lists the object. Where it cannot confirm the labels (gone, no
+  inventory yet, nobody may read it, or the read failed), the new
+  `gitOpsUnconfirmed` says why, and `fromGit` and `gitops` are absent: Flux may apply
+  the object, so mode `apply` refuses it, and mode `commit` answers as the table above
+  says (the credential form offers mode `commit` for it). Forged labels
+  report neither. One request reads each Kustomization once.
+- After an organization's delete pull request merged, the installation's
+  Kustomization no longer lists it, so its answers carry no `gitops`;
+  `delete_organization` still takes mode `commit`, as its `orphaned` condition
+  (reason `DeleteMerged`) says.
 
 ## The public path
 

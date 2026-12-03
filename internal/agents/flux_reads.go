@@ -35,8 +35,10 @@ type fluxRead struct {
 	err error
 }
 
-// newFluxReads is client with fluxReads, nil for none.
-func newFluxReads(client dynamic.Interface) dynamic.Interface {
+// NewFluxReads is client with fluxReads, nil for none: the client of one
+// request, also for the packages that hold their own objects to ResolveFlux
+// (the organization tools).
+func NewFluxReads(client dynamic.Interface) dynamic.Interface {
 	if client == nil {
 		return nil
 	}
