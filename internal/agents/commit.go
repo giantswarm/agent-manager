@@ -118,7 +118,7 @@ type commitLocation struct {
 	// its spec.targetNamespace, empty when it sets none, and the ids of its
 	// inventory (namespace_name_group_kind). Both are empty where the caller
 	// read no Kustomization. The write compares the release's file with them
-	// (decodeReleaseValues).
+	// (decodeRelease).
 	targetNamespace string
 	applied         []string
 }
@@ -378,24 +378,33 @@ func (s *Service) releaseLocation(ctx context.Context, st *site, hr *unstructure
 	})
 }
 
-// releaseInGit is where a write in mode commit of hr, an existing release of
-// the site, lands (releaseLocation, with the rules of siteCommit, and what
-// withKustomization reads of its Kustomization), and what it starts from: the
-// commit, the path of hr's file, and spec.values of that file on the base
-// branch (releaseFileValues).
-func (s *Service) releaseInGit(ctx context.Context, st *site, hr *unstructured.Unstructured, w WriteOptions) (*agentCommit, string, map[string]any, error) {
+// releaseCommit is the commit of a write in mode commit of hr, an existing
+// release of the site: its target (releaseLocation, with the rules of
+// siteCommit), with what withKustomization reads of its Kustomization, which
+// the check of hr's file needs (decodeRelease). The writes that start from
+// hr's file (releaseInGit) and the delete that removes it (deleteCommit) find
+// their target this one way.
+func (s *Service) releaseCommit(ctx context.Context, st *site, hr *unstructured.Unstructured, w WriteOptions) (*agentCommit, error) {
 	public, err := s.publicPath(ctx, st)
 	if err != nil {
-		return nil, "", nil, err
+		return nil, err
 	}
 	loc, named, err := s.releaseLocation(ctx, st, hr, w)
 	if err != nil {
-		return nil, "", nil, err
+		return nil, err
 	}
 	if loc, err = s.withKustomization(ctx, st, loc); err != nil {
-		return nil, "", nil, err
+		return nil, err
 	}
-	c, err := s.siteCommit(ctx, st, loc, public, named)
+	return s.siteCommit(ctx, st, loc, public, named)
+}
+
+// releaseInGit is where a write in mode commit of hr, an existing release of
+// the site, lands (releaseCommit), and what it starts from: the commit, the
+// path of hr's file, and spec.values of that file on the base branch
+// (releaseFileValues).
+func (s *Service) releaseInGit(ctx context.Context, st *site, hr *unstructured.Unstructured, w WriteOptions) (*agentCommit, string, map[string]any, error) {
+	c, err := s.releaseCommit(ctx, st, hr, w)
 	if err != nil {
 		return nil, "", nil, err
 	}
@@ -638,35 +647,10 @@ func (c *agentCommit) exists(ctx context.Context, p string) (bool, error) {
 	return true, nil
 }
 
-// requireReleaseFile refuses a release agent-manager's directory does not
-// carry: it is defined elsewhere in the repository, where a second file of
-// the same object would break the Kustomization's build.
-func (c *agentCommit) requireReleaseFile(ctx context.Context, hr *unstructured.Unstructured) (string, error) {
-	p := c.file("HelmRelease", hr.GetName())
-	ok, err := c.exists(ctx, p)
-	if err != nil {
-		return "", err
-	}
-	if !ok {
-		return "", c.releaseFileMissing(hr, p)
-	}
-	return p, nil
-}
-
-// releaseFileMissing is requireReleaseFile's refusal of hr, whose file p
-// agent-manager's directory does not carry.
-func (c *agentCommit) releaseFileMissing(hr *unstructured.Unstructured, p string) error {
-	return conflictf("HelmRelease %s/%s is not in agent-manager's directory %s of %s (no %s there): change it in the file that defines it", hr.GetNamespace(), hr.GetName(), c.loc.directory().Path(), c.loc.Repository, p)
-}
-
-// releaseFileValues is requireReleaseFile that also reads the file on the
-// base branch: its path, and spec.values of the agent's HelmRelease in it,
-// {} when it has none. In mode commit git is the source of an agent's
-// values: a write that rewrites the release's file starts from these, not
-// from the live release's, which lack a merged change until Flux applies it.
-// A file that does not hold hr (decodeReleaseValues) is refused with a
-// conflict that names the file.
-func (c *agentCommit) releaseFileValues(ctx context.Context, hr *unstructured.Unstructured) (string, map[string]any, error) {
+// readReleaseFile reads hr's file in agent-manager's directory on the base
+// branch: its path and its content. A release the directory does not carry
+// is refused (releaseFileMissing).
+func (c *agentCommit) readReleaseFile(ctx context.Context, hr *unstructured.Unstructured) (string, []byte, error) {
 	p := c.file("HelmRelease", hr.GetName())
 	content, err := c.remote.ReadFile(ctx, c.loc.Repository, c.loc.Branch, p)
 	if errors.Is(err, commit.ErrFileNotFound) {
@@ -675,6 +659,49 @@ func (c *agentCommit) releaseFileValues(ctx context.Context, hr *unstructured.Un
 	if err != nil {
 		return "", nil, commitError(c.gh, err)
 	}
+	return p, content, nil
+}
+
+// releaseFileMissing is readReleaseFile's refusal of hr, whose file p
+// agent-manager's directory does not carry: it is defined elsewhere in the
+// repository, where a second file of the same object would break the
+// Kustomization's build.
+func (c *agentCommit) releaseFileMissing(hr *unstructured.Unstructured, p string) error {
+	return conflictf("HelmRelease %s/%s is not in agent-manager's directory %s of %s (no %s there): change it in the file that defines it", hr.GetNamespace(), hr.GetName(), c.loc.directory().Path(), c.loc.Repository, p)
+}
+
+// requireReleaseFile is the path of hr's file on the base branch
+// (readReleaseFile), which a delete in mode commit removes. The file must
+// hold hr (decodeRelease): a file at hr's path whose object is another one,
+// such as a second release of another namespace, is refused with a conflict
+// that names the file, so that the delete does not remove that object and
+// leave hr in place. decodeRelease reads the file's first YAML document
+// only: a document after it is not checked, and the delete removes it with
+// the file. Its spec.values do not count: a delete removes the release
+// whatever they are.
+func (c *agentCommit) requireReleaseFile(ctx context.Context, hr *unstructured.Unstructured) (string, error) {
+	p, content, err := c.readReleaseFile(ctx, hr)
+	if err != nil {
+		return "", err
+	}
+	if _, err := decodeRelease(content, hr, c.loc); err != nil {
+		return "", conflictf("%s in %s on %s does not hold HelmRelease %s/%s (%v), and a delete in mode commit removes that file: correct the file in git and call again, or remove the release from the file that defines it; nothing was written", p, c.loc.Repository, c.loc.Branch, hr.GetNamespace(), hr.GetName(), err)
+	}
+	return p, nil
+}
+
+// releaseFileValues is the path of hr's file on the base branch
+// (readReleaseFile) and spec.values of the agent's HelmRelease in it, {}
+// when it has none. In mode commit git is the source of an agent's values: a
+// write that rewrites the release's file starts from these, not from the
+// live release's, which lack a merged change until Flux applies it. A file
+// that does not hold hr (decodeReleaseValues) is refused with a conflict
+// that names the file.
+func (c *agentCommit) releaseFileValues(ctx context.Context, hr *unstructured.Unstructured) (string, map[string]any, error) {
+	p, content, err := c.readReleaseFile(ctx, hr)
+	if err != nil {
+		return "", nil, err
+	}
 	values, err := decodeReleaseValues(content, hr, c.loc)
 	if err != nil {
 		return "", nil, conflictf("%s in %s on %s does not hold HelmRelease %s/%s (%v), and a write in mode commit starts from the values of that file: correct the file in git, then call again; nothing was written", p, c.loc.Repository, c.loc.Branch, hr.GetNamespace(), hr.GetName(), err)
@@ -682,22 +709,21 @@ func (c *agentCommit) releaseFileValues(ctx context.Context, hr *unstructured.Un
 	return p, values, nil
 }
 
-// decodeReleaseValues decodes content, the release's file of the target loc,
-// as the HelmRelease hr and returns its spec.values. The file holds hr when
-// it is an object of hr's API group, of kind HelmRelease and of hr's name,
-// it is not a second release of another namespace, and its spec.values is a
-// map, or absent or null, which is {}. A second release names a namespace
-// other than hr's, loc's Kustomization sets no spec.targetNamespace that
-// overrides it, and the Kustomization's inventory lists it: a write that
-// rewrote that file as hr would define hr twice in the Kustomization's
-// build. Flux's record decides, not the file alone: a kustomization.yaml, a
-// postBuild variable or a missing namespace can put the file into hr's
-// namespace, and agent-manager does not build the path. So a file of another
-// namespace that Flux has not applied yet is accepted, as is every file
-// where the caller read no Kustomization. The version may be any the group
-// serves. Numbers decode as the API server gives them (int64 or float64), as
-// the live release's do.
-func decodeReleaseValues(content []byte, hr *unstructured.Unstructured, loc commitLocation) (map[string]any, error) {
+// decodeRelease decodes content, the release's file of the target loc, as
+// the HelmRelease hr. The file holds hr when it is an object of hr's API
+// group, of kind HelmRelease and of hr's name, and it is not a second
+// release of another namespace. A second release names a namespace other
+// than hr's, loc's Kustomization sets no spec.targetNamespace that overrides
+// it, and the Kustomization's inventory lists it: a write that rewrote that
+// file as hr would define hr twice in the Kustomization's build, and a
+// delete that removed it would prune that release and leave hr. Flux's
+// record decides, not the file alone: a kustomization.yaml, a postBuild
+// variable or a missing namespace can put the file into hr's namespace, and
+// agent-manager does not build the path. So a file of another namespace that
+// Flux has not applied yet is accepted, as is every file where the caller
+// read no Kustomization. The version may be any the group serves. Only the
+// file's first YAML document is decoded.
+func decodeRelease(content []byte, hr *unstructured.Unstructured, loc commitLocation) (*unstructured.Unstructured, error) {
 	doc, err := yaml.YAMLToJSON(content)
 	if err != nil {
 		return nil, err
@@ -713,6 +739,18 @@ func decodeReleaseValues(content []byte, hr *unstructured.Unstructured, loc comm
 	}
 	if ns := obj.GetNamespace(); loc.targetNamespace == "" && ns != hr.GetNamespace() && slices.Contains(loc.applied, strings.Join([]string{ns, obj.GetName(), gvk.Group, gvk.Kind}, "_")) {
 		return nil, fmt.Errorf("it holds HelmRelease %s/%s, a second release that the Kustomization %s applies: its inventory lists it, and it sets no spec.targetNamespace", ns, obj.GetName(), loc.kustomization)
+	}
+	return obj, nil
+}
+
+// decodeReleaseValues decodes content, the release's file of the target loc,
+// as the HelmRelease hr (decodeRelease) and returns its spec.values: a map,
+// or {} when it is absent or null. Numbers decode as the API server gives
+// them (int64 or float64), as the live release's do.
+func decodeReleaseValues(content []byte, hr *unstructured.Unstructured, loc commitLocation) (map[string]any, error) {
+	obj, err := decodeRelease(content, hr, loc)
+	if err != nil {
+		return nil, err
 	}
 	raw, _, err := unstructured.NestedFieldNoCopy(obj.Object, "spec", "values")
 	if err != nil {
