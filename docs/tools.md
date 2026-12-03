@@ -1130,7 +1130,7 @@ Per repository: the ref read, the commit it resolved to (what a skills entry pin
 ```text
 Move an organization's agent between its organization namespace and its public namespace, as you.
 
-to: public shares it with every person, private takes it back. Writes its HelmRelease in the target with the same values, then deletes the source, and kagent its Sessions, every person's. Needs writes in both namespaces (the organization's admins). Moves no MCP server, keeps the tool list. dryRun names your Sessions that go, counts others' where kagent lets you, names tool-list servers outside the public namespaces and grants, which stay. A name the target holds is refused.
+to: public shares it with every person, private takes it back. Writes its HelmRelease in the target with the same values, then deletes the source, and kagent its Sessions, every person's. A model the target lacks becomes its default (modelChange); no default: refused. Needs writes in both namespaces. Moves no MCP server. dryRun names your Sessions that go, counts others' where kagent lets you, tool-list servers outside public namespaces, grants, which stay. A name the target holds is refused.
 ```
 
 ```json
