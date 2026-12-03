@@ -1,7 +1,9 @@
 package agents
 
 import (
+	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -328,7 +330,8 @@ type moveInGit struct {
 // of the source's file, also when they differ from the live release's (a
 // merged change Flux has not applied yet). Both directories must be in one
 // repository and on one branch, and the target's must not hold the agent's
-// file yet.
+// file yet, on the base and on the branch that the move commits to
+// (targetFree).
 func (s *Service) planMoveCommit(ctx context.Context, from, to *site, name string, hr *unstructured.Unstructured) (*moveInGit, error) {
 	// The target's release is named after the agent, as a create names it,
 	// whatever the source's release is named.
@@ -359,7 +362,7 @@ func (s *Service) planMoveCommit(ctx context.Context, from, to *site, name strin
 	}
 	add := &agentCommit{loc: target, remote: drop.remote, gh: drop.gh, log: s.log}
 	if toOrg != nil && toOrg.Public {
-		if err := add.requireContentKustomized(ctx, target); err != nil {
+		if err := add.requireContentKustomized(ctx); err != nil {
 			return nil, err
 		}
 	}
@@ -367,9 +370,40 @@ func (s *Service) planMoveCommit(ctx context.Context, from, to *site, name strin
 	if taken, err := add.exists(ctx, file); err != nil {
 		return nil, err
 	} else if taken {
-		return nil, conflictf("%s in %s on %s already holds the agent's file in %s, though no release of that name runs there: a merged pull request Flux has not applied yet, or a file it does not apply. The agent moves only into a namespace where its name is free; nothing was written", file, target.Repository, target.Branch, to.ns())
+		return nil, targetTaken(file, target.Repository.String(), target.Branch, to.ns())
 	}
+	add.recheck(func(ctx context.Context, b branchRead) error {
+		return b.targetFree(ctx, file, to.ns())
+	})
 	return &moveInGit{add: add, drop: drop, sourceFile: sourceFile, target: file, values: values}, nil
+}
+
+// targetTaken refuses a move whose target's file, file in repository on
+// branch, is in git already in the namespace ns.
+func targetTaken(file, repository, branch, ns string) error {
+	return conflictf("%s in %s on %s already holds the agent's file in %s, though no release of that name runs there: a merged pull request Flux has not applied yet, or a file it does not apply. The agent moves only into a namespace where its name is free; nothing was written", file, repository, branch, ns)
+}
+
+// targetFree is planMoveCommit's check of the target's file, file of the
+// namespace ns, on b, the branch that the move commits to: the branch must
+// not carry it (targetTaken), so that the move never overwrites it. On the
+// head of the move's open pull request it may carry what the move writes
+// there: an earlier commit of that pull request wrote it, and nothing of it
+// is lost. Another file there is refused, naming that head: the move would
+// overwrite it.
+func (b branchRead) targetFree(ctx context.Context, file, ns string) error {
+	content, err := b.remote.ReadFile(ctx, b.loc.Repository, b.loc.Branch, file)
+	switch {
+	case errors.Is(err, commit.ErrFileNotFound):
+		return nil
+	case err != nil:
+		return commitError(b.gh, err)
+	case !b.reused:
+		return targetTaken(file, b.loc.Repository.String(), b.branchName(), ns)
+	case bytes.Equal(content, b.files[file]):
+		return nil
+	}
+	return conflictf("%s in %s on %s, the head of the open pull request that this move adds to, holds another file than the one the move writes in %s, and the move would overwrite it. Make that file the agent's release as the move writes it, or close the pull request, then call again; nothing was written", file, b.loc.Repository, b.branchName(), ns)
 }
 
 // moveCommit is the rest of Move in mode commit: one pull request, as the
@@ -411,7 +445,7 @@ func (s *Service) moveCommit(ctx context.Context, m Move, from, to *site, hr *un
 	title := fmt.Sprintf("feat(agents): move agent %s from %s to %s", m.Name, from.ns(), to.ns())
 	body := fmt.Sprintf("Moves the agent `%s` of organization `%s` from namespace `%s` to `%s`: its HelmRelease, with the values of its file, from `%s` to `%s`. After the merge Flux installs it in `%s` and uninstalls it from `%s`, and kagent deletes the Sessions of the agent there.",
 		m.Name, m.Organization, from.ns(), to.ns(), drop.loc.directory().Path(), add.loc.directory().Path(), to.ns(), from.ns())
-	if res.Commit, err = add.land(ctx, []commit.Change{added, removed}, files, commitBranch("move", from.ns(), m.Name), title, body, m.DryRun); err != nil {
+	if res.Commit, err = add.land(ctx, []commit.Change{added, removed}, files, commitBranch("move", from.ns(), m.Name), title, body, m.DryRun, drop); err != nil {
 		return nil, err
 	}
 	if source := drop.loc; !source.prune && source.kustomization != "" {

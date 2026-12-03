@@ -706,7 +706,26 @@ standard manifests a kubectl or GitOps user would apply, returns them on
   closed or merged, pull request of the agent rides along. While a pull
   request of the same verb on the agent is open, also one on the name
   without a suffix that an older agent-manager opened, a write adds its
-  commit to that pull request. When two writes arrive at almost the same
+  commit to that pull request. The file checks above (the kustomization
+  files, the release's file, the chart source's file that a delete or a move
+  removes, the target of a move, and the content path of a public write)
+  read the base first, and then again the branch that the
+  write commits to, the open pull request's head or the head cut from the
+  base, at one commit of it, before the commit: a branch that fails one is
+  answered with the same `conflict`, and nothing of the write is committed
+  (a head that was cut stays without a commit; an open pull request's head
+  that is behind the base has the base merged into it first, also when a
+  check then refuses the write). On an open pull request's head, a file
+  that the write removes may be missing, and the target of a move may hold
+  the file that the move writes: an earlier commit of that pull request did
+  that. A target path that lists `agent-manager` in a `kustomization.yml` or
+  `Kustomization` on that branch and not on the base is answered `conflict`
+  too where the write would add a `kustomization.yaml` beside that file, or
+  remove the `agent-manager/` directory that it lists: the write's change of
+  the directory's kustomization is planned against the base. So is a chart source's file
+  that holds the chart source alone on the base and more on that branch: the
+  write planned to remove it. A dry run reads the base alone.
+  When two writes arrive at almost the same
   time and each opens one, the lower number stays and the other write closes
   its own and answers `conflict`: call again to add the change. agent-manager
   deletes no branch: turn on "Automatically delete head branches" in the

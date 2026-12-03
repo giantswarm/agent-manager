@@ -386,6 +386,70 @@ func TestAMoveInModeCommitIsOnePullRequest(t *testing.T) {
 			assert.NotContains(t, string(head[contentKustomization]), "public", "the content path's kustomization.yaml never lists public")
 			assert.Empty(t, liveWrites(f), "nothing is written live")
 			assert.NotNil(t, f.get(t, hrGVR, map[bool]string{false: orgNS, true: pubNS}[tc.public], "sre"), "the source stays until the merge")
+
+			// A second move while its pull request is open adds to it: the
+			// head holds the target's file that the move writes and lacks the
+			// source's, as the pull request's first commit left them, and the
+			// checks of both files on the head let it go on.
+			text, isErr = f.call(t, ToolMoveAgent, map[string]any{"organization": "payments", "name": "sre", "to": tc.to, "mode": "commit"})
+			require.False(t, isErr, text)
+			require.Len(t, fake.PullRequests(), 1)
+		})
+	}
+}
+
+// A second move in mode commit while its pull request is open adds to that
+// pull request's head, and its file checks run again on one commit of that
+// head before the commit (giantswarm/agent-manager#541): the source's
+// release file, which the move's other commit reads, the target's file,
+// which the move writes, and the content path's kustomization file, which a
+// write into the public path needs. A head that fails one is refused, and
+// nothing is committed.
+func TestASecondMoveInModeCommitChecksTheHeadOfItsPullRequest(t *testing.T) {
+	sourceFile := paymentsPath + "/agent-manager/sre.yaml"
+	targetFile := publicPath + "/agent-manager/sre.yaml"
+	for _, tc := range []struct {
+		name string
+		// edit is a person's change of the head, given main's files and
+		// the head's: a path and its content, nil to remove it.
+		edit    func(main, head map[string][]byte) map[string][]byte
+		refused func(head string) string
+	}{
+		{"the source's release file of two documents", func(main, _ map[string][]byte) map[string][]byte {
+			return map[string][]byte{sourceFile: []byte(string(main[sourceFile]) + "\n---\napiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: settings\n")}
+		}, func(head string) string {
+			return "conflict: " + sourceFile + " in " + mcRepo.String() + " on " + head + " holds 2 YAML documents"
+		}},
+		{"another target file", func(_, head map[string][]byte) map[string][]byte {
+			return map[string][]byte{targetFile: []byte(string(head[targetFile]) + "# edited\n")}
+		}, func(head string) string {
+			return "conflict: " + targetFile + " in " + mcRepo.String() + " on " + head + ", the head of the open pull request that this move adds to, holds another file than the one the move writes"
+		}},
+		{"a content path without a kustomization file", func(_, _ map[string][]byte) map[string][]byte {
+			return map[string][]byte{contentKustomization: nil}
+		}, func(string) string {
+			return "conflict: the content path " + paymentsPath + " in " + mcRepo.String() + " has no kustomization file"
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f, fake := publicCommitFixture(t, privateAgentInGit(), orgChartSource())
+			applyAgent(t, f, false)
+			args := map[string]any{"organization": "payments", "name": "sre", "to": "public", "mode": "commit"}
+			text, isErr := f.call(t, ToolMoveAgent, args)
+			require.False(t, isErr, text)
+			require.Len(t, fake.PullRequests(), 1)
+			pr := fake.PullRequests()[0]
+			require.NoError(t, fake.Commit(t.Context(), mcRepo, pr.Head, "a person edits the pull request", tc.edit(fake.Files(mcRepo, "main"), fake.Files(mcRepo, pr.Head))))
+			before, err := fake.Head(t.Context(), mcRepo, pr.Head)
+			require.NoError(t, err)
+
+			text, isErr = f.call(t, ToolMoveAgent, args)
+			require.True(t, isErr, text)
+			assert.True(t, strings.HasPrefix(text, tc.refused(pr.Head)), text)
+			after, err := fake.Head(t.Context(), mcRepo, pr.Head)
+			require.NoError(t, err)
+			assert.Equal(t, before, after, "nothing is committed on the head")
+			assert.Len(t, fake.PullRequests(), 1)
 		})
 	}
 }

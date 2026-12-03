@@ -308,7 +308,12 @@ func (c *orgCommit) read(ctx context.Context, p string) (*unstructured.Unstructu
 
 // exists reports whether the base branch carries p.
 func (c *orgCommit) exists(ctx context.Context, p string) (bool, error) {
-	_, err := c.remote.ReadFile(ctx, c.cfg.Objects.Repository, c.cfg.Objects.Branch, p)
+	return c.existsAt(ctx, c.cfg.Objects.Branch, p)
+}
+
+// existsAt reports whether ref, a branch or a commit, carries p.
+func (c *orgCommit) existsAt(ctx context.Context, ref, p string) (bool, error) {
+	_, err := c.remote.ReadFile(ctx, c.cfg.Objects.Repository, ref, p)
 	if errors.Is(err, commit.ErrFileNotFound) {
 		return false, nil
 	}
@@ -357,6 +362,10 @@ type fileChange struct {
 	// objects marks the objects path: it is kept, and the kustomization
 	// above it, outside the objects path, is never changed.
 	objects bool
+	// check runs the file checks of the write again at ref, one commit of
+	// the branch that the write commits to, before the commit (land); nil
+	// for a change that has none.
+	check func(ctx context.Context, ref string) error
 }
 
 // open decides every change against the base (layout.Build) and lands them
@@ -440,14 +449,18 @@ func (c *orgCommit) open(ctx context.Context, changes []fileChange, object, titl
 		return out, nil
 	}
 	var creates []string
+	var checks []func(context.Context, string) error
 	for _, ch := range changes {
 		creates = append(creates, ch.create...)
+		if ch.check != nil {
+			checks = append(checks, ch.check)
+		}
 	}
 	if len(landed) == 0 {
 		// Git carries every file already. A file this write creates was
 		// absent at its first check: another writer added it since, and the
 		// create is refused as on the cut branch.
-		if err := c.absent(ctx, creates); err != nil {
+		if err := c.absent(ctx, c.cfg.Objects.Branch, creates); err != nil {
 			return nil, err
 		}
 		out.Unchanged = true
@@ -461,7 +474,7 @@ func (c *orgCommit) open(ctx context.Context, changes []fileChange, object, titl
 		}
 		return nil, fmt.Errorf("%w: the pull request %s for this object is open: merge or close it first, then call again", agents.ErrConflict, open.URL)
 	}
-	pr, err := c.land(ctx, landed, creates, branch, title, body+"\n\nThe platform team reviews this pull request (CODEOWNERS of the organization paths).\n\nOpened by agent-manager as @"+c.gh.Login+".")
+	pr, err := c.land(ctx, landed, creates, checks, branch, title, body+"\n\nThe platform team reviews this pull request (CODEOWNERS of the organization paths).\n\nOpened by agent-manager as @"+c.gh.Login+".")
 	if err != nil {
 		return nil, err
 	}
@@ -558,15 +571,18 @@ func (c *orgCommit) leaveToFlux(ctx context.Context, dir layout.Directory, chang
 	return append(files, layout.File{Path: marker, Action: layout.Add, Content: content}), nil
 }
 
-// land is commit.Open for the one repository and base of c, with the files
-// creates must still be absent from the base once the branch is cut: a file
-// another commit added to the base after the plan was decided, and so before
-// the cut, is seen and refused (nameTaken) before anything is committed.
-// branch is this write's own (head), so CreateBranch cuts it new from the
-// base and no file of an earlier pull request of the object rides along. A
-// refused branch stays as cut, without a commit: the remote deletes no
-// branch, and no later write uses it.
-func (c *orgCommit) land(ctx context.Context, changes []commit.Change, creates []string, branch, title, body string) (commit.PullRequest, error) {
+// land is commit.Open for the one repository and base of c, with the file
+// checks of the write run again on the cut branch before the commit: checks,
+// the checks of the changes (fileChange.check), and that the files creates
+// are still absent. Head names one commit of the branch, which every check
+// reads, so a file another commit added to the base after the plan was
+// decided, and so before the cut, is seen and refused (nameTaken, or the
+// check's conflict) before anything is committed. branch is this write's own
+// (head), so CreateBranch cuts it new from the base and no file of an earlier
+// pull request of the object rides along. A refused branch stays as cut,
+// without a commit: the remote deletes no branch, and no later write uses
+// it.
+func (c *orgCommit) land(ctx context.Context, changes []commit.Change, creates []string, checks []func(context.Context, string) error, branch, title, body string) (commit.PullRequest, error) {
 	repo, base := c.cfg.Objects.Repository, c.cfg.Objects.Branch
 	files := map[string][]byte{}
 	for _, ch := range changes {
@@ -583,7 +599,16 @@ func (c *orgCommit) land(ctx context.Context, changes []commit.Change, creates [
 	if err := c.remote.CreateBranch(ctx, repo, branch, base); err != nil {
 		return commit.PullRequest{}, commitError(c.gh, err)
 	}
-	if err := c.absent(ctx, creates); err != nil {
+	sha, err := c.remote.Head(ctx, repo, branch)
+	if err != nil {
+		return commit.PullRequest{}, commitError(c.gh, err)
+	}
+	for _, check := range checks {
+		if err := check(ctx, sha); err != nil {
+			return commit.PullRequest{}, err
+		}
+	}
+	if err := c.absent(ctx, sha, creates); err != nil {
 		return commit.PullRequest{}, err
 	}
 	if err := c.remote.Commit(ctx, repo, branch, title, files); err != nil {
@@ -596,11 +621,12 @@ func (c *orgCommit) land(ctx context.Context, changes []commit.Change, creates [
 	return pr, nil
 }
 
-// absent refuses (nameTaken) when the base branch carries any of creates,
-// files a write creates.
-func (c *orgCommit) absent(ctx context.Context, creates []string) error {
+// absent refuses (nameTaken) when ref, the base branch or one commit of the
+// branch a write commits to, carries any of creates, files the write
+// creates.
+func (c *orgCommit) absent(ctx context.Context, ref string, creates []string) error {
 	for _, p := range creates {
-		taken, err := c.exists(ctx, p)
+		taken, err := c.existsAt(ctx, ref, p)
 		if err != nil {
 			return err
 		}
@@ -785,10 +811,8 @@ func (s *Service) erasing(o *orgv1alpha1.Organization, ns string) error {
 
 // contentWriter is the writer of a tool's writes into the namespace org in
 // mode. In commit mode the files go to the organization's content path, or
-// for its public namespace to the public path, which is refused while the
-// content path has no kustomization file (agents.ContentKustomized). Either
-// path is refused while its own kustomization file is not a
-// kustomization.yaml (requireKustomizationYAML).
+// for its public namespace to the public path, with the kustomization-file
+// checks of that path on the base (kustomized).
 func (s *Service) contentWriter(ctx context.Context, org Namespace, mode string) (*contentWriter, error) {
 	mode, err := s.mode(mode)
 	if err != nil {
@@ -815,23 +839,39 @@ func (s *Service) contentWriter(ctx context.Context, org Namespace, mode string)
 	if err != nil {
 		return nil, err
 	}
-	if org.Public {
-		public := w.dir.Location
-		public.Directory = w.dir.Path()
-		listed, err := agents.ContentKustomized(ctx, w.commit.remote, public)
-		if err != nil {
-			return nil, commitError(w.commit.gh, err)
-		}
-		if !listed {
-			return nil, agents.ContentNotKustomized(public)
-		}
-	}
-	if org.Scope != scopePlatform {
-		if err := w.commit.requireKustomizationYAML(ctx, w.dir, org.Public); err != nil {
-			return nil, err
-		}
+	if err := w.kustomized(ctx, w.dir.Branch); err != nil {
+		return nil, err
 	}
 	return w, nil
+}
+
+// kustomized runs the kustomization-file checks of a write into w.dir at
+// ref: the base branch when contentWriter builds the writer, and one commit
+// of the branch that the write commits to, before the commit (land). A
+// credential save cuts its own branch and compares that branch's files with
+// its preparation instead (writeCredentialCommit). A public path is refused
+// while its content path
+// has no kustomization file (agents.ContentKustomized). An organization's
+// content path or public path is refused while its own kustomization file
+// is not a kustomization.yaml (requireKustomizationYAML).
+func (w *contentWriter) kustomized(ctx context.Context, ref string) error {
+	dir := w.dir
+	dir.Branch = ref
+	if w.org.Public {
+		public := dir.Location
+		public.Directory = dir.Path()
+		listed, err := agents.ContentKustomized(ctx, w.commit.remote, public)
+		if err != nil {
+			return commitError(w.commit.gh, err)
+		}
+		if !listed {
+			return agents.ContentNotKustomized(public)
+		}
+	}
+	if w.org.Scope == scopePlatform {
+		return nil
+	}
+	return w.commit.requireKustomizationYAML(ctx, dir, w.org.Public)
 }
 
 // requireKustomizationYAML refuses a write into dir, an organization's
@@ -959,7 +999,7 @@ func (w *contentWriter) land(ctx context.Context, s *Service, writes []write, dr
 	if err := apply(ctx, c.Dynamic(), writes, true); err != nil {
 		return nil, err
 	}
-	ch := fileChange{dir: w.dir, write: map[string][]byte{}, content: w.org.Scope != scopePlatform, public: w.org.Public}
+	ch := fileChange{dir: w.dir, write: map[string][]byte{}, content: w.org.Scope != scopePlatform, public: w.org.Public, check: w.kustomized}
 	for _, wr := range writes {
 		if err := segment(wr.kind+" name", wr.name); err != nil {
 			return nil, err

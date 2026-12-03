@@ -178,7 +178,11 @@ Secret. Commits, over MCP and REST, use the configured RFC 8693 manager App gran
   again. A content path with more than one kustomization file is refused too, and the
   answer names the files: Kustomize refuses such a directory, so Flux applies nothing
   of it. Keep one, named `kustomization.yaml`. `create_organization` and
-  `delete_organization` are not refused: they write the whole content path.
+  `delete_organization` are not refused: they write the whole content path. The check
+  runs on the base, then again on the branch that the write cuts, at one commit of it,
+  before the commit: a kustomization file that reaches the base after the first check
+  and before the cut is refused the same way, and the cut branch stays without a commit.
+  A dry run reads the base alone.
 - The agent tools hold the path above `agent-manager/` to a similar rule (see "Write
   modes" in the README): where the content path's kustomization file is a
   `kustomization.yml` or a `Kustomization`, an agent write in mode commit goes on only

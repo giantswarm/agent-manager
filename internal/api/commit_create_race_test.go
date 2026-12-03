@@ -117,6 +117,31 @@ func TestCommitModeCreateRefusesAFileAddedBeforeTheBranch(t *testing.T) {
 	}
 }
 
+// A kustomization file of another name that reaches an organization's
+// content path on the base after a content write checked it and before the
+// write cuts its branch is checked on that branch
+// (giantswarm/agent-manager#541): the write is refused with the conflict
+// that the base now gets, and the cut branch stays without a commit.
+func TestCommitModeContentWriteChecksTheKustomizationFilesOfTheCutBranch(t *testing.T) {
+	subject := commitRaceSubjects()[0]
+	remote := &racingRemote{file: paymentsPath + "/kustomization.yml", content: []byte("resources:\n  - other.yaml\n")}
+	fixture, forge := commitFixtureWith(t, nil, func(fake *commit.Fake) organizations.GitHubRemote {
+		remote.Fake = fake
+		return remote
+	})
+	seedSecret(t, fixture, subject.secret, subject.key)
+	arguments := map[string]any{"mode": "commit", "create": true}
+	for key, value := range subject.arguments {
+		arguments[key] = value
+	}
+	text, failed := fixture.call(t, subject.tool, arguments)
+	require.True(t, failed, text)
+	require.Equal(t, "conflict: the content path "+paymentsPath+" in "+mcRepo.String()+" has "+paymentsPath+"/kustomization.yml and no kustomization.yaml: agent-manager lists the organization's objects only in a kustomization.yaml, and Flux builds only what kustomization.yml lists, so it would not apply an object this write adds, and a file it removes would stay listed there and fail the build. Rename "+paymentsPath+"/kustomization.yml to kustomization.yaml, then call again; nothing was written", text)
+	require.Empty(t, forge.PullRequests())
+	require.Len(t, remote.cut, 1)
+	require.Equal(t, forge.Files(mcRepo, "main"), forge.Files(mcRepo, remote.cut[0]), "the cut branch carries no commit of the write")
+}
+
 // A write of an object after its earlier pull request ended, closed without
 // a merge or merged, opens a pull request on a new branch of its own, cut
 // from the base: a commit that came onto the earlier branch after it ended
