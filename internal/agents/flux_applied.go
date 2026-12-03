@@ -55,15 +55,41 @@ func classifyFlux(t target.Target, err error) (FluxRead, error) {
 	return FluxRead{}, err
 }
 
+// OwnKustomization is an organization's own Flux Kustomization, which its
+// members may not read: agent-platform-operator names it after the
+// organization namespace, or after its public namespace (Name), and keeps it
+// in the organizations' Flux namespace (Namespace,
+// Config.OrganizationsFluxNamespace; empty where it is not configured). The
+// zero value names none.
+type OwnKustomization struct {
+	Name, Namespace string
+}
+
+// names reports whether obj's Flux labels name k, the one Kustomization that
+// agent-manager's ServiceAccount reads for a caller who may not: the name
+// label is k.Name and, while k.Namespace is set, the namespace label is
+// k.Namespace. Labels that name another namespace, or none, name another
+// Kustomization, and the caller's refused read of it stays the answer: the
+// ServiceAccount makes no read for them. Without k.Namespace the name label
+// alone decides, as before the namespace was configured
+// (--organizations-flux-namespace): the ServiceAccount then reads the
+// Kustomization in whatever namespace the label names, so a person who may
+// write an object of the organization can send that read to a namespace
+// where it is refused, and keep the object out of the inventory check.
+func (k OwnKustomization) names(obj *unstructured.Unstructured) bool {
+	labels := obj.GetLabels()
+	return k.Name != "" && labels[KustomizationNameLabel] == k.Name && (k.Namespace == "" || labels[KustomizationNamespaceLabel] == k.Namespace)
+}
+
 // ResolveFlux is whether Flux applies obj from git, by the agent tools' rule
 // (gitOpsRefusal, ownKustomization), for the packages that hold their own
 // objects to it: gitops-commit's target.NewFlux reads the Kustomization that
 // obj's Flux labels name with caller, and obj counts as applied only when its
-// inventory lists obj. Where the API server refuses that read, and the
-// Kustomization is own, an organization's own Kustomization (named after its
-// namespace), which its members may not read, reader (agent-manager's
-// ServiceAccount, Config.KustomizationReader) reads it instead. own empty, or
-// reader nil, reads with caller alone.
+// inventory lists obj. Where the API server refuses that read, and the labels
+// name own, an organization's own Kustomization (OwnKustomization.names),
+// which its members may not read, reader (agent-manager's ServiceAccount,
+// Config.KustomizationReader) reads it instead. own zero, or reader nil,
+// reads with caller alone.
 //
 // The answer, as classifyFlux sorts it: no error and Listed (or Resolved), the
 // Kustomization lists obj; NotApplied(err), no labels, or labels that the
@@ -78,14 +104,14 @@ func classifyFlux(t target.Target, err error) (FluxRead, error) {
 // obj must carry its apiVersion and kind, as an object read from the API
 // server does: the inventory names an object by its group and kind, and
 // without them the labels count unconfirmed.
-func ResolveFlux(ctx context.Context, caller, reader dynamic.Interface, obj *unstructured.Unstructured, own string) (FluxRead, error) {
+func ResolveFlux(ctx context.Context, caller, reader dynamic.Interface, obj *unstructured.Unstructured, own OwnKustomization) (FluxRead, error) {
 	labels := obj.GetLabels()
 	if labels[KustomizationNameLabel] != "" && labels[KustomizationNamespaceLabel] != "" && (obj.GetKind() == "" || obj.GetAPIVersion() == "") {
 		return FluxRead{}, fmt.Errorf("%w: %s carries no apiVersion and kind, so the inventory of the Kustomization %s/%s cannot be read for it", target.ErrUnconfirmed, obj.GetName(), labels[KustomizationNamespaceLabel], labels[KustomizationNameLabel])
 	}
 	used := caller
 	t, err := target.NewFlux(caller).ForObject(ctx, obj)
-	if refusedRead(err, target.KustomizationGVR) && own != "" && reader != nil && labels[KustomizationNameLabel] == own {
+	if refusedRead(err, target.KustomizationGVR) && reader != nil && own.names(obj) {
 		used = reader
 		t, err = target.NewFlux(reader).ForObject(ctx, obj)
 	}

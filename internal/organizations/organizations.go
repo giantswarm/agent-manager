@@ -102,6 +102,12 @@ type Config struct {
 	// read refused as well: the labels that name that Kustomization count
 	// unconfirmed.
 	KustomizationReader dynamic.Interface
+	// FluxNamespace is the namespace where agent-platform-operator keeps the
+	// organizations' own Kustomizations, as the agent tools'
+	// (agents.Config.OrganizationsFluxNamespace): KustomizationReader reads
+	// one only where the object's labels name it in this namespace. Empty:
+	// the name label alone decides.
+	FluxNamespace string
 }
 
 // SessionLister lists an Agent's sessions in the agent runtime as the

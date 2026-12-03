@@ -328,8 +328,8 @@ func NewMCPServer(svc *agents.Service, version string, opts ...Option) *mcpserve
 	sessionPublicProp := mcp.WithBoolean(argPublic, mcp.Description("With organization: an agent of its public namespace, which every person may start (default false)."))
 	modeProp := mcp.WithString(argMode, mcp.Enum(agents.ModeApply, agents.ModeCommit), mcp.Description("apply (default): write live as you; a release applied from git is refused with gitops_owned. commit: open a pull request as you."))
 	dryRunProp := mcp.WithBoolean(argDryRun, mcp.Description("Return what the write would do, the manifests and with mode commit the pull request's files, and write nothing (default false)."))
-	repositoryProp := mcp.WithString(argRepository, mcp.Description("mode commit: the repository (owner/name), only where no Flux Kustomization lists the agent; another than the one found is refused. Needs branch."))
-	createRepositoryProp := mcp.WithString(argRepository, mcp.Description("mode commit: the repository (owner/name), only where agent-manager finds no target of its own (Flux, content path); another is refused. Needs branch."))
+	repositoryProp := mcp.WithString(argRepository, mcp.Description("mode commit: owner/name, only where no Flux Kustomization lists the agent; in an organization only its content or public path. Needs branch."))
+	createRepositoryProp := mcp.WithString(argRepository, mcp.Description("mode commit: owner/name, only where agent-manager finds no target; in an organization only its content or public path. Needs branch."))
 	branchProp := mcp.WithString(argBranch, mcp.Description("mode commit with repository: the base branch the pull request goes to."))
 	pathProp := mcp.WithString(argPath, mcp.Description("mode commit with repository: the directory a Flux Kustomization builds from; files go into its agent-manager/ subdirectory."))
 

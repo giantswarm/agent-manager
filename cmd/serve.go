@@ -116,6 +116,9 @@ type serveOptions struct {
 	orgsBranch        string
 	orgsObjectsPath   string
 	orgsContentPrefix string
+	// orgsFluxNamespace is where agent-platform-operator keeps the
+	// organizations' own Kustomizations.
+	orgsFluxNamespace string
 
 	mcpEnabled bool
 	mcpPath    string
@@ -211,6 +214,7 @@ environment variable named next to it; flags win over the environment.`,
 	f.StringVar(&o.orgsBranch, "organizations-branch", envOr("AGENT_MANAGER_ORGANIZATIONS_BRANCH", "main"), "The branch of --organizations-repository the pull requests go to (AGENT_MANAGER_ORGANIZATIONS_BRANCH)")
 	f.StringVar(&o.orgsObjectsPath, "organizations-objects-path", envOr("AGENT_MANAGER_ORGANIZATIONS_OBJECTS_PATH", ""), "The directory of --organizations-repository the installation's Kustomization applies the organization objects from, one file per organization; its kustomization.yaml lists them (AGENT_MANAGER_ORGANIZATIONS_OBJECTS_PATH)")
 	f.StringVar(&o.orgsContentPrefix, "organizations-content-prefix", envOr("AGENT_MANAGER_ORGANIZATIONS_CONTENT_PREFIX", organizations.DefaultContentPrefix), "The directory of --organizations-repository that holds the organizations' content paths, <prefix>/<name>: agent-platform-operator's --organization-path without {name} (AGENT_MANAGER_ORGANIZATIONS_CONTENT_PREFIX)")
+	f.StringVar(&o.orgsFluxNamespace, "organizations-flux-namespace", envOr("AGENT_MANAGER_ORGANIZATIONS_FLUX_NAMESPACE", ""), "The namespace where agent-platform-operator keeps each organization's own Flux Kustomizations (agents-<name>, public-agents-<name>; the Agent Platform chart's agentPlatformOrganizations.fluxNamespace). Where the caller may not read such a Kustomization, agent-manager's ServiceAccount reads it only when the object's "+agents.KustomizationNamespaceLabel+" label names this namespace; a label that names another namespace is the caller's refused read. Empty: the name label alone decides, and the ServiceAccount reads the Kustomization in the namespace the label names (AGENT_MANAGER_ORGANIZATIONS_FLUX_NAMESPACE)")
 	f.StringVar(&o.installation, "installation", envOr("AGENT_MANAGER_INSTALLATION", ""), "The installation's name in the Dev Portal, which get_info reports: a portal agent id is <installation>/<namespace>/<name> (AGENT_MANAGER_INSTALLATION)")
 	f.BoolVar(&o.mcpEnabled, "mcp-enabled", envBool("AGENT_MANAGER_MCP_ENABLED", true), "Serve the MCP streamable-HTTP endpoint (AGENT_MANAGER_MCP_ENABLED)")
 	f.StringVar(&o.mcpPath, "mcp-path", envOr("AGENT_MANAGER_MCP_PATH", "/mcp"), "MCP endpoint path (AGENT_MANAGER_MCP_PATH)")
@@ -480,6 +484,7 @@ func runServe(ctx context.Context, o *serveOptions) error {
 			// not read, read with the ServiceAccount where the platform
 			// grants it, as for the agent tools.
 			KustomizationReader: clients.Dynamic(),
+			FluxNamespace:       o.orgsFluxNamespace,
 		}, log)
 	} else if o.orgsRepository != "" {
 		return fmt.Errorf("--organizations-repository needs --multi-tenant or --credential-ui-url: it is where the organization and installation model tools commit")
@@ -590,8 +595,10 @@ func runServe(ctx context.Context, o *serveOptions) error {
 		// organization tools commit its contents.
 		OrganizationContent: organizationContentOrNil(orgs),
 		// The organization's own Kustomization, which its members may not
-		// read, read with the ServiceAccount where the platform grants it.
-		KustomizationReader: clients.Dynamic(),
+		// read, read with the ServiceAccount where the platform grants it,
+		// and only in the organizations' Flux namespace once it is named.
+		KustomizationReader:        clients.Dynamic(),
+		OrganizationsFluxNamespace: o.orgsFluxNamespace,
 	}, log)
 
 	srvCfg := server.Config{Addr: o.listen, MCPEnabled: o.mcpEnabled, MCPPath: o.mcpPath}

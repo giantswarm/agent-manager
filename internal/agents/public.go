@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"slices"
 
-	"github.com/giantswarm/gitops-commit/provenance"
 	"golang.org/x/sync/errgroup"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime/schema"
@@ -182,15 +181,18 @@ func (s *Service) privateManaged(ctx context.Context) []string {
 	})
 }
 
-// publicPath is the public path of the site in mode commit,
-// <content path>/public, when the site is an organization's public
-// namespace: the only target of its agents' files, which the Kustomization
-// named after the namespace applies into it. Nil for any other site. The
-// namespace is read by its name now, so one created since the list was read
-// counts too, and so does one the configuration names. A public namespace
-// whose public path is unknown, without the organizations commit mode, is
-// refused: no target would keep its files out of the content path.
-func (s *Service) publicPath(ctx context.Context, st *site) (*provenance.Location, error) {
+// organizationPath is the organization's path of the site in mode commit
+// (requireOrganizationPath), with the namespace it is of: the content path
+// when the site is an organization namespace, and the public path,
+// <content path>/public, when it is an organization's public namespace, the
+// only target of its agents' files, which the Kustomization named after the
+// namespace applies into it. Nil for any other site, and for an organization
+// namespace without the organizations commit mode, which names no content
+// path. The namespace is read by its name now, so one created since the list
+// was read counts too, and so does one the configuration names. A public
+// namespace whose public path is unknown, without the organizations commit
+// mode, is refused: no target would keep its files out of the content path.
+func (s *Service) organizationPath(ctx context.Context, st *site) (*OrganizationNamespace, error) {
 	if st.loc.IsSet() {
 		return nil, nil
 	}
@@ -199,17 +201,19 @@ func (s *Service) publicPath(ctx context.Context, st *site) (*provenance.Locatio
 		return nil, err
 	}
 	if ok && org.Public {
-		return &org.Content, nil
+		return &org, nil
 	}
-	if s.cfg.Tenants == nil {
-		return nil, nil
+	if s.cfg.Tenants != nil {
+		public, err := s.cfg.Tenants.Public(ctx, st.fluxNS)
+		if err != nil {
+			return nil, fmt.Errorf("%w: whether %s is a public namespace: %v; nothing was written", ErrUnsupported, st.fluxNS, err)
+		}
+		if public {
+			return nil, fmt.Errorf("%w: mode commit writes the public namespace %s into its organization's public path, which only the organizations commit mode names, and this installation has none: use mode apply; nothing was written", ErrUnsupported, st.fluxNS)
+		}
 	}
-	public, err := s.cfg.Tenants.Public(ctx, st.fluxNS)
-	if err != nil {
-		return nil, fmt.Errorf("%w: whether %s is a public namespace: %v; nothing was written", ErrUnsupported, st.fluxNS, err)
-	}
-	if public {
-		return nil, fmt.Errorf("%w: mode commit writes the public namespace %s into its organization's public path, which only the organizations commit mode names, and this installation has none: use mode apply; nothing was written", ErrUnsupported, st.fluxNS)
+	if ok {
+		return &org, nil
 	}
 	return nil, nil
 }

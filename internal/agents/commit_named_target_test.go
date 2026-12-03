@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/giantswarm/gitops-commit/commit"
+	"github.com/giantswarm/gitops-commit/provenance"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -361,4 +362,285 @@ func TestAServiceAccountThatResolvesTheOrganizationsKustomizationGivesItsTarget(
 	_, err = update(WriteOptions{Repository: orgRepo.String(), Branch: "main", Path: orgContent})
 	require.ErrorIs(t, err, ErrConflict, "the content path, named")
 	assert.Contains(t, err.Error(), `repository giantswarm/mc-config, branch main, path "`+path+`"`)
+}
+
+// unfoundReleaseFixture is organizationFixture with agent-platform-operator's
+// chart source in orgNS and the release first there, labelled with labels,
+// whose file is in the content path and in other/ of giantswarm/elsewhere, a
+// target that a caller could name.
+func unfoundReleaseFixture(t *testing.T, labels map[string]any) (*fixture, *commit.Fake, context.Context) {
+	t.Helper()
+	f, fake, ctx := organizationFixture(t)
+	values := map[string]any{"agent": map[string]any{"name": "first"}, "modelConfig": map[string]any{"name": "own"}, ToolsetValuesKey: []any{"preset:read-only"}}
+	file := []byte(ToYAML(BuildHelmRelease("first", orgNS, values, f.svc.cfg.Compose)))
+	fake.AddBranch(orgRepo, "main", map[string][]byte{
+		orgContent + "/kustomization.yaml":               []byte("resources:\n  - agent-manager\n"),
+		orgContent + "/agent-manager/kustomization.yaml": []byte("resources:\n  - first.yaml\n"),
+		orgContent + "/agent-manager/first.yaml":         file,
+	})
+	fake.AddBranch(elsewhereRepo, "main", map[string][]byte{
+		"other/agent-manager/kustomization.yaml": []byte("resources:\n  - first.yaml\n"),
+		"other/agent-manager/first.yaml":         file,
+	})
+	mustCreate(t, f, ociGVR, ociRepository(orgNS, "2.x"))
+	mustCreate(t, f, hrGVR, helmRelease(orgNS, "first", values, true, labels))
+	return f, fake, ctx
+}
+
+// In an organization namespace a target that the caller names is taken where
+// agent-manager finds none only when it is the organization's content path
+// (the owner's decision of 2026-12-03). update_agent and delete_agent of a
+// release that no Kustomization lists (no labels, labels that the
+// organization's Kustomization does not list, read by the caller or by
+// agent-manager's ServiceAccount) or whose labels cannot be confirmed refuse
+// another repository and path, and open no pull request there, also where
+// git holds the release's file; they take the content path named. Without a
+// named target the answers stay: use mode apply for a release that no
+// Kustomization lists, and a conflict for labels that cannot be confirmed,
+// which names the content path as the target to name. create_agent, whose
+// target search ends there where a release's labels cannot be confirmed, is
+// held to the same rule.
+func TestAnOrganizationNamespaceTakesOnlyItsContentPathAsANamedTarget(t *testing.T) {
+	const dir = orgContent + "/agent-manager"
+	const nameContentPath = `name the organization's content path (repository giantswarm/mc-config, branch main, path "` + orgContent + `")`
+	const refusal = "only the organization's content path " + orgContent + " of giantswarm/mc-config on main, which the Kustomization " + orgNS + " applies. The target you named, other of giantswarm/elsewhere on main, is another: name the content path, or leave repository, branch and path out; nothing was written"
+	own := map[string]any{KustomizationNameLabel: orgNS, KustomizationNamespaceLabel: "flux-giantswarm"}
+	unlisted := func() *unstructured.Unstructured {
+		return ownKustomization(orgContent, "GitRepository", "mc-config", fluxInventory())
+	}
+	elsewhere := WriteOptions{Mode: ModeCommit, Repository: elsewhereRepo.String(), Branch: "main", Path: "other"}
+	content := WriteOptions{Mode: ModeCommit, DryRun: true, Repository: orgRepo.String(), Branch: "main", Path: orgContent}
+	for _, tc := range []struct {
+		name   string
+		labels map[string]any
+		setup  func(*testing.T, *fixture)
+		// unnamed is a part of the conflict that answers no named target.
+		unnamed string
+	}{
+		{"no Flux labels", nil, nil, "use mode apply"},
+		{"labels that the organization's Kustomization does not list", own, func(t *testing.T, f *fixture) {
+			mustCreate(t, f, ksGVR, unlisted())
+		}, "use mode apply"},
+		{"labels that agent-manager's ServiceAccount finds unlisted", own, func(_ *testing.T, f *fixture) {
+			refuse(f, "get", ksGVR)
+			f.svc.cfg.KustomizationReader = kubetest.NewDynamicClient(unlisted())
+		}, "use mode apply"},
+		{"labels that cannot be confirmed: the Kustomization is gone", own, nil, nameContentPath + ", or call again once Flux applied the Kustomization"},
+	} {
+		for _, tool := range []struct {
+			name  string
+			write func(ctx context.Context, svc *Service, w WriteOptions) (*CommitResult, error)
+		}{
+			{"update_agent", func(ctx context.Context, svc *Service, w WriteOptions) (*CommitResult, error) {
+				res, err := svc.Update(ctx, Update{Location: In(orgNS), Name: "first", Description: str("in git"), WriteOptions: w})
+				if err != nil {
+					return nil, err
+				}
+				return res.Commit, nil
+			}},
+			{"delete_agent", func(ctx context.Context, svc *Service, w WriteOptions) (*CommitResult, error) {
+				res, err := svc.Delete(ctx, In(orgNS), "first", false, w)
+				if err != nil {
+					return nil, err
+				}
+				return res.Commit, nil
+			}},
+		} {
+			t.Run(tc.name+"/"+tool.name, func(t *testing.T) {
+				f, fake, ctx := unfoundReleaseFixture(t, tc.labels)
+				if tc.setup != nil {
+					tc.setup(t, f)
+				}
+
+				_, err := tool.write(ctx, f.svc, elsewhere)
+				require.ErrorIs(t, err, ErrInvalid, "another target, named")
+				assert.Contains(t, err.Error(), refusal)
+				assert.Empty(t, fake.PullRequests(), "no pull request where the caller's target leads")
+
+				named, err := tool.write(ctx, f.svc, content)
+				require.NoError(t, err, "the content path, named")
+				assert.Equal(t, orgRepo.String(), named.Repository)
+				assert.Equal(t, dir, named.Directory)
+
+				_, err = tool.write(ctx, f.svc, WriteOptions{Mode: ModeCommit})
+				require.ErrorIs(t, err, ErrConflict, "no target named")
+				assert.Contains(t, err.Error(), tc.unnamed)
+			})
+		}
+	}
+
+	t.Run("create_agent where a release's labels cannot be confirmed", func(t *testing.T) {
+		f, fake, ctx := unfoundReleaseFixture(t, own)
+		create := func(w WriteOptions) (*CreateResult, error) {
+			return f.svc.Create(ctx, Spec{Location: In(orgNS), Name: "second", ModelConfig: "own", Toolset: []string{"preset:read-only"}, WriteOptions: w})
+		}
+		_, err := create(elsewhere)
+		require.ErrorIs(t, err, ErrInvalid, "another target, named")
+		assert.Contains(t, err.Error(), refusal)
+		assert.Empty(t, fake.PullRequests())
+
+		created, err := create(content)
+		require.NoError(t, err, "the content path, named")
+		assert.Equal(t, dir, created.Commit.Directory)
+
+		_, err = create(WriteOptions{Mode: ModeCommit})
+		require.ErrorIs(t, err, ErrConflict, "no target named")
+		assert.Contains(t, err.Error(), nameContentPath)
+
+		// The content path, named, takes no chart source file, as the one
+		// agent-manager finds: the organization's Kustomization cannot apply
+		// one, and agent-platform-operator keeps it live.
+		require.NoError(t, f.dyn.Resource(ociGVR).Namespace(orgNS).Delete(ctx, "agent", metav1.DeleteOptions{}))
+		named := content
+		named.DryRun = false
+		_, err = create(named)
+		require.ErrorIs(t, err, ErrConflict, "no chart source of agent-platform-operator yet")
+		assert.Contains(t, err.Error(), "agent-platform-operator")
+		assert.Empty(t, fake.PullRequests())
+	})
+}
+
+// Where a Kustomization applies an object of an organization namespace from
+// a source that gives no commit target, the organization's content path does
+// not clear that refusal for a new agent, also where the organization
+// fallback answers it for a later object: a release whose labels name the
+// organization's own Kustomization, which the caller may not read and
+// agent-manager's ServiceAccount finds listing it with a GitRepository that
+// gives no target, or the Namespace whose labels do. create_agent answers the
+// refusal, naming the source, and opens no pull request.
+func TestAnOrganizationsPathDoesNotClearASourceRefusalForANewAgent(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		// release: the release first carries the labels of the organization's
+		// Kustomization, which lists it; else the Namespace does.
+		release bool
+	}{
+		{"a later release", true},
+		{"the Namespace", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f, fake, ctx := organizationFixture(t)
+			fake.AddBranch(orgRepo, "main", map[string][]byte{orgContent + "/kustomization.yaml": []byte("resources: []\n")})
+			mustCreate(t, f, ksGVR, &unstructured.Unstructured{Object: map[string]any{
+				"apiVersion": "kustomize.toolkit.fluxcd.io/v1", "kind": "Kustomization",
+				"metadata": map[string]any{"name": "apps", "namespace": "flux-system"},
+				"spec":     map[string]any{"path": "./", "prune": true, "sourceRef": map[string]any{"kind": "OCIRepository", "name": "apps"}},
+				"status":   fluxInventory(sourceID(orgNS)),
+			}})
+			chart := ociRepository(orgNS, "2.x")
+			chart.SetLabels(map[string]string{KustomizationNameLabel: "apps", KustomizationNamespaceLabel: "flux-system"})
+			mustCreate(t, f, ociGVR, chart)
+			// The caller may not read the organization's own Kustomization; the
+			// ServiceAccount reads it, and does not find its GitRepository.
+			f.dyn.PrependReactor("get", ksGVR.Resource, func(a k8stesting.Action) (bool, runtime.Object, error) {
+				if get, ok := a.(k8stesting.GetAction); !ok || get.GetName() != orgNS {
+					return false, nil, nil
+				}
+				return true, nil, apierrors.NewForbidden(ksGVR.GroupResource(), orgNS, errors.New("an organization's members may not read its Kustomization"))
+			})
+			own := map[string]string{KustomizationNameLabel: orgNS, KustomizationNamespaceLabel: "flux-giantswarm"}
+			listed := namespaceID(orgNS)
+			if tc.release {
+				listed = releaseID(orgNS, "first")
+				mustCreate(t, f, hrGVR, helmRelease(orgNS, "first", map[string]any{"agent": map[string]any{"name": "first"}}, true, map[string]any{KustomizationNameLabel: orgNS, KustomizationNamespaceLabel: "flux-giantswarm"}))
+			} else {
+				refuse(f, "get", namespaceGVR)
+				f.svc.cfg.OrganizationContent = func(_ context.Context, ns string) (OrganizationNamespace, bool, error) {
+					return OrganizationNamespace{Content: provenance.Location{Repository: orgRepo, Branch: "main", Directory: orgContent}, NamespaceLabels: own}, ns == orgNS, nil
+				}
+			}
+			f.svc.cfg.KustomizationReader = kubetest.NewDynamicClient(ownKustomization(orgContent, "GitRepository", "mc-config", fluxInventory(listed)))
+
+			_, err := f.svc.Create(ctx, Spec{Location: In(orgNS), Name: "sre", ModelConfig: "own", Toolset: []string{"preset:read-only"}, WriteOptions: WriteOptions{Mode: ModeCommit}})
+			require.ErrorIs(t, err, ErrInvalid)
+			assert.Contains(t, err.Error(), "OCIRepository "+orgNS+"/agent is applied by the Flux Kustomization flux-system/apps from the OCIRepository flux-system/apps, which is not a git source")
+			assert.Empty(t, fake.PullRequests())
+		})
+	}
+}
+
+// A new agent of a namespace that is no organization's takes a target that
+// the caller names where no Kustomization owns the namespace's agents, also
+// where the caller may not read the Namespace, which is cluster-scoped:
+// refusing there would refuse a target to every caller who may not read
+// Namespaces. A read of the Namespace that fails for another reason, here a
+// timeout, is no proof that no Kustomization lists the Namespace: the create
+// is refused with that error, and no pull request opens.
+func TestANewAgentsNamespaceReadThatFailsRefusesANamedTarget(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		failure error
+		// refused: the create fails on the read.
+		refused bool
+	}{
+		{"the caller may not read the Namespace", apierrors.NewForbidden(namespaceGVR.GroupResource(), "tenant", errors.New("RBAC: a member may not get Namespaces")), false},
+		{"the read times out", errors.New("dial tcp 10.0.0.1:443: i/o timeout"), true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f, fake, ctx := gitOpsFixture(t, true)
+			mustCreate(t, f, mcGVR, modelConfig("tenant", "default-model-config", "Anthropic", "m"))
+			f.dyn.PrependReactor("get", namespaceGVR.Resource, func(a k8stesting.Action) (bool, runtime.Object, error) {
+				if get, ok := a.(k8stesting.GetAction); !ok || get.GetName() != "tenant" {
+					return false, nil, nil
+				}
+				return true, nil, tc.failure
+			})
+			_, err := f.svc.Create(ctx, Spec{Location: In("tenant"), Name: "sre", ModelConfig: "default-model-config", Toolset: []string{"preset:read-only"}, WriteOptions: WriteOptions{Mode: ModeCommit, Repository: fleetRepo.String(), Branch: "main", Path: "tenants"}})
+			if !tc.refused {
+				require.NoError(t, err, "the caller's target")
+				assert.Len(t, fake.PullRequests(), 1)
+				return
+			}
+			require.ErrorContains(t, err, "get Namespace tenant: dial tcp 10.0.0.1:443: i/o timeout")
+			assert.False(t, isDomainError(err), "a failure of the backend: %v", err)
+			assert.Empty(t, fake.PullRequests())
+		})
+	}
+}
+
+// A new agent's target search goes on past an object of the namespace that a
+// Kustomization applies from a source that gives no commit target: the
+// namespace's chart source, which flux-system/apps applies from an
+// OCIRepository, does not hide the agent release that flux-system/tenants
+// applies from git. create_agent without a named target goes to that
+// release's Kustomization, the same target named is taken, and another named
+// target is refused, naming the found one.
+func TestANewAgentsTargetSearchGoesOnPastASourceThatGivesNoCommitTarget(t *testing.T) {
+	f, fake, ctx := gitOpsFixture(t, true)
+	mustCreate(t, f, mcGVR, modelConfig("tenant", "default-model-config", "Anthropic", "m"))
+	mustCreate(t, f, ksGVR, &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": "kustomize.toolkit.fluxcd.io/v1", "kind": "Kustomization",
+		"metadata": map[string]any{"name": "apps", "namespace": "flux-system"},
+		"spec":     map[string]any{"path": "./", "prune": true, "sourceRef": map[string]any{"kind": "OCIRepository", "name": "apps"}},
+		"status":   fluxInventory(sourceID("tenant")),
+	}})
+	chart := ociRepository("tenant", "2.x")
+	chart.SetLabels(map[string]string{KustomizationNameLabel: "apps", KustomizationNamespaceLabel: "flux-system"})
+	mustCreate(t, f, ociGVR, chart)
+	mustCreate(t, f, ksGVR, &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": "kustomize.toolkit.fluxcd.io/v1", "kind": "Kustomization",
+		"metadata": map[string]any{"name": "tenants", "namespace": "flux-system"},
+		"spec":     map[string]any{"path": "./tenants", "prune": true, "sourceRef": map[string]any{"kind": "GitRepository", "name": "fleet"}},
+		"status":   fluxInventory(releaseID("tenant", "billing")),
+	}})
+	mustCreate(t, f, hrGVR, helmRelease("tenant", "billing", map[string]any{"agent": map[string]any{"name": "billing"}}, true, map[string]any{KustomizationNameLabel: "tenants", KustomizationNamespaceLabel: "flux-system"}))
+	create := func(w WriteOptions) (*CreateResult, error) {
+		w.Mode = ModeCommit
+		return f.svc.Create(ctx, Spec{Location: In("tenant"), Name: "sre", ModelConfig: "default-model-config", Toolset: []string{"preset:read-only"}, WriteOptions: w})
+	}
+
+	found, err := create(WriteOptions{DryRun: true})
+	require.NoError(t, err, "the chart source's OCIRepository ends no search")
+	assert.Equal(t, fleetRepo.String(), found.Commit.Repository)
+	assert.Equal(t, "tenants/agent-manager", found.Commit.Directory)
+	assert.Equal(t, "flux-system/tenants", found.Commit.Kustomization)
+
+	named, err := create(WriteOptions{DryRun: true, Repository: fleetRepo.String(), Branch: "main", Path: "tenants"})
+	require.NoError(t, err, "the found target, named")
+	assert.Equal(t, "flux-system/tenants", named.Commit.Kustomization)
+
+	_, err = create(WriteOptions{Repository: elsewhereRepo.String(), Branch: "main", Path: "other"})
+	require.ErrorIs(t, err, ErrConflict)
+	assert.Contains(t, err.Error(), `agent-manager finds the commit target of this write itself: repository giantswarm/fleet, branch main, path "tenants", which the Flux Kustomization flux-system/tenants applies`)
+	assert.Empty(t, fake.PullRequests())
 }

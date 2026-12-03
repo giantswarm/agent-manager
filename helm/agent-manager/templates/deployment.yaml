@@ -79,6 +79,9 @@ spec:
             {{- if .Values.tenants.enabled }}
             - --multi-tenant=true
             {{- end }}
+            {{- with .Values.tenants.fluxNamespace }}
+            - {{ printf "--organizations-flux-namespace=%s" . | quote }}
+            {{- end }}
             {{- if or .Values.tenants.enabled .Values.credentials.uiURL }}
             {{- with .Values.tenants.commit.repository }}
             - {{ printf "--organizations-repository=%s" . | quote }}

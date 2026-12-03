@@ -338,7 +338,7 @@ func (s *Service) planMoveCommit(ctx context.Context, from, to *site, name strin
 	if err != nil {
 		return nil, err
 	}
-	toPublic, err := s.publicPath(ctx, to)
+	toOrg, err := s.organizationPath(ctx, to)
 	if err != nil {
 		return nil, err
 	}
@@ -353,11 +353,11 @@ func (s *Service) planMoveCommit(ctx context.Context, from, to *site, name strin
 	if samePath(target.Location, source.Location) {
 		return nil, conflictf("the agents of %s and %s are in one directory, %s of %s: a file there cannot move between them; move the agents of one namespace to a directory of their own first; nothing was written", from.ns(), to.ns(), source.Directory, source.Repository)
 	}
-	if err := requirePublicPath(to, target, toPublic, false); err != nil {
+	if err := requireOrganizationPath(to, target, toOrg, false); err != nil {
 		return nil, err
 	}
 	add := &agentCommit{loc: target, remote: drop.remote, gh: drop.gh, log: s.log}
-	if toPublic != nil {
+	if toOrg != nil && toOrg.Public {
 		if err := add.requireContentKustomized(ctx, target); err != nil {
 			return nil, err
 		}
