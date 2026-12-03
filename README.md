@@ -498,16 +498,18 @@ unknown` and one sentence:
 `helmRelease.gitOpsOwned` and `helmRelease.gitOpsUnconfirmed`. They report
 the ownership as the writes decide it: the release's Flux labels
 (`kustomize.toolkit.fluxcd.io/name` and `/namespace`) count only when the
-Kustomization that they name lists the release in its `status.inventory`
-(see [Write modes](#write-modes-apply-and-commit)). Where the caller may not
-read the organization's own Kustomization, agent-manager's ServiceAccount
+Kustomization that they name lists the release in its `status.inventory` and
+has no `spec.kubeConfig` (see [Write modes](#write-modes-apply-and-commit)).
+Where the caller may not read the organization's own Kustomization, agent-manager's ServiceAccount
 reads it, as for the writes. One request reads each Kustomization, and its
 GitRepository, once, whatever the number of agents in the answer.
 
 - `helmrelease` — a HelmRelease agent-manager (or the portal, or a hand-applied
   manifest) owns: writable here. This includes a release whose Flux labels
-  name a Kustomization that does not list it (forged or left-over labels):
-  mode `apply` writes it, and mode `commit` refuses it (`conflict`).
+  name a Kustomization that does not list it (forged or left-over labels), or
+  one that lists it but applies to another cluster (`spec.kubeConfig`, a
+  `secretRef` or a `configMapRef`): mode `apply` writes it, and mode `commit`
+  refuses it (`conflict`).
 - `gitops` — the Kustomization that the release's labels name lists it: its
   desired state lives in git and a live write would be undone on the next
   reconciliation. `helmRelease.gitOpsOwned` is `true`. `update_agent` and
@@ -585,8 +587,10 @@ standard manifests a kubectl or GitOps user would apply, returns them on
   when its `kustomize.toolkit.fluxcd.io/name|namespace` labels name a
   Kustomization that lists it in its `status.inventory`. Whoever may write a
   release may set its labels, so labels that the Kustomization does not list
-  do not count, and the release is written live. Labels that cannot be
-  confirmed still refuse: the Kustomization is gone, has recorded no inventory
+  do not count, and the release is written live. So is a release whose
+  Kustomization has a `spec.kubeConfig` (a `secretRef` or a `configMapRef`):
+  that Kustomization applies to another cluster, not to this one. Labels that
+  cannot be confirmed still refuse: the Kustomization is gone, has recorded no inventory
   yet, or the caller may not read it. An organization's own Kustomization,
   which its members may not read, is read with agent-manager's ServiceAccount
   for them, so its inventory decides for them too (see
@@ -1217,10 +1221,11 @@ the fleet's GitOps-owned `sre-agent` releases live in `flux-giantswarm` with
 outside the managed namespaces, and releases and chart sources applied by a
 Flux Kustomization, are read and never written. A release or source is
 applied by one when its `kustomize.toolkit.fluxcd.io/name|namespace` labels
-name a Kustomization that lists it in its `status.inventory`, the rule of the
-agent tools (see "Write modes"): labels that the inventory does not list do
-not count, and the release is rewritten, or the source moved, as one without
-them. Labels that the run cannot confirm (the Kustomization is gone, has
+name a Kustomization that lists it in its `status.inventory` and has no
+`spec.kubeConfig`, the rule of the agent tools (see "Write modes"): labels
+that the inventory does not list do not count, nor does a Kustomization that
+applies to another cluster, and the release is rewritten, or the source
+moved, as one without them. Labels that the run cannot confirm (the Kustomization is gone, has
 recorded no inventory yet, or the Job may not read it) keep the release or
 source unwritten, and its reason names the cause. The reason of a listed one
 names the Kustomization and, where the Job may read its `GitRepository`, the

@@ -209,8 +209,10 @@ Secret. Commits, over MCP and REST, use the configured RFC 8693 manager App gran
 The organization tools hold an existing object to the rule of the agent tools (see
 "Write modes" in the README): the object is applied from git when its
 `kustomize.toolkit.fluxcd.io/name|namespace` labels name a Kustomization that lists it
-in its `status.inventory`, read as the caller. Whoever may write an object may set its
-labels, so labels alone do not count. This holds for a model, a connector, an egress
+in its `status.inventory` and has no `spec.kubeConfig`, read as the caller. A
+Kustomization with a `spec.kubeConfig` (a `secretRef` or a `configMapRef`) applies to
+another cluster, so an object of this cluster that it lists is not applied from git.
+Whoever may write an object may set its labels, so labels alone do not count. This holds for a model, a connector, an egress
 policy, a member binding and a credential's consumer, in the organization namespace
 and in the public namespace, and for the `Organization` in `update_organization`.
 Where the object's file lives stays the layout above: the objects path, the content
@@ -219,7 +221,7 @@ path or the public path.
 | The Kustomization that the labels name | Mode `apply` | Mode `commit` |
 |---|---|---|
 | lists the object | refused (`gitops_owned`), naming the Kustomization | the pull request changes its file |
-| does not list it (forged labels), or the object carries no labels | written live | refused (`conflict`: written live, use mode `apply`), naming the cause |
+| does not list it (forged labels), lists it but has a `spec.kubeConfig` (another cluster), or the object carries no labels | written live | refused (`conflict`: written live, use mode `apply`), naming the cause |
 | is gone, or has recorded no inventory yet | refused (`gitops_owned`), naming the cause | refused (`conflict`), naming the cause: call again once Flux applied the Kustomization |
 | lists it and applies it from a source that is not a `GitRepository` | refused (`gitops_owned`), naming that source | refused (`invalid_request`), naming that source |
 | may not be read: by the caller, and, for the organization's own Kustomization, by agent-manager's ServiceAccount either | refused (`gitops_owned`): Flux may apply it | the pull request changes its file, as before the inventory rule: the labels alone count |
