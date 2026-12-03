@@ -237,8 +237,18 @@ func (s *Service) writeCredentialCommit(ctx context.Context, operation *credenti
 	if err != nil {
 		return nil, atStep("create branch", commitError(writer.commit.gh, err))
 	}
+	// The checks read one commit of the cut branch: the writer's
+	// kustomization-file checks, as for every content write
+	// (contentWriter.kustomized), then the snapshot of the preparation.
+	sha, err := writer.commit.remote.Head(ctx, writer.commit.cfg.Objects.Repository, result.Branch)
+	if err != nil {
+		return nil, atStep("check branch", commitError(writer.commit.gh, err))
+	}
+	if err := writer.kustomized(ctx, sha); err != nil {
+		return nil, atStep("check branch", err)
+	}
 	branchConfiguration := *writer.commit.cfg
-	branchConfiguration.Objects.Branch = result.Branch
+	branchConfiguration.Objects.Branch = sha
 	branchReader := *writer.commit
 	branchReader.cfg = &branchConfiguration
 	branchSnapshot, err := branchReader.credentialSnapshot(ctx, operation)

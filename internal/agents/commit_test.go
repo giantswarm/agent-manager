@@ -1103,6 +1103,14 @@ func TestCommitDeleteOpensTheRemovingPullRequest(t *testing.T) {
 	assert.True(t, strings.Contains(res.Commit.LiveSteps[0], "kubectl delete helmrelease -n kagent gitops"))
 	_, err = f.svc.Get(ctx, In(""), "gitops")
 	require.NoError(t, err, "commit mode deletes nothing live")
+
+	// A second delete while its pull request is open adds to it: the head
+	// lacks the release's file, which the pull request's first commit
+	// removed, and the check of that file on the head lets it go on.
+	again, err := f.svc.Delete(ctx, In(""), "gitops", false, WriteOptions{Mode: ModeCommit})
+	require.NoError(t, err)
+	assert.Equal(t, res.Commit.PullRequest, again.Commit.PullRequest)
+	assert.Len(t, fake.PullRequests(), 1)
 }
 
 func str(s string) *string { return &s }

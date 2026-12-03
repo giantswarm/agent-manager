@@ -386,6 +386,14 @@ func TestAMoveInModeCommitIsOnePullRequest(t *testing.T) {
 			assert.NotContains(t, string(head[contentKustomization]), "public", "the content path's kustomization.yaml never lists public")
 			assert.Empty(t, liveWrites(f), "nothing is written live")
 			assert.NotNil(t, f.get(t, hrGVR, map[bool]string{false: orgNS, true: pubNS}[tc.public], "sre"), "the source stays until the merge")
+
+			// A second move while its pull request is open adds to it: the
+			// head holds the target's file that the move writes and lacks the
+			// source's, as the pull request's first commit left them, and the
+			// checks of both files on the head let it go on.
+			text, isErr = f.call(t, ToolMoveAgent, map[string]any{"organization": "payments", "name": "sre", "to": tc.to, "mode": "commit"})
+			require.False(t, isErr, text)
+			require.Len(t, fake.PullRequests(), 1)
 		})
 	}
 }

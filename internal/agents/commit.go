@@ -538,7 +538,48 @@ type agentCommit struct {
 	remote GitHubRemote
 	gh     *GitHubUserAccessToken
 	log    *slog.Logger
+	// named is the branch that the answers of c's checks name, when c reads
+	// one commit of the branch a write commits to (at): loc.Branch is then
+	// that commit. Empty for loc.Branch, the base.
+	named string
+	// rechecks are the file checks that c ran on the base. Each one runs
+	// again on the branch that the write commits to, before the commit
+	// (commitOn): the base read is the early answer, and the branch decides.
+	rechecks []branchCheck
 }
+
+// branchCheck is a file check of a write in mode commit, run again on b,
+// one commit of the branch that the write commits to.
+type branchCheck func(ctx context.Context, b branchRead) error
+
+// branchRead is an agentCommit that reads one commit of the branch that a
+// write commits to, with what the write commits there.
+type branchRead struct {
+	*agentCommit
+	// base is the base branch, which the write was planned against.
+	base string
+	// files are the files that the commit writes, by path; nil removes one.
+	files map[string][]byte
+	// reused: the branch is the head of the object's open pull request,
+	// which carries the earlier commits of the same verb on the object.
+	// Otherwise the write cut it from the base.
+	reused bool
+}
+
+// recheck keeps check, a check that c passed on the base, to run again on
+// the branch that the write commits to.
+func (c *agentCommit) recheck(check branchCheck) { c.rechecks = append(c.rechecks, check) }
+
+// at is c reading the commit sha of the branch that a write commits to,
+// whose answers name branch.
+func (c *agentCommit) at(sha, branch string) *agentCommit {
+	b := *c
+	b.loc.Branch, b.named, b.rechecks = sha, branch, nil
+	return &b
+}
+
+// branchName is the branch that c reads, as an answer names it.
+func (c *agentCommit) branchName() string { return cmp.Or(c.named, c.loc.Branch) }
 
 func (s *Service) newCommit(ctx context.Context, loc commitLocation) (*agentCommit, error) {
 	remote, gh, err := s.gitHubFor(ctx)
@@ -565,7 +606,7 @@ func (s *Service) siteCommit(ctx context.Context, st *site, loc commitLocation, 
 		return nil, err
 	}
 	if org != nil && org.Public {
-		if err := c.requireContentKustomized(ctx, loc); err != nil {
+		if err := c.requireContentKustomized(ctx); err != nil {
 			return nil, err
 		}
 	}
@@ -605,15 +646,26 @@ func requireOrganizationPath(st *site, loc commitLocation, org *OrganizationName
 	return conflictf("%s. The Flux labels of its objects lead to %s of %s on %s, another target: nothing was written", msg, loc.Directory, loc.Repository, loc.Branch)
 }
 
-// requireContentKustomized refuses a write into the public path loc while
-// its content path has no kustomization file (ContentKustomized).
-func (c *agentCommit) requireContentKustomized(ctx context.Context, loc commitLocation) error {
-	listed, err := ContentKustomized(ctx, c.remote, loc.Location)
+// requireContentKustomized refuses a write into the public path of c while
+// its content path has no kustomization file (ContentKustomized), on the
+// base and again on the branch that the write commits to.
+func (c *agentCommit) requireContentKustomized(ctx context.Context) error {
+	if err := c.contentKustomized(ctx); err != nil {
+		return err
+	}
+	c.recheck(func(ctx context.Context, b branchRead) error { return b.contentKustomized(ctx) })
+	return nil
+}
+
+// contentKustomized is requireContentKustomized's check on the branch that
+// c reads.
+func (c *agentCommit) contentKustomized(ctx context.Context) error {
+	listed, err := ContentKustomized(ctx, c.remote, c.loc.Location)
 	if err != nil {
 		return commitError(c.gh, err)
 	}
 	if !listed {
-		return ContentNotKustomized(loc.Location)
+		return ContentNotKustomized(c.loc.Location)
 	}
 	return nil
 }
@@ -628,16 +680,16 @@ func samePath(a, b provenance.Location) bool {
 // kustomization from.
 var KustomizationFiles = []string{"kustomization.yaml", "kustomization.yml", "Kustomization"}
 
-// DirectoryKustomization is a kustomization file of a directory on the base
-// branch: its repository-relative path and its content.
+// DirectoryKustomization is a kustomization file of a directory on a branch,
+// or at a commit: its repository-relative path and its content.
 type DirectoryKustomization struct {
 	Path    string
 	Content []byte
 }
 
 // ReadKustomizations reads the kustomization files that the directory of loc
-// has on its branch, in the order of KustomizationFiles. A read that fails
-// otherwise is returned as it is.
+// has on its branch, or at the commit loc.Branch names, in the order of
+// KustomizationFiles. A read that fails otherwise is returned as it is.
 func ReadKustomizations(ctx context.Context, r commit.Reader, loc provenance.Location) ([]DirectoryKustomization, error) {
 	var found []DirectoryKustomization
 	for _, name := range KustomizationFiles {
@@ -687,9 +739,9 @@ func KustomizedDirectory(what string, loc provenance.Location) string {
 
 // ContentKustomized reports whether the content path above public, an
 // organization's public path, has a kustomization file of any of
-// KustomizationFiles on the base branch. A write into the public path is
-// refused without one (ContentNotKustomized). A read that fails otherwise is
-// returned as it is.
+// KustomizationFiles on public's branch, or at the commit public.Branch
+// names. A write into the public path is refused without one
+// (ContentNotKustomized). A read that fails otherwise is returned as it is.
 func ContentKustomized(ctx context.Context, r commit.Reader, public provenance.Location) (bool, error) {
 	content := public
 	content.Directory = path.Dir(public.Directory)
@@ -755,14 +807,18 @@ func (c *agentCommit) releaseFileMissing(hr *unstructured.Unstructured, p string
 // leave hr in place; so is a file of more than one YAML document, whose
 // other objects the delete would remove with it (releaseFileRefused). Its
 // spec.values do not count: a delete removes the release whatever they are.
+// The check runs again on the branch that the delete commits to
+// (recheckRelease).
 func (c *agentCommit) requireReleaseFile(ctx context.Context, hr *unstructured.Unstructured) (string, error) {
+	const why = "a delete in mode commit removes that file: correct the file in git and call again, or remove the release from the file that defines it"
 	p, content, err := c.readReleaseFile(ctx, hr)
 	if err != nil {
 		return "", err
 	}
 	if _, err := decodeRelease(content, hr, c.loc); err != nil {
-		return "", c.releaseFileRefused(p, hr, err, "a delete in mode commit removes that file: correct the file in git and call again, or remove the release from the file that defines it")
+		return "", c.releaseFileRefused(p, hr, err, why)
 	}
+	c.recheckRelease(p, hr, why)
 	return p, nil
 }
 
@@ -772,31 +828,60 @@ func (c *agentCommit) requireReleaseFile(ctx context.Context, hr *unstructured.U
 // write that rewrites the release's file starts from these, not from the
 // live release's, which lack a merged change until Flux applies it. A file
 // that does not hold hr (decodeReleaseValues) is refused with a conflict
-// that names the file (releaseFileRefused).
+// that names the file (releaseFileRefused). The check runs again on the
+// branch that the write commits to (recheckRelease).
 func (c *agentCommit) releaseFileValues(ctx context.Context, hr *unstructured.Unstructured) (string, map[string]any, error) {
+	const why = "a write in mode commit starts from the values of that file: correct the file in git, then call again"
 	p, content, err := c.readReleaseFile(ctx, hr)
 	if err != nil {
 		return "", nil, err
 	}
 	values, err := decodeReleaseValues(content, hr, c.loc)
 	if err != nil {
-		return "", nil, c.releaseFileRefused(p, hr, err, "a write in mode commit starts from the values of that file: correct the file in git, then call again")
+		return "", nil, c.releaseFileRefused(p, hr, err, why)
 	}
+	c.recheckRelease(p, hr, why)
 	return p, values, nil
 }
 
-// releaseFileRefused is the conflict that refuses p, hr's file on the base
-// branch, which decodeRelease refused with err; why says what the write does
-// with the file and what the caller can do. A file of more than one YAML
-// document (documentsError) may hold hr and more, and its refusal says so:
-// agent-manager keeps a release alone in its file, so a write would rewrite
-// the file as the release alone and a delete or a move would remove it, and
-// the other objects would leave git.
+// recheckRelease checks p, hr's file, again on the branch that the write
+// commits to, as requireReleaseFile and releaseFileValues checked it on the
+// base: it must hold hr (decodeRelease), or the write is refused with the
+// same conflict (releaseFileRefused). A branch without the file is refused
+// as the base would be (releaseFileMissing), except where the write removes
+// the file on the head of the object's open pull request: an earlier commit
+// of that pull request removed it, and nothing of it is lost.
+func (c *agentCommit) recheckRelease(p string, hr *unstructured.Unstructured, why string) {
+	c.recheck(func(ctx context.Context, b branchRead) error {
+		content, err := b.remote.ReadFile(ctx, b.loc.Repository, b.loc.Branch, p)
+		switch {
+		case errors.Is(err, commit.ErrFileNotFound):
+			if removed, planned := b.files[p]; b.reused && planned && removed == nil {
+				return nil
+			}
+			return b.releaseFileMissing(hr, p)
+		case err != nil:
+			return commitError(b.gh, err)
+		}
+		if _, err := decodeRelease(content, hr, b.loc); err != nil {
+			return b.releaseFileRefused(p, hr, err, why)
+		}
+		return nil
+	})
+}
+
+// releaseFileRefused is the conflict that refuses p, hr's file on the branch
+// that c reads, which decodeRelease refused with err; why says what the
+// write does with the file and what the caller can do. A file of more than
+// one YAML document (documentsError) may hold hr and more, and its refusal
+// says so: agent-manager keeps a release alone in its file, so a write would
+// rewrite the file as the release alone and a delete or a move would remove
+// it, and the other objects would leave git.
 func (c *agentCommit) releaseFileRefused(p string, hr *unstructured.Unstructured, err error, why string) error {
 	if n, ok := errors.AsType[documentsError](err); ok {
-		return conflictf("%s in %s on %s holds %d YAML documents, and agent-manager keeps HelmRelease %s/%s alone in its file: a write in mode commit rewrites that file as the release alone, and a delete or a move removes it, so the other objects would leave git and Flux would prune them. Move them into a file of their own, then call again; nothing was written", p, c.loc.Repository, c.loc.Branch, int(n), hr.GetNamespace(), hr.GetName())
+		return conflictf("%s in %s on %s holds %d YAML documents, and agent-manager keeps HelmRelease %s/%s alone in its file: a write in mode commit rewrites that file as the release alone, and a delete or a move removes it, so the other objects would leave git and Flux would prune them. Move them into a file of their own, then call again; nothing was written", p, c.loc.Repository, c.branchName(), int(n), hr.GetNamespace(), hr.GetName())
 	}
-	return conflictf("%s in %s on %s does not hold HelmRelease %s/%s (%v), and %s; nothing was written", p, c.loc.Repository, c.loc.Branch, hr.GetNamespace(), hr.GetName(), err, why)
+	return conflictf("%s in %s on %s does not hold HelmRelease %s/%s (%v), and %s; nothing was written", p, c.loc.Repository, c.branchName(), hr.GetNamespace(), hr.GetName(), err, why)
 }
 
 // documentsError is decodeRelease's refusal of a release file of this many
@@ -990,7 +1075,10 @@ func (c *agentCommit) open(ctx context.Context, write map[string][]byte, remove 
 // kustomization file but a kustomization.yaml (ownKustomization). A write
 // that empties the directory keeps the target's path (keepTargetPath), or,
 // where that other file lists the directory, the directory itself
-// (keepDirectory).
+// (keepDirectory). Both checks run again on the branch that the write
+// commits to, and there the target path must also be listed as it is on
+// the base (listedChanged): the plan's change of the target path's
+// kustomization.yaml and of agent-manager's own one is made for the base.
 func (c *agentCommit) plan(ctx context.Context, write map[string][]byte, remove []string) (commit.Change, []layout.File, error) {
 	listed, err := c.listedAbove(ctx)
 	if err != nil {
@@ -999,6 +1087,16 @@ func (c *agentCommit) plan(ctx context.Context, write map[string][]byte, remove 
 	if err := c.ownKustomization(ctx); err != nil {
 		return commit.Change{}, nil, err
 	}
+	c.recheck(func(ctx context.Context, b branchRead) error {
+		again, err := b.listedAbove(ctx)
+		if err != nil {
+			return err
+		}
+		if again != listed {
+			return b.listedChanged(again)
+		}
+		return b.ownKustomization(ctx)
+	})
 	plan, err := layout.Build(ctx, c.remote, c.loc.directory(), write, remove)
 	if err != nil {
 		return commit.Change{}, nil, commitError(c.gh, err)
@@ -1019,8 +1117,11 @@ func (c *agentCommit) plan(ctx context.Context, write map[string][]byte, remove 
 
 // land lands changes, the planned changes of one repository and branch, the
 // location of c, as one pull request as the caller, or reports files on a
-// dry run (open).
-func (c *agentCommit) land(ctx context.Context, changes []commit.Change, files []layout.File, object, title, body string, dryRun bool) (*CommitResult, error) {
+// dry run (open). A dry run reads the base alone. A write commits to the
+// head of the object's open pull request, or to a head of its own cut from
+// the base, after the file checks of c and of others, the other commits
+// whose changes land with c's, run again there (commitOn).
+func (c *agentCommit) land(ctx context.Context, changes []commit.Change, files []layout.File, object, title, body string, dryRun bool, others ...*agentCommit) (*CommitResult, error) {
 	out := &CommitResult{
 		Repository: c.loc.Repository.String(), Base: c.loc.Branch, Directory: c.loc.directory().Path(),
 		Kustomization: c.loc.kustomization, Prune: c.loc.prune, Branch: Head(object), Author: c.gh.Login,
@@ -1043,11 +1144,10 @@ func (c *agentCommit) land(ctx context.Context, changes []commit.Change, files [
 	if len(open) > 0 {
 		out.Branch = open[0].Head
 	}
-	prs, err := commit.Open(ctx, c.remote, commit.Request{Branch: out.Branch, Title: title, Body: body + "\n\nOpened by agent-manager as @" + c.gh.Login + "."}, changes)
+	pr, err := c.commitOn(ctx, out.Branch, len(open) > 0, changes, title, body+"\n\nOpened by agent-manager as @"+c.gh.Login+".", others)
 	if err != nil {
-		return nil, commitError(c.gh, err)
+		return nil, err
 	}
-	pr := prs[0]
 	if len(open) > 0 && pr.Number != open[0].Number {
 		// The pull request found open was closed or merged after the lookup,
 		// and the commit landed on its branch in another pull request: one
@@ -1067,8 +1167,65 @@ func (c *agentCommit) land(ctx context.Context, changes []commit.Change, files [
 	return out, nil
 }
 
+// commitOn lands changes on branch as one commit, and opens its pull request
+// against the base, or finds the one open there: commit.Open for the one
+// repository and base of c, with the file checks of c and of others run
+// again in between (rechecks). CreateBranch cuts branch from the base, or,
+// for reused, the head of the object's open pull request, brings it up to
+// date with the base. Head then names one commit of it, which every check
+// reads, so the files checked are the ones the commit goes on: a head that
+// differs from the base (giantswarm/agent-manager#541), and a base that
+// changed after the plan read it and before the cut, are checked as they
+// are. A check that refuses commits nothing. A branch cut stays without a
+// commit, as when a later step fails: the remote deletes no branch, and no
+// later write uses it.
+func (c *agentCommit) commitOn(ctx context.Context, branch string, reused bool, changes []commit.Change, title, body string, others []*agentCommit) (commit.PullRequest, error) {
+	repo, base := c.loc.Repository, c.loc.Branch
+	files := map[string][]byte{}
+	for _, ch := range changes {
+		if !strings.EqualFold(ch.Location.Repository.String(), repo.String()) || ch.Location.Branch != base {
+			return commit.PullRequest{}, commitError(c.gh, fmt.Errorf("%w: %s on %s and %s on %s", commit.ErrConflictingBase, repo, base, ch.Location.Repository, ch.Location.Branch))
+		}
+		for p, content := range ch.Files {
+			if _, dup := files[p]; dup {
+				return commit.PullRequest{}, commitError(c.gh, fmt.Errorf("%w: %s %s", commit.ErrDuplicatePath, repo, p))
+			}
+			files[p] = content
+		}
+	}
+	if err := c.remote.CreateBranch(ctx, repo, branch, base); err != nil {
+		return commit.PullRequest{}, commitError(c.gh, err)
+	}
+	sha, err := c.remote.Head(ctx, repo, branch)
+	if err != nil {
+		return commit.PullRequest{}, commitError(c.gh, err)
+	}
+	// A cut branch is the base at the cut: answers name the base.
+	named := base
+	if reused {
+		named = branch
+	}
+	for _, own := range append([]*agentCommit{c}, others...) {
+		b := branchRead{agentCommit: own.at(sha, named), base: base, files: files, reused: reused}
+		for _, check := range own.rechecks {
+			if err := check(ctx, b); err != nil {
+				return commit.PullRequest{}, err
+			}
+		}
+	}
+	if err := c.remote.Commit(ctx, repo, branch, title, files); err != nil {
+		return commit.PullRequest{}, commitError(c.gh, err)
+	}
+	pr, err := c.remote.OpenPullRequest(ctx, repo, branch, base, title, body)
+	if err != nil {
+		return commit.PullRequest{}, commitError(c.gh, err)
+	}
+	return pr, nil
+}
+
 // listedAbove checks the kustomization files of the target's path, the
-// directory above agent-manager's, on the base branch. layout.Build's parent
+// directory above agent-manager's, on the branch that c reads: the base, or
+// the branch that the write commits to (plan). layout.Build's parent
 // step lists agent-manager's directory only in a kustomization.yaml, and
 // Flux builds only what a directory's kustomization file lists. So a target
 // path whose one kustomization file is a kustomization.yml or a
@@ -1100,6 +1257,26 @@ func (c *agentCommit) listedAbove(ctx context.Context) (bool, error) {
 		return true, nil
 	}
 	return false, conflictf("%s has %s and no %s, and %s does not list agent-manager's directory %s: Flux builds only what it lists, so it would not apply that directory, and agent-manager lists the directory only in a %s. Rename %s to %s, or add %s to its resources, then call again; nothing was written", KustomizedDirectory("the target path", c.loc.Location), other.Path, layout.KustomizationFile, path.Base(other.Path), c.loc.directory().Path(), layout.KustomizationFile, other.Path, layout.KustomizationFile, CommitDirectory)
+}
+
+// listedChanged refuses a write whose target path lists agent-manager's
+// directory in a kustomization file of another name on b, the branch that
+// the write commits to, and not on the base, or the other way round
+// (listedAbove's listed is now): the plan, made against the base, lists the
+// directory in the target path's kustomization.yaml, and keeps or removes
+// agent-manager's own one (keepDirectory), as the base needs. On that
+// branch it could add a kustomization.yaml beside the other file, which
+// Kustomize refuses, or remove the directory that the other file lists.
+func (b branchRead) listedChanged(now bool) error {
+	what := KustomizedDirectory("the target path", b.loc.Location)
+	has, had := "a kustomization file of another name that lists agent-manager's directory", "none"
+	if !now {
+		has, had = "no kustomization file of another name that lists agent-manager's directory", "one"
+	}
+	if b.reused {
+		return conflictf("%s has %s on %s, the head of the open pull request that this write adds to, and %s on the base branch %s, which agent-manager plans the write against: the planned change of the directory's kustomization does not fit that head. Make the two branches agree, then call again; nothing was written", what, has, b.branchName(), had, b.base)
+	}
+	return conflictf("%s has %s on %s now, and had %s when agent-manager planned this write: the planned change of the directory's kustomization does not fit. Call again; nothing was written", what, has, b.base, had)
 }
 
 // ownKustomization refuses a write while agent-manager's directory has a
