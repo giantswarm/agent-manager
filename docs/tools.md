@@ -272,7 +272,7 @@ name is the DNS-1123 name the person chose, never derived from displayName. mode
       "type": "boolean"
     },
     "repository": {
-      "description": "mode commit: the repository (owner/name), only where agent-manager finds no target of its own (Flux, content path); another is refused. Needs branch.",
+      "description": "mode commit: owner/name, only where agent-manager finds no target; in an organization only its content or public path. Needs branch.",
       "type": "string"
     },
     "skills": {
@@ -494,7 +494,7 @@ The chart's shared OCIRepository goes too when nothing else in the namespace use
       "type": "boolean"
     },
     "repository": {
-      "description": "mode commit: the repository (owner/name), only where no Flux Kustomization lists the agent; another than the one found is refused. Needs branch.",
+      "description": "mode commit: owner/name, only where no Flux Kustomization lists the agent; in an organization only its content or public path. Needs branch.",
       "type": "string"
     }
   },
@@ -1352,7 +1352,7 @@ settings names entries of the agent's tools ({"tool:x": "Allow"}; "" removes a s
       "type": "boolean"
     },
     "repository": {
-      "description": "mode commit: the repository (owner/name), only where no Flux Kustomization lists the agent; another than the one found is refused. Needs branch.",
+      "description": "mode commit: owner/name, only where no Flux Kustomization lists the agent; in an organization only its content or public path. Needs branch.",
       "type": "string"
     },
     "settings": {
@@ -1831,7 +1831,7 @@ Change what an agent is: name, description, prompt, model, tags, labels, annotat
       "type": "boolean"
     },
     "repository": {
-      "description": "mode commit: the repository (owner/name), only where no Flux Kustomization lists the agent; another than the one found is refused. Needs branch.",
+      "description": "mode commit: owner/name, only where no Flux Kustomization lists the agent; in an organization only its content or public path. Needs branch.",
       "type": "string"
     },
     "systemMessage": {
@@ -2002,7 +2002,7 @@ Only fields passed change; a list replaces the whole value. Presets: preset:read
       "type": "boolean"
     },
     "repository": {
-      "description": "mode commit: the repository (owner/name), only where no Flux Kustomization lists the agent; another than the one found is refused. Needs branch.",
+      "description": "mode commit: owner/name, only where no Flux Kustomization lists the agent; in an organization only its content or public path. Needs branch.",
       "type": "string"
     },
     "skills": {

@@ -110,6 +110,13 @@ type Config struct {
 	// organizations' Flux namespace. Nil, or a read refused as well: the
 	// labels that name that Kustomization count unconfirmed.
 	KustomizationReader dynamic.Interface
+	// OrganizationsFluxNamespace is the namespace where agent-platform-operator
+	// keeps each organization's own Kustomizations (agents-<name>,
+	// public-agents-<name>). KustomizationReader reads such a Kustomization
+	// only where the labels name it in this namespace (OwnKustomization);
+	// labels that name another namespace are the caller's refused read.
+	// Empty: the name label alone decides, as before it was configured.
+	OrganizationsFluxNamespace string
 	// Tags is the agent chart's tag rule, loaded from the embedded chart
 	// (chart.EmbeddedSchema().Tags). Nil: the chart takes no tags; agents
 	// are read without them and capabilities.tags is false.
@@ -1722,7 +1729,7 @@ func (s *Service) createCommit(ctx context.Context, st *site, spec Spec, values 
 	if err := s.requireOwnFile(st.releaseName(spec.Name)); err != nil {
 		return nil, err
 	}
-	public, err := s.publicPath(ctx, st)
+	org, err := s.organizationPath(ctx, st)
 	if err != nil {
 		return nil, err
 	}
@@ -1730,7 +1737,7 @@ func (s *Service) createCommit(ctx context.Context, st *site, spec Spec, values 
 	if err != nil {
 		return nil, err
 	}
-	if public != nil {
+	if org != nil && org.Public {
 		// agent-platform-operator keeps the public namespace's chart source
 		// live too, and its Kustomization applies none, whichever way the
 		// public path was found.
@@ -1743,7 +1750,7 @@ func (s *Service) createCommit(ctx context.Context, st *site, spec Spec, values 
 	if loc.liveChartSource && source == nil {
 		return nil, conflictf("namespace %s has no agent chart source (OCIRepository %s) yet: agent-platform-operator creates it in each organization namespace, and the organization's Kustomization cannot apply one from git; call again once it exists", ns, s.cfg.Compose.ChartName)
 	}
-	c, err := s.siteCommit(ctx, st, loc, public, named)
+	c, err := s.siteCommit(ctx, st, loc, org, named)
 	if err != nil {
 		return nil, err
 	}

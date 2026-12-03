@@ -524,7 +524,8 @@ GitRepository, once, whatever the number of agents in the answer.
   `gitOpsUnconfirmed` in the summary) says why, and `helmRelease.gitOpsOwned`
   is `false`. Flux may apply the release, so mode `apply` refuses it with
   `gitops_owned`. Use mode `commit`: where agent-manager finds no target, it
-  takes one that you name with `repository`, `branch` and `path`, and its
+  takes one that you name with `repository`, `branch` and `path` (in an
+  organization's namespace, only its content path or public path), and its
   answer says what else it needs.
 - `none` — a bare Agent with no HelmRelease behind it: nothing to write to;
   `delete_agent` removes it only with `force`.
@@ -608,14 +609,28 @@ standard manifests a kubectl or GitOps user would apply, returns them on
   or public path. Where agent-manager finds a target, the caller's must be the
   same repository, branch and path, and another is refused (`conflict`) with
   the found target named; so a caller cannot move the files of a release that
-  a Kustomization lists. A Flux read that fails, a refused one included, is
+  a Kustomization lists. In an organization's namespace a target that the
+  caller names, where agent-manager finds none, must be the organization's
+  content path (in its public namespace, its public path), and another is
+  refused (`invalid_request`); the answers that ask for a target name that
+  path (see [Organizations in commit mode](docs/organizations-commit-mode.md)).
+  A Flux read that fails, a refused one included, is
   answered as without a named target, and so is a release whose Kustomization's
-  source gives no GitHub target. A release that its Kustomization applies from a
+  source gives no GitHub target. For a new agent outside an organization, the
+  Namespace, which is cluster-scoped, is read as the caller: a refused read
+  leaves it out, so a caller who may not read Namespaces can still name a
+  target in a namespace that no Kustomization owns, and a read that fails for
+  another reason, such as a timeout, is an error. A release that its
+  Kustomization applies from a
   source that is not a GitRepository (an OCIRepository, a Bucket) is refused in
   both modes, naming that source: Flux applies it from there, so a file in a
-  GitHub repository would not be applied. A new agent is no such release: where
-  the namespace's chart source or agent releases come from such a source,
-  agent-manager finds no target for it, and the caller's target is taken. This
+  GitHub repository would not be applied. A new agent is no such release:
+  agent-manager looks on past such an object, at the namespace's other agent
+  releases and its Namespace, and takes the target of a Kustomization that
+  applies one of them from git. Where none does, the caller's target is taken,
+  and without one the answer names that source; an organization's content path
+  or public path does not count as a target here, since the organization's own
+  Kustomization may be the one that applies from that source. This
   holds for every write tool; `move_agent` takes no target. The files follow
   [gitops-commit](https://github.com/giantswarm/gitops-commit)'s `layout`, the
   one cluster-manager and model-manager write: an `agent-manager/` directory

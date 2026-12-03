@@ -27,17 +27,18 @@ import (
 // content path or public path for what is in its namespaces.
 type fluxGate struct {
 	caller, reader dynamic.Interface
-	// own is the organization's own Kustomization, the namespace's name in
-	// an organization namespace or a public namespace; empty for an
+	// own is the organization's own Kustomization, named after the
+	// namespace in an organization namespace or a public namespace, in the
+	// organizations' Flux namespace (Config.FluxNamespace); none for an
 	// Organization and for the installation models.
-	own string
+	own agents.OwnKustomization
 }
 
 // gateFor is the fluxGate of a write as the caller c into the namespace org.
 func (s *Service) gateFor(c kube.Client, org Namespace) fluxGate {
 	g := fluxGate{caller: c.Dynamic(), reader: s.cfg.KustomizationReader}
 	if org.Scope != scopePlatform && org.Organization != "" {
-		g.own = org.Name
+		g.own = agents.OwnKustomization{Name: org.Name, Namespace: s.cfg.FluxNamespace}
 	}
 	return g
 }

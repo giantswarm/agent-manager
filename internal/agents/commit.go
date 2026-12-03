@@ -176,7 +176,9 @@ func explicitLocation(w WriteOptions) (commitLocation, error) {
 // (namedConflict), so a caller never moves the files of what a Kustomization
 // applies to another target. A read that failed is an error whether the
 // caller names a target or not. The caller's target is checked before
-// anything is read.
+// anything is read. In an organization's namespaces a named target that is
+// taken must still be the organization's path (requireOrganizationPath, which
+// siteCommit runs).
 func commitTarget(w WriteOptions, find func() (commitLocation, error)) (commitLocation, bool, error) {
 	if w.Repository == "" {
 		loc, err := find()
@@ -226,7 +228,8 @@ func (s *Service) ownerLocation(ctx context.Context, st *site, obj *unstructured
 // Namespace's (namespaceTarget). An object whose Kustomization does not list
 // it names no target. Neither does one that its Kustomization applies from a
 // source that gives no commit target (sourceRefusalError): the new agent is
-// not that object, so the caller's target is taken, and without one the
+// not that object, so the search goes on (namespaceOwner), and where nothing
+// else gives a target the caller's target is taken, and without one the
 // answer refuses, naming that source.
 func (s *Service) namespaceLocation(ctx context.Context, st *site, w WriteOptions) (commitLocation, bool, error) {
 	return commitTarget(w, func() (commitLocation, error) {
@@ -240,7 +243,15 @@ func (s *Service) namespaceLocation(ctx context.Context, st *site, w WriteOption
 }
 
 // namespaceOwner is the target that agent-manager finds for a new agent of
-// the site (namespaceLocation).
+// the site (namespaceLocation). A candidate that its Kustomization applies
+// from a source that gives no commit target (sourceRefusalError) does not end
+// the search: the first such refusal is kept, the other candidates and the
+// Namespace are read, and the refusal is the answer only where none of them
+// gives a target. The organization's content path or public path, which
+// namespaceTarget answers where no Kustomization lists the Namespace, is not
+// such a target: the organization's own Kustomization may be the one that
+// applies the candidate from that source, and the new agent's file would not
+// be applied there either. A read that fails is an error, as before.
 func (s *Service) namespaceOwner(ctx context.Context, st *site) (commitLocation, error) {
 	var candidates []*unstructured.Unstructured
 	if src, err := s.getObject(ctx, st.flux, s.ociRepositoryGVR(), st.fluxNS, s.cfg.Compose.ChartName, "ocirepository"); err != nil {
@@ -255,21 +266,35 @@ func (s *Service) namespaceOwner(ctx context.Context, st *site) (commitLocation,
 	for _, name := range sortedKeys(hrs) {
 		candidates = append(candidates, hrs[name])
 	}
+	var refusal error
 	for _, obj := range candidates {
 		loc, err := s.ownerLocation(ctx, st, obj)
-		if notApplied(err) {
+		var source sourceRefusalError
+		switch {
+		case notApplied(err):
+			continue
+		case errors.As(err, &source):
+			if refusal == nil {
+				refusal = err
+			}
 			continue
 		}
 		return loc, err
 	}
-	return s.namespaceTarget(ctx, st)
+	loc, fromFlux, err := s.namespaceTarget(ctx, st)
+	if refusal != nil && (foundNone(err) || (err == nil && !fromFlux)) {
+		return commitLocation{}, refusal
+	}
+	return loc, err
 }
 
 // namespaceTarget is where a new agent of the site goes when no agent object
 // of the namespace names a target: the directory of the Kustomization that
 // lists the Namespace in its inventory (gitops-commit's ForNamespace), else,
 // in an organization namespace, the organization's content path, and in its
-// public namespace the public path.
+// public namespace the public path. The bool is true where the Namespace's
+// Flux labels gave the answer, false where the organization's path stands in
+// their place.
 //
 // The Namespace is read as the caller. It is cluster-scoped, and an
 // organization's members may not get it. In an organization namespace a
@@ -280,21 +305,34 @@ func (s *Service) namespaceOwner(ctx context.Context, st *site) (commitLocation,
 // by agent-manager's ServiceAccount where the caller may not,
 // ownKustomization), and its inventory must list the Namespace. A read that
 // fails there for another reason is an error.
-// Elsewhere a failed read leaves the Namespace out.
-func (s *Service) namespaceTarget(ctx context.Context, st *site) (commitLocation, error) {
+//
+// Elsewhere a refused read (Forbidden), or one that finds no Namespace,
+// leaves the Namespace out: where no other object of the namespace names a
+// target, the answer is the no-target refusal, and a target that the caller
+// names takes its place. This is a trade-off (giantswarm/agent-manager#543):
+// a refused read as an error would refuse every caller who may not read
+// Namespaces, a common and healthy case, a target named in a namespace that
+// no Kustomization owns; in exchange such a caller may name a target where a
+// Kustomization that lists the Namespace would give another one. A read that
+// fails for any other reason, such as a timeout, is an error: it is no proof
+// that no Kustomization lists the Namespace.
+func (s *Service) namespaceTarget(ctx context.Context, st *site) (commitLocation, bool, error) {
 	nsObj, readErr := st.flux.Resource(namespaceGVR).Get(ctx, st.fluxNS, metav1.GetOptions{})
 	if readErr == nil {
 		t, resolveErr := fluxResolver(st).ForNamespace(ctx, st.fluxNS)
 		if loc, err := s.resolvedLocation(ctx, st, nsObj, t, resolveErr); !notApplied(err) {
-			return loc, err
+			return loc, true, err
 		}
 	}
 	org, ok, err := s.organizationNamespace(ctx, st)
 	if err != nil {
-		return commitLocation{}, err
+		return commitLocation{}, false, err
 	}
 	if !ok {
-		return commitLocation{}, noTargetError{invalidf("no Flux Kustomization owns the agents of namespace %s (none lists its agent chart source, an agent release or the Namespace in its inventory): name the target with repository, branch and path, or use mode apply", st.fluxNS)}
+		if readErr != nil && !apierrors.IsForbidden(readErr) && !apierrors.IsNotFound(readErr) {
+			return commitLocation{}, false, wrapKube(readErr, "get Namespace "+st.fluxNS)
+		}
+		return commitLocation{}, false, noTargetError{invalidf("no Flux Kustomization owns the agents of namespace %s (none lists its agent chart source, an agent release or the Namespace in its inventory): name the target with repository, branch and path, or use mode apply", st.fluxNS)}
 	}
 	switch {
 	case readErr == nil, apierrors.IsNotFound(readErr):
@@ -305,12 +343,12 @@ func (s *Service) namespaceTarget(ctx context.Context, st *site) (commitLocation
 		labelled.SetName(st.fluxNS)
 		labelled.SetLabels(org.NamespaceLabels)
 		if loc, err := s.ownerLocation(ctx, st, labelled); !notApplied(err) {
-			return loc, err
+			return loc, true, err
 		}
 	default:
-		return commitLocation{}, wrapKube(readErr, "get Namespace "+st.fluxNS)
+		return commitLocation{}, false, wrapKube(readErr, "get Namespace "+st.fluxNS)
 	}
-	return contentLocation(org), nil
+	return contentLocation(org), false, nil
 }
 
 // OrganizationNamespace is an organization namespace as agent-manager's own
@@ -329,6 +367,14 @@ type OrganizationNamespace struct {
 	// carries none. Commit mode follows them when the caller may not read the
 	// Namespace; it reads no other label of it this way.
 	NamespaceLabels map[string]string
+}
+
+// pathName names Content in an answer: the content path, or the public path.
+func (o OrganizationNamespace) pathName() string {
+	if o.Public {
+		return "public path"
+	}
+	return "content path"
 }
 
 // organizationNamespace is the organization namespace the site is, as
@@ -388,7 +434,7 @@ func (s *Service) releaseLocation(ctx context.Context, st *site, hr *unstructure
 // hr's file (releaseInGit) and the delete that removes it (deleteCommit) find
 // their target this one way.
 func (s *Service) releaseCommit(ctx context.Context, st *site, hr *unstructured.Unstructured, w WriteOptions) (*agentCommit, error) {
-	public, err := s.publicPath(ctx, st)
+	org, err := s.organizationPath(ctx, st)
 	if err != nil {
 		return nil, err
 	}
@@ -399,7 +445,7 @@ func (s *Service) releaseCommit(ctx context.Context, st *site, hr *unstructured.
 	if loc, err = s.withKustomization(ctx, st, loc); err != nil {
 		return nil, err
 	}
-	return s.siteCommit(ctx, st, loc, public, named)
+	return s.siteCommit(ctx, st, loc, org, named)
 }
 
 // releaseInGit is where a write in mode commit of hr, an existing release of
@@ -493,23 +539,22 @@ func (s *Service) newCommit(ctx context.Context, loc commitLocation) (*agentComm
 }
 
 // siteCommit is newCommit for a write of the site to loc, the target found
-// for it, or named by the caller where none is found (named). public is the
-// site's public path
-// (publicPath), which the write reads before it finds its target: a write of
-// an organization's public namespace lands there alone, whichever way its
-// target was found, so public objects never land in the organization's
-// content path; and only while the content path has a kustomization file,
-// which lists what the organization's own Kustomization applies
-// (ContentKustomized).
-func (s *Service) siteCommit(ctx context.Context, st *site, loc commitLocation, public *provenance.Location, named bool) (*agentCommit, error) {
-	if err := requirePublicPath(st, loc, public, named); err != nil {
+// for it, or named by the caller where none is found (named). org is the
+// organization's path of the site (organizationPath), which the write reads
+// before it finds its target, nil outside an organization's namespaces: the
+// target must be that path where requireOrganizationPath says so; and a
+// write of an organization's public namespace lands in its public path only
+// while the content path has a kustomization file, which lists what the
+// organization's own Kustomization applies (ContentKustomized).
+func (s *Service) siteCommit(ctx context.Context, st *site, loc commitLocation, org *OrganizationNamespace, named bool) (*agentCommit, error) {
+	if err := requireOrganizationPath(st, loc, org, named); err != nil {
 		return nil, err
 	}
 	c, err := s.newCommit(ctx, loc)
 	if err != nil {
 		return nil, err
 	}
-	if public != nil {
+	if org != nil && org.Public {
 		if err := c.requireContentKustomized(ctx, loc); err != nil {
 			return nil, err
 		}
@@ -517,14 +562,33 @@ func (s *Service) siteCommit(ctx context.Context, st *site, loc commitLocation, 
 	return c, nil
 }
 
-// requirePublicPath refuses loc, the target of a write of the site, when the
-// site is an organization's public namespace whose public path (public) is
-// another directory (siteCommit). named: the caller named loc.
-func requirePublicPath(st *site, loc commitLocation, public *provenance.Location, named bool) error {
-	if public == nil || samePath(loc.Location, *public) {
+// requireOrganizationPath refuses loc, the target of a write of the site,
+// where the site is a namespace of an organization and loc is another
+// directory than the organization's path, org.Content (organizationPath, nil
+// outside an organization's namespaces). named: the caller named loc.
+//
+//   - In the organization's public namespace the public path is the only
+//     target, whichever way loc was found, so that public objects never land
+//     in the organization's content path.
+//   - In the organization namespace a target that agent-manager finds stays,
+//     such as the target of a Kustomization that lists the release. A target
+//     that the caller names, which commitTarget takes only where
+//     agent-manager finds none, must be the content path (the owner's
+//     decision of 2026-12-03): so a caller does not open the pull request of
+//     an organization's agent in a repository or directory that the
+//     organization's own Kustomization does not apply.
+func requireOrganizationPath(st *site, loc commitLocation, org *OrganizationNamespace, named bool) error {
+	if org == nil || samePath(loc.Location, org.Content) {
 		return nil
 	}
-	msg := fmt.Sprintf("mode commit writes the agents of the public namespace %s only into its public path %s of %s on %s, which the Kustomization %s applies, so that public objects never land in the organization's content path", st.fluxNS, public.Directory, public.Repository, public.Branch, st.fluxNS)
+	own := org.Content
+	if !org.Public {
+		if !named {
+			return nil
+		}
+		return invalidf("in the organization namespace %s, mode commit takes a target that you name only where agent-manager finds none, and then only the organization's content path %s of %s on %s, which the Kustomization %s applies. The target you named, %s of %s on %s, is another: name the content path, or leave repository, branch and path out; nothing was written", st.fluxNS, own.Directory, own.Repository, own.Branch, st.fluxNS, loc.Directory, loc.Repository, loc.Branch)
+	}
+	msg := fmt.Sprintf("mode commit writes the agents of the public namespace %s only into its public path %s of %s on %s, which the Kustomization %s applies, so that public objects never land in the organization's content path", st.fluxNS, own.Directory, own.Repository, own.Branch, st.fluxNS)
 	if named {
 		return invalidf("%s. The target you named, %s of %s on %s, is another: name the public path, or leave repository, branch and path out; nothing was written", msg, loc.Directory, loc.Repository, loc.Branch)
 	}

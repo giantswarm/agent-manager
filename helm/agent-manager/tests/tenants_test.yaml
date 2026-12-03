@@ -123,6 +123,16 @@ tests:
           path: spec.template.spec.containers[0].args[*]
           pattern: ^--organizations-
 
+  - it: passes the organizations' Flux namespace, whose Kustomizations the ServiceAccount reads only there
+    template: templates/deployment.yaml
+    set:
+      tenants:
+        fluxNamespace: flux-giantswarm
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].args
+          content: --organizations-flux-namespace=flux-giantswarm
+
   - it: refuses keys tenants does not take
     template: templates/deployment.yaml
     set:

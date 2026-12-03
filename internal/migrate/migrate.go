@@ -1594,7 +1594,7 @@ type gitOps struct {
 // unwritten, with the cause in via: Flux may apply it and undo a write. A
 // read never fails the run.
 func gitOpsOf(ctx context.Context, dyn dynamic.Interface, obj *unstructured.Unstructured) gitOps {
-	read, err := agents.ResolveFlux(ctx, dyn, nil, obj, "")
+	read, err := agents.ResolveFlux(ctx, dyn, nil, obj, agents.OwnKustomization{})
 	labels := obj.GetLabels()
 	ks := labels[agents.KustomizationNamespaceLabel] + "/" + labels[agents.KustomizationNameLabel]
 	switch {

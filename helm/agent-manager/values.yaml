@@ -754,6 +754,19 @@ tenants:
   # namespace can trigger that: the members bound to `agent-platform:editor`
   # or `agent-platform:admin`.
   enabled: false
+  # -- The namespace where agent-platform-operator keeps each organization's
+  # own Flux Kustomizations (`agents-<name>`, `public-agents-<name>`); the
+  # Agent Platform chart sets it from `agentPlatformOrganizations.fluxNamespace`.
+  # An organization's members may not read those Kustomizations, so
+  # agent-manager's ServiceAccount reads them for the inventory check of
+  # `mode: commit` and `mode: apply`. With this value it reads one only where
+  # the object's `kustomize.toolkit.fluxcd.io/namespace` label names this
+  # namespace; a label that names another namespace is the caller's refused
+  # read. Empty: the `kustomize.toolkit.fluxcd.io/name` label alone decides,
+  # so a member who sets the namespace label to another namespace, where the
+  # ServiceAccount's read is refused, keeps a release out of the inventory
+  # check. The check needs this value.
+  fluxNamespace: ""
   commit:
     # -- The installation's repository (`owner/name`) the organization
     # tools' `mode: commit` opens its pull requests in, as the person.

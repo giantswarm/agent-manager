@@ -107,6 +107,31 @@ Secret. Commits, over MCP and REST, use the configured RFC 8693 manager App gran
   inventory check, and mode apply refuses the release, as before. A refused read of a
   Kustomization of another name stays an error.
 
+  The ServiceAccount reads the Kustomization only where the release's
+  `kustomize.toolkit.fluxcd.io/namespace` label names the Flux namespace that the chart
+  value `tenants.fluxNamespace` (`--organizations-flux-namespace`) gives. Labels that
+  name the organization's Kustomization in another namespace are the caller's refused
+  read: mode commit answers `forbidden`, mode apply refuses the release
+  (`gitops_owned`), and the ServiceAccount reads nothing. (A release whose namespace
+  label is missing or empty carries no Flux labels to Flux: it is written live.) The
+  check needs the value:
+  without it the name label alone decides, so a member who sets the namespace label to
+  another namespace, where the ServiceAccount's read is refused too, gets the content
+  path without the inventory check. The Agent Platform chart sets the value from
+  `agentPlatformOrganizations.fluxNamespace`.
+- A target that the caller names (`repository`, `branch`, `path`) is taken in an
+  organization namespace only where agent-manager finds none: a release that no
+  Kustomization lists (no labels, or labels that the inventory does not list, also as
+  the ServiceAccount reads it), labels that cannot be confirmed, or a new agent whose
+  namespace's objects give no target. It must then be the organization's content path:
+  another repository, branch or path is refused (`invalid_request`), and nothing is
+  written, so no pull request of an organization's agent opens where the
+  organization's own Kustomization does not apply it. The answers that ask for a
+  target name the content path. A target that agent-manager finds, such as the
+  target of a Kustomization that lists the release, stays as it is. The public
+  namespace keeps its own rule (see [The public path](#the-public-path)), and
+  `move_agent` takes no target.
+
   `list_agents`, `get_agent`, `get_agent_status` and the answers of the writes report
   the release as these writes treat it (see "Ownership" in the README): `managed:
   gitops` where the inventory lists it, from a GitRepository or from another source;
@@ -202,7 +227,8 @@ path or the public path.
 - An organization's members may not read the organization's own Kustomization
   (`agents-<name>`, `public-agents-<name>` in the Flux namespace). Where the caller's
   read of it is refused, agent-manager reads it with its ServiceAccount, as for the
-  agent tools, and its inventory decides. The ServiceAccount reads no Kustomization of
+  agent tools, and its inventory decides; with `tenants.fluxNamespace` set, only where
+  the object's namespace label names that namespace. The ServiceAccount reads no Kustomization of
   another name for the caller, and never the installation's Kustomization of an
   `Organization`. So where the caller may not read such a Kustomization, mode commit
   takes the labels alone (the last row above), and mode apply refuses. The agent tools
