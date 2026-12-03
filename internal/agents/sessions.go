@@ -50,6 +50,7 @@ type SessionClient interface {
 	CreateSession(ctx context.Context, token string, in kagent.SessionCreate) (*apiv1alpha1.Session, error)
 	SendMessage(ctx context.Context, token string, agent kagent.Ref, contextID, messageID, text string) (*a2apb.StreamResponse, error)
 	DeleteSession(ctx context.Context, token, sessionID string) (*apiv1alpha1.Session, error)
+	UpdateSessionName(ctx context.Context, token, sessionID, name string) (*apiv1alpha1.Session, error)
 }
 
 // SessionBinder is muster's session bindings, called as the caller: a
@@ -820,6 +821,45 @@ func (s *Service) sentFirstTurn(ctx context.Context, token string, ref kagent.Re
 		}
 	}
 	return nil, nil
+}
+
+// RenameSession sets the display name of one of the caller's sessions. The
+// controller scopes it to the session's creator: a session of another person
+// is refused as not found, as one that does not exist.
+func (s *Service) RenameSession(ctx context.Context, sessionID, name string) (*SessionRename, error) {
+	if !s.SessionsAvailable() {
+		return nil, errSessionsUnsupported
+	}
+	if strings.TrimSpace(sessionID) == "" {
+		return nil, invalidf("session id is required")
+	}
+	if strings.TrimSpace(name) == "" {
+		return nil, invalidf("sessionName is required")
+	}
+	if utf8.RuneCountInString(name) > maxSessionNameLength {
+		return nil, invalidf("sessionName is longer than %d characters", maxSessionNameLength)
+	}
+	token, err := sessionToken(ctx)
+	if err != nil {
+		return nil, err
+	}
+	session, err := s.cfg.Sessions.UpdateSessionName(ctx, token, sessionID, name)
+	if err != nil {
+		return nil, kagentError(err, fmt.Sprintf("session %s", sessionID))
+	}
+	organization, public := s.namespaceOrganization(ctx, session.GetAgent().GetNamespace())
+	out := &SessionRename{Organization: organization, Public: public}
+	if out.Session, err = marshalProto(session); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+// SessionRename is the answer of rename_session: the session as renamed.
+type SessionRename struct {
+	Organization string          `json:"organization,omitempty"`
+	Public       bool            `json:"public,omitempty"`
+	Session      json.RawMessage `json:"session"`
 }
 
 // DeleteSession deletes one of the caller's sessions and its runtime state.

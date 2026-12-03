@@ -880,6 +880,31 @@ paths:
         "409": { $ref: "#/components/responses/Error" }
         "501": { $ref: "#/components/responses/Error" }
         "502": { $ref: "#/components/responses/Error" }
+    patch:
+      tags: [sessions]
+      summary: Rename one of the caller's sessions
+      description: |
+        `SessionService/UpdateSessionName` as the caller. kagent scopes it to
+        the session's creator: a session of somebody else is `404`, as one
+        that does not exist.
+      operationId: renameSession
+      x-mcp-tool: rename_session
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/RenameSessionRequest" }
+      responses:
+        "200":
+          description: the renamed session
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/SessionRename" }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "501": { $ref: "#/components/responses/Error" }
+        "502": { $ref: "#/components/responses/Error" }
     delete:
       tags: [sessions]
       summary: Delete one of the caller's sessions
@@ -1694,6 +1719,18 @@ components:
             argsText: { type: string, description: The arguments clipped, in place of args }
             response: { description: The response, unwrapped }
             responseText: { type: string, description: The response clipped, in place of response }
+    RenameSessionRequest:
+      type: object
+      required: [sessionName]
+      additionalProperties: false
+      properties:
+        sessionName: { type: string, maxLength: 200, description: The conversation's new display name }
+    SessionRename:
+      type: object
+      properties:
+        organization: { type: string, description: "The organization whose agent the session is with; absent for the installation's own agents" }
+        public: { type: boolean, description: "true: the agent is in the organization's public namespace" }
+        session: { $ref: "#/components/schemas/Session" }
     SessionDelete:
       type: object
       properties:

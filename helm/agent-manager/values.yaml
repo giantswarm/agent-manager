@@ -658,6 +658,7 @@ muster:
         get_session: Allow
         get_session_turn: Allow
         start_session: Allow
+        rename_session: Allow
         delete_session: Allow
         toolchain_users: Allow
         list_organizations: Allow

@@ -489,3 +489,24 @@ func TestKagentErrorMapping(t *testing.T) {
 	assert.Contains(t, err.Error(), "Unavailable")
 	require.ErrorIs(t, kagentError(kagent.ErrNoToken, "x"), ErrUnauthenticated)
 }
+
+func TestRenameSessionRenamesTheCallersOwn(t *testing.T) {
+	svc, ctrl := newSessionFixture(t)
+	ctx := idtoken.ContextWith(t.Context(), callerToken)
+	session := ctrl.AddSession("kagent", "sre")
+
+	renamed, err := svc.RenameSession(ctx, session.GetId(), "Quarterly export")
+	require.NoError(t, err)
+	var answered apiv1alpha1.Session
+	require.NoError(t, protojson.Unmarshal(renamed.Session, &answered))
+	assert.Equal(t, "Quarterly export", answered.GetName())
+
+	theirs := ctrl.AddSessionOf("someone@lab.local", "kagent", "sre")
+	_, err = svc.RenameSession(ctx, theirs.GetId(), "mine now")
+	require.ErrorIs(t, err, ErrNotFound, "another person's session reads like one that does not exist")
+
+	for _, name := range []string{"", "   ", strings.Repeat("x", 201)} {
+		_, err := svc.RenameSession(ctx, session.GetId(), name)
+		require.ErrorIs(t, err, ErrInvalid, "%q", name)
+	}
+}
