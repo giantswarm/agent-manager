@@ -1195,6 +1195,9 @@ func (c *agentCommit) open(ctx context.Context, write map[string][]byte, remove 
 // kustomization file of another name, where the base does not, must fit the
 // plan (listedNow): the plan's change of the target path's
 // kustomization.yaml and of agent-manager's own one is made for the base.
+// The other way round, a target path that has a kustomization.yaml there,
+// where the base lists the directory in a file of another name, must list
+// the directory in it (stillListed): the plan does not change it.
 func (c *agentCommit) plan(ctx context.Context, write map[string][]byte, remove []string) (commit.Change, []layout.File, error) {
 	listed, err := c.listedAbove(ctx)
 	if err != nil {
@@ -1208,10 +1211,14 @@ func (c *agentCommit) plan(ctx context.Context, write map[string][]byte, remove 
 		if err != nil {
 			return err
 		}
-		if again && !listed {
-			if err := b.listedNow(); err != nil {
-				return err
-			}
+		switch {
+		case again && !listed:
+			err = b.listedNow()
+		case listed && !again:
+			err = b.stillListed(ctx)
+		}
+		if err != nil {
+			return err
 		}
 		return b.ownKustomization(ctx)
 	})
@@ -1349,8 +1356,8 @@ func (c *agentCommit) commitOn(ctx context.Context, branch string, reused bool, 
 // step lists agent-manager's directory only in a kustomization.yaml, and
 // Flux builds only what a directory's kustomization file lists. So a target
 // path whose one kustomization file is a kustomization.yml or a
-// Kustomization is refused while that file does not list the directory in
-// its resources: Flux would never apply it. When it lists the directory,
+// Kustomization is refused while that file does not list the directory
+// (listsCommitDirectory): Flux would never apply it. When it lists the directory,
 // listed is true and the write goes on: Flux applies the directory, and the
 // file stays as it is. The repository's root is checked too. A path with a
 // kustomization.yaml alone, or with no kustomization file, whose
@@ -1365,15 +1372,11 @@ func (c *agentCommit) listedAbove(ctx context.Context) (bool, error) {
 	if err != nil || other == nil {
 		return false, err
 	}
-	// Read as Kustomize reads it (sigs.k8s.io/yaml): aliases resolve, and of
-	// two resources keys the last counts.
-	var kustomization struct {
-		Resources []string `json:"resources"`
-	}
-	if err := yaml.Unmarshal(other.Content, &kustomization); err != nil {
+	listed, err := listsCommitDirectory(other.Content)
+	if err != nil {
 		return false, conflictf("%s in %s does not parse as a kustomization (%v): fix it, or rename it to %s, then call again; nothing was written", other.Path, c.loc.Repository, err, layout.KustomizationFile)
 	}
-	if slices.ContainsFunc(kustomization.Resources, func(r string) bool { return path.Clean(r) == CommitDirectory }) {
+	if listed {
 		return true, nil
 	}
 	return false, conflictf("%s has %s and no %s, and %s does not list agent-manager's directory %s: Flux builds only what it lists, so it would not apply that directory, and agent-manager lists the directory only in a %s. Rename %s to %s, or add %s to its resources, then call again; nothing was written", KustomizedDirectory("the target path", c.loc.Location), other.Path, layout.KustomizationFile, path.Base(other.Path), c.loc.directory().Path(), layout.KustomizationFile, other.Path, layout.KustomizationFile, CommitDirectory)
@@ -1390,8 +1393,9 @@ func (c *agentCommit) listedAbove(ctx context.Context) (bool, error) {
 // not exist: keepDirectory keeps it only where the base lists it so. Any
 // other plan changes no kustomization of the target path and fits. The
 // other way round, a target path that lists the directory so on the base and
-// not on b, fits every plan: the base then has no kustomization.yaml there
-// for the plan to change.
+// not on b, is stillListed's: the base then has no kustomization.yaml there
+// for the plan to change, so a kustomization.yaml on b must list the
+// directory itself.
 func (b branchRead) listedNow() error {
 	var would string
 	if content, planned := b.files[path.Join(b.loc.Directory, layout.KustomizationFile)]; planned && content != nil {
@@ -1406,6 +1410,52 @@ func (b branchRead) listedNow() error {
 		return conflictf("%s has a kustomization file of another name that lists agent-manager's directory on %s, the head of the open pull request that this write adds to, and none on the base branch %s, which agent-manager plans the write against: on that head the write would %s. Make the two branches agree, then call again; nothing was written", what, b.branchName(), b.base, would)
 	}
 	return conflictf("%s has a kustomization file of another name that lists agent-manager's directory on %s now, and had none when agent-manager planned this write: the write would %s. Call again; nothing was written", what, b.base, would)
+}
+
+// stillListed refuses a write whose target path lists agent-manager's
+// directory in a kustomization file of another name on the base
+// (listedAbove), and has a kustomization.yaml in its place on b, the branch
+// that the write commits to, that does not list the directory. The plan,
+// made against the base, does not change that kustomization.yaml:
+// layout.Build's parent step finds none on the base. So after the merge Flux
+// would not apply agent-manager's directory. A kustomization.yaml that does
+// not parse lists nothing: Flux cannot build it either. A branch with no
+// kustomization file there fits every plan: Flux generates the path's
+// kustomization from every file and directory in it.
+func (b branchRead) stillListed(ctx context.Context) error {
+	p := path.Join(b.loc.Directory, layout.KustomizationFile)
+	content, err := b.remote.ReadFile(ctx, b.loc.Repository, b.loc.Branch, p)
+	switch {
+	case errors.Is(err, commit.ErrFileNotFound):
+		return nil
+	case err != nil:
+		return commitError(b.gh, err)
+	}
+	if listed, err := listsCommitDirectory(content); err == nil && listed {
+		return nil
+	}
+	what := KustomizedDirectory("the target path", b.loc.Location)
+	dir := b.loc.directory().Path()
+	if b.reused {
+		return conflictf("%s has a %s that does not list agent-manager's directory %s on %s, the head of the open pull request that this write adds to, and lists the directory in a kustomization file of another name on the base branch %s, which agent-manager plans the write against: the write leaves that %s as it is, so Flux would not apply the directory. Add %s to its resources, or make the two branches agree, then call again; nothing was written", what, layout.KustomizationFile, dir, b.branchName(), b.base, layout.KustomizationFile, CommitDirectory)
+	}
+	return conflictf("%s has a %s that does not list agent-manager's directory %s on %s now, and listed the directory in a kustomization file of another name when agent-manager planned this write: the write would leave that %s as it is, so Flux would not apply the directory. Call again; nothing was written", what, layout.KustomizationFile, dir, b.base, layout.KustomizationFile)
+}
+
+// listsCommitDirectory reports whether content, a kustomization file, lists
+// agent-manager's directory in its resources, or in its bases, which
+// Kustomize adds to the resources (FixKustomization). It reads the file as
+// Kustomize reads it (sigs.k8s.io/yaml): aliases resolve, and of two keys of
+// one name the last counts.
+func listsCommitDirectory(content []byte) (bool, error) {
+	var kustomization struct {
+		Resources []string `json:"resources"`
+		Bases     []string `json:"bases"`
+	}
+	if err := yaml.Unmarshal(content, &kustomization); err != nil {
+		return false, err
+	}
+	return slices.ContainsFunc(slices.Concat(kustomization.Resources, kustomization.Bases), func(r string) bool { return path.Clean(r) == CommitDirectory }), nil
 }
 
 // ownKustomization refuses a write while agent-manager's directory has a

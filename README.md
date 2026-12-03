@@ -732,7 +732,11 @@ standard manifests a kubectl or GitOps user would apply, returns them on
   `Kustomization` on that branch and not on the base is answered `conflict`
   too where the write would add a `kustomization.yaml` beside that file, or
   remove the `agent-manager/` directory that it lists: the write's change of
-  the directory's kustomization is planned against the base. So is a chart source's file
+  the directory's kustomization is planned against the base. The other way
+  round, a target path that lists `agent-manager` in a `kustomization.yml` or
+  `Kustomization` on the base, and has a `kustomization.yaml` in its place on
+  that branch that does not list `agent-manager`, is answered `conflict`: the
+  write does not change that file, so Flux would not apply the directory. So is a chart source's file
   that holds more than the chart source on that branch, where the write
   planned against the base removes or rewrites it. A dry run reads the base
   alone.
