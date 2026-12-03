@@ -123,11 +123,20 @@ render no model, as an empty `modelConfig.name` does. Either way the Agent is
 not Ready until the namespace holds a model of that name, or until something
 sets one.
 
+The model that the chart renders decides. The chart renders the escape
+hatch `extraAgentSpec.modelConfig.name` over `modelConfig.name`, and the move
+never rewrites it. When the target holds the model that the override names,
+the Agent runs on it there: the move switches nothing, `modelConfig.name`
+included, and `modelChange` is absent. When the target has no ModelConfig of
+that name, no switch of `modelConfig.name` would reach the Agent: the move is
+refused (`invalid_request`) and says to take `extraAgentSpec.modelConfig` out
+first.
+
 Nothing is written when:
 
 - the target holds the name (`conflict`), as `create_agent` checks it;
-- the target lacks the agent's model and has no default model (see "The
-  model" above);
+- the target lacks the agent's model and has no default model, or lacks the
+  model that `extraAgentSpec.modelConfig.name` gives (see "The model" above);
 - the values name what the target does not hold: their egress policies,
   connectors or Harness, each local to its namespace, or a default workspace
   of the source namespace; on a coding Harness, the model that the agent
