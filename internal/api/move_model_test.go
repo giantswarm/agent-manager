@@ -156,20 +156,27 @@ func TestAMoveRefusesAModelOverrideTheTargetLacks(t *testing.T) {
 	})
 }
 
-// The model that the chart renders decides: when the target holds the
-// override's model, the moved Agent runs on it, so the move switches
-// nothing, though the target lacks modelConfig.name and has a default model,
-// and answers no modelChange.
-func TestAMoveKeepsAModelOverrideTheTargetHolds(t *testing.T) {
-	f, _, _ := moveFixture(t, model("claude-sonnet", true), in(model("claude-haiku", true), pubNS), in(model("claude-opus", false), pubNS))
-	createAgent(t, f, false, map[string]any{"modelConfig": "claude-sonnet"})
-	setModelOverride(t, f, orgNS, "claude-opus")
-	values := releaseValues(t, f, orgNS)
+// The model that the chart renders decides: the moved Agent runs on the
+// override's model when the target holds it, and on none under an empty
+// override, so the move switches nothing, though the target lacks
+// modelConfig.name and has a default model, and answers no modelChange.
+func TestAMoveKeepsTheModelOfAnOverride(t *testing.T) {
+	for _, tc := range []struct{ name, override string }{
+		{name: "the target holds the override's model", override: "claude-opus"},
+		{name: "an empty override renders no model", override: ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f, _, _ := moveFixture(t, model("claude-sonnet", true), in(model("claude-haiku", true), pubNS), in(model("claude-opus", false), pubNS))
+			createAgent(t, f, false, map[string]any{"modelConfig": "claude-sonnet"})
+			setModelOverride(t, f, orgNS, tc.override)
+			values := releaseValues(t, f, orgNS)
 
-	text, isErr := f.call(t, ToolMoveAgent, map[string]any{"organization": "payments", "name": "sre", "to": "public"})
-	require.False(t, isErr, text)
-	got := decode(t, text)
-	assert.Equal(t, true, got["moved"])
-	assert.NotContains(t, got, "modelChange")
-	assert.Equal(t, values, releaseValues(t, f, pubNS), "the target's values keep the override and modelConfig.name as they were")
+			text, isErr := f.call(t, ToolMoveAgent, map[string]any{"organization": "payments", "name": "sre", "to": "public"})
+			require.False(t, isErr, text)
+			got := decode(t, text)
+			assert.Equal(t, true, got["moved"])
+			assert.NotContains(t, got, "modelChange")
+			assert.Equal(t, values, releaseValues(t, f, pubNS), "the target's values keep the override and modelConfig.name as they were")
+		})
+	}
 }

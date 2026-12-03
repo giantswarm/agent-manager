@@ -124,11 +124,12 @@ not Ready until the namespace holds a model of that name, or until something
 sets one.
 
 The model that the chart renders decides. The chart renders the escape
-hatch `extraAgentSpec.modelConfig.name` over `modelConfig.name`, and the move
-never rewrites it. When the target holds the model that the override names,
-the Agent runs on it there: the move switches nothing, `modelConfig.name`
+hatch `extraAgentSpec.modelConfig.name` over `modelConfig.name`, an empty one
+too, and the move never rewrites it. When the target holds the model that the
+override names, the Agent runs on it there, and under an empty override on
+none, in both namespaces: the move switches nothing, `modelConfig.name`
 included, and `modelChange` is absent. When the target has no ModelConfig of
-that name, no switch of `modelConfig.name` would reach the Agent: the move is
+the name that the override gives, no switch of `modelConfig.name` would reach the Agent: the move is
 refused (`invalid_request`) and says to take `extraAgentSpec.modelConfig` out
 first.
 
