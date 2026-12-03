@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"maps"
 	"strings"
 	"testing"
 
@@ -16,9 +17,9 @@ import (
 )
 
 // racingRemote is the fake forge where another writer commits file to the
-// base branch once, when the write asks for an open pull request: after the
-// object's file was checked and the change planned, before the branch is
-// cut.
+// base branch once, with content, or removes it when content is nil, when
+// the write asks for an open pull request: after the object's file was
+// checked and the change planned, before the branch is cut.
 type racingRemote struct {
 	*commit.Fake
 	file    string
@@ -140,6 +141,44 @@ func TestCommitModeContentWriteChecksTheKustomizationFilesOfTheCutBranch(t *test
 	require.Empty(t, forge.PullRequests())
 	require.Len(t, remote.cut, 1)
 	require.Equal(t, forge.Files(mcRepo, "main"), forge.Files(mcRepo, remote.cut[0]), "the cut branch carries no commit of the write")
+}
+
+// An update in commit mode whose object's file leaves the base after the
+// write read it there and before the write cuts its branch, as the merge of
+// the object's delete does, is checked on that branch
+// (giantswarm/agent-manager#563): the write is refused with the conflict
+// that the base now gets, no pull request opens, and the cut branch stays
+// without a commit, so the file does not come back into git. A content
+// update (a member added to an existing binding) and an update of the
+// organization's own file each name their object.
+func TestCommitModeUpdateChecksItsFileOnTheCutBranch(t *testing.T) {
+	for _, tc := range []struct {
+		name, tool, file, what string
+		arguments              map[string]any
+	}{
+		{"a content update", ToolAddOrganizationMember, paymentsPath + "/rolebinding-organization-editors.yaml", "RoleBinding " + orgNS + "/organization-editors",
+			map[string]any{"organization": "payments", "role": "editor", "group": "payments-oncall"}},
+		{"the organization", ToolUpdateOrganization, paymentsFile, "Organization payments",
+			map[string]any{"name": "payments", "workerReplicas": 3}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			// The other writer removes the file.
+			remote := &racingRemote{file: tc.file}
+			fixture, forge := gitOrganizationWith(t, func(fake *commit.Fake) organizations.GitHubRemote {
+				remote.Fake = fake
+				return remote
+			})
+			arguments := map[string]any{"mode": "commit"}
+			maps.Copy(arguments, tc.arguments)
+			text, failed := fixture.call(t, tc.tool, arguments)
+			require.True(t, failed, text)
+			require.Equal(t, "conflict: "+tc.what+" is applied from git, but not from "+tc.file+" in "+mcRepo.String()+": change it in the file that defines it", text)
+			require.Empty(t, forge.PullRequests())
+			require.Len(t, remote.cut, 1, "the file was read on the base and checked on the cut branch")
+			require.Equal(t, forge.Files(mcRepo, "main"), forge.Files(mcRepo, remote.cut[0]), "the cut branch carries no commit of the write")
+			require.NotContains(t, forge.Files(mcRepo, "main"), tc.file)
+		})
+	}
 }
 
 // A write of an object after its earlier pull request ended, closed without
