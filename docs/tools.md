@@ -28,6 +28,7 @@ Generated from the registered tools (`make tools-doc`); through muster every too
 | `list_skills` | read-only |
 | `move_agent` | write, destructive |
 | `remove_organization_member` | write, destructive |
+| `rename_session` | write |
 | `replace_organization_credential` | write, destructive |
 | `set_agent_approval` | write, destructive |
 | `set_organization_connector` | write, destructive |
@@ -1224,6 +1225,34 @@ From every binding of the role that holds them, dry run first; an emptied bindin
   },
   "required": [
     "organization"
+  ],
+  "type": "object"
+}
+```
+
+## `rename_session`
+
+```text
+Rename one of your conversations.
+
+Another person's session is refused as not_found.
+```
+
+```json
+{
+  "properties": {
+    "sessionId": {
+      "description": "Session id (a UUID, from start_session or list_sessions)",
+      "type": "string"
+    },
+    "sessionName": {
+      "description": "The conversation's new display name (at most 200 characters)",
+      "type": "string"
+    }
+  },
+  "required": [
+    "sessionId",
+    "sessionName"
   ],
   "type": "object"
 }

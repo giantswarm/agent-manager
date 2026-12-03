@@ -350,6 +350,25 @@ func (c *Controller) DeleteSession(ctx context.Context, req *apiv1alpha1.DeleteS
 	return &apiv1alpha1.DeleteSessionResponse{Session: proto.Clone(s).(*apiv1alpha1.Session)}, nil
 }
 
+// UpdateSessionName implements SessionService: the caller's own session only,
+// as on the controller.
+func (c *Controller) UpdateSessionName(ctx context.Context, req *apiv1alpha1.UpdateSessionNameRequest) (*apiv1alpha1.UpdateSessionNameResponse, error) {
+	if err := c.record(ctx, "UpdateSessionName", req); err != nil {
+		return nil, err
+	}
+	if _, err := uuid.Parse(req.GetSessionId()); err != nil {
+		return nil, status.Error(codes.InvalidArgument, "session_id: value must be a valid UUID")
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	s := c.session(req.GetSessionId())
+	if s == nil {
+		return nil, status.Error(codes.NotFound, "session not found")
+	}
+	s.Name = req.GetName()
+	return &apiv1alpha1.UpdateSessionNameResponse{Session: proto.Clone(s).(*apiv1alpha1.Session)}, nil
+}
+
 // routed is the session a call addresses: the tenant must be the session's
 // Agent, as the gateway resolves it.
 func (c *Controller) routed(tenant, contextID string) (*apiv1alpha1.Session, error) {
