@@ -107,3 +107,78 @@ func TestAMoveOfAnAgentWithoutAModelPicksNone(t *testing.T) {
 	assert.NotContains(t, decode(t, text), "modelChange")
 	assert.Equal(t, values, releaseValues(t, f, pubNS), "the target's values name no model either")
 }
+
+// setModelOverride sets the escape hatch extraAgentSpec.modelConfig.name of
+// the live release sre in ns to name, which the chart renders over
+// modelConfig.name.
+func setModelOverride(t *testing.T, f *orgFixture, ns, name string) {
+	t.Helper()
+	hr := f.get(t, hrGVR, ns, "sre")
+	require.NoError(t, unstructured.SetNestedField(hr.Object, name, "spec", "values", "extraAgentSpec", "modelConfig", "name"))
+	require.NoError(t, f.dyn.Tracker().Update(hrGVR, hr, ns))
+}
+
+// The chart renders extraAgentSpec.modelConfig.name over modelConfig.name,
+// so a switch of modelConfig.name to the target's default would not reach
+// the moved Agent. A move whose override names a model the target lacks is
+// refused, in mode apply and in mode commit: it says to take the override
+// out, and writes nothing.
+func TestAMoveRefusesAModelOverrideTheTargetLacks(t *testing.T) {
+	const want = "invalid_request: extraAgentSpec.modelConfig: the agent's values set extraAgentSpec.modelConfig.name \"claude-sonnet\", which the chart renders over modelConfig.name, and namespace " + pubNS + " has no ModelConfig \"claude-sonnet\", so the move cannot switch the agent to a model there; take extraAgentSpec.modelConfig out where the values are managed first; nothing was written"
+
+	t.Run("apply", func(t *testing.T) {
+		f, _, _ := moveFixture(t, model("claude-sonnet", true), in(model("claude-haiku", true), pubNS))
+		createAgent(t, f, false, map[string]any{"modelConfig": "claude-sonnet"})
+		setModelOverride(t, f, orgNS, "claude-sonnet")
+		values := releaseValues(t, f, orgNS)
+		clearActions(f)
+
+		text, isErr := f.call(t, ToolMoveAgent, map[string]any{"organization": "payments", "name": "sre", "to": "public"})
+		require.True(t, isErr, text)
+		assert.Equal(t, want, text)
+		assert.Empty(t, liveWrites(f), "nothing is written")
+		assert.Equal(t, values, releaseValues(t, f, orgNS), "the source stays as it was")
+		assert.Nil(t, f.get(t, hrGVR, pubNS, "sre"), "the target gets nothing")
+	})
+
+	t.Run("commit", func(t *testing.T) {
+		base := privateAgentInGit()
+		base[paymentsPath+"/agent-manager/sre.yaml"] = []byte("apiVersion: helm.toolkit.fluxcd.io/v2\nkind: HelmRelease\nmetadata:\n  name: sre\nspec:\n  values:\n    agent:\n      name: sre\n    modelConfig:\n      name: claude-sonnet\n    extraAgentSpec:\n      modelConfig:\n        name: claude-sonnet\n")
+		f, fake := publicCommitFixture(t, base, orgChartSource(), model("claude-sonnet", true), in(model("claude-haiku", true), pubNS))
+		applyAgent(t, f, false)
+		clearActions(f)
+
+		text, isErr := f.call(t, ToolMoveAgent, map[string]any{"organization": "payments", "name": "sre", "to": "public", "mode": "commit"})
+		require.True(t, isErr, text)
+		assert.Equal(t, want, text)
+		assert.Empty(t, fake.PullRequests(), "no pull request is opened")
+		assert.Empty(t, liveWrites(f), "nothing is written live")
+	})
+}
+
+// The model that the chart renders decides: the moved Agent runs on the
+// override's model when the target holds it, and an empty override renders
+// an empty name, so the move switches nothing, though the target lacks
+// modelConfig.name and has a default model, and answers no modelChange.
+// (The Agent's CRD refuses an empty name; this fake API server does not run
+// its CEL rules, so the empty case moves here.)
+func TestAMoveKeepsTheModelOfAnOverride(t *testing.T) {
+	for _, tc := range []struct{ name, override string }{
+		{name: "the target holds the override's model", override: "claude-opus"},
+		{name: "an empty override renders no model", override: ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f, _, _ := moveFixture(t, model("claude-sonnet", true), in(model("claude-haiku", true), pubNS), in(model("claude-opus", false), pubNS))
+			createAgent(t, f, false, map[string]any{"modelConfig": "claude-sonnet"})
+			setModelOverride(t, f, orgNS, tc.override)
+			values := releaseValues(t, f, orgNS)
+
+			text, isErr := f.call(t, ToolMoveAgent, map[string]any{"organization": "payments", "name": "sre", "to": "public"})
+			require.False(t, isErr, text)
+			got := decode(t, text)
+			assert.Equal(t, true, got["moved"])
+			assert.NotContains(t, got, "modelChange")
+			assert.Equal(t, values, releaseValues(t, f, pubNS), "the target's values keep the override and modelConfig.name as they were")
+		})
+	}
+}

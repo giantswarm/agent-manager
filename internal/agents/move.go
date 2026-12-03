@@ -235,9 +235,19 @@ func (s *Service) Move(ctx context.Context, m Move) (*MoveResult, error) {
 // takes it) into values in its place, and answers the switch. Values that
 // name no model, and a model that to holds, stay as they are. A model that
 // to lacks while to has no default model, none or several marked, is
-// refused: nothing was written.
+// refused: nothing was written. The model that the chart renders decides:
+// the escape hatch extraAgentSpec.modelConfig.name when the values set the
+// key, which the chart renders over modelConfig.name (an empty one too),
+// else modelConfig.name. The move never rewrites the override: one that to
+// holds, or an empty one, moves as it is, with modelConfig.name unchanged
+// and no switch to answer, as the Agent runs on the override; one that to
+// lacks is refused, as no switch of modelConfig.name would reach the Agent.
 func (s *Service) moveModel(ctx context.Context, to *site, values map[string]any) (*ModelChange, error) {
 	name, _, _ := unstructured.NestedString(values, "modelConfig", "name")
+	override, overridden, _ := unstructured.NestedFieldNoCopy(values, "extraAgentSpec", "modelConfig", "name")
+	if overridden {
+		name, _ = override.(string)
+	}
 	if name == "" {
 		return nil, nil
 	}
@@ -247,6 +257,9 @@ func (s *Service) moveModel(ctx context.Context, to *site, values map[string]any
 	}
 	if _, ok := models.find(name); ok {
 		return nil, nil
+	}
+	if overridden {
+		return nil, invalidf("extraAgentSpec.modelConfig: the agent's values set extraAgentSpec.modelConfig.name %q, which the chart renders over modelConfig.name, and namespace %s has no ModelConfig %q, so the move cannot switch the agent to a model there; take extraAgentSpec.modelConfig out where the values are managed first; nothing was written", name, to.ns(), name)
 	}
 	def, ok := models.defaultModel()
 	if !ok {
