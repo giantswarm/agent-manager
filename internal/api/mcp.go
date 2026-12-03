@@ -53,6 +53,7 @@ const (
 	ToolGetSessionTurn     = "get_session_turn"
 	ToolStartSession       = "start_session"
 	ToolDeleteSession      = "delete_session"
+	ToolRenameSession      = "rename_session"
 	ToolToolchainUsers     = "toolchain_users"
 )
 
@@ -61,7 +62,7 @@ func ToolNames() []string {
 	return []string{
 		ToolGetInfo, ToolListAgents, ToolGetAgent, ToolCreateAgent, ToolUpdateAgent, ToolUpdateAgentAccess, ToolSetAgentApproval, ToolListApprovalGrants,
 		ToolDeleteAgent, ToolMoveAgent, ToolGetAgentStatus, ToolValidateAgent, ToolListModelConfigs, ToolListEgressPolicies, ToolListSkills,
-		ToolListSessions, ToolGetSession, ToolGetSessionTurn, ToolStartSession, ToolDeleteSession, ToolToolchainUsers,
+		ToolListSessions, ToolGetSession, ToolGetSessionTurn, ToolStartSession, ToolRenameSession, ToolDeleteSession, ToolToolchainUsers,
 	}
 }
 
@@ -686,6 +687,17 @@ func NewMCPServer(svc *agents.Service, version string, opts ...Option) *mcpserve
 		mcp.WithOpenWorldHintAnnotation(true),
 	), t.startSession)
 
+	s.AddTool(mcp.NewTool(ToolRenameSession,
+		tooldescmcpgo.Describe("Rename one of your conversations.",
+			"Another person's session is refused as not_found."),
+		mcp.WithString(argSessionID, mcp.Required(), mcp.Description("Session id (a UUID, from start_session or list_sessions)")),
+		mcp.WithString(argSessionName, mcp.Required(), mcp.Description("The conversation's new display name (at most 200 characters)")),
+		mcp.WithReadOnlyHintAnnotation(false),
+		mcp.WithDestructiveHintAnnotation(false),
+		mcp.WithIdempotentHintAnnotation(true),
+		mcp.WithOpenWorldHintAnnotation(false),
+	), t.renameSession)
+
 	s.AddTool(mcp.NewTool(ToolDeleteSession,
 		tooldescmcpgo.Describe("Delete one of your conversations and its state for good; it cannot be read back.",
 			"Another person's session is refused as not_found. While another operation on it runs, it is refused with conflict: retry shortly. A session bound in muster is unbound; warning says when that failed."),
@@ -1094,6 +1106,22 @@ func (t *tools) getSessionTurn(ctx context.Context, req mcp.CallToolRequest) (*m
 		return errResult(fmt.Errorf("%w: %v", agents.ErrInvalid, err)), nil
 	}
 	res, err := t.svc.GetSessionTurn(ctx, in)
+	if err != nil {
+		return errResult(err), nil
+	}
+	return jsonResult(res)
+}
+
+func (t *tools) renameSession(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+	id, err := req.RequireString(argSessionID)
+	if err != nil {
+		return errResult(fmt.Errorf("%w: %v", agents.ErrInvalid, err)), nil
+	}
+	name, err := req.RequireString(argSessionName)
+	if err != nil {
+		return errResult(fmt.Errorf("%w: %v", agents.ErrInvalid, err)), nil
+	}
+	res, err := t.svc.RenameSession(ctx, id, name)
 	if err != nil {
 		return errResult(err), nil
 	}
