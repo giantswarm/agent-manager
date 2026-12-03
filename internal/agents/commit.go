@@ -672,11 +672,13 @@ func (c *agentCommit) releaseFileMissing(hr *unstructured.Unstructured, p string
 
 // requireReleaseFile is the path of hr's file on the base branch
 // (readReleaseFile), which a delete in mode commit removes. The file must
-// hold hr (decodeRelease): a file at hr's path that holds another object,
+// hold hr (decodeRelease): a file at hr's path whose object is another one,
 // such as a second release of another namespace, is refused with a conflict
-// that names the file, so that the delete never removes that object and
-// leaves hr in place. Its spec.values do not count: a delete removes the
-// release whatever they are.
+// that names the file, so that the delete does not remove that object and
+// leave hr in place. decodeRelease reads the file's first YAML document
+// only: a document after it is not checked, and the delete removes it with
+// the file. Its spec.values do not count: a delete removes the release
+// whatever they are.
 func (c *agentCommit) requireReleaseFile(ctx context.Context, hr *unstructured.Unstructured) (string, error) {
 	p, content, err := c.readReleaseFile(ctx, hr)
 	if err != nil {
@@ -719,7 +721,8 @@ func (c *agentCommit) releaseFileValues(ctx context.Context, hr *unstructured.Un
 // variable or a missing namespace can put the file into hr's namespace, and
 // agent-manager does not build the path. So a file of another namespace that
 // Flux has not applied yet is accepted, as is every file where the caller
-// read no Kustomization. The version may be any the group serves.
+// read no Kustomization. The version may be any the group serves. Only the
+// file's first YAML document is decoded.
 func decodeRelease(content []byte, hr *unstructured.Unstructured, loc commitLocation) (*unstructured.Unstructured, error) {
 	doc, err := yaml.YAMLToJSON(content)
 	if err != nil {
