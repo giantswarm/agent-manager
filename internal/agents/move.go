@@ -250,16 +250,19 @@ func (s *Service) moveModel(ctx context.Context, to *site, values map[string]any
 	}
 	def, ok := models.defaultModel()
 	if !ok {
+		if len(models.configs) == 0 {
+			who, err := s.whoAddsModels(ctx, to)
+			if err != nil {
+				return nil, err
+			}
+			return nil, invalidf("modelConfig %q does not exist in namespace %s, which has no ModelConfigs, so no default model for the move to switch the agent to: %s, then call again; nothing was written", name, to.ns(), who)
+		}
 		several := ""
 		if len(models.marked) > 1 {
 			several = fmt.Sprintf(" (%s are all marked as the default)", strings.Join(models.marked, ", "))
 		}
-		have := "none"
-		if len(models.configs) > 0 {
-			have = strings.Join(models.names(), ", ")
-		}
 		return nil, invalidf("modelConfig %q does not exist in namespace %s, and %s has no default model%s for the move to switch the agent to (ModelConfigs there: %s): have an admin mark one as the default (annotation %s=true), or change the agent's model, first; nothing was written",
-			name, to.ns(), to.ns(), several, have, apov1alpha1.DefaultModelConfigAnnotation)
+			name, to.ns(), to.ns(), several, strings.Join(models.names(), ", "), apov1alpha1.DefaultModelConfigAnnotation)
 	}
 	if err := unstructured.SetNestedField(values, def.Name, "modelConfig", "name"); err != nil {
 		return nil, err

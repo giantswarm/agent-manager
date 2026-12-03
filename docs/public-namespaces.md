@@ -113,11 +113,13 @@ directions and in both modes. The answer, and its dry run, name the switch in
 request's body states the switch too. A target that lacks the model and has
 no default model (none marked, or several) refuses the move
 (`invalid_request`), and the refusal names the missing model and the
-ModelConfigs of the target.
+ModelConfigs of the target, or, when it has none, who adds one.
 
-Values that name no model move as they are, with no `modelChange`: the chart
-renders no model for them in the target, as in the source, and the Agent is
-not Ready until something sets one.
+Values that name no model move as they are, with no `modelChange`, and the
+chart renders the same model for them in the target as in the source. Values
+without `modelConfig` take the chart's default name, `default-model-config`,
+which the target may not hold; values with an empty `modelConfig.name` render
+no model, and the Agent is not Ready until something sets one.
 
 Nothing is written when:
 

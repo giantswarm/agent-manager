@@ -217,6 +217,12 @@ func TestARefusedMoveWritesAndDeletesNothing(t *testing.T) {
 		},
 		want: "invalid_request: modelConfig \"claude\" does not exist in namespace " + pubNS + ", and " + pubNS + " has no default model for the move to switch the agent to (ModelConfigs there: own): have an admin mark one as the default (annotation agent-platform.giantswarm.io/is-default-model-config=true), or change the agent's model, first; nothing was written",
 	}, {
+		name: "the target lacks the agent's model and has no ModelConfigs",
+		setup: func(t *testing.T, f *orgFixture) {
+			require.NoError(t, f.dyn.Tracker().Delete(mcGVR, pubNS, "own"))
+		},
+		want: "invalid_request: modelConfig \"own\" does not exist in namespace " + pubNS + ", which has no ModelConfigs, so no default model for the move to switch the agent to: an admin of the organization adds one in the portal or with set_organization_model, then call again; nothing was written",
+	}, {
 		name: "the target lacks the agent's model and marks several as the default",
 		setup: func(t *testing.T, f *orgFixture) {
 			for _, mc := range []*unstructured.Unstructured{model("claude", false), in(model("haiku", true), pubNS), in(model("opus", true), pubNS)} {
