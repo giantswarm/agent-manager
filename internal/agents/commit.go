@@ -1,7 +1,6 @@
 package agents
 
 import (
-	"bufio"
 	"bytes"
 	"cmp"
 	"context"
@@ -20,11 +19,11 @@ import (
 	"github.com/giantswarm/gitops-commit/layout"
 	"github.com/giantswarm/gitops-commit/provenance"
 	"github.com/giantswarm/gitops-commit/target"
+	goyaml "go.yaml.in/yaml/v2"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
-	kubeyaml "k8s.io/apimachinery/pkg/util/yaml"
 	"sigs.k8s.io/yaml"
 )
 
@@ -736,32 +735,37 @@ func (n documentsError) Error() string {
 
 // decodeRelease decodes content, the release's file of the target loc, as
 // the HelmRelease hr. The file holds hr when it has one YAML document that is
-// not empty (yamlDocuments), and that document is an object of hr's API
-// group, of kind HelmRelease and of hr's name, and not a second release of
-// another namespace. A file of more than one such document is refused
-// (documentsError), whatever they hold: agent-manager writes the release
-// alone in its file (gitops-commit's layout), and a write or a delete of the
-// file would take the other objects out of git. A second release names a
-// namespace other than hr's, loc's Kustomization sets no
+// not empty (yamlDocuments), its first, and that document is an object of
+// hr's API group, of kind HelmRelease and of hr's name, and not a second
+// release of another namespace. A file of more than one such document is
+// refused (documentsError), whatever they hold: agent-manager writes the
+// release alone in its file (gitops-commit's layout), and a write or a
+// delete of the file would take the other objects out of git. A second
+// release names a namespace other than hr's, loc's Kustomization sets no
 // spec.targetNamespace that overrides it, and the Kustomization's inventory
 // lists it: a write that rewrote that file as hr would define hr twice in
 // the Kustomization's build, and a delete that removed it would prune that
-// release and leave hr. Flux's
-// record decides, not the file alone: a kustomization.yaml, a postBuild
-// variable or a missing namespace can put the file into hr's namespace, and
-// agent-manager does not build the path. So a file of another namespace that
-// Flux has not applied yet is accepted, as is every file where the caller
-// read no Kustomization. The version may be any the group serves.
+// release and leave hr. Flux's record decides, not the file alone: a
+// kustomization.yaml, a postBuild variable or a missing namespace can put
+// the file into hr's namespace, and agent-manager does not build the path.
+// So a file of another namespace that Flux has not applied yet is accepted,
+// as is every file where the caller read no Kustomization. The version may
+// be any the group serves.
 func decodeRelease(content []byte, hr *unstructured.Unstructured, loc commitLocation) (*unstructured.Unstructured, error) {
-	docs, err := yamlDocuments(content)
+	n, err := yamlDocuments(content)
 	if err != nil {
 		return nil, err
 	}
-	if len(docs) > 1 {
-		return nil, documentsError(len(docs))
+	if n > 1 {
+		return nil, documentsError(n)
+	}
+	// The file's first document, from the file's own bytes.
+	doc, err := yaml.YAMLToJSON(content)
+	if err != nil {
+		return nil, err
 	}
 	obj := &unstructured.Unstructured{}
-	if len(docs) == 0 || obj.UnmarshalJSON(docs[0]) != nil {
+	if err := obj.UnmarshalJSON(doc); err != nil {
 		// The decoder's message quotes the whole file.
 		return nil, errors.New("it holds no Kubernetes object")
 	}
@@ -775,27 +779,25 @@ func decodeRelease(content []byte, hr *unstructured.Unstructured, loc commitLoca
 	return obj, nil
 }
 
-// yamlDocuments are the YAML documents of content, split at their "---"
-// lines as Kubernetes reads a file of manifests, each as JSON. A document
-// that is null, or of comments and blank lines alone, such as one after a
-// trailing "---", is empty and left out, as Kustomize leaves it out.
-func yamlDocuments(content []byte) ([][]byte, error) {
-	r := kubeyaml.NewYAMLReader(bufio.NewReader(bytes.NewReader(content)))
-	var docs [][]byte
+// yamlDocuments counts the YAML documents of content that are not empty. It
+// reads them with the YAML parser of sigs.k8s.io/yaml, which decodeRelease
+// decodes the file's first document with, and it does not change the file's
+// bytes. A document that is null, or of comments alone, such as one after a
+// trailing "---", is empty, as Kustomize leaves it out.
+func yamlDocuments(content []byte) (int, error) {
+	dec := goyaml.NewDecoder(bytes.NewReader(content))
+	n := 0
 	for {
-		doc, err := r.Read()
+		var doc any
+		err := dec.Decode(&doc)
 		if errors.Is(err, io.EOF) {
-			return docs, nil
+			return n, nil
 		}
 		if err != nil {
-			return nil, err
+			return 0, err
 		}
-		j, err := yaml.YAMLToJSON(doc)
-		if err != nil {
-			return nil, err
-		}
-		if !bytes.Equal(j, []byte("null")) {
-			docs = append(docs, j)
+		if doc != nil {
+			n++
 		}
 	}
 }

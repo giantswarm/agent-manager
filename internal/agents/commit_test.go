@@ -919,7 +919,8 @@ func TestCommitWritesStartFromTheReleaseFileInGit(t *testing.T) {
 // of another namespace that the build moves into the release's namespace,
 // and one that names no namespace, are accepted: the update rewrites it, the
 // delete removes it. So is a file of the release alone with a leading "---",
-// a trailing one, or documents of comments alone around it. Null values are
+// with the release on that line, with a trailing "---", or with documents of
+// comments alone around it. Null values are
 // {}; values that are no map refuse only the update, which starts from them.
 func TestCommitUpdateAndDeleteTakeOnlyTheAgentsReleaseFile(t *testing.T) {
 	const file = "agents/agent-manager/gitops.yaml"
@@ -975,6 +976,7 @@ func TestCommitUpdateAndDeleteTakeOnlyTheAgentsReleaseFile(t *testing.T) {
 		{"no namespace and null values", release + "spec:\n  values:\n", "", "", false, false, false},
 		{"a leading document separator", "---\n" + release, "", "", false, false, false},
 		{"a trailing empty document", release + "---\n", "", "", false, false, false},
+		{"the release on the document marker's line", "--- {apiVersion: helm.toolkit.fluxcd.io/v2, kind: HelmRelease, metadata: {name: gitops}}\n", "", "", false, false, false},
 		{"documents of comments alone around the release", "# written by hand\n---\n" + release + "---\n# the end\n", "", "", false, false, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -1010,6 +1012,27 @@ func TestCommitUpdateAndDeleteTakeOnlyTheAgentsReleaseFile(t *testing.T) {
 			}
 		})
 	}
+}
+
+// A write in mode commit starts from the values of the release's file as
+// they are in git: a block scalar that ends the file, with no newline after
+// it, keeps its value, and the check of the file's documents does not add
+// one.
+func TestCommitUpdateKeepsABlockScalarThatEndsTheReleaseFile(t *testing.T) {
+	const file = "agents/agent-manager/gitops.yaml"
+	f, fake, ctx := gitOpsFixture(t, true)
+	content := "apiVersion: helm.toolkit.fluxcd.io/v2\nkind: HelmRelease\nmetadata:\n  name: gitops\nspec:\n  values:\n    agent:\n      description: |\n        reviews"
+	require.NoError(t, fake.Commit(ctx, fleetRepo, "main", "hand-made", map[string][]byte{file: []byte(content)}))
+
+	res, err := f.svc.Update(ctx, Update{Name: "gitops", DisplayName: str("GitOps"), WriteOptions: WriteOptions{Mode: ModeCommit}})
+	require.NoError(t, err)
+	var written struct {
+		Spec struct {
+			Values map[string]any `json:"values"`
+		} `json:"spec"`
+	}
+	require.NoError(t, yaml.Unmarshal(fake.Files(fleetRepo, res.Commit.Branch)[file], &written))
+	assert.Equal(t, "reviews", written.Spec.Values["agent"].(map[string]any)["description"])
 }
 
 // A release's file of more than one YAML document is refused in mode commit,
