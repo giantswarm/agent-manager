@@ -614,9 +614,8 @@ standard manifests a kubectl or GitOps user would apply, returns them on
   agent-manager finds no target of its own: no Kustomization lists the release
   (or, for a new agent, the namespace's chart source, an agent release or the
   Namespace), or its Kustomization has a `spec.kubeConfig`, its labels cannot
-  be confirmed, the Namespace's Kustomization
-  moves objects elsewhere, and, for an organization, there is no content path
-  or public path. Where agent-manager finds a target, the caller's must be the
+  be confirmed, or the Namespace's Kustomization
+  moves objects elsewhere. Where agent-manager finds a target, the caller's must be the
   same repository, branch and path, and another is refused (`conflict`) with
   the found target named; so a caller cannot move the files of a release that
   a Kustomization lists. In an organization's namespace a target that the
@@ -624,6 +623,9 @@ standard manifests a kubectl or GitOps user would apply, returns them on
   content path (in its public namespace, its public path), and another is
   refused (`invalid_request`); the answers that ask for a target name that
   path (see [Organizations in commit mode](docs/organizations-commit-mode.md)).
+  Without the organizations commit mode (`tenants.commit.repository`), which
+  names that path, an organization namespace takes no target that the caller
+  names (`unsupported`), and mode commit refuses a public namespace.
   A Flux read that fails, a refused one included, is
   answered as without a named target, and so is a release whose Kustomization's
   source gives no GitHub target. For a new agent outside an organization, the

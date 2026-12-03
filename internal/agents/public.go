@@ -186,12 +186,18 @@ func (s *Service) privateManaged(ctx context.Context) []string {
 // when the site is an organization namespace, and the public path,
 // <content path>/public, when it is an organization's public namespace, the
 // only target of its agents' files, which the Kustomization named after the
-// namespace applies into it. Nil for any other site, and for an organization
-// namespace without the organizations commit mode, which names no content
-// path. The namespace is read by its name now, so one created since the list
-// was read counts too, and so does one the configuration names. A public
-// namespace whose public path is unknown, without the organizations commit
-// mode, is refused: no target would keep its files out of the content path.
+// namespace applies into it. Nil for any other site. The namespace is read by
+// its name now, so one created since the list was read counts too, and so
+// does one the configuration names.
+//
+// Without the organizations commit mode no path is known (Config.Tenants
+// finds the namespace, Config.OrganizationContent names no path for it). A
+// public namespace is then refused: no target would keep its files out of
+// the content path. An organization namespace is an OrganizationNamespace
+// without Content (pathless): a target that agent-manager finds stays, and
+// one that the caller names is refused, as the public namespace is
+// (noOrganizationsCommit), so that no pull request of an organization's agent
+// opens where the organization's own Kustomization does not apply it.
 func (s *Service) organizationPath(ctx context.Context, st *site) (*OrganizationNamespace, error) {
 	if st.loc.IsSet() {
 		return nil, nil
@@ -209,11 +215,28 @@ func (s *Service) organizationPath(ctx context.Context, st *site) (*Organization
 			return nil, fmt.Errorf("%w: whether %s is a public namespace: %v; nothing was written", ErrUnsupported, st.fluxNS, err)
 		}
 		if public {
-			return nil, fmt.Errorf("%w: mode commit writes the public namespace %s into its organization's public path, which only the organizations commit mode names, and this installation has none: use mode apply; nothing was written", ErrUnsupported, st.fluxNS)
+			return nil, noOrganizationsCommit(fmt.Sprintf("mode commit writes the public namespace %s into its organization's public path", st.fluxNS))
+		}
+		if !ok {
+			held, err := s.cfg.Tenants.Holds(ctx, st.fluxNS)
+			if err != nil {
+				return nil, fmt.Errorf("%w: whether %s is an organization namespace: %v; nothing was written", ErrUnsupported, st.fluxNS, err)
+			}
+			if held {
+				return &OrganizationNamespace{}, nil
+			}
 		}
 	}
 	if ok {
 		return &org, nil
 	}
 	return nil, nil
+}
+
+// noOrganizationsCommit refuses, as unsupported, a write in mode commit whose
+// target only the organizations commit mode names (tenants.commit.repository,
+// --organizations-repository), on an installation without it. what states
+// what the write needs, and ends with that path.
+func noOrganizationsCommit(what string) error {
+	return fmt.Errorf("%w: %s, which only the organizations commit mode names (tenants.commit.repository), and this installation has none: use mode apply; nothing was written", ErrUnsupported, what)
 }
