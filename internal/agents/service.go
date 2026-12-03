@@ -1723,7 +1723,7 @@ func (s *Service) Create(ctx context.Context, spec Spec) (*CreateResult, error) 
 // the shared chart source beside it when the namespace has none yet (or the
 // directory carries it already), in one pull request as the caller. A file
 // of the chart source that holds more than that chart source stays as it is
-// (chartSourceToWrite). An organization's content path never takes the chart
+// (writeChartSource). An organization's content path never takes the chart
 // source: the namespace must have agent-platform-operator's. Nothing is
 // written live.
 func (s *Service) createCommit(ctx context.Context, st *site, spec Spec, values map[string]any, res *CreateResult) (*CreateResult, error) {
@@ -1760,14 +1760,9 @@ func (s *Service) createCommit(ctx context.Context, st *site, spec Spec, values 
 	}
 	write := map[string][]byte{c.file("HelmRelease", st.releaseName(spec.Name)): []byte(res.Manifests.HelmRelease)}
 	if !loc.liveChartSource {
-		sourceFile, kept, err := s.chartSourceToWrite(ctx, c, ns, source != nil)
-		if err != nil {
+		if res.OCIRepositoryKept, err = s.writeChartSource(ctx, c, ns, source != nil, []byte(res.Manifests.OCIRepository), write); err != nil {
 			return nil, err
 		}
-		if sourceFile != "" {
-			write[sourceFile] = []byte(res.Manifests.OCIRepository)
-		}
-		res.OCIRepositoryKept = kept
 	}
 	res.Created.OCIRepository = source == nil
 	res.Created.HelmRelease = true

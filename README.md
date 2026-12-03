@@ -656,7 +656,9 @@ standard manifests a kubectl or GitOps user would apply, returns them on
   why. `create_agent` writes the chart source's file, where the directory
   carries one, by the same rule. A file that holds more stays as it is where
   the namespace has the chart source, and `ociRepositoryKept` names it and
-  why; the new release renders from the namespace's chart source. Where the
+  why; the new release renders from the namespace's chart source. Where
+  the `agent-manager/` directory has no `kustomization.yaml`, the one that
+  the create adds lists that file, so Flux goes on applying it. Where the
   namespace has none, the new release would need that file's chart source, and
   the create is refused with `conflict`, naming the file. Git is the source
   of the values: `update_agent`,

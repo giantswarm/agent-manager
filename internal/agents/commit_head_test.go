@@ -243,7 +243,9 @@ func TestAgentWriteChecksTheBaseAsItIsAtTheCut(t *testing.T) {
 			return map[string][]byte{"agents/kustomization.yaml": nil, "agents/kustomization.yml": []byte("resources:\n  - agent-manager\n")}
 		}, "conflict: the target path agents in giantswarm/fleet has a kustomization file of another name that lists agent-manager's directory on main now, and had none when agent-manager planned this write: the write would add a kustomization.yaml beside it, which Kustomize refuses. Call again; nothing was written"},
 		{"a chart source file of two documents", commitBranch("delete", "kagent", "gitops"), deleteLastGitops, nil, chartSourceOfTwoDocuments,
-			"conflict: agents/agent-manager/agent.yaml in giantswarm/fleet on main does not hold the chart source OCIRepository kagent/agent alone now (it holds 2 YAML documents), and this write, planned before that, removes it: the other objects would leave git, and Flux would prune them. Call again: agent-manager then keeps the file; nothing was written"},
+			"conflict: agents/agent-manager/agent.yaml in giantswarm/fleet on main does not hold the chart source OCIRepository kagent/agent alone now (it holds 2 YAML documents), and this write, planned before that, removes it: the other objects would leave git, and Flux would prune them. Call again: agent-manager then plans the write against the file as it is now; nothing was written"},
+		{"a chart source file of two documents that a create rewrites", commitBranch("create", "kagent", "sre"), createSre, staleChartSource, chartSourceOfTwoDocuments,
+			"conflict: agents/agent-manager/agent.yaml in giantswarm/fleet on main does not hold the chart source OCIRepository kagent/agent alone now (it holds 2 YAML documents), and this write, planned before that, rewrites it: the other objects would leave git, and Flux would prune them. Call again: agent-manager then plans the write against the file as it is now; nothing was written"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f, fake, ctx := gitOpsFixture(t, true)

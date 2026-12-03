@@ -1,8 +1,11 @@
 package agents
 
 import (
+	"context"
 	"testing"
 
+	"github.com/giantswarm/gitops-commit/commit"
+	"github.com/giantswarm/gitops-commit/layout"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -122,6 +125,78 @@ func TestCommitCreateKeepsAChartSourceFileThatHoldsMore(t *testing.T) {
 			assert.Contains(t, res.OCIRepositoryKept, tc.kept)
 		})
 	}
+}
+
+// generatedDirectory is gitOpsFixture where Flux generates the kustomization
+// of the target path and of agent-manager's directory: neither has a
+// kustomization.yaml, so Flux applies every file there. The chart source's
+// file holds a ConfigMap after the chart source; held is its content.
+func generatedDirectory(t *testing.T) (f *fixture, fake *commit.Fake, ctx context.Context, held []byte) {
+	t.Helper()
+	f, fake, ctx = gitOpsFixture(t, true)
+	held = chartSourceOfTwoDocuments(fake.Files(fleetRepo, "main"))["agents/agent-manager/agent.yaml"]
+	require.NoError(t, fake.Commit(ctx, fleetRepo, "main", "hand-made", map[string][]byte{
+		"agents/kustomization.yaml":               nil,
+		"agents/agent-manager/kustomization.yaml": nil,
+		"agents/agent-manager/agent.yaml":         held,
+	}))
+	return f, fake, ctx, held
+}
+
+// Where agent-manager's directory has no kustomization.yaml, the
+// kustomization.yaml that create_agent adds there lists the chart source's
+// file that the create keeps, so Flux goes on applying the file, and the
+// file stays as it is.
+func TestCommitCreateListsTheChartSourceFileThatItKeeps(t *testing.T) {
+	const source = "agents/agent-manager/agent.yaml"
+	f, fake, ctx, held := generatedDirectory(t)
+
+	res, err := f.svc.Create(ctx, Spec{Name: "sre", ModelConfig: "default-model-config", Toolset: []string{"preset:read-only"}, WriteOptions: WriteOptions{Mode: ModeCommit}})
+	require.NoError(t, err)
+	require.Len(t, fake.PullRequests(), 1)
+	head := fake.Files(fleetRepo, fake.PullRequests()[0].Head)
+	assert.Equal(t, string(held), string(head[source]), "the file stays as it is")
+	resources, err := layout.Resources(head["agents/agent-manager/kustomization.yaml"])
+	require.NoError(t, err)
+	assert.Contains(t, resources, "agent.yaml", "Flux goes on applying the file")
+	assert.Contains(t, resources, "sre.yaml")
+	assert.Contains(t, res.OCIRepositoryKept, source)
+}
+
+// fileChangingForge commits change to main once, right after the first read
+// of path there: another writer between two reads of one write.
+type fileChangingForge struct {
+	*commit.Fake
+	path   string
+	change map[string][]byte
+	done   bool
+}
+
+func (r *fileChangingForge) ReadFile(ctx context.Context, repo commit.Repository, ref, p string) ([]byte, error) {
+	content, err := r.Fake.ReadFile(ctx, repo, ref, p)
+	if !r.done && ref == "main" && p == r.path {
+		r.done = true
+		if err := r.Commit(ctx, repo, ref, "another writer", r.change); err != nil {
+			return nil, err
+		}
+	}
+	return content, err
+}
+
+// A chart source file that a create keeps, and lists with its content on
+// the base, can change on the base before layout.Build reads it: the commit
+// would write the older content over the newer one, so the create is
+// refused, and nothing is written.
+func TestCommitCreateRefusesAKeptChartSourceFileThatChangesMeanwhile(t *testing.T) {
+	const source = "agents/agent-manager/agent.yaml"
+	f, fake, ctx, _ := generatedDirectory(t)
+	forge := &fileChangingForge{Fake: fake, path: source, change: map[string][]byte{source: []byte(ToYAML(BuildOCIRepository("kagent", f.svc.cfg.Compose)))}}
+	f.svc.cfg.GitHub = func(string) (GitHubRemote, error) { return forge, nil }
+
+	err := createSre(t, ctx, f)
+	require.ErrorIs(t, err, ErrConflict)
+	assert.ErrorContains(t, err, source+" in giantswarm/fleet on main changed while agent-manager planned this write")
+	assert.Empty(t, fake.PullRequests())
 }
 
 // An agent named like the chart source has the chart source's path as its

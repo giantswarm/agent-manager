@@ -974,11 +974,12 @@ func decodeChartSource(content []byte, group, ns, name string) error {
 	return nil
 }
 
-// chartSourceToWrite is the file of the chart source that a create in mode
-// commit at the target of c writes with the new release's file, empty for
-// none, and why a file of the chart source that agent-manager's directory
-// carries stays as it is, for the answer. ns is the namespace of the new
-// release and of its chart source; live: the namespace has that chart source.
+// writeChartSource adds to write, the files of a create in mode commit at
+// the target of c, the chart source's file of agent-manager's directory,
+// composed, where the create writes it, and returns why a file of the chart
+// source that the directory carries stays as it is, for the answer. ns is
+// the namespace of the new release and of its chart source; live: the
+// namespace has that chart source.
 //
 // The create writes the file where the namespace has no chart source yet, or
 // where the directory carries the file already, while the file holds that
@@ -987,7 +988,12 @@ func decodeChartSource(content []byte, group, ns, name string) error {
 // (giantswarm/agent-manager#561). A file that does not stays as it is:
 //
 //   - Where the namespace has the chart source, the new release renders from
-//     it after the merge, as where the directory has no file of it.
+//     it after the merge, as where the directory has no file of it. Where the
+//     directory has no kustomization.yaml, Flux generates its kustomization
+//     from every file there, and layout.Build lists in the kustomization.yaml
+//     that it adds only the files of the write: the file goes into write with
+//     its own content, so the plan lists it and leaves it unchanged
+//     (keptAsItIs).
 //   - Where it has none, the new release needs a chart source from git, and
 //     agent-manager cannot write one into the file, nor tell what Flux builds
 //     of the file as it is. The create is refused with a conflict that names
@@ -996,31 +1002,52 @@ func decodeChartSource(content []byte, group, ns, name string) error {
 // The file is read on the base branch, as layout.Build reads the files it
 // plans; a read that fails otherwise is an error. A file to write is checked
 // again on the branch that the write commits to (chartSourceAlone).
-func (s *Service) chartSourceToWrite(ctx context.Context, c *agentCommit, ns string, live bool) (string, string, error) {
+func (s *Service) writeChartSource(ctx context.Context, c *agentCommit, ns string, live bool, composed []byte, write map[string][]byte) (string, error) {
 	name, group := s.cfg.Compose.ChartName, s.ociRepositoryGVR().Group
 	p := c.file(kindOCIRepository, name)
 	content, err := c.remote.ReadFile(ctx, c.loc.Repository, c.loc.Branch, p)
 	switch {
 	case errors.Is(err, commit.ErrFileNotFound):
 		if live {
-			return "", "", nil
+			return "", nil
 		}
 	case err != nil:
-		return "", "", commitError(c.gh, err)
+		return "", commitError(c.gh, err)
 	default:
 		refused := decodeChartSource(content, group, ns, name)
 		switch {
 		case refused == nil:
 		case live:
-			return "", fmt.Sprintf("the file of the chart source OCIRepository %s/%s, %s in %s on %s, stays as it is: %v, and agent-manager writes it only while it holds that chart source alone, so that no other object leaves git. The new release renders from the chart source that the namespace has", ns, name, p, c.loc.Repository, c.loc.Branch, refused), nil
+			listed, err := c.exists(ctx, path.Join(c.loc.directory().Path(), layout.KustomizationFile))
+			if err != nil {
+				return "", err
+			}
+			if !listed {
+				write[p] = content
+				c.recheck(func(_ context.Context, b branchRead) error { return b.keptAsItIs(p) })
+			}
+			return fmt.Sprintf("the file of the chart source OCIRepository %s/%s, %s in %s on %s, stays as it is: %v, and agent-manager writes it only while it holds that chart source alone, so that no other object leaves git. The new release renders from the chart source that the namespace has", ns, name, p, c.loc.Repository, c.loc.Branch, refused), nil
 		default:
-			return "", "", conflictf("namespace %s has no agent chart source (OCIRepository %s) yet, and its file in agent-manager's directory, %s in %s on %s, does not hold it alone: %v. The new release needs that chart source from git, and agent-manager writes it only into a file that holds it alone, so that no other object leaves git and Flux does not prune it. Move the other objects of the file into a file of their own, then call again; if the file holds the chart source and Flux has not applied it yet, call again once Flux has applied it. Nothing was written", ns, name, p, c.loc.Repository, c.loc.Branch, refused)
+			return "", conflictf("namespace %s has no agent chart source (OCIRepository %s) yet, and its file in agent-manager's directory, %s in %s on %s, does not hold it alone: %v. The new release needs that chart source from git, and agent-manager writes it only into a file that holds it alone, so that no other object leaves git and Flux does not prune it. Move the other objects of the file into a file of their own, then call again; if the file holds the chart source and Flux has not applied it yet, call again once Flux has applied it. Nothing was written", ns, name, p, c.loc.Repository, c.loc.Branch, refused)
 		}
 	}
+	write[p] = composed
 	c.recheck(func(ctx context.Context, b branchRead) error {
 		return b.chartSourceAlone(ctx, p, group, ns, name)
 	})
-	return p, "", nil
+	return "", nil
+}
+
+// keptAsItIs refuses a write whose commit changes p, a file of the chart
+// source that writeChartSource keeps and puts into the write with its
+// content on the base, so that layout.Build lists it: the plan changes it
+// only where the base changed between that read and layout.Build's, and the
+// commit would then write the older content over the newer one.
+func (b branchRead) keptAsItIs(p string) error {
+	if _, planned := b.files[p]; !planned {
+		return nil
+	}
+	return conflictf("%s in %s on %s changed while agent-manager planned this write, which leaves that file as it is. Call again; nothing was written", p, b.loc.Repository, b.base)
 }
 
 // chartSourceFile is the file of the chart source name that a write in mode
@@ -1062,7 +1089,7 @@ func (s *Service) chartSourceFile(ctx context.Context, c *agentCommit, hr *unstr
 }
 
 // chartSourceAlone checks p, the file of the chart source ns/name of group
-// that a write removes (chartSourceFile) or rewrites (chartSourceToWrite),
+// that a write removes (chartSourceFile) or rewrites (writeChartSource),
 // on b, the branch that the write commits to, as those checked it on the
 // base: it must hold that chart source alone (decodeChartSource). The write
 // was planned against the base, which keeps a file that holds more, so here
@@ -1093,7 +1120,7 @@ func (b branchRead) chartSourceAlone(ctx context.Context, p, group, ns, name str
 	if b.reused {
 		return conflictf("%s in %s on %s, the head of the open pull request that this write adds to, does not hold the chart source OCIRepository %s/%s alone (%v), and the write, planned against the base branch %s, %s it: the other objects would leave git, and Flux would prune them. Move them into a file of their own, then call again; nothing was written", p, b.loc.Repository, b.branchName(), ns, name, refused, b.base, does)
 	}
-	return conflictf("%s in %s on %s does not hold the chart source OCIRepository %s/%s alone now (%v), and this write, planned before that, %s it: the other objects would leave git, and Flux would prune them. Call again: agent-manager then keeps the file; nothing was written", p, b.loc.Repository, b.base, ns, name, refused, does)
+	return conflictf("%s in %s on %s does not hold the chart source OCIRepository %s/%s alone now (%v), and this write, planned before that, %s it: the other objects would leave git, and Flux would prune them. Call again: agent-manager then plans the write against the file as it is now; nothing was written", p, b.loc.Repository, b.base, ns, name, refused, does)
 }
 
 // yamlDocuments counts the YAML documents of content that are not empty. It
