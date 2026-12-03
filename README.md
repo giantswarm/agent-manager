@@ -507,10 +507,12 @@ GitRepository, once, whatever the number of agents in the answer.
 - `helmrelease` — a HelmRelease agent-manager (or the portal, or a hand-applied
   manifest) owns: writable here. This includes a release whose Flux labels
   name a Kustomization that does not list it (forged or left-over labels), or
-  one that lists it but applies to another cluster (`spec.kubeConfig`, a
-  `secretRef` or a `configMapRef`): mode `apply` writes it, and mode `commit`
+  one that has a `spec.kubeConfig` (a `secretRef` or a `configMapRef`): that
+  Kustomization applies to another cluster, whatever its inventory lists, also
+  before it has recorded one. Mode `apply` writes it, and mode `commit`
   refuses it (`conflict`).
-- `gitops` — the Kustomization that the release's labels name lists it: its
+- `gitops` — the Kustomization that the release's labels name lists it and
+  has no `spec.kubeConfig`: its
   desired state lives in git and a live write would be undone on the next
   reconciliation. `helmRelease.gitOpsOwned` is `true`. `update_agent` and
   `delete_agent` refuse it in mode `apply` with `gitops_owned`, `force` or
@@ -589,9 +591,10 @@ standard manifests a kubectl or GitOps user would apply, returns them on
   release may set its labels, so labels that the Kustomization does not list
   do not count, and the release is written live. So is a release whose
   Kustomization has a `spec.kubeConfig` (a `secretRef` or a `configMapRef`):
-  that Kustomization applies to another cluster, not to this one. Labels that
-  cannot be confirmed still refuse: the Kustomization is gone, has recorded no inventory
-  yet, or the caller may not read it. An organization's own Kustomization,
+  that Kustomization applies to another cluster, not to this one, whatever its
+  inventory lists. Labels that cannot be confirmed still refuse: the
+  Kustomization is gone, has recorded no inventory yet, or the caller may not
+  read it. An organization's own Kustomization,
   which its members may not read, is read with agent-manager's ServiceAccount
   for them, so its inventory decides for them too (see
   [Organizations in commit mode](docs/organizations-commit-mode.md)).
@@ -600,15 +603,17 @@ standard manifests a kubectl or GitOps user would apply, returns them on
   [gitops-commit](https://github.com/giantswarm/gitops-commit)'s `target`
   package: the Kustomization that the labels of the release name (update,
   delete) or, for a new agent, of the namespace's chart source, one of its
-  agent releases or the Namespace, when its inventory lists that object → the
-  Kustomization's `spec.path` → its GitRepository's URL and branch. A release
-  that no Kustomization lists is refused (`conflict`: use mode apply), and so
-  is a Namespace whose Kustomization moves objects to another namespace
-  (`spec.targetNamespace`). A target that the caller names, with
-  `repository` (owner/name), `branch` and `path`, is taken only where
+  agent releases or the Namespace, when its inventory lists that object and it
+  has no `spec.kubeConfig` → the Kustomization's `spec.path` → its
+  GitRepository's URL and branch. A release that no Kustomization lists, or
+  whose Kustomization has a `spec.kubeConfig`, is refused (`conflict`: use
+  mode apply), and so is a Namespace whose Kustomization moves objects to
+  another namespace (`spec.targetNamespace`). A target that the caller names,
+  with `repository` (owner/name), `branch` and `path`, is taken only where
   agent-manager finds no target of its own: no Kustomization lists the release
   (or, for a new agent, the namespace's chart source, an agent release or the
-  Namespace), its labels cannot be confirmed, the Namespace's Kustomization
+  Namespace), or its Kustomization has a `spec.kubeConfig`, its labels cannot
+  be confirmed, the Namespace's Kustomization
   moves objects elsewhere, and, for an organization, there is no content path
   or public path. Where agent-manager finds a target, the caller's must be the
   same repository, branch and path, and another is refused (`conflict`) with
