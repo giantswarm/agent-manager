@@ -653,7 +653,16 @@ standard manifests a kubectl or GitOps user would apply, returns them on
   OCIRepository alone, in its namespace or with none: a file of more than one
   YAML document or of another object stays, the release's file goes all the
   same, and `ociRepositoryKept` (`notes` for `move_agent`) names the file and
-  why. Git is the source of the values: `update_agent`,
+  why. `create_agent` writes the chart source's file, where the directory
+  carries one, by the same rule. A file that holds more stays as it is where
+  the namespace has the chart source, and `ociRepositoryKept` names it and
+  why; the new release renders from the namespace's chart source. The
+  create lists that file in the directory's `kustomization.yaml`, as it
+  lists a file that it writes, so Flux goes on applying it also where the
+  directory had no `kustomization.yaml`. Where the
+  namespace has none, the new release would need that file's chart source, and
+  the create is refused with `conflict`, naming the file. Git is the source
+  of the values: `update_agent`,
   `update_agent_access` and `set_agent_approval` start from `spec.values` of
   the release's file on the base branch, not from the live release, so a
   change that is merged and that Flux has not applied yet stays, and the
@@ -708,7 +717,8 @@ standard manifests a kubectl or GitOps user would apply, returns them on
   without a suffix that an older agent-manager opened, a write adds its
   commit to that pull request. The file checks above (the kustomization
   files, the release's file, the chart source's file that a delete or a move
-  removes, the target of a move, and the content path of a public write)
+  removes or that a create writes, the target of a move, and the content
+  path of a public write)
   read the base first, and then again the branch that the
   write commits to, the open pull request's head or the head cut from the
   base, at one commit of it, before the commit: a branch that fails one is
@@ -723,8 +733,9 @@ standard manifests a kubectl or GitOps user would apply, returns them on
   too where the write would add a `kustomization.yaml` beside that file, or
   remove the `agent-manager/` directory that it lists: the write's change of
   the directory's kustomization is planned against the base. So is a chart source's file
-  that holds the chart source alone on the base and more on that branch: the
-  write planned to remove it. A dry run reads the base alone.
+  that holds more than the chart source on that branch, where the write
+  planned against the base removes or rewrites it. A dry run reads the base
+  alone.
   When two writes arrive at almost the same
   time and each opens one, the lower number stays and the other write closes
   its own and answers `conflict`: call again to add the change. agent-manager
