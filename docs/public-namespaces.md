@@ -80,9 +80,10 @@ so a person who is no member gets `not_found`. It is an MCP tool only: no
 REST route moves an agent.
 
 In mode apply it writes the agent's HelmRelease in the target with the
-source's `spec.values` unchanged, then deletes the source's HelmRelease, both
-as the caller, so Kubernetes RBAC decides; today only the organization's
-admins may write both namespaces. Before either write the API server judges
+source's `spec.values` unchanged but for the model (see "The model" below),
+then deletes the source's HelmRelease, both as the caller, so Kubernetes
+RBAC decides; today only the organization's admins may write both
+namespaces. Before either write the API server judges
 both with a dry run (`dryRun=All`): a caller who may not create in the target
 or delete in the source is refused, and nothing is written. A write of the
 target that fails deletes nothing. The source is deleted only while it is the
@@ -93,15 +94,42 @@ says that the agent is in both namespaces, that a changed source was kept,
 and to finish with `delete_agent` on the source; `move_agent` refuses the
 agent while the target holds it.
 
+**The model.** Each namespace has its own ModelConfigs, and the two
+namespaces of an organization often name their models differently. When the
+target has a
+ModelConfig of the name in the values (`modelConfig.name`), the model stays.
+When it has none, the move writes the target's default model in its place:
+the one ModelConfig there annotated
+`agent-platform.giantswarm.io/is-default-model-config: "true"`, the model
+that `create_agent` takes when it is given none. This holds in both
+directions and in both modes. The answer, and its dry run, name the switch in
+`modelChange`:
+
+- `from`: the model that the source's values name;
+- `to`: the target's default model, which the moved release names;
+- `reason`: one sentence, which `notes` repeats.
+
+`modelChange` is absent when the model stays. In mode commit the pull
+request's body states the switch too. A target that lacks the model and has
+no default model (none marked, or several) refuses the move
+(`invalid_request`), and the refusal names the missing model and the
+ModelConfigs of the target.
+
+Values that name no model move as they are, with no `modelChange`: the chart
+renders no model for them in the target, as in the source, and the Agent is
+not Ready until something sets one.
+
 Nothing is written when:
 
 - the target holds the name (`conflict`), as `create_agent` checks it;
-- the values name what the target does not hold: their ModelConfig, egress
-  policies, connectors or Harness, each local to its namespace, or a default
-  workspace of the source namespace; on a coding Harness, the target's
-  ModelConfig of that name speaks another protocol or a plugin has a format
-  the Harness does not read; or the values fail the chart's schema or the
-  API server's dry run of the rendered objects there. The move rewrites no
+- the target lacks the agent's model and has no default model (see "The
+  model" above);
+- the values name what the target does not hold: their egress policies,
+  connectors or Harness, each local to its namespace, or a default workspace
+  of the source namespace; on a coding Harness, the model that the agent
+  runs on in the target speaks another protocol or a plugin has a format the
+  Harness does not read; or the values fail the chart's schema or the API
+  server's dry run of the rendered objects there. The move rewrites no other
   value: change the agent first, or add what is missing to the target;
 - the target has no agent chart source yet (agent-platform-operator keeps one
   in each namespace of an organization);
@@ -145,7 +173,8 @@ or the content path) and removes the source's, with the source's chart
 source file when no other release uses that chart source and the file holds
 it alone; a file that holds more, or none, stays, and `notes` names it. The
 target's file takes
-`spec.values` of the source's file in git, as every agent write in mode
+`spec.values` of the source's file in git, with the model switched as "The
+model" above says, as every agent write in mode
 commit starts from the file: a change that is merged and that Flux has not
 applied yet moves too, and a difference from the live release is not
 refused. The checks above judge those values. The pull request follows the

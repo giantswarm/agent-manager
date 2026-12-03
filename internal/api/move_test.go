@@ -183,8 +183,9 @@ func TestTheMoveDryRunStatesOtherPeoplesSessionsItMayNotCount(t *testing.T) {
 
 // A move that cannot complete changes nothing: a write the API server
 // refuses the caller (who may not write both namespaces), a name the target
-// holds, values that name what the target does not hold, no direction, and a
-// person who is no member of the organization. The source stays and the
+// holds, a model the target lacks while it has no default model to switch
+// to, values that name what else the target does not hold, no direction, and
+// a person who is no member of the organization. The source stays and the
 // target gets nothing.
 func TestARefusedMoveWritesAndDeletesNothing(t *testing.T) {
 	for _, tc := range []struct {
@@ -208,13 +209,23 @@ func TestARefusedMoveWritesAndDeletesNothing(t *testing.T) {
 		targetHolds: true,
 		want:        "conflict: HelmRelease " + pubNS + "/sre already exists; use update_agent to change it; the agent moves only into a namespace where its name is free; nothing was written",
 	}, {
-		name: "the target has not the agent's model",
+		name: "the target lacks the agent's model and has no default model",
 		setup: func(t *testing.T, f *orgFixture) {
 			require.NoError(t, f.dyn.Tracker().Add(model("claude", false)))
 			text, isErr := f.call(t, ToolUpdateAgent, map[string]any{"organization": "payments", "name": "sre", "modelConfig": "claude"})
 			require.False(t, isErr, text)
 		},
-		want: "invalid_request: modelConfig \"claude\" does not exist in namespace " + pubNS + "; valid: own; move_agent takes the agent's values unchanged, so the target namespace " + pubNS + " must hold what they name: change the agent, or add it there, first; nothing was written",
+		want: "invalid_request: modelConfig \"claude\" does not exist in namespace " + pubNS + ", and " + pubNS + " has no default model for the move to switch the agent to (ModelConfigs there: own): have an admin mark one as the default (annotation agent-platform.giantswarm.io/is-default-model-config=true), or change the agent's model, first; nothing was written",
+	}, {
+		name: "the target lacks the agent's model and marks several as the default",
+		setup: func(t *testing.T, f *orgFixture) {
+			for _, mc := range []*unstructured.Unstructured{model("claude", false), in(model("haiku", true), pubNS), in(model("opus", true), pubNS)} {
+				require.NoError(t, f.dyn.Tracker().Add(mc))
+			}
+			text, isErr := f.call(t, ToolUpdateAgent, map[string]any{"organization": "payments", "name": "sre", "modelConfig": "claude"})
+			require.False(t, isErr, text)
+		},
+		want: "invalid_request: modelConfig \"claude\" does not exist in namespace " + pubNS + ", and " + pubNS + " has no default model (haiku, opus are all marked as the default) for the move to switch the agent to (ModelConfigs there: haiku, opus, own): have an admin mark one as the default (annotation agent-platform.giantswarm.io/is-default-model-config=true), or change the agent's model, first; nothing was written",
 	}, {
 		name: "the agent's default workspace is of the source",
 		setup: func(t *testing.T, f *orgFixture) {

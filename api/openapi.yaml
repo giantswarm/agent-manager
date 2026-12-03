@@ -89,7 +89,10 @@ info:
     route takes `public`. The MCP tools take `public` beside `organization`,
     but `move_agent`, which acts in both namespaces of an organization and
     takes `to` (`public` or `private`) in its place. `move_agent` is an MCP
-    tool only: no route moves an agent.
+    tool only: no route moves an agent. When the target namespace has no
+    ModelConfig of the agent's model, `move_agent` writes the target's
+    default model in its place, and its answer, and its dry run, name the
+    switch in `modelChange` (`from`, `to`, `reason`).
 servers:
   - url: /
 tags:
