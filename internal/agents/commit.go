@@ -988,12 +988,15 @@ func decodeChartSource(content []byte, group, ns, name string) error {
 // (giantswarm/agent-manager#561). A file that does not stays as it is:
 //
 //   - Where the namespace has the chart source, the new release renders from
-//     it after the merge, as where the directory has no file of it. Where the
-//     directory has no kustomization.yaml, Flux generates its kustomization
-//     from every file there, and layout.Build lists in the kustomization.yaml
-//     that it adds only the files of the write: the file goes into write with
-//     its own content, so the plan lists it and leaves it unchanged
-//     (keptAsItIs).
+//     it after the merge, as where the directory has no file of it. The file
+//     goes into write with its own content, so the plan leaves it unchanged
+//     (keptAsItIs) and lists it in agent-manager's kustomization.yaml, as it
+//     lists a file that the create rewrites. Where the directory has no
+//     kustomization.yaml, Flux generates its kustomization from every file
+//     there, and layout.Build lists in the one that it adds only the files
+//     of the write: without the entry Flux would prune the file's objects.
+//     Where the directory's kustomization.yaml leaves the file out, the
+//     entry is new, as it is where the create rewrites the file.
 //   - Where it has none, the new release needs a chart source from git, and
 //     agent-manager cannot write one into the file, nor tell what Flux builds
 //     of the file as it is. The create is refused with a conflict that names
@@ -1018,14 +1021,8 @@ func (s *Service) writeChartSource(ctx context.Context, c *agentCommit, ns strin
 		switch {
 		case refused == nil:
 		case live:
-			listed, err := c.exists(ctx, path.Join(c.loc.directory().Path(), layout.KustomizationFile))
-			if err != nil {
-				return "", err
-			}
-			if !listed {
-				write[p] = content
-				c.recheck(func(_ context.Context, b branchRead) error { return b.keptAsItIs(p) })
-			}
+			write[p] = content
+			c.recheck(func(_ context.Context, b branchRead) error { return b.keptAsItIs(p) })
 			return fmt.Sprintf("the file of the chart source OCIRepository %s/%s, %s in %s on %s, stays as it is: %v, and agent-manager writes it only while it holds that chart source alone, so that no other object leaves git. The new release renders from the chart source that the namespace has", ns, name, p, c.loc.Repository, c.loc.Branch, refused), nil
 		default:
 			return "", conflictf("namespace %s has no agent chart source (OCIRepository %s) yet, and its file in agent-manager's directory, %s in %s on %s, does not hold it alone: %v. The new release needs that chart source from git, and agent-manager writes it only into a file that holds it alone, so that no other object leaves git and Flux does not prune it. Move the other objects of the file into a file of their own, then call again; if the file holds the chart source and Flux has not applied it yet, call again once Flux has applied it. Nothing was written", ns, name, p, c.loc.Repository, c.loc.Branch, refused)
@@ -1042,7 +1039,9 @@ func (s *Service) writeChartSource(ctx context.Context, c *agentCommit, ns strin
 // source that writeChartSource keeps and puts into the write with its
 // content on the base, so that layout.Build lists it: the plan changes it
 // only where the base changed between that read and layout.Build's, and the
-// commit would then write the older content over the newer one.
+// commit would then write the older content over the newer one. A file that
+// the plan leaves unchanged is listed whatever happens to the directory's
+// kustomization.yaml meanwhile: layout.Build reads that once.
 func (b branchRead) keptAsItIs(p string) error {
 	if _, planned := b.files[p]; !planned {
 		return nil

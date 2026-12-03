@@ -127,40 +127,57 @@ func TestCommitCreateKeepsAChartSourceFileThatHoldsMore(t *testing.T) {
 	}
 }
 
-// generatedDirectory is gitOpsFixture where Flux generates the kustomization
-// of the target path and of agent-manager's directory: neither has a
-// kustomization.yaml, so Flux applies every file there. The chart source's
-// file holds a ConfigMap after the chart source; held is its content.
-func generatedDirectory(t *testing.T) (f *fixture, fake *commit.Fake, ctx context.Context, held []byte) {
+// keptChartSource is gitOpsFixture with a chart source's file that holds a
+// ConfigMap after the chart source, which a create keeps; held is its
+// content.
+func keptChartSource(t *testing.T) (f *fixture, fake *commit.Fake, ctx context.Context, held []byte) {
 	t.Helper()
 	f, fake, ctx = gitOpsFixture(t, true)
 	held = chartSourceOfTwoDocuments(fake.Files(fleetRepo, "main"))["agents/agent-manager/agent.yaml"]
-	require.NoError(t, fake.Commit(ctx, fleetRepo, "main", "hand-made", map[string][]byte{
-		"agents/kustomization.yaml":               nil,
-		"agents/agent-manager/kustomization.yaml": nil,
-		"agents/agent-manager/agent.yaml":         held,
-	}))
+	require.NoError(t, fake.Commit(ctx, fleetRepo, "main", "hand-made", map[string][]byte{"agents/agent-manager/agent.yaml": held}))
 	return f, fake, ctx, held
 }
 
-// Where agent-manager's directory has no kustomization.yaml, the
-// kustomization.yaml that create_agent adds there lists the chart source's
-// file that the create keeps, so Flux goes on applying the file, and the
-// file stays as it is.
+// Where agent-manager's directory has no kustomization.yaml, Flux generates
+// its kustomization from every file there. The kustomization.yaml that
+// create_agent then adds lists the chart source's file that the create
+// keeps, so Flux goes on applying the file, and the file stays as it is. So
+// it does where the directory's kustomization.yaml goes while the create
+// plans.
 func TestCommitCreateListsTheChartSourceFileThatItKeeps(t *testing.T) {
 	const source = "agents/agent-manager/agent.yaml"
-	f, fake, ctx, held := generatedDirectory(t)
+	generated := map[string][]byte{"agents/kustomization.yaml": nil, "agents/agent-manager/kustomization.yaml": nil}
+	for _, tc := range []struct {
+		name string
+		// before changes main before the create; meanwhile after the
+		// create's first read of agent-manager's kustomization.yaml.
+		before, meanwhile map[string][]byte
+	}{
+		{"no kustomization.yaml", generated, nil},
+		{"a kustomization.yaml that goes while the create plans", nil, generated},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f, fake, ctx, held := keptChartSource(t)
+			if tc.before != nil {
+				require.NoError(t, fake.Commit(ctx, fleetRepo, "main", "hand-made", tc.before))
+			}
+			if tc.meanwhile != nil {
+				forge := &fileChangingForge{Fake: fake, path: "agents/agent-manager/kustomization.yaml", change: tc.meanwhile}
+				f.svc.cfg.GitHub = func(string) (GitHubRemote, error) { return forge, nil }
+			}
 
-	res, err := f.svc.Create(ctx, Spec{Name: "sre", ModelConfig: "default-model-config", Toolset: []string{"preset:read-only"}, WriteOptions: WriteOptions{Mode: ModeCommit}})
-	require.NoError(t, err)
-	require.Len(t, fake.PullRequests(), 1)
-	head := fake.Files(fleetRepo, fake.PullRequests()[0].Head)
-	assert.Equal(t, string(held), string(head[source]), "the file stays as it is")
-	resources, err := layout.Resources(head["agents/agent-manager/kustomization.yaml"])
-	require.NoError(t, err)
-	assert.Contains(t, resources, "agent.yaml", "Flux goes on applying the file")
-	assert.Contains(t, resources, "sre.yaml")
-	assert.Contains(t, res.OCIRepositoryKept, source)
+			res, err := f.svc.Create(ctx, Spec{Name: "sre", ModelConfig: "default-model-config", Toolset: []string{"preset:read-only"}, WriteOptions: WriteOptions{Mode: ModeCommit}})
+			require.NoError(t, err)
+			require.Len(t, fake.PullRequests(), 1)
+			head := fake.Files(fleetRepo, fake.PullRequests()[0].Head)
+			assert.Equal(t, string(held), string(head[source]), "the file stays as it is")
+			resources, err := layout.Resources(head["agents/agent-manager/kustomization.yaml"])
+			require.NoError(t, err)
+			assert.Contains(t, resources, "agent.yaml", "Flux goes on applying the file")
+			assert.Contains(t, resources, "sre.yaml")
+			assert.Contains(t, res.OCIRepositoryKept, source)
+		})
+	}
 }
 
 // fileChangingForge commits change to main once, right after the first read
@@ -189,7 +206,7 @@ func (r *fileChangingForge) ReadFile(ctx context.Context, repo commit.Repository
 // refused, and nothing is written.
 func TestCommitCreateRefusesAKeptChartSourceFileThatChangesMeanwhile(t *testing.T) {
 	const source = "agents/agent-manager/agent.yaml"
-	f, fake, ctx, _ := generatedDirectory(t)
+	f, fake, ctx, _ := keptChartSource(t)
 	forge := &fileChangingForge{Fake: fake, path: source, change: map[string][]byte{source: []byte(ToYAML(BuildOCIRepository("kagent", f.svc.cfg.Compose)))}}
 	f.svc.cfg.GitHub = func(string) (GitHubRemote, error) { return forge, nil }
 
