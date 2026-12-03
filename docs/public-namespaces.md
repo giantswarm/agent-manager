@@ -116,10 +116,12 @@ no default model (none marked, or several) refuses the move
 ModelConfigs of the target, or, when it has none, who adds one.
 
 Values that name no model move as they are, with no `modelChange`, and the
-chart renders the same model for them in the target as in the source. Values
-without `modelConfig` take the chart's default name, `default-model-config`,
-which the target may not hold; values with an empty `modelConfig.name` render
-no model, and the Agent is not Ready until something sets one.
+chart renders the same model for them in the target as in the source: up to
+agent chart 2.x, values without `modelConfig` take the chart's default name,
+`default-model-config`, which the target may not hold; from chart 3.0.0 they
+render no model, as an empty `modelConfig.name` does. Either way the Agent is
+not Ready until the namespace holds a model of that name, or until something
+sets one.
 
 Nothing is written when:
 
