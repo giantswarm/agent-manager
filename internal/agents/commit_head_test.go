@@ -242,7 +242,11 @@ func TestAgentWriteGoesOnWhereTheHeadRenamesTheTargetPathsKustomization(t *testi
 // directory in a kustomization.yml, and the delete keeps agent-manager's
 // kustomization.yaml with an empty list (keepDirectory), and where
 // agent-manager's directory has no kustomization.yaml for the delete to
-// remove.
+// remove. A head whose kustomization.yaml lists the directory takes the
+// delete too where agent-manager's directory stays after it, with an empty
+// kustomization.yaml (giantswarm/agent-manager#582): one that keepDirectory
+// keeps, or one that the head has and the delete, planned against a base
+// without it, leaves as it is. Flux builds the target path after each.
 func TestAgentDeleteThatEmptiesTheDirectoryGoesOnWhereTheHeadDoesNotListIt(t *testing.T) {
 	for _, tc := range []struct {
 		name string
@@ -252,6 +256,8 @@ func TestAgentDeleteThatEmptiesTheDirectoryGoesOnWhereTheHeadDoesNotListIt(t *te
 	}{
 		{"a kustomization.yml that lists agent-manager on the base", map[string][]byte{"agents/kustomization.yaml": nil, "agents/kustomization.yml": listsAgentManager}, map[string][]byte{"agents/kustomization.yml": nil, "agents/kustomization.yaml": []byte("resources: []\n")}},
 		{"no kustomization file on the base, and none in agent-manager's directory", map[string][]byte{"agents/kustomization.yaml": nil, "agents/agent-manager/kustomization.yaml": nil}, map[string][]byte{"agents/kustomization.yaml": []byte("resources: []\n")}},
+		{"a kustomization.yaml that lists agent-manager in place of the base's kustomization.yml, which keeps the directory", map[string][]byte{"agents/kustomization.yaml": nil, "agents/kustomization.yml": listsAgentManager}, map[string][]byte{"agents/kustomization.yml": nil, "agents/kustomization.yaml": listsAgentManager}},
+		{"a kustomization.yaml that lists agent-manager, and an empty one in agent-manager's directory, both only on the head", map[string][]byte{"agents/kustomization.yaml": nil, "agents/agent-manager/kustomization.yaml": nil}, map[string][]byte{"agents/kustomization.yaml": listsAgentManager, "agents/agent-manager/kustomization.yaml": []byte("resources: []\n")}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f, fake, ctx := gitOpsFixture(t, true)
@@ -261,8 +267,12 @@ func TestAgentDeleteThatEmptiesTheDirectoryGoesOnWhereTheHeadDoesNotListIt(t *te
 			require.NoError(t, deleteLastGitops(t, ctx, f))
 			head := fake.Files(fleetRepo, pr.Head)
 			assert.NotContains(t, head, "agents/agent-manager/gitops.yaml", "the release's file goes")
-			assert.Equal(t, "resources: []\n", string(head["agents/kustomization.yaml"]), "the target path's kustomization.yaml stays as it is")
+			assert.Equal(t, string(tc.head["agents/kustomization.yaml"]), string(head["agents/kustomization.yaml"]), "the target path's kustomization.yaml stays as it is")
 			assert.Len(t, fake.PullRequests(), 1, "the delete adds its commit to the open pull request")
+			t.Run("Flux's build of the target path", func(t *testing.T) {
+				out, err := kustomizeBuild(t, head, "agents")
+				require.NoError(t, err, out)
+			})
 		})
 	}
 }
