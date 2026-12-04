@@ -233,7 +233,7 @@ func (s *Service) site(ctx context.Context, loc Location) (*site, error) {
 	if err != nil {
 		return nil, err
 	}
-	st := &site{loc: loc, flux: newFluxReads(dyn), fluxClient: client, fluxNS: ns, kustomizationReader: newFluxReads(s.cfg.KustomizationReader), agent: dyn, agentClient: client, compose: s.cfg.Compose}
+	st := &site{loc: loc, flux: NewFluxReads(dyn), fluxClient: client, fluxNS: ns, kustomizationReader: NewFluxReads(s.cfg.KustomizationReader), agent: dyn, agentClient: client, compose: s.cfg.Compose}
 	if !loc.IsSet() {
 		tenant, err := s.isTenant(ctx, ns)
 		if err != nil {

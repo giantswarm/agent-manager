@@ -48,7 +48,8 @@ func (s *Service) ReplaceCredential(ctx context.Context, req CredentialRequest) 
 	}
 	// The caller reads first: one who may not gets forbidden, not the
 	// organization's state.
-	references, live, err := s.references(ctx, c, org.Name, req.Secret)
+	gate := s.gateFor(c, org)
+	references, live, err := s.references(ctx, c, gate, org.Name, req.Secret)
 	if err != nil {
 		return nil, err
 	}
@@ -56,6 +57,9 @@ func (s *Service) ReplaceCredential(ctx context.Context, req CredentialRequest) 
 	if err != nil {
 		return nil, err
 	}
+	// One gate for the references and the writes: one read of each
+	// Kustomization in the request.
+	w.flux = gate
 	var users []string
 	for _, reference := range references {
 		if org.Scope == scopePlatform && reference.Kind != kubeKindModelConfig {
@@ -109,7 +113,7 @@ func sameConsumers(a, b []CredentialReference) bool {
 	normal := func(references []CredentialReference) []CredentialReference {
 		out := make([]CredentialReference, 0, len(references))
 		for _, reference := range references {
-			reference.FromGit = false
+			reference.FromGit, reference.GitOpsUnconfirmed = false, ""
 			reference.Origins = slices.Clone(reference.Origins)
 			slices.Sort(reference.Origins)
 			if len(reference.Origins) == 0 {
@@ -176,9 +180,10 @@ func (s *Service) operationReferences(ctx context.Context, operation *credential
 	for _, write := range operation.Writes {
 		planned[write.Kind+"/"+write.Name] = true
 	}
+	gate := s.gateFor(c, operation.Namespace)
 	references := []CredentialReference{}
 	for _, credential := range operation.Credentials {
-		live, _, err := s.references(ctx, c, operation.Namespace.Name, credential.Secret)
+		live, _, err := s.references(ctx, c, gate, operation.Namespace.Name, credential.Secret)
 		if err != nil {
 			return nil, err
 		}
@@ -188,7 +193,7 @@ func (s *Service) operationReferences(ctx context.Context, operation *credential
 			}
 		}
 		for _, write := range operation.Writes {
-			references = append(references, referencesOf(write.Kind, unstructuredOf(write.Object), credential.Secret)...)
+			references = append(references, gate.referencesOf(ctx, write.Kind, unstructuredOf(write.Object), credential.Secret)...)
 		}
 	}
 	slices.SortStableFunc(references, func(a, b CredentialReference) int {

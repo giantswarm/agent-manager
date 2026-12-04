@@ -39,7 +39,7 @@ func TestSummaryLastAppliedRevision(t *testing.T) {
 		Status:     orgv1alpha1.OrganizationStatus{Capabilities: orgv1alpha1.OrganizationCapabilitiesStatus{AgentPlatform: &orgv1alpha1.AgentPlatformStatus{LastAppliedRevision: "main@sha1:" + hash}}},
 	}
 
-	got := (&Service{}).summary(org)
+	got := (&Service{}).summary(org, fluxState{})
 	assert.Equal(t, "main@sha1:"+hash, got.LastAppliedRevision)
 	assert.Empty(t, got.LastAppliedRevisionURL, "without mode commit the repository is unknown")
 
@@ -47,13 +47,13 @@ func TestSummaryLastAppliedRevision(t *testing.T) {
 	assert.Empty(t, got.LastAppliedFileURL)
 
 	commit := &CommitConfig{Objects: provenance.Location{Repository: provenance.Repository{Owner: "giantswarm", Name: "gazelle-configs"}, Branch: "main", Directory: "management-clusters/gazelle/organizations"}}
-	got = (&Service{cfg: Config{Commit: commit}}).summary(org)
+	got = (&Service{cfg: Config{Commit: commit}}).summary(org, fluxState{})
 	assert.Equal(t, "https://github.com/giantswarm/gazelle-configs/commit/"+hash, got.LastAppliedRevisionURL)
 	assert.Equal(t, "management-clusters/gazelle/organizations/treasury.yaml", got.LastAppliedFile)
 	assert.Equal(t, "https://github.com/giantswarm/gazelle-configs/blob/"+hash+"/"+got.LastAppliedFile, got.LastAppliedFileURL)
 
 	org.Status.Capabilities.AgentPlatform.LastAppliedRevision = "latest@sha256:" + hash + hash[:24]
-	got = (&Service{cfg: Config{Commit: commit}}).summary(org)
+	got = (&Service{cfg: Config{Commit: commit}}).summary(org, fluxState{})
 	assert.Empty(t, got.LastAppliedFile, "without a commit there is no file to point at")
 	assert.Empty(t, got.LastAppliedFileURL)
 }

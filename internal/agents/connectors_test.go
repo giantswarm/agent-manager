@@ -4,6 +4,7 @@ import (
 	"context"
 	"testing"
 
+	"github.com/giantswarm/gitops-commit/provenance"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -112,10 +113,17 @@ func TestConnectorsOnCreateUpdateAndGet(t *testing.T) {
 	assert.Equal(t, []any{}, res.After["extraTools"])
 }
 
-// Commit mode writes the same values into the pull request's file.
+// Commit mode writes the same values into the pull request's file. An
+// organization namespace takes a target in mode commit with the
+// organizations commit mode, whose content path, orgs of giantswarm/fleet,
+// the caller names here; agent-platform-operator keeps its chart source live.
 func TestConnectorsInCommitMode(t *testing.T) {
 	f, fake, ctx := gitOpsFixture(t, true)
 	withTenants(f, &fakeTenants{namespaces: []string{"org-a"}})
+	f.svc.cfg.OrganizationContent = func(_ context.Context, ns string) (OrganizationNamespace, bool, error) {
+		return OrganizationNamespace{Content: provenance.Location{Repository: fleetRepo, Branch: "main", Directory: "orgs"}}, ns == "org-a", nil
+	}
+	mustCreate(t, f, ociGVR, ociRepository("org-a", "2.x"))
 	mustCreate(t, f, mcGVR, modelConfig("org-a", "own", "Anthropic", "claude-sonnet-4-6"))
 	mustCreate(t, f, serverGVR, connector("github"))
 	spec := connectorSpec("sre", "github")

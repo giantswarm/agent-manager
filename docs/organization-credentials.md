@@ -138,6 +138,11 @@ authentication profile and Kubernetes downstream authorization.
    Secret, read as the person when the confirmation is read, each planned
    consumer in place of its live object: the key it reads, a ModelConfig's
    `provider`, a RemoteMCPServer's URL and an EgressPolicy's origins.
+   `fromGit` marks a consumer that the Flux Kustomization its labels name
+   lists in its inventory, and `gitOpsUnconfirmed` says why that Kustomization
+   cannot confirm the labels (gone, no inventory yet, nobody may read it);
+   forged labels mark neither
+   ([Organizations in commit mode](organizations-commit-mode.md#objects-that-flux-applies)).
 3. Submit `POST` to that same path with `Content-Type: application/json`, the
    confirmation's strong `ETag` in `If-Match`, and
    `{"values":[{"secret":"tenant-credential-example","key":"apiKey","value":"<entered value>"}]}`.

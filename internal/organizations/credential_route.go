@@ -30,10 +30,16 @@ type CredentialReference struct {
 	URL string `json:"url,omitempty"`
 	// Origins are where an EgressPolicy sends the value.
 	Origins []string `json:"origins,omitempty"`
-	// FromGit: the object carries the label of a Flux Kustomization. It is
-	// the label alone: whether that Kustomization's inventory lists the
-	// object, which decides a write (fluxGate), is not read for a listing.
+	// FromGit: the Flux Kustomization that the object's labels name lists it
+	// in its inventory, as a write decides it (fluxGate). False where the
+	// labels are forged (that Kustomization does not list them) or absent.
 	FromGit bool `json:"fromGit,omitempty"`
+	// GitOpsUnconfirmed says why agent-manager cannot confirm the object's
+	// labels either way: the Kustomization they name is gone, has recorded no
+	// inventory yet, or no reader may read it, or the read failed. Flux may
+	// apply the object, so mode apply refuses its credential and the
+	// credential form offers mode commit. FromGit is false then.
+	GitOpsUnconfirmed string `json:"gitOpsUnconfirmed,omitempty"`
 }
 
 // CredentialUse is every object of an organization namespace that names a
@@ -53,8 +59,9 @@ type CredentialUse struct {
 // references reads, as the caller, every object of ns that names secret,
 // and the live objects of the credential kinds by kind/name. A kind the
 // caller may not list refuses the read: what is not read cannot be ruled
-// out.
-func (s *Service) references(ctx context.Context, c kube.Client, ns, secret string) ([]CredentialReference, map[string]*unstructured.Unstructured, error) {
+// out. gate, the request's gate in ns, says whether Flux applies each
+// object that names secret (FromGit, GitOpsUnconfirmed).
+func (s *Service) references(ctx context.Context, c kube.Client, gate fluxGate, ns, secret string) ([]CredentialReference, map[string]*unstructured.Unstructured, error) {
 	refs := []CredentialReference{}
 	live := map[string]*unstructured.Unstructured{}
 	for _, kind := range credentialKinds {
@@ -71,14 +78,31 @@ func (s *Service) references(ctx context.Context, c kube.Client, ns, secret stri
 		for i := range items {
 			u := &items[i]
 			live[kind+"/"+u.GetName()] = u
-			refs = append(refs, referencesOf(kind, u, secret)...)
+			refs = append(refs, gate.referencesOf(ctx, kind, u, secret)...)
 		}
 	}
 	return refs, live, nil
 }
 
+// referencesOf is referencesOf of u with whether Flux applies u from git
+// (state): only for an object that names secret, so an object that does not
+// costs no read.
+func (g fluxGate) referencesOf(ctx context.Context, kind string, u *unstructured.Unstructured, secret string) []CredentialReference {
+	refs := referencesOf(kind, u, secret)
+	if len(refs) == 0 {
+		return refs
+	}
+	flux := g.state(ctx, u)
+	for i := range refs {
+		refs[i].FromGit, refs[i].GitOpsUnconfirmed = flux.listed, flux.unconfirmed
+	}
+	return refs
+}
+
+// referencesOf lists where u, an object of kind, reads secret, without
+// whether Flux applies it (fluxGate.referencesOf).
 func referencesOf(kind string, u *unstructured.Unstructured, secret string) []CredentialReference {
-	base := CredentialReference{Kind: kind, Name: u.GetName(), FromGit: fromGit(u)}
+	base := CredentialReference{Kind: kind, Name: u.GetName()}
 	var out []CredentialReference
 	switch kind {
 	case kubeKindModelConfig:
@@ -170,7 +194,10 @@ func (s *Service) CredentialReferences(ctx context.Context, organization string,
 	if err != nil {
 		return nil, err
 	}
-	refs, live, err := s.references(ctx, c, org.Name, secret)
+	// One gate for the references and the mode: one read of each
+	// Kustomization, so fromGit and mode cannot disagree.
+	gate := s.gateFor(c, org)
+	refs, live, err := s.references(ctx, c, gate, org.Name, secret)
 	if err != nil {
 		return nil, err
 	}
@@ -179,7 +206,7 @@ func (s *Service) CredentialReferences(ctx context.Context, organization string,
 		if !slices.Contains(credentialKinds, kind) {
 			return nil, invalidf("kind %q: %s", kind, strings.Join(credentialKinds, ", "))
 		}
-		if out.Mode, err = s.writeMode(ctx, s.gateFor(c, org), "", live[kind+"/"+name]); err != nil {
+		if out.Mode, err = s.writeMode(ctx, gate, "", live[kind+"/"+name]); err != nil {
 			return nil, err
 		}
 	}

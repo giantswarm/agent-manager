@@ -97,11 +97,20 @@ type Config struct {
 	// KustomizationReader is agent-manager's own ServiceAccount client on
 	// the installation, as the agent tools' (agents.Config). Where the caller
 	// may not read an organization's own Flux Kustomization, a write of an
-	// object of its namespaces reads it with this client, so that its
-	// inventory decides whether Flux applies the object (fluxGate). Nil, or a
-	// read refused as well: the labels that name that Kustomization count
-	// unconfirmed.
+	// object of its namespaces, and what an answer reports of one, read it
+	// with this client, so that its inventory decides whether Flux applies the
+	// object (fluxGate). So do the Organization tools for the Kustomization
+	// that an Organization's labels name, the installation's, in FluxNamespace
+	// only (organizationGate). Nil, or a read refused as well: the labels that
+	// name that Kustomization count unconfirmed.
 	KustomizationReader dynamic.Interface
+	// FluxNamespace is the namespace where agent-platform-operator keeps the
+	// organizations' own Kustomizations, as the agent tools'
+	// (agents.Config.OrganizationsFluxNamespace): KustomizationReader reads
+	// one only where the object's labels name it in this namespace. Empty:
+	// the name label alone decides, and KustomizationReader reads no
+	// Kustomization of an Organization, whose name the tools do not know.
+	FluxNamespace string
 }
 
 // SessionLister lists an Agent's sessions in the agent runtime as the

@@ -77,11 +77,21 @@ type Organization struct {
 	// AgentPlatformErasing while that is True.
 	Deleting    bool   `json:"deleting,omitempty"`
 	ErasureStep string `json:"erasureStep,omitempty"`
-	// GitOps names the Flux Kustomization whose label the object carries: it
-	// is changed in git, not live. It is the label alone (fromGit): whether
-	// that Kustomization's inventory lists the object, which decides
-	// update_organization (fluxGate), is not read for a listing.
+	// GitOps names the Flux Kustomization that applies the organization: the
+	// one its labels name lists it in its inventory, as update_organization
+	// decides it (fluxGate). It is changed in git, not live. Absent where the
+	// labels are forged (that Kustomization does not list it) or absent; also
+	// once its delete pull request merged, when the Kustomization no longer
+	// lists it: delete_organization still takes mode commit then, as its
+	// orphaned condition (reason DeleteMerged) says.
 	GitOps string `json:"gitops,omitempty"`
+	// GitOpsUnconfirmed says why agent-manager cannot confirm the labels
+	// either way: the Kustomization they name is gone, has recorded no
+	// inventory yet, or no reader may read it, or the read failed. Flux may
+	// apply the organization, so update_organization in mode apply refuses
+	// it; mode commit changes its file where nobody may read the
+	// Kustomization, and names the cause otherwise. GitOps is absent then.
+	GitOpsUnconfirmed string `json:"gitOpsUnconfirmed,omitempty"`
 }
 
 func organizationOf(u *unstructured.Unstructured) (*orgv1alpha1.Organization, error) {
@@ -152,13 +162,29 @@ func erasureStepOf(org *orgv1alpha1.Organization) string {
 	return c.Reason
 }
 
-func (s *Service) summary(org *orgv1alpha1.Organization) Organization {
+// organizationRef is the Organization org as the Flux resolver reads it: its
+// kind, name and labels. agent-manager's ServiceAccount lists the
+// Organizations typed, without their apiVersion and kind.
+func organizationRef(org *orgv1alpha1.Organization) *unstructured.Unstructured {
+	u := &unstructured.Unstructured{}
+	u.SetGroupVersionKind(orgv1alpha1.GroupVersion.WithKind(orgKind))
+	u.SetName(org.Name)
+	u.SetLabels(org.Labels)
+	return u
+}
+
+// summary is org as the tools report it; flux is whether Flux applies it
+// from git (fluxGate.state), zero for one that is not live yet.
+func (s *Service) summary(org *orgv1alpha1.Organization, flux fluxState) Organization {
 	spec, status := agentPlatformOf(org)
 	out := Organization{
 		Name: org.Name, DisplayName: org.Annotations[apov1alpha1.DisplayNameAnnotation],
 		Namespace: namespaceOf(org), PublicNamespace: status.PublicNamespace, Admins: []Subject{}, Harnesses: slices.Clone(spec.Harnesses), WorkerReplicas: spec.Workers.ReplicasOrDefault(),
 		SnapshotPrefix: status.SnapshotPrefix, Deleting: org.DeletionTimestamp != nil, ErasureStep: erasureStepOf(org),
-		GitOps: org.Labels[agents.KustomizationNameLabel], LastAppliedRevision: status.LastAppliedRevision,
+		GitOpsUnconfirmed: flux.unconfirmed, LastAppliedRevision: status.LastAppliedRevision,
+	}
+	if flux.listed {
+		out.GitOps = org.Labels[agents.KustomizationNameLabel]
 	}
 	for _, a := range org.Spec.Admins {
 		out.Admins = append(out.Admins, Subject{Kind: a.Kind, Name: a.Name})
@@ -260,11 +286,11 @@ type AgentSessions struct {
 
 // Get reads one organization and what deleting it erases.
 func (s *Service) Get(ctx context.Context, name string) (*Details, error) {
-	c, _, org, err := s.get(ctx, name)
+	c, u, org, err := s.get(ctx, name)
 	if err != nil {
 		return nil, err
 	}
-	return &Details{Organization: s.summary(org), Erases: s.erases(ctx, c.Dynamic(), org)}, nil
+	return &Details{Organization: s.summary(org, s.organizationGate(c).state(ctx, u)), Erases: s.erases(ctx, c.Dynamic(), org)}, nil
 }
 
 // erases is what deleting org erases: its Agent Platform namespace and its
@@ -567,7 +593,7 @@ func (s *Service) Create(ctx context.Context, req CreateRequest) (*CreateResult,
 	if err != nil {
 		return nil, err
 	}
-	res.Organization = s.summary(planned)
+	res.Organization = s.summary(planned, fluxState{})
 	if req.DryRun {
 		res.Next = "dry run: nothing was written"
 		return res, nil
@@ -672,13 +698,16 @@ func (s *Service) Update(ctx context.Context, req UpdateRequest) (*UpdateResult,
 	if err := s.erasing(org, orDefault(namespaceOf(org), "(none yet)")); err != nil {
 		return nil, err
 	}
+	gate := s.organizationGate(c)
 	if mode == agents.ModeCommit {
-		return s.updateCommit(ctx, c, u, org, req)
+		return s.updateCommit(ctx, c, gate, u, org, req)
 	}
-	if err := organizationGate(c).liveRefusal(ctx, u, "Organization "+org.Name); err != nil {
+	if err := gate.liveRefusal(ctx, u, "Organization "+org.Name); err != nil {
 		return nil, err
 	}
-	res := &UpdateResult{Before: s.summary(org), DryRun: req.DryRun, RequestedBy: agents.RequestedBy(ctx)}
+	// The change keeps the labels: one state for both.
+	flux := gate.state(ctx, u)
+	res := &UpdateResult{Before: s.summary(org, flux), DryRun: req.DryRun, RequestedBy: agents.RequestedBy(ctx)}
 	next := u.DeepCopy()
 	if res.Changed, err = changeOrganization(next, req); err != nil {
 		return nil, err
@@ -687,7 +716,7 @@ func (s *Service) Update(ctx context.Context, req UpdateRequest) (*UpdateResult,
 	if err != nil {
 		return nil, err
 	}
-	res.After = s.summary(after)
+	res.After = s.summary(after, flux)
 	if len(res.Changed) == 0 {
 		return res, nil
 	}
@@ -785,8 +814,8 @@ func changedAdmins(cur []orgv1alpha1.OrganizationAdmin, groups, users *[]string)
 // commit, then erases it (Erase now). It reads the label alone, not the
 // Kustomization's inventory: once the delete pull request merged, the
 // inventory no longer lists the organization, and the live delete would skip
-// the commit mode's checks of the merge (fromGit). update_organization
-// decides with fluxGate.
+// the commit mode's checks of the merge (fromGit). update_organization and
+// what the answers report (Organization.GitOps) decide with fluxGate.
 func refuseLive(org *orgv1alpha1.Organization) error {
 	if ks := org.Labels[agents.KustomizationNameLabel]; ks != "" {
 		return fmt.Errorf("%w: Organization %s is applied from git by the Flux Kustomization %s, which would revert a live change: use mode commit to change it with a pull request", agents.ErrGitOpsOwned, org.Name, ks)
@@ -853,7 +882,7 @@ func (s *Service) Delete(ctx context.Context, req DeleteRequest) (*DeleteResult,
 		}
 	}
 	confirm := req.Name
-	res := &DeleteResult{Organization: s.summary(org), Erases: s.erases(ctx, c.Dynamic(), org), DryRun: req.DryRun, RequestedBy: agents.RequestedBy(ctx)}
+	res := &DeleteResult{Organization: s.summary(org, s.organizationGate(c).state(ctx, u)), Erases: s.erases(ctx, c.Dynamic(), org), DryRun: req.DryRun, RequestedBy: agents.RequestedBy(ctx)}
 	if org.DeletionTimestamp != nil {
 		res.Next = "the organization is being erased already (" + orDefault(res.Organization.ErasureStep, "starting") + ")"
 		return res, nil

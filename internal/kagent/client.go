@@ -249,6 +249,19 @@ func (c *Client) DeleteSession(ctx context.Context, token, sessionID string) (*a
 	return resp.GetSession(), nil
 }
 
+// UpdateSessionName is SessionService/UpdateSessionName.
+func (c *Client) UpdateSessionName(ctx context.Context, token, sessionID, name string) (*apiv1alpha1.Session, error) {
+	ctx, err := asCaller(ctx, token)
+	if err != nil {
+		return nil, err
+	}
+	resp, err := c.sessions.UpdateSessionName(ctx, &apiv1alpha1.UpdateSessionNameRequest{SessionId: sessionID, Name: name})
+	if err != nil {
+		return nil, err
+	}
+	return resp.GetSession(), nil
+}
+
 // TaskListOptions shape the tasks ListSessionTasks reads. HistoryLength nil
 // reads every task's whole history, 0 none; IncludeArtifacts adds the tasks'
 // artifacts.

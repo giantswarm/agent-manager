@@ -91,7 +91,7 @@ func (s *Service) createCommit(ctx context.Context, c kube.Client, req CreateReq
 	if err != nil {
 		return nil, err
 	}
-	res.Organization = s.summary(planned)
+	res.Organization = s.summary(planned, fluxState{})
 	res.Commit.LiveSteps = []string{"after the merge Flux applies the object; " + operatorNext, paths}
 	if req.DryRun {
 		res.Next = "dry run: no pull request was opened; the files are in commit.files"
@@ -128,23 +128,29 @@ func (s *Service) gitObject(ctx context.Context, cm *orgCommit, u *unstructured.
 }
 
 // updateCommit changes the organization's file as an update would change
-// the object, after a dry run of the same change live as the caller.
-func (s *Service) updateCommit(ctx context.Context, c kube.Client, u *unstructured.Unstructured, org *orgv1alpha1.Organization, req UpdateRequest) (*UpdateResult, error) {
+// the object, after a dry run of the same change live as the caller. gate
+// (organizationGate) decides whether Flux applies it from git: where the
+// caller may not read the installation's Kustomization, agent-manager's
+// ServiceAccount reads it in the organizations' Flux namespace.
+func (s *Service) updateCommit(ctx context.Context, c kube.Client, gate fluxGate, u *unstructured.Unstructured, org *orgv1alpha1.Organization, req UpdateRequest) (*UpdateResult, error) {
 	cm, err := s.newCommit(ctx)
 	if err != nil {
 		return nil, err
 	}
-	if err := organizationGate(c).commitRefusal(ctx, u, "Organization "+u.GetName()); err != nil {
+	if err := gate.commitRefusal(ctx, u, "Organization "+u.GetName()); err != nil {
 		return nil, err
 	}
+	// The change keeps the labels: one state for both.
+	flux := gate.state(ctx, u)
 	p, file, err := s.gitObject(ctx, cm, u)
 	if err != nil {
 		return nil, err
 	}
+	what := "Organization " + req.Name
 	if file == nil {
-		return nil, fmt.Errorf("%w: Organization %s is applied from git, but not from %s in %s: change it in the file that defines it", agents.ErrConflict, req.Name, p, cm.cfg.Objects.Repository)
+		return nil, cm.notFromFile(what, p)
 	}
-	res := &UpdateResult{Before: s.summary(org), DryRun: req.DryRun, RequestedBy: agents.RequestedBy(ctx)}
+	res := &UpdateResult{Before: s.summary(org, flux), DryRun: req.DryRun, RequestedBy: agents.RequestedBy(ctx)}
 	if res.Changed, err = changeOrganization(file, req); err != nil {
 		return nil, err
 	}
@@ -161,17 +167,17 @@ func (s *Service) updateCommit(ctx context.Context, c kube.Client, u *unstructur
 	if err != nil {
 		return nil, err
 	}
-	res.After = s.summary(after)
+	res.After = s.summary(after, flux)
 	if len(res.Changed) == 0 {
 		return res, nil
 	}
-	what := "Organization " + req.Name
 	if err := apply(ctx, c.Dynamic(), []write{{gvr: GVR, kind: orgKind, op: opUpdate, obj: next.Object, name: req.Name, what: what, reason: wayOrganizationsAdmin()}}, true); err != nil {
 		return nil, err
 	}
 	title := "chore(organizations): update organization " + req.Name
 	body := fmt.Sprintf("Changes %s of the organization %s.", strings.Join(res.Changed, ", "), req.Name)
-	res.Commit, err = cm.open(ctx, []fileChange{{dir: cm.objectDir(), write: map[string][]byte{p: manifest(file, false)}, objects: true}}, branch("update", req.Name), title, body, req.DryRun)
+	change := fileChange{dir: cm.objectDir(), write: map[string][]byte{p: manifest(file, false)}, update: map[string]string{p: what}, objects: true}
+	res.Commit, err = cm.open(ctx, []fileChange{change}, branch("update", req.Name), title, body, req.DryRun)
 	if err != nil {
 		return nil, err
 	}

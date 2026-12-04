@@ -232,7 +232,7 @@ func (s *Service) saveCredentialOperation(ctx context.Context, id, version strin
 			return nil, invalidf("each credential needs one nonempty value")
 		}
 		seen[credential.Secret] = true
-		references, live, err := s.references(ctx, caller, operation.Namespace.Name, credential.Secret)
+		references, live, err := s.references(ctx, caller, gate.flux, operation.Namespace.Name, credential.Secret)
 		if err != nil {
 			return nil, err
 		}

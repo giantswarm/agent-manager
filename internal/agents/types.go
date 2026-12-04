@@ -817,6 +817,11 @@ type CreateResult struct {
 	// ModelConfigFromDefault: the namespace default, the request naming none.
 	ModelConfig            string `json:"modelConfig"`
 	ModelConfigFromDefault bool   `json:"modelConfigFromDefault,omitempty"`
+	// OCIRepositoryKept, in mode commit, names the file of the chart source
+	// in agent-manager's directory that the create leaves as it is, and why:
+	// it holds more than that chart source alone (DeleteResult's field of the
+	// same name).
+	OCIRepositoryKept string `json:"ociRepositoryKept,omitempty"`
 	// RequestedBy is the authenticated caller the write ran as (email, else
 	// subject); empty when the server runs without OAuth.
 	RequestedBy string `json:"requestedBy,omitempty"`
@@ -863,7 +868,8 @@ type DeleteResult struct {
 	RemoteMCPServerDeleted bool `json:"remoteMcpServerDeleted"`
 	OCIRepositoryDeleted   bool `json:"ociRepositoryDeleted"`
 	// OCIRepositoryKept explains why the chart source stays (other agents
-	// reference it, or it could not be checked).
+	// reference it, or it could not be checked; in mode commit also a file
+	// of it in git that holds more than the chart source, or none).
 	OCIRepositoryKept string `json:"ociRepositoryKept,omitempty"`
 	// Dropped are the grants the delete removed.
 	Dropped []DroppedGrant `json:"dropped,omitempty"`

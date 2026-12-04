@@ -28,6 +28,7 @@ Generated from the registered tools (`make tools-doc`); through muster every too
 | `list_skills` | read-only |
 | `move_agent` | write, destructive |
 | `remove_organization_member` | write, destructive |
+| `rename_session` | write |
 | `replace_organization_credential` | write, destructive |
 | `set_agent_approval` | write, destructive |
 | `set_organization_connector` | write, destructive |
@@ -272,7 +273,7 @@ name is the DNS-1123 name the person chose, never derived from displayName. mode
       "type": "boolean"
     },
     "repository": {
-      "description": "mode commit: the repository (owner/name), only where agent-manager finds no target of its own (Flux, content path); another is refused. Needs branch.",
+      "description": "mode commit: owner/name, only where agent-manager finds no target; in an organization only its content or public path. Needs branch.",
       "type": "string"
     },
     "skills": {
@@ -494,7 +495,7 @@ The chart's shared OCIRepository goes too when nothing else in the namespace use
       "type": "boolean"
     },
     "repository": {
-      "description": "mode commit: the repository (owner/name), only where no Flux Kustomization lists the agent; another than the one found is refused. Needs branch.",
+      "description": "mode commit: owner/name, only where no Flux Kustomization lists the agent; in an organization only its content or public path. Needs branch.",
       "type": "string"
     }
   },
@@ -1129,7 +1130,7 @@ Per repository: the ref read, the commit it resolved to (what a skills entry pin
 ```text
 Move an organization's agent between its organization namespace and its public namespace, as you.
 
-to: public shares it with every person, private takes it back. Writes its HelmRelease in the target with the same values, then deletes the source, and kagent its Sessions, every person's. Needs writes in both namespaces (the organization's admins). Moves no MCP server, keeps the tool list. dryRun names your Sessions that go, counts others' where kagent lets you, names tool-list servers outside the public namespaces and grants, which stay. A name the target holds is refused.
+to: public shares it with every person, private takes it back. Writes its HelmRelease in the target with the same values, then deletes the source, and kagent its Sessions, every person's. A model the target lacks becomes its default (modelChange); no default: refused. Needs writes in both namespaces. Moves no MCP server. dryRun names your Sessions that go, counts others' where kagent lets you, tool-list servers outside public namespaces, grants, which stay. A name the target holds is refused.
 ```
 
 ```json
@@ -1224,6 +1225,34 @@ From every binding of the role that holds them, dry run first; an emptied bindin
   },
   "required": [
     "organization"
+  ],
+  "type": "object"
+}
+```
+
+## `rename_session`
+
+```text
+Rename one of your conversations.
+
+Another person's session is refused as not_found.
+```
+
+```json
+{
+  "properties": {
+    "sessionId": {
+      "description": "Session id (a UUID, from start_session or list_sessions)",
+      "type": "string"
+    },
+    "sessionName": {
+      "description": "The conversation's new display name (at most 200 characters)",
+      "type": "string"
+    }
+  },
+  "required": [
+    "sessionId",
+    "sessionName"
   ],
   "type": "object"
 }
@@ -1352,7 +1381,7 @@ settings names entries of the agent's tools ({"tool:x": "Allow"}; "" removes a s
       "type": "boolean"
     },
     "repository": {
-      "description": "mode commit: the repository (owner/name), only where no Flux Kustomization lists the agent; another than the one found is refused. Needs branch.",
+      "description": "mode commit: owner/name, only where no Flux Kustomization lists the agent; in an organization only its content or public path. Needs branch.",
       "type": "string"
     },
     "settings": {
@@ -1831,7 +1860,7 @@ Change what an agent is: name, description, prompt, model, tags, labels, annotat
       "type": "boolean"
     },
     "repository": {
-      "description": "mode commit: the repository (owner/name), only where no Flux Kustomization lists the agent; another than the one found is refused. Needs branch.",
+      "description": "mode commit: owner/name, only where no Flux Kustomization lists the agent; in an organization only its content or public path. Needs branch.",
       "type": "string"
     },
     "systemMessage": {
@@ -2002,7 +2031,7 @@ Only fields passed change; a list replaces the whole value. Presets: preset:read
       "type": "boolean"
     },
     "repository": {
-      "description": "mode commit: the repository (owner/name), only where no Flux Kustomization lists the agent; another than the one found is refused. Needs branch.",
+      "description": "mode commit: owner/name, only where no Flux Kustomization lists the agent; in an organization only its content or public path. Needs branch.",
       "type": "string"
     },
     "skills": {
@@ -2094,7 +2123,7 @@ Only fields passed change; a list replaces the whole value. Presets: preset:read
 ```text
 Change an organization's display name, admins, harnesses or worker replicas as you.
 
-An omitted field stays; harnesses replaces the whole list, adminGroups the admin groups and adminUsers the admin users ([] removes them); displayName "" removes it. Dry-runs as you first. agent-platform-operator follows spec.admins with the admins' binding. An organization Flux applies from git is changed with mode commit. Needs agent-platform:organizations-admin.
+An omitted field stays; harnesses replaces the whole list, adminGroups the admin groups and adminUsers the admin users ([] removes them); displayName "" removes it. Dry-runs as you first. agent-platform-operator follows spec.admins with the admins' binding. Mode apply refuses an organization with gitops or gitOpsUnconfirmed set (Flux applies it from git, or may): use mode commit, which names a cause it cannot pass. Needs agent-platform:organizations-admin.
 ```
 
 ```json

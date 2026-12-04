@@ -257,7 +257,7 @@ func addOrganizationTools(s *mcpserver.MCPServer, orgs *organizations.Service, l
 
 	t.addTool(s, mcp.NewTool(ToolUpdateOrganization,
 		tooldescmcpgo.Describe("Change an organization's display name, admins, harnesses or worker replicas as you.",
-			"An omitted field stays; harnesses replaces the whole list, adminGroups the admin groups and adminUsers the admin users ([] removes them); displayName \"\" removes it. Dry-runs as you first. agent-platform-operator follows spec.admins with the admins' binding. An organization Flux applies from git is changed with mode commit. Needs agent-platform:organizations-admin."),
+			"An omitted field stays; harnesses replaces the whole list, adminGroups the admin groups and adminUsers the admin users ([] removes them); displayName \"\" removes it. Dry-runs as you first. agent-platform-operator follows spec.admins with the admins' binding. Mode apply refuses an organization with gitops or gitOpsUnconfirmed set (Flux applies it from git, or may): use mode commit, which names a cause it cannot pass. Needs agent-platform:organizations-admin."),
 		orgNameProp,
 		mcp.WithString(argDisplayName, mcp.Description("Name people see")),
 		mcp.WithArray(argAdminGroups, mcp.Description("Admin groups, replacing the ones in spec.admins"), mcp.Items(stringList)),

@@ -47,19 +47,99 @@ func (s *Service) resolvedLocation(ctx context.Context, st *site, obj *unstructu
 	if err == nil {
 		return targetLocation(t), nil
 	}
+	way := func() targetWay { return s.nameTarget(ctx, st) }
 	own, ok, ownErr := s.ownKustomization(ctx, st, obj, err)
 	switch {
 	case ok && noCommitSource(ownErr):
 		return commitLocation{}, sourceRefusal(ctx, st.kustomizationReader, obj, ownErr)
 	case ok && ownErr != nil:
-		return commitLocation{}, targetError(ownErr)
+		return commitLocation{}, targetError(ownErr, way)
 	case ok, ownErr != nil:
 		return own.loc, ownErr
 	}
 	if noCommitSource(err) {
 		return commitLocation{}, sourceRefusal(ctx, st.flux, obj, err)
 	}
-	return commitLocation{}, targetError(err)
+	return commitLocation{}, targetError(err, way)
+}
+
+// nameAnyTarget is how a no-target answer tells the caller to name a target
+// outside an organization's namespaces (nameTarget).
+const nameAnyTarget = "name the target with repository, branch and path"
+
+// targetWay is how an answer in which agent-manager finds no target of the
+// site goes on (nameTarget). name tells the caller to name a target in its
+// place. none, where set, is why mode commit takes no target that the caller
+// names in the site, and the answer then asks for none.
+type targetWay struct {
+	name string
+	none string
+}
+
+// anyTarget is the way of an answer outside an organization's namespaces:
+// name any target (nameAnyTarget).
+func anyTarget() targetWay { return targetWay{name: nameAnyTarget} }
+
+// or ends an answer that goes on by w with other, its other way out: name
+// the target, or other; where no target that the caller names is taken,
+// why, then other.
+func (w targetWay) or(other string) string {
+	if w.none != "" {
+		return w.none + ": " + other
+	}
+	return w.name + ", or " + other
+}
+
+// nameTarget is how an answer in which agent-manager finds no target of the
+// site goes on: in an organization namespace, or its public namespace, it
+// names the organization's content path or public path, the only target
+// taken there (requireOrganizationPath). In a namespace of an organization
+// whose path agent-manager does not know, it asks for no target, which would
+// be refused there, and says why (noNamedTarget). Elsewhere it names any
+// target, nameAnyTarget. The writes read the organization namespace before
+// they look for a target (organizationPath); where that read failed, the
+// write has failed with it, and the answer here is nameAnyTarget.
+func (s *Service) nameTarget(ctx context.Context, st *site) targetWay {
+	org, ok, err := s.organizationNamespace(ctx, st)
+	switch {
+	case err != nil:
+		return anyTarget()
+	case ok:
+		return targetWay{name: fmt.Sprintf("name the organization's %s (repository %s, branch %s, path %q)", org.pathName(), org.Content.Repository, org.Content.Branch, org.Content.Directory)}
+	}
+	return targetWay{name: nameAnyTarget, none: s.noNamedTarget(ctx, st, org)}
+}
+
+// noNamedTarget is why mode commit takes no target that the caller names in
+// the site, where agent-manager knows no organization's path for it (org,
+// organizationNamespace's answer, names none) and Config.Tenants, read by
+// the namespace's name as organizationPath reads it, finds it as a namespace
+// of an organization: in its public namespace organizationPath's refusal, in
+// its organization namespace requireOrganizationPath's refusal of a named
+// target, each without its way out (noOrganizationPath). Empty for any other
+// site, and where Config.Tenants cannot read the namespace now: the answer
+// then names a target as outside an organization. A write in mode commit that
+// names one reads the namespace again (organizationPath), and is refused
+// where that read fails or finds a namespace of an organization, so no named
+// target is taken there; mode apply's refusal (gitOpsRefusal) reads it here
+// alone. It is read only for an answer that asks for a target: targetError
+// takes it as a function.
+func (s *Service) noNamedTarget(ctx context.Context, st *site, org OrganizationNamespace) string {
+	if st.loc.IsSet() || s.cfg.Tenants == nil {
+		return ""
+	}
+	public, err := s.cfg.Tenants.Public(ctx, st.fluxNS)
+	switch {
+	case err != nil:
+		return ""
+	case public:
+		return noOrganizationPath(org, st.fluxNS, publicPathNeeds(st.fluxNS))
+	}
+	held, err := s.cfg.Tenants.Holds(ctx, st.fluxNS)
+	if err != nil || !held {
+		return ""
+	}
+	return noOrganizationPath(org, st.fluxNS, namedTargetNeeds(st.fluxNS))
 }
 
 // targetLocation is the commit location of t, a target the resolver found.
@@ -85,7 +165,7 @@ func sourceRefusal(ctx context.Context, reader dynamic.Interface, obj *unstructu
 	if source, ok := nonGitSource(ctx, reader, obj, err); ok {
 		return sourceRefusalError{invalidf("%s: Flux applies it from there, so a file in a GitHub repository would not be applied. Change it in that source; nothing was written", source)}
 	}
-	return sourceRefusalError{targetError(err)}
+	return sourceRefusalError{targetError(err, anyTarget)}
 }
 
 // nonGitSource describes where Flux applies obj from, when err, the
@@ -134,7 +214,11 @@ type ownKustomizationRead struct {
 // answer for obj read as the caller. It holds (ok) where the API server
 // refused the caller's read of the Kustomization that obj's labels name, and
 // that Kustomization is the organization's own: agent-platform-operator keeps
-// it in its Flux namespace, named after the organization namespace, the site.
+// it in its Flux namespace, named after the organization namespace, the site,
+// and obj's labels must name it there where that namespace is configured
+// (OwnKustomization.names, Config.OrganizationsFluxNamespace). Labels that
+// name it in another namespace are the caller's refused read, and the
+// ServiceAccount reads nothing for them.
 // An organization's members may not read it. agent-manager's own
 // ServiceAccount (Config.KustomizationReader, once in the request as
 // site.kustomizationReader) then reads it, after the
@@ -157,7 +241,7 @@ type ownKustomizationRead struct {
 // reading the organization namespace, if any.
 func (s *Service) ownKustomization(ctx context.Context, st *site, obj *unstructured.Unstructured, err error) (ownKustomizationRead, bool, error) {
 	var own ownKustomizationRead
-	if !refusedRead(err, target.KustomizationGVR) || obj.GetLabels()[KustomizationNameLabel] != st.fluxNS {
+	if !refusedRead(err, target.KustomizationGVR) || !(OwnKustomization{Name: st.fluxNS, Namespace: s.cfg.OrganizationsFluxNamespace}).names(obj) {
 		return own, false, nil
 	}
 	loc, ok, orgErr := s.organizationContent(ctx, st)
@@ -189,7 +273,7 @@ func (s *Service) ownKustomization(ctx context.Context, st *site, obj *unstructu
 // a Kustomization: a target the caller names, and an organization's content
 // path found when the caller may not read the organization's Kustomization,
 // stay as they are, and so does a target whose Kustomization the caller may
-// not read. The resolver (gitops-commit v0.12.1) reads the Kustomization but
+// not read. The resolver (gitops-commit v0.13.0) reads the Kustomization but
 // returns neither field, so this reads it again, from the request's first
 // read (fluxReads) and with no second GET. Another failed read is
 // targetError's.
@@ -203,7 +287,7 @@ func (s *Service) withKustomization(ctx context.Context, st *site, loc commitLoc
 	case apierrors.IsForbidden(err):
 		return loc, nil
 	case err != nil:
-		return loc, targetError(fmt.Errorf("get Kustomization %s: %w", loc.kustomization, err))
+		return loc, targetError(fmt.Errorf("get Kustomization %s: %w", loc.kustomization, err), anyTarget)
 	}
 	loc.targetNamespace, _, _ = unstructured.NestedString(ks.Object, "spec", "targetNamespace")
 	entries, _, _ := unstructured.NestedSlice(ks.Object, "status", "inventory", "entries")
@@ -250,22 +334,24 @@ func foundNone(err error) bool {
 // targetError answers an error of the resolver that gives no target. Labels
 // that no Kustomization lists (notApplied) stay as they are, for the caller to
 // tell apart. Labels it cannot confirm, and a Kustomization that moves the
-// namespace's objects elsewhere, are conflicts that name the way out, and
-// leave a target that the caller names in their place (noTargetError). A read
+// namespace's objects elsewhere, are conflicts that name the way out, the
+// target to name among them, or why none that the caller names is taken
+// (way, read only for them: nameTarget or anyTarget), and leave a target
+// that the caller names in their place (noTargetError). A read
 // the API server refused, did not authenticate or did not find is
 // ErrForbidden, ErrUnauthenticated or ErrNotFound, as wrapKube answers; the
 // resolver's message names the read. A Kustomization whose source gives no
 // commit target (sourceErrors) is invalid: it lists the object, so a target
 // that the caller names does not take its place. Any other failure, such as a
 // read that timed out, is the backend's.
-func targetError(err error) error {
+func targetError(err error, way func() targetWay) error {
 	switch {
 	case notApplied(err):
 		return err
 	case errors.Is(err, target.ErrUnconfirmed):
-		return noTargetError{conflictf("%v: name the target with repository, branch and path, or call again once Flux applied the Kustomization", err)}
+		return noTargetError{conflictf("%v: %s", err, way().or("call again once Flux applied the Kustomization"))}
 	case errors.Is(err, target.ErrTargetNamespace):
-		return noTargetError{conflictf("%v: name the target with repository, branch and path, or use mode apply", err)}
+		return noTargetError{conflictf("%v: %s", err, way().or("use mode apply"))}
 	case apierrors.IsForbidden(err):
 		return fmt.Errorf("%w: %w", ErrForbidden, err)
 	case apierrors.IsUnauthorized(err):
@@ -347,8 +433,15 @@ func (o fluxOwner) listed() bool {
 // written live. Labels that cannot be confirmed still refuse: the
 // Kustomization is gone or has recorded no inventory yet, the caller may not
 // read it, or the read failed. Flux may apply the release then, and would undo
-// a live write. A release that its Kustomization applies from a source that
-// is no GitRepository is refused naming that source (nonGitSource).
+// a live write: the answer names mode commit, and the target to name where it
+// finds none. In a namespace of an organization whose path agent-manager does
+// not know, where mode commit takes no target that the caller names, it says
+// why (nameTarget), and, only for labels that the resolver cannot confirm
+// (target.ErrUnconfirmed), to call again once Flux applied the Kustomization:
+// a read that the API server refused, or a source that gives no commit
+// target, stays as it is however often Flux applies it. A release that its
+// Kustomization applies from a source that is no GitRepository is refused
+// naming that source (nonGitSource).
 func (s *Service) gitOpsRefusal(ctx context.Context, st *site, hr *unstructured.Unstructured) error {
 	owner := s.fluxOwnerOf(ctx, st, hr)
 	release, ks := hr.GetNamespace()+"/"+hr.GetName(), hr.GetLabels()[KustomizationNameLabel]
@@ -361,7 +454,15 @@ func (s *Service) gitOpsRefusal(ctx context.Context, st *site, hr *unstructured.
 	if source, ok := nonGitSource(ctx, owner.reader, hr, owner.err); ok {
 		return gitOpsOwnedf("%s: a live write would be undone on the next reconciliation. Change it in that source", source)
 	}
-	return gitOpsOwnedf("HelmRelease %s carries the labels of Flux Kustomization %q, which agent-manager cannot confirm or follow to a commit target (%v): Flux may apply it and undo a live write. Use mode commit, and name the target with repository, branch and path where it finds none", release, ks, owner.err)
+	unconfirmed := fmt.Sprintf("HelmRelease %s carries the labels of Flux Kustomization %q, which agent-manager cannot confirm or follow to a commit target (%v): Flux may apply it and undo a live write", release, ks, owner.err)
+	way := s.nameTarget(ctx, st)
+	switch {
+	case way.none == "":
+		return gitOpsOwnedf("%s. Use mode commit, and %s where it finds none", unconfirmed, way.name)
+	case errors.Is(owner.err, target.ErrUnconfirmed):
+		return gitOpsOwnedf("%s, and %s", unconfirmed, way.or("call again once Flux applied the Kustomization"))
+	}
+	return gitOpsOwnedf("%s, and %s", unconfirmed, way.none)
 }
 
 // releaseOwnership is who applies an agent's release, as the views report it
