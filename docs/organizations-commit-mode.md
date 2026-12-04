@@ -136,10 +136,13 @@ Secret. Commits, over MCP and REST, use the configured RFC 8693 manager App gran
   organization label (`agent-platform.giantswarm.io/organization`) is empty, also
   with the organizations commit mode, and the refusal names that label, not a
   missing mode. In both cases the answers in which agent-manager finds no target
-  ask for no target: labels that cannot be confirmed (`conflict` in mode commit,
-  `gitops_owned` in mode apply) say to call again once Flux applied the
-  Kustomization, and a new agent that no object of the namespace gives a target
-  (`invalid_request`) says to use mode apply; each names the cause. The public
+  ask for no target, and each names the cause: labels that cannot be confirmed
+  (`conflict` in mode commit, `gitops_owned` in mode apply) say to call again once
+  Flux applied the Kustomization; a new agent that no object of the namespace gives
+  a target (`invalid_request`), or whose Namespace's Kustomization moves objects to
+  another namespace (`conflict`), says to use mode apply; and mode apply's refusal
+  of labels whose Kustomization nobody may read, or whose source gives no commit
+  target, gives the cause alone. The public
   namespace keeps its own rule (see [The public path](#the-public-path)), and
   `move_agent` takes no target.
 

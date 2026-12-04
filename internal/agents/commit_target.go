@@ -117,10 +117,13 @@ func (s *Service) nameTarget(ctx context.Context, st *site) targetWay {
 // of an organization: in its public namespace organizationPath's refusal, in
 // its organization namespace requireOrganizationPath's refusal of a named
 // target, each without its way out (noOrganizationPath). Empty for any other
-// site, and where Config.Tenants cannot read the namespace: the answer then
-// names a target as outside an organization, and a write in mode commit has
-// failed on that read already (organizationPath). It is read only for an
-// answer that asks for a target: targetError takes it as a function.
+// site, and where Config.Tenants cannot read the namespace now: the answer
+// then names a target as outside an organization. A write in mode commit that
+// names one reads the namespace again (organizationPath), and is refused
+// where that read fails or finds a namespace of an organization, so no named
+// target is taken there; mode apply's refusal (gitOpsRefusal) reads it here
+// alone. It is read only for an answer that asks for a target: targetError
+// takes it as a function.
 func (s *Service) noNamedTarget(ctx context.Context, st *site, org OrganizationNamespace) string {
 	if st.loc.IsSet() || s.cfg.Tenants == nil {
 		return ""
@@ -431,11 +434,14 @@ func (o fluxOwner) listed() bool {
 // Kustomization is gone or has recorded no inventory yet, the caller may not
 // read it, or the read failed. Flux may apply the release then, and would undo
 // a live write: the answer names mode commit, and the target to name where it
-// finds none; in a namespace of an organization whose path agent-manager does
-// not know, where mode commit takes no target that the caller names, why
-// (nameTarget), and to call again once Flux applied the Kustomization. A
-// release that its Kustomization applies from a source that is no
-// GitRepository is refused naming that source (nonGitSource).
+// finds none. In a namespace of an organization whose path agent-manager does
+// not know, where mode commit takes no target that the caller names, it says
+// why (nameTarget), and, only for labels that the resolver cannot confirm
+// (target.ErrUnconfirmed), to call again once Flux applied the Kustomization:
+// a read that the API server refused, or a source that gives no commit
+// target, stays as it is however often Flux applies it. A release that its
+// Kustomization applies from a source that is no GitRepository is refused
+// naming that source (nonGitSource).
 func (s *Service) gitOpsRefusal(ctx context.Context, st *site, hr *unstructured.Unstructured) error {
 	owner := s.fluxOwnerOf(ctx, st, hr)
 	release, ks := hr.GetNamespace()+"/"+hr.GetName(), hr.GetLabels()[KustomizationNameLabel]
@@ -450,10 +456,13 @@ func (s *Service) gitOpsRefusal(ctx context.Context, st *site, hr *unstructured.
 	}
 	unconfirmed := fmt.Sprintf("HelmRelease %s carries the labels of Flux Kustomization %q, which agent-manager cannot confirm or follow to a commit target (%v): Flux may apply it and undo a live write", release, ks, owner.err)
 	way := s.nameTarget(ctx, st)
-	if way.none != "" {
+	switch {
+	case way.none == "":
+		return gitOpsOwnedf("%s. Use mode commit, and %s where it finds none", unconfirmed, way.name)
+	case errors.Is(owner.err, target.ErrUnconfirmed):
 		return gitOpsOwnedf("%s, and %s", unconfirmed, way.or("call again once Flux applied the Kustomization"))
 	}
-	return gitOpsOwnedf("%s. Use mode commit, and %s where it finds none", unconfirmed, way.name)
+	return gitOpsOwnedf("%s, and %s", unconfirmed, way.none)
 }
 
 // releaseOwnership is who applies an agent's release, as the views report it
