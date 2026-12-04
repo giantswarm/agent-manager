@@ -1454,8 +1454,8 @@ const listedGone = "agent-manager's directory, which it lists, so Flux would fai
 // b, the branch that the write commits to, that does not fit what the
 // commit leaves of agent-manager's directory (fitsDirectory), where the
 // commit does not write that file, whatever kustomization file the base has
-// there; listedAbove found none of another name on b. layout.Build's parent step
-// changes the target path's kustomization.yaml only where the base's must
+// there; listedAbove found none of another name on b. layout.Build's parent
+// step changes the target path's kustomization.yaml only where the base's must
 // gain or lose the directory's entry, so a plan that leaves it was made for
 // a base that fits. Where the directory keeps a file, that base lists the
 // directory there, or in a file of another name (otherName), or has no
@@ -1465,9 +1465,11 @@ const listedGone = "agent-manager's directory, which it lists, so Flux would fai
 // commit removes it, that base does not list it there, and a branch whose
 // kustomization.yaml lists it is refused: after the merge Flux would fail on
 // a directory that does not exist and prune nothing, the agent's release
-// included (listedNow's refusal, for a kustomization.yaml). Where the commit
-// keeps the emptied directory with an empty list (keepDirectory), Flux builds
-// it as nothing whether the file lists it or not. A person can change the
+// included (listedNow's refusal, for a kustomization.yaml). Where the
+// emptied directory stays with a kustomization.yaml, Flux builds it whether
+// the file lists it or not: the commit keeps it with an empty list
+// (keepDirectory), or b has one there where the base has none, and the
+// commit, planned against the base, leaves it as it is. A person can change the
 // head of an open pull request so; a cut branch has a base that changed
 // after the plan read it, for example by the merge of the delete of the
 // directory's last agent, and a call again plans the write against the file
@@ -1479,8 +1481,17 @@ func (b branchRead) stillListed(ctx context.Context, otherName, emptied bool) er
 	if _, planned := b.files[p]; planned {
 		return nil
 	}
-	if kept, planned := b.files[path.Join(b.loc.directory().Path(), layout.KustomizationFile)]; emptied && planned && kept != nil {
-		return nil
+	if emptied {
+		own := path.Join(b.loc.directory().Path(), layout.KustomizationFile)
+		kept, planned := b.files[own]
+		if planned && kept != nil {
+			return nil
+		}
+		if !planned {
+			if stays, err := b.exists(ctx, own); err != nil || stays {
+				return err
+			}
+		}
 	}
 	content, err := b.remote.ReadFile(ctx, b.loc.Repository, b.loc.Branch, p)
 	switch {

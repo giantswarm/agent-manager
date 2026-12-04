@@ -750,17 +750,20 @@ standard manifests a kubectl or GitOps user would apply, returns them on
   too where the write would add a `kustomization.yaml` beside that file, or
   remove the `agent-manager/` directory that it lists: the write's change of
   the directory's kustomization is planned against the base. The other way
-  round, a target path that has a `kustomization.yaml` on that branch that
-  does not list `agent-manager`, where the write does not change that file,
-  is answered `conflict`, whatever kustomization file the base has there: the
-  write, planned against the base, leaves that file as it is, so Flux would
-  not apply the directory. A write that removes the `agent-manager/`
-  directory with its last file is answered `conflict` where that
-  `kustomization.yaml` lists `agent-manager`: Flux would fail on a path that
-  does not exist and prune nothing, the agent's release included. On a head
-  that was cut, call again: the write is then planned against that file, and
-  adds `agent-manager` to it or takes it out. A delete that keeps
-  `agent-manager/kustomization.yaml` with an empty list fits either file.
+  round, for a write that keeps a file in `agent-manager/`, a target path
+  that has a `kustomization.yaml` on that branch that does not list
+  `agent-manager`, where the write does not change that file, is answered
+  `conflict`, whatever kustomization file the base has there: the write,
+  planned against the base, leaves that file as it is, so Flux would not
+  apply the directory. A write that removes the `agent-manager/` directory
+  with its last file is answered `conflict` where that `kustomization.yaml`
+  lists `agent-manager`: Flux would fail on a path that does not exist and
+  prune nothing, the agent's release included. On a head that was cut, call
+  again: the write is then planned against that file, and adds
+  `agent-manager` to it or takes it out. Where `agent-manager/` stays with a
+  `kustomization.yaml` after a delete of its last file (one that the delete
+  keeps with an empty list, or one that only that branch has), either file
+  fits.
   So is a chart source's file that holds more than the chart source on that
   branch, where the write planned against the base removes or rewrites it. A
   dry run reads the base alone.
