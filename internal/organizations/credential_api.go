@@ -592,6 +592,9 @@ func (s *Service) openCredential(ctx context.Context, w *contentWriter, credenti
 		}
 	}
 	status, err := s.cfg.CredentialAPI.Open(ctx, request)
+	if errors.Is(err, client.ErrNamespaceNotServed) {
+		return client.Status{}, namespaceNotServed(w.org)
+	}
 	if err != nil {
 		return client.Status{}, credentialAPIError(err)
 	}
@@ -674,6 +677,16 @@ func (w *contentWriter) recipients(ctx context.Context, path string) ([]string, 
 		return nil, fmt.Errorf("%w: %s of %s names no age recipients for %s", agents.ErrConflict, layout.SOPSConfigFile, w.commit.cfg.Objects.Repository, path)
 	}
 	return recipients, nil
+}
+
+// namespaceNotServed answers a credential that credential-api does not take in org's namespace. An installation's
+// models are in such a namespace until the installation moves them to the Platform public namespace; their keys go
+// through the installation's git until then.
+func namespaceNotServed(org Namespace) error {
+	if org.Scope == scopePlatform {
+		return fmt.Errorf("%w: credential-api does not take credentials in namespace %s, where this installation keeps its models; nothing was written. A platform engineer adds the key as an encrypted Secret in the installation's git, and the model names it with credentialSecret", agents.ErrUnsupported, org.Name)
+	}
+	return fmt.Errorf("%w: credential-api does not take credentials in namespace %s; nothing was written", agents.ErrUnsupported, org.Name)
 }
 
 // credentialAPIError is credential-api's refusal as the tools answer it.

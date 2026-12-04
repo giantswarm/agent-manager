@@ -42,8 +42,11 @@ type fakeCredentialAPI struct {
 	operations map[string]*fakeOperation
 	opened     []client.Request
 	acked      []string
-	token      string
-	server     *httptest.Server
+	// notServed are the namespaces the fake refuses as credential-api refuses one its namespace selector does not
+	// match.
+	notServed map[string]bool
+	token     string
+	server    *httptest.Server
 }
 
 const fakeCredentialToken = "manager-token" // #nosec G101 -- a fixture token
@@ -95,6 +98,12 @@ func (a *fakeCredentialAPI) open(w http.ResponseWriter, r *http.Request) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	a.opened = append(a.opened, request)
+	if a.notServed[request.Namespace] {
+		w.Header().Set("Content-Type", "application/problem+json")
+		w.WriteHeader(http.StatusBadRequest)
+		_ = json.NewEncoder(w).Encode(map[string]any{"type": "https://github.com/giantswarm/credential-api/blob/main/docs/api.md#namespace-not-served", "status": http.StatusBadRequest, "detail": "namespace not served"})
+		return
+	}
 	id := fakeOperationID(request)
 	if existing, ok := a.operations[id]; ok {
 		if !reflect.DeepEqual(existing.request, request) {
