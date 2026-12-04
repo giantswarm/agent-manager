@@ -50,7 +50,7 @@ require (
 )
 
 require (
-	github.com/giantswarm/credential-api/client v0.3.1-0.20261204151811-7c7813702629
+	github.com/giantswarm/credential-api/client v0.3.1-0.20261204161104-082f16083ce8
 	github.com/giantswarm/credential-api/destinations v0.1.0
 )
 

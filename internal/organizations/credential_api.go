@@ -248,8 +248,6 @@ func destinationList(ctx context.Context, c kube.Client, ns string) (destination
 
 // committedList is the destination list a commit-mode write starts from: the
 // list file in the content path where git carries one, else the live list.
-// An organization namespace without either is refused: a list committed with
-// one entry would stand in for the one the platform creates.
 func (w *contentWriter) committedList(ctx context.Context, live destinations.List) (destinations.List, error) {
 	file, err := w.commit.read(ctx, w.listFile())
 	if err != nil {
@@ -261,17 +259,8 @@ func (w *contentWriter) committedList(ctx context.Context, live destinations.Lis
 		return listOf(data), nil
 	case live != nil:
 		return live, nil
-	case w.org.Scope == scopePlatform:
-		return destinations.List{}, nil
 	}
-	return nil, noDestinationList(w.org.Name)
-}
-
-// noDestinationList answers a credential in ns, which has no destination
-// list: credential-api refuses every save there until the platform creates
-// the list.
-func noDestinationList(ns string) error {
-	return fmt.Errorf("%w: the platform has not set namespace %s up for credentials yet: it has no ConfigMap %s, and credential-api refuses to save a credential without it; nothing was written. Ask a platform engineer to set the namespace up", agents.ErrConflict, ns, destinations.ConfigMapName)
+	return destinations.List{}, nil
 }
 
 func listOf(data map[string]string) destinations.List {
@@ -344,11 +333,10 @@ func (s *Service) landResource(ctx context.Context, w *contentWriter, writes []w
 	if err != nil {
 		return err
 	}
-	liveList, err := destinationList(ctx, caller, w.org.Name)
+	list, err := destinationList(ctx, caller, w.org.Name)
 	if err != nil {
 		return err
 	}
-	list := liveList
 	if w.mode == agents.ModeCommit {
 		if list, err = w.committedList(ctx, list); err != nil {
 			return err
@@ -376,7 +364,7 @@ func (s *Service) landResource(ctx context.Context, w *contentWriter, writes []w
 		if step != stepAllow {
 			uses = append(uses, usesOf(others, credential.Secret)...)
 		}
-		status, err := s.openCredential(ctx, w, *credential, step, uses, title, liveList != nil)
+		status, err := s.openCredential(ctx, w, *credential, step, uses, title)
 		if err != nil {
 			return err
 		}
@@ -574,11 +562,8 @@ func reusableCredential(ctx context.Context, caller kube.Client, ns string, list
 }
 
 // openCredential opens, or finds again, the credential-api operation of the
-// call in ctx for credential. listed says whether the namespace has its live
-// destination list, without which credential-api refuses the person's save:
-// an operation that is not complete there is refused, after credential-api
-// answered whether it serves the namespace at all.
-func (s *Service) openCredential(ctx context.Context, w *contentWriter, credential Credential, step credentialStep, uses []credentialUse, title string, listed bool) (client.Status, error) {
+// call in ctx for credential.
+func (s *Service) openCredential(ctx context.Context, w *contentWriter, credential Credential, step credentialStep, uses []credentialUse, title string) (client.Status, error) {
 	if s.cfg.CredentialAPI == nil {
 		return client.Status{}, errNoCredentialAPI
 	}
@@ -614,11 +599,11 @@ func (s *Service) openCredential(ctx context.Context, w *contentWriter, credenti
 	if errors.Is(err, client.ErrNamespaceNotServed) {
 		return client.Status{}, namespaceNotServed(w.org)
 	}
+	if errors.Is(err, client.ErrDestinationListMissing) {
+		return client.Status{}, destinationListMissing(w.org)
+	}
 	if err != nil {
 		return client.Status{}, credentialAPIError(err)
-	}
-	if !listed && status.State != client.StateComplete {
-		return client.Status{}, noDestinationList(w.org.Name)
 	}
 	return status, nil
 }
@@ -725,6 +710,13 @@ func namespaceNotServed(org Namespace) error {
 		return fmt.Errorf("%w: credential-api does not take credentials in namespace %s, where this installation keeps its models; nothing was written. A platform engineer adds the key as an encrypted Secret in the installation's git, and the model names it with credentialSecret", agents.ErrUnsupported, org.Name)
 	}
 	return fmt.Errorf("%w: credential-api does not take credentials in namespace %s; nothing was written", agents.ErrUnsupported, org.Name)
+}
+
+// destinationListMissing answers a credential in org's namespace, which has
+// no destination list yet: credential-api opens no operation there until the
+// platform creates the list.
+func destinationListMissing(org Namespace) error {
+	return fmt.Errorf("%w: the platform has not set namespace %s up for credentials yet: it has no ConfigMap %s; nothing was written. Ask a platform engineer to set the namespace up", agents.ErrConflict, org.Name, destinations.ConfigMapName)
 }
 
 // credentialAPIError is credential-api's refusal as the tools answer it.

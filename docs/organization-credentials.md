@@ -42,10 +42,8 @@ them (defaults included). The call then answers pending, writing nothing:
   the credential credential-api wrote.
 
 The platform creates each namespace's `credential-destinations` list;
-credential-api refuses to save a credential in a namespace without it. Where the namespace
-has no live list, a write that needs a person is refused with `conflict` and
-writes nothing, as is a commit-mode write in an organization namespace with
-neither a live list nor `destinations.yaml`.
+credential-api opens no operation in a namespace without it, and a write that
+needs a person there is refused with `conflict`, writing nothing.
 
 A connector's credential cannot be entered or allowed yet: neither
 credential-api nor the destination admission policy knows `RemoteMCPServer`

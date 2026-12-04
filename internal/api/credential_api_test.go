@@ -120,20 +120,20 @@ func mustJSON(t *testing.T, value any) string {
 }
 
 // In commit mode a namespace with neither a live destination list nor a list
-// file in git is refused before any operation opens.
+// file in git is refused: credential-api opens no operation there.
 func TestCommitModeWithoutADestinationListIsRefused(t *testing.T) {
 	fixture, forge := commitFixture(t, nil)
 	require.NoError(t, fixture.dyn.Tracker().Delete(configMapGVR, orgNS, destinations.ConfigMapName))
 	text, failed := fixture.call(t, ToolSetOrganizationModel, modelArguments(map[string]any{"mode": "commit"}))
 	require.True(t, failed, text)
 	require.True(t, strings.HasPrefix(text, "conflict:"), text)
-	require.Contains(t, text, "has no ConfigMap "+destinations.ConfigMapName)
-	require.Empty(t, fixture.credentials.opened)
+	require.Contains(t, text, "the platform has not set namespace "+orgNS+" up for credentials yet")
+	require.Empty(t, fixture.credentials.operations)
 	require.Empty(t, forge.PullRequests())
 }
 
 // A namespace the platform has not set up, without its destination list, is
-// refused: credential-api would refuse the person's save there.
+// refused: credential-api opens no operation there.
 func TestANamespaceWithoutADestinationListIsRefused(t *testing.T) {
 	fixture := newOrgFixture(t)
 	text, failed := fixture.call(t, ToolSetOrganizationModel, modelArguments(nil))
@@ -141,6 +141,8 @@ func TestANamespaceWithoutADestinationListIsRefused(t *testing.T) {
 	require.True(t, strings.HasPrefix(text, "conflict:"), text)
 	require.Contains(t, text, "the platform has not set namespace "+orgNS+" up for credentials yet")
 	require.Nil(t, fixture.get(t, mcGVR, orgNS, "claude"))
+	require.Len(t, fixture.credentials.opened, 1)
+	require.Empty(t, fixture.credentials.operations)
 }
 
 // A new credential of the model's own name reuses a credential the list

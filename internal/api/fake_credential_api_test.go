@@ -47,8 +47,11 @@ type fakeCredentialAPI struct {
 	// notServed are the namespaces the fake refuses as credential-api refuses one its namespace selector does not
 	// match.
 	notServed map[string]bool
-	token     string
-	server    *httptest.Server
+	// dyn is the API server whose credential-destinations lists the fake
+	// requires, as credential-api requires one to open an operation.
+	dyn    *dynamicfake.FakeDynamicClient
+	token  string
+	server *httptest.Server
 }
 
 const fakeCredentialToken = "manager-token" // #nosec G101 -- a fixture token
@@ -106,6 +109,12 @@ func (a *fakeCredentialAPI) open(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/problem+json")
 		w.WriteHeader(http.StatusBadRequest)
 		_ = json.NewEncoder(w).Encode(map[string]any{"type": "https://github.com/giantswarm/credential-api/blob/main/docs/api.md#namespace-not-served", "status": http.StatusBadRequest, "detail": "namespace not served"})
+		return
+	}
+	if _, err := a.dyn.Tracker().Get(configMapGVR, request.Namespace, destinations.ConfigMapName); err != nil {
+		w.Header().Set("Content-Type", "application/problem+json")
+		w.WriteHeader(http.StatusConflict)
+		_ = json.NewEncoder(w).Encode(map[string]any{"type": "https://github.com/giantswarm/credential-api/blob/main/docs/api.md#destination-list-missing", "status": http.StatusConflict, "detail": "destination list missing"})
 		return
 	}
 	id := fakeOperationID(request)
