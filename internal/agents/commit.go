@@ -1628,21 +1628,24 @@ func (c *agentCommit) kustomizeAgrees(ctx context.Context, change commit.Change,
 		return nil
 	}
 	dir := c.loc.directory().Path()
-	leaves := "leave that file as it is"
+	// A plan that writes the file adds the entry to its first resources key
+	// where the directory keeps a file: one key is enough, and the directory
+	// may not exist on the base yet, as for the first create of the path.
+	leaves, keep := "leave that file as it is", "Keep one resources key that lists "+CommitDirectory+", then call again"
 	if written {
-		leaves = "change only that file's first resources key"
+		leaves, keep = "change only that file's first resources key", "Keep one resources key, then call again: agent-manager then lists its directory there"
 	}
 	if emptied {
 		return conflictf("%s in %s on %s lists agent-manager's directory %s as Kustomize reads it, and this write would %s and remove %s: agent-manager takes the directory out only of the first resources key, as %s or ./%s/, and Kustomize also reads a later resources key, the bases and other forms of the entry. Take %s out of %s, then call again; nothing was written", p, c.loc.Repository, c.loc.Branch, dir, leaves, listedGone, CommitDirectory, CommitDirectory, CommitDirectory, p)
 	}
-	return conflictf("%s in %s on %s does not list agent-manager's directory %s as Kustomize reads it, and this write would %s, so Flux would not apply the directory: agent-manager reads only the first resources key, and Kustomize reads the last. Keep one resources key that lists %s, then call again; nothing was written", p, c.loc.Repository, c.loc.Branch, dir, leaves, CommitDirectory)
+	return conflictf("%s in %s on %s does not list agent-manager's directory %s as Kustomize reads it, and this write would %s, so Flux would not apply the directory: agent-manager reads only the first resources key, and Kustomize reads the last. %s; nothing was written", p, c.loc.Repository, c.loc.Branch, dir, leaves, keep)
 }
 
 // fitsDirectory reports whether content, the target path's
-// kustomization.yaml that a commit leaves as it is, fits what the commit
-// leaves of agent-manager's directory, as Kustomize reads the file
-// (listsCommitDirectory): it lists
-// the directory while the directory keeps a file, and does not list it
+// kustomization.yaml that a commit leaves (as it is, or as the plan writes
+// it), fits what the commit leaves of agent-manager's directory, as
+// Kustomize reads the file (listsCommitDirectory): it lists the directory
+// while the directory keeps a file, and does not list it
 // where the commit removes the directory (removed). A file that does not
 // parse lists nothing: Flux cannot build it either.
 func fitsDirectory(content []byte, removed bool) bool {
@@ -1714,20 +1717,23 @@ func (c *agentCommit) ownKustomization(ctx context.Context) error {
 // does not exist before it prunes the agent's release. Kustomize builds an
 // empty list as nothing. Where the plan empties the directory (emptied) and
 // the base has no kustomization.yaml there for it to keep, the write is
-// refused, also on a dry run, naming listedIn: the commit would leave the
-// directory to git, which keeps no empty one, and Kustomize builds a
-// directory that a kustomization file lists only from the directory's own
-// kustomization file, so Flux cannot build that path now either. agent-manager
-// creates no kustomization.yaml that the person did not write: the way out
-// is to take agent-manager out of listedIn, or to add the directory's
-// kustomization.yaml.
+// refused, also on a dry run, naming listedIn: Kustomize builds a directory
+// that a kustomization file lists only from the directory's own
+// kustomization file, so Flux cannot build that path now either, and
+// agent-manager creates no kustomization.yaml that the person did not
+// write. layout.Build counts the directory as emptied wherever it has no
+// kustomization.yaml and the write writes nothing there, whatever other
+// files it holds. The way out is to add the directory's kustomization.yaml,
+// which lets Kustomize build the path again. Taking agent-manager out of
+// listedIn is not one: listedAbove then refuses every write, and Flux
+// prunes the directory's other agents.
 func (c *agentCommit) keepDirectory(ctx context.Context, change *commit.Change, files []layout.File, listedIn string, emptied bool) ([]layout.File, error) {
 	own := path.Join(c.loc.directory().Path(), layout.KustomizationFile)
 	content, present := change.Files[own]
 	switch {
 	case emptied && !present:
 		dir := c.loc.directory().Path()
-		return nil, conflictf("%s in %s on %s lists agent-manager's directory %s, which has no %s, and this write removes files of that directory: agent-manager keeps the directory after its last file only with an empty %s, and Kustomize builds a directory that a kustomization file lists only from the directory's own kustomization file. Take %s out of %s, or add a %s to %s that lists its files, then call again; nothing was written", listedIn, c.loc.Repository, c.loc.Branch, dir, layout.KustomizationFile, layout.KustomizationFile, CommitDirectory, listedIn, layout.KustomizationFile, dir)
+		return nil, conflictf("%s in %s on %s lists agent-manager's directory %s, which has no %s, and this write removes files of that directory: agent-manager keeps the directory after its last file only with an empty %s, and Kustomize builds a directory that a kustomization file lists only from the directory's own kustomization file. Add a %s to %s that lists its files, then call again; nothing was written", listedIn, c.loc.Repository, c.loc.Branch, dir, layout.KustomizationFile, layout.KustomizationFile, layout.KustomizationFile, dir)
 	case !present || content != nil:
 		return files, nil
 	}

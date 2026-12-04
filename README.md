@@ -720,7 +720,9 @@ standard manifests a kubectl or GitOps user would apply, returns them on
   `agent-manager` or `./agent-manager/`, and Kustomize reads the last key,
   the `bases` and other forms of the entry. Where the write keeps files in
   `agent-manager/` and Kustomize does not read the entry, keep one
-  `resources` key that lists `agent-manager`; where the write removes the
+  `resources` key that lists `agent-manager` (where the write changes the
+  file, one `resources` key: agent-manager then lists its directory there);
+  where the write removes the
   directory and Kustomize reads an entry that agent-manager does not take
   out, take `agent-manager` out of the file. Where a `kustomization.yml` or
   `Kustomization` lists the directory, a
@@ -728,9 +730,10 @@ standard manifests a kubectl or GitOps user would apply, returns them on
   empty list, so Flux builds the directory and prunes the release. Where
   `agent-manager/` has no `kustomization.yaml` there, a write that removes
   its files is answered `conflict`, also on a dry run: Kustomize builds a
-  listed directory only from its own kustomization file, and agent-manager
-  writes none that you did not. Take `agent-manager` out of that file, or
-  add an `agent-manager/kustomization.yaml` that lists the directory's files. A
+  listed directory only from its own kustomization file, so Flux cannot
+  build the path now either, and agent-manager writes none that you did
+  not. Add an `agent-manager/kustomization.yaml` that lists the directory's
+  files, then call again. A
   `kustomization.yml` or `Kustomization` in `agent-manager/` itself is refused
   the same way: agent-manager would add a `kustomization.yaml` beside it. A
   Kustomization that does not prune leaves a removed release in
