@@ -59,6 +59,17 @@ const (
 	stepAllow
 )
 
+// action is credential-api's action for step.
+func (step credentialStep) action() string {
+	switch step {
+	case stepReplace:
+		return client.ActionReplace
+	case stepAllow:
+		return client.ActionAllow
+	}
+	return client.ActionEnter
+}
+
 // newCredentialStem is the name a new credential of an object of kind starts
 // with; credential-api appends a dash and five random characters.
 func newCredentialStem(kind, name string) string {
@@ -238,8 +249,7 @@ func destinationList(ctx context.Context, c kube.Client, ns string) (destination
 // committedList is the destination list a commit-mode write starts from: the
 // list file in the content path where git carries one, else the live list.
 // An organization namespace without either is refused: a list committed with
-// one entry would stand in for the one credential-api derives from the
-// namespace's objects.
+// one entry would stand in for the one the platform creates.
 func (w *contentWriter) committedList(ctx context.Context, live destinations.List) (destinations.List, error) {
 	file, err := w.commit.read(ctx, w.listFile())
 	if err != nil {
@@ -254,7 +264,14 @@ func (w *contentWriter) committedList(ctx context.Context, live destinations.Lis
 	case w.org.Scope == scopePlatform:
 		return destinations.List{}, nil
 	}
-	return nil, fmt.Errorf("%w: namespace %s has no ConfigMap %s yet, and %s has no %s: credential-api creates the list from the namespace's objects; call again in a minute", agents.ErrConflict, w.org.Name, destinations.ConfigMapName, w.commit.cfg.Objects.Repository, w.listFile())
+	return nil, noDestinationList(w.org.Name)
+}
+
+// noDestinationList answers a credential in ns, which has no destination
+// list: credential-api refuses every save there until the platform creates
+// the list.
+func noDestinationList(ns string) error {
+	return fmt.Errorf("%w: the platform has not set namespace %s up for credentials yet: it has no ConfigMap %s, and credential-api refuses to save a credential without it; nothing was written. Ask a platform engineer to set the namespace up", agents.ErrConflict, ns, destinations.ConfigMapName)
 }
 
 func listOf(data map[string]string) destinations.List {
@@ -327,10 +344,11 @@ func (s *Service) landResource(ctx context.Context, w *contentWriter, writes []w
 	if err != nil {
 		return err
 	}
-	list, err := destinationList(ctx, caller, w.org.Name)
+	liveList, err := destinationList(ctx, caller, w.org.Name)
 	if err != nil {
 		return err
 	}
+	list := liveList
 	if w.mode == agents.ModeCommit {
 		if list, err = w.committedList(ctx, list); err != nil {
 			return err
@@ -358,7 +376,7 @@ func (s *Service) landResource(ctx context.Context, w *contentWriter, writes []w
 		if step != stepAllow {
 			uses = append(uses, usesOf(others, credential.Secret)...)
 		}
-		status, err := s.openCredential(ctx, w, *credential, step, uses, title)
+		status, err := s.openCredential(ctx, w, *credential, step, uses, title, liveList != nil)
 		if err != nil {
 			return err
 		}
@@ -556,8 +574,11 @@ func reusableCredential(ctx context.Context, caller kube.Client, ns string, list
 }
 
 // openCredential opens, or finds again, the credential-api operation of the
-// call in ctx for credential.
-func (s *Service) openCredential(ctx context.Context, w *contentWriter, credential Credential, step credentialStep, uses []credentialUse, title string) (client.Status, error) {
+// call in ctx for credential. listed says whether the namespace has its live
+// destination list, without which credential-api refuses the person's save:
+// an operation that is not complete there is refused, after credential-api
+// answered whether it serves the namespace at all.
+func (s *Service) openCredential(ctx context.Context, w *contentWriter, credential Credential, step credentialStep, uses []credentialUse, title string, listed bool) (client.Status, error) {
 	if s.cfg.CredentialAPI == nil {
 		return client.Status{}, errNoCredentialAPI
 	}
@@ -570,15 +591,13 @@ func (s *Service) openCredential(ctx context.Context, w *contentWriter, credenti
 		return client.Status{}, err
 	}
 	request := client.Request{
-		RequestID:        requestID,
-		Person:           client.Person{Issuer: person.Issuer, Subject: person.ID},
-		Organization:     w.org.Organization,
-		Namespace:        w.org.Name,
-		Secret:           credential.Secret,
-		Mode:             w.mode,
-		Replace:          step == stepReplace,
-		DestinationsOnly: step == stepAllow,
-		Description:      title,
+		RequestID:   requestID,
+		Person:      client.Person{Issuer: person.Issuer, Subject: person.ID},
+		Namespace:   w.org.Name,
+		Secret:      credential.Secret,
+		Mode:        w.mode,
+		Action:      step.action(),
+		Description: title,
 	}
 	for _, use := range uses {
 		request.Consumers = append(request.Consumers, use.consumer)
@@ -597,6 +616,9 @@ func (s *Service) openCredential(ctx context.Context, w *contentWriter, credenti
 	}
 	if err != nil {
 		return client.Status{}, credentialAPIError(err)
+	}
+	if !listed && status.State != client.StateComplete {
+		return client.Status{}, noDestinationList(w.org.Name)
 	}
 	return status, nil
 }
@@ -634,6 +656,21 @@ func (s *Service) receiveFile(ctx context.Context, w *contentWriter, status clie
 	return nil
 }
 
+// googleServiceAccountKeySchema is the JSON Schema 2020-12 a Google service
+// account key file matches.
+var googleServiceAccountKeySchema = json.RawMessage(`{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "required": ["type", "project_id", "private_key_id", "private_key", "client_email"],
+  "properties": {
+    "type": {"const": "service_account"},
+    "project_id": {"type": "string"},
+    "private_key_id": {"type": "string"},
+    "private_key": {"type": "string"},
+    "client_email": {"type": "string"}
+  }
+}`)
+
 // credentialFields asks for every key the uses read, key at least: a Google
 // service account key file for a Vertex AI model, a text value otherwise.
 func credentialFields(key string, uses []credentialUse) client.Fields {
@@ -642,7 +679,8 @@ func credentialFields(key string, uses []credentialUse) client.Fields {
 		field := fields.Properties[name]
 		field.WriteOnly = true
 		if keyFile {
-			field.Type, field.Format, field.Title, field.MaxLength = "file", client.FormatGoogleServiceAccount, "Google service account key", 64*1024
+			field.Type, field.Title, field.MaxLength = "file", "Google service account key", 64*1024
+			field.ContentMediaType, field.ContentSchema = client.MediaTypeJSON, googleServiceAccountKeySchema
 		} else if field.Type == "" {
 			field.Type, field.Title = "string", name
 		}

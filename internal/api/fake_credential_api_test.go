@@ -7,9 +7,11 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
+	"slices"
 	"strconv"
 	"sync"
 	"testing"
@@ -91,7 +93,9 @@ func fakeOperationID(request client.Request) string {
 
 func (a *fakeCredentialAPI) open(w http.ResponseWriter, r *http.Request) {
 	var request client.Request
-	if json.NewDecoder(r.Body).Decode(&request) != nil || request.RequestID == "" || request.Person.Subject == "" || len(request.Consumers) == 0 {
+	if json.NewDecoder(r.Body).Decode(&request) != nil || request.RequestID == "" || request.Person.Subject == "" || len(request.Consumers) == 0 ||
+		!slices.Contains([]string{client.ActionEnter, client.ActionReplace, client.ActionAllow}, request.Action) ||
+		(request.Action == client.ActionAllow) != (len(request.Fields.Properties) == 0) {
 		problem(w, http.StatusBadRequest, "invalid credential request")
 		return
 	}
@@ -114,7 +118,7 @@ func (a *fakeCredentialAPI) open(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	name := request.Secret
-	if !request.Replace && !request.DestinationsOnly {
+	if request.Action == client.ActionEnter {
 		name += "-x7k2q"
 	}
 	operation := &fakeOperation{request: request, status: client.Status{ID: id, State: client.StatePending, Mode: request.Mode, URL: "https://credentials.example.com/credentials/" + id, Secret: name}}
@@ -195,34 +199,35 @@ func (a *fakeCredentialAPI) pending(t *testing.T) *fakeOperation {
 
 // save is the person's save of the one pending operation with value: in
 // apply mode the Secret and its list entry land in the fake API server, in
-// commit mode the encrypted file waits for the manager.
+// commit mode the encrypted file waits for the manager. As credential-api, it
+// needs the namespace's destination list.
 func (a *fakeCredentialAPI) save(t *testing.T, dyn *dynamicfake.FakeDynamicClient, value string) *fakeOperation {
 	t.Helper()
 	operation := a.pending(t)
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	request := operation.request
+	object, err := dyn.Tracker().Get(configMapGVR, request.Namespace, destinations.ConfigMapName)
+	require.NoError(t, err, "credential-api refuses a save in a namespace without its destination list")
+	data, _, _ := unstructured.NestedStringMap(object.(*unstructured.Unstructured).Object, "data")
 	list := destinations.List{}
-	if object, err := dyn.Tracker().Get(configMapGVR, request.Namespace, destinations.ConfigMapName); err == nil {
-		data, _, _ := unstructured.NestedStringMap(object.(*unstructured.Unstructured).Object, "data")
-		list = destinations.List(data)
-	}
+	maps.Copy(list, data)
 	var sent []string
 	for _, consumer := range request.Consumers {
 		sent = append(sent, consumer.Destinations...)
 	}
-	if request.DestinationsOnly {
+	if request.Action == client.ActionAllow {
 		sent = append(sent, list.Entry(operation.status.Secret)...)
 	}
 	require.NoError(t, list.Set(operation.status.Secret, sent))
 	operation.status.State, operation.status.Destinations = client.StateComplete, list.Entry(operation.status.Secret)
-	data := map[string][]byte{}
+	values := map[string][]byte{}
 	for key := range request.Fields.Properties {
-		data[key] = []byte(value)
+		values[key] = []byte(value)
 	}
 	if request.Mode == client.ModeCommit {
-		if !request.DestinationsOnly {
-			file, err := sopsenc.EncryptSecret(sopsenc.Secret{Name: operation.status.Secret, Namespace: request.Namespace, Data: data}, request.Recipients)
+		if request.Action != client.ActionAllow {
+			file, err := sopsenc.EncryptSecret(sopsenc.Secret{Name: operation.status.Secret, Namespace: request.Namespace, Data: values}, request.Recipients)
 			require.NoError(t, err)
 			operation.file, operation.status.FileState = file, client.FileWaiting
 		}
@@ -232,15 +237,13 @@ func (a *fakeCredentialAPI) save(t *testing.T, dyn *dynamicfake.FakeDynamicClien
 	for secret, entry := range list {
 		entries[secret] = entry
 	}
-	object := &unstructured.Unstructured{Object: map[string]any{"apiVersion": "v1", "kind": "ConfigMap", "metadata": map[string]any{"name": destinations.ConfigMapName, "namespace": request.Namespace}, "data": entries}}
-	if dyn.Tracker().Update(configMapGVR, object, request.Namespace) != nil {
-		require.NoError(t, dyn.Tracker().Create(configMapGVR, object, request.Namespace))
-	}
-	if request.DestinationsOnly {
+	require.NoError(t, unstructured.SetNestedMap(object.(*unstructured.Unstructured).Object, entries, "data"))
+	require.NoError(t, dyn.Tracker().Update(configMapGVR, object, request.Namespace))
+	if request.Action == client.ActionAllow {
 		return operation
 	}
 	encoded := map[string]any{}
-	for key, raw := range data {
+	for key, raw := range values {
 		encoded[key] = base64.StdEncoding.EncodeToString(raw)
 	}
 	secret := &unstructured.Unstructured{Object: map[string]any{"apiVersion": "v1", "kind": "Secret", "type": "Opaque", "metadata": map[string]any{"name": operation.status.Secret, "namespace": request.Namespace, "resourceVersion": "1"}, "data": encoded}}

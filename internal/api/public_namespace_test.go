@@ -220,6 +220,7 @@ func TestPublicReachesThePublicNamespaceOnEveryTool(t *testing.T) {
 	for _, tool := range names {
 		t.Run(tool, func(t *testing.T) {
 			f := newPublicFixture(t, model("claude", false), in(model("claude", false), pubNS), gh, in(gh, pubNS), claudeSecret.DeepCopy())
+			ensureDestinationLists(t, f)
 			ctrl := withSessionTools(t, f)
 			createSRE(t, f)
 			clearActions(f)
@@ -506,7 +507,6 @@ func TestThePublicNamespacesModelKeyIsSavedThere(t *testing.T) {
 	assert.True(t, result.Public)
 	require.Len(t, f.credentials.opened, 1)
 	assert.Equal(t, pubNS, f.credentials.opened[0].Namespace)
-	assert.Equal(t, "payments", f.credentials.opened[0].Organization)
 
 	operation := f.credentials.save(t, f.dyn, "synthetic-credential")
 	text, failed := f.call(t, ToolSetOrganizationModel, modelArguments(map[string]any{"public": true}))

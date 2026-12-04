@@ -52,11 +52,9 @@ func TestANewCredentialIsEnteredOnCredentialAPIsPageThenTheObjectIsWritten(t *te
 
 	require.Len(t, fixture.credentials.opened, 1)
 	request := fixture.credentials.opened[0]
-	require.False(t, request.Replace)
-	require.False(t, request.DestinationsOnly)
+	require.Equal(t, client.ActionEnter, request.Action)
 	require.Equal(t, "tenant-credential-modelconfig-claude", request.Secret)
 	require.Equal(t, client.ModeApply, request.Mode)
-	require.Equal(t, "payments", request.Organization)
 	require.Equal(t, orgNS, request.Namespace)
 	require.Equal(t, client.Person{Issuer: "https://identity.example.com", Subject: "a"}, request.Person)
 	require.Equal(t, []client.Consumer{{Kind: "ModelConfig", Name: "claude", Destinations: []string{"provider:Anthropic"}}}, request.Consumers)
@@ -134,6 +132,17 @@ func TestCommitModeWithoutADestinationListIsRefused(t *testing.T) {
 	require.Empty(t, forge.PullRequests())
 }
 
+// A namespace the platform has not set up, without its destination list, is
+// refused: credential-api would refuse the person's save there.
+func TestANamespaceWithoutADestinationListIsRefused(t *testing.T) {
+	fixture := newOrgFixture(t)
+	text, failed := fixture.call(t, ToolSetOrganizationModel, modelArguments(nil))
+	require.True(t, failed, text)
+	require.True(t, strings.HasPrefix(text, "conflict:"), text)
+	require.Contains(t, text, "the platform has not set namespace "+orgNS+" up for credentials yet")
+	require.Nil(t, fixture.get(t, mcGVR, orgNS, "claude"))
+}
+
 // A new credential of the model's own name reuses a credential the list
 // already allows where the model sends it: no operation opens, and the model
 // names that credential.
@@ -188,8 +197,7 @@ func TestAnExistingCredentialIsAllowedForANewDestination(t *testing.T) {
 
 	require.Len(t, fixture.credentials.opened, 1)
 	request := fixture.credentials.opened[0]
-	require.True(t, request.DestinationsOnly)
-	require.False(t, request.Replace)
+	require.Equal(t, client.ActionAllow, request.Action)
 	require.Empty(t, request.Fields.Properties)
 	require.Equal(t, "tenant-credential-shared", request.Secret)
 	require.Equal(t, []client.Consumer{{Kind: "ModelConfig", Name: "claude", Destinations: []string{"provider:Anthropic"}}}, request.Consumers)
