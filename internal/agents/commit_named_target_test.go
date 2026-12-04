@@ -509,7 +509,15 @@ func TestAnOrganizationNamespaceTakesOnlyItsContentPathAsANamedTarget(t *testing
 // pull request there, although git holds the release's file. A target that a
 // Kustomization gives stays: the Kustomization flux-system/pay lists first,
 // and each write goes to its target, named or not; another target named is
-// refused, naming the found one.
+// refused, naming the found one. Where agent-manager finds no target, no
+// answer asks the caller to name one, which would be refused: labels that
+// cannot be confirmed (the Kustomization flux-system/pay is gone), in mode
+// commit and in mode apply's refusal, a new agent that no object of the
+// namespace gives a target, and one whose Namespace's Kustomization moves
+// objects elsewhere keep their codes and name the organizations commit mode,
+// with the way out that holds; mode apply's refusal of labels whose
+// Kustomization the caller may not read gives no call again, which would not
+// change it (giantswarm/agent-manager#577).
 func TestAnOrganizationNamespaceWithoutTheOrganizationsCommitModeTakesNoNamedTarget(t *testing.T) {
 	// withoutCommitMode is what the organizations service answers for every
 	// namespace without the organizations commit mode
@@ -590,6 +598,59 @@ func TestAnOrganizationNamespaceWithoutTheOrganizationsCommitModeTakesNoNamedTar
 			assert.Equal(t, "tenants/pay/agent-manager", found.Directory)
 			assert.Equal(t, "flux-system/pay", found.Kustomization)
 			require.Len(t, fake.PullRequests(), 1)
+		})
+	}
+
+	gone := map[string]any{KustomizationNameLabel: "pay", KustomizationNamespaceLabel: "flux-system"}
+	const retry = ": call again once Flux applied the Kustomization"
+	for _, tc := range []struct {
+		name   string
+		labels map[string]any
+		setup  func(*testing.T, *fixture)
+		// tool is the write of writes, in mode.
+		tool int
+		mode string
+		code error
+		// wayOut is what the answer leaves the caller after the cause; empty
+		// where no call again changes the answer.
+		wayOut string
+	}{
+		{"labels that cannot be confirmed/update_agent", gone, nil, 0, ModeCommit, ErrConflict, retry},
+		{"labels that cannot be confirmed/delete_agent", gone, nil, 1, ModeCommit, ErrConflict, retry},
+		{"labels that cannot be confirmed/create_agent", gone, nil, 2, ModeCommit, ErrConflict, retry},
+		{"no object of the namespace gives a target/create_agent", nil, nil, 2, ModeCommit, ErrInvalid, ": use mode apply"},
+		{"a Kustomization that moves the Namespace's objects elsewhere/create_agent", nil, func(t *testing.T, f *fixture) {
+			mustCreate(t, f, ksGVR, &unstructured.Unstructured{Object: map[string]any{
+				"apiVersion": "kustomize.toolkit.fluxcd.io/v1", "kind": "Kustomization",
+				"metadata": map[string]any{"name": "pay", "namespace": "flux-system"},
+				"spec":     map[string]any{"path": "./tenants/pay", "prune": true, "targetNamespace": "elsewhere", "sourceRef": map[string]any{"kind": "GitRepository", "name": "fleet"}},
+				"status":   fluxInventory(namespaceID(orgNS)),
+			}})
+			mustCreate(t, f, namespaceGVR, &unstructured.Unstructured{Object: map[string]any{
+				"apiVersion": "v1", "kind": "Namespace",
+				"metadata": map[string]any{"name": orgNS, "labels": gone},
+			}})
+		}, 2, ModeCommit, ErrConflict, ": use mode apply"},
+		{"labels that cannot be confirmed/mode apply/update_agent", gone, nil, 0, ModeApply, ErrGitOpsOwned, retry},
+		{"labels of a Kustomization that the caller may not read/mode apply/update_agent", gone, func(_ *testing.T, f *fixture) {
+			refuse(f, "get", ksGVR)
+		}, 0, ModeApply, ErrGitOpsOwned, ""},
+	} {
+		t.Run("no target found/"+tc.name, func(t *testing.T) {
+			f, fake, ctx := unfoundReleaseFixture(t, tc.labels)
+			f.svc.cfg.OrganizationContent = withoutCommitMode
+			if tc.setup != nil {
+				tc.setup(t, f)
+			}
+
+			_, err := writes[tc.tool].write(ctx, f.svc, WriteOptions{Mode: tc.mode})
+			require.ErrorIs(t, err, tc.code)
+			assert.Contains(t, err.Error(), "in the organization namespace "+orgNS+", mode commit takes a target that you name only where agent-manager finds none, and then only the organization's content path, which only the organizations commit mode names (tenants.commit.repository), and this installation has none"+tc.wayOut)
+			assert.NotContains(t, err.Error(), "repository, branch and path", "no answer asks for a target that would be refused")
+			if tc.wayOut == "" {
+				assert.NotContains(t, err.Error(), "call again", "a refused read stays refused however often Flux applies the Kustomization")
+			}
+			assert.Empty(t, fake.PullRequests())
 		})
 	}
 }

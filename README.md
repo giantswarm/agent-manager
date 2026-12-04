@@ -625,7 +625,12 @@ standard manifests a kubectl or GitOps user would apply, returns them on
   path (see [Organizations in commit mode](docs/organizations-commit-mode.md)).
   Without the organizations commit mode (`tenants.commit.repository`), which
   names that path, an organization namespace takes no target that the caller
-  names (`unsupported`), and mode commit refuses a public namespace.
+  names (`unsupported`), and mode commit refuses a public namespace. So it is
+  in a namespace whose organization label
+  (`agent-platform.giantswarm.io/organization`) is empty, and the refusal names
+  that label. There the answers in which agent-manager finds no target ask for
+  none: they keep their code and name the cause, with the way out that holds
+  (call again once Flux applied the Kustomization, or use mode apply).
   A Flux read that fails, a refused one included, is
   answered as without a named target, and so is a release whose Kustomization's
   source gives no GitHub target. For a new agent outside an organization, the

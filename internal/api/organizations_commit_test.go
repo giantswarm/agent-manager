@@ -5,6 +5,7 @@ import (
 	"errors"
 	"maps"
 	"net/http"
+	"net/http/httptest"
 	"regexp"
 	"slices"
 	"strings"
@@ -1273,6 +1274,49 @@ func withCommittingAgentTools(t *testing.T, f *orgFixture, fake *commit.Fake) {
 		GitHubUser:          f.cfg.Commit.User,
 	}, nil)
 	f.srv = NewMCPServer(svc, "test", WithOrganizations(f.orgs), WithLifecycle(t.Context()))
+}
+
+// A namespace whose organization label is empty names no organization, so
+// agent-manager knows no content path or public path for it, though the
+// installation has the organizations commit mode. A new agent there in mode
+// commit, with a target that the caller names, is refused (unsupported) as
+// without that mode, but the refusal names the empty label, never a missing
+// organizations commit mode; nothing is written. The REST routes name their
+// namespace, so they reach such a namespace (giantswarm/agent-manager#577).
+func TestANamespaceWithAnEmptyOrganizationLabelIsRefusedNamingTheLabel(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		ns     string
+		labels map[string]string
+		// needs is what mode commit needs there, as the refusal states it.
+		needs string
+	}{
+		{"an organization namespace", "agents-unnamed", map[string]string{apov1alpha1.OrganizationLabel: ""}, "in the organization namespace agents-unnamed, mode commit takes a target that you name only where agent-manager finds none, and then only the organization's content path"},
+		{"a public namespace", "public-agents-unnamed", map[string]string{apov1alpha1.OrganizationLabel: "", organizations.SpaceLabel: organizations.SpacePublic}, "mode commit writes the public namespace public-agents-unnamed into its organization's public path"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f, fake := commitFixture(t, nil, in(ownModel(), tc.ns), in(orgChartSource(), tc.ns))
+			addNamespace(t, f, tc.ns, tc.labels)
+			svc := agents.New(f.provider, embeddedChart{}, nil, agents.InProcessPinner(pinner{}), agents.Config{
+				DefaultNamespace: "kagent", Version: "test", Tags: tagstest.Rule(), Tenants: f.cfg.Namespaces,
+				OrganizationContent: f.orgs.ContentLocation,
+				GitHub:              func(string) (agents.GitHubRemote, error) { return fake, nil },
+				GitHubUser:          f.cfg.Commit.User,
+			}, nil)
+			mux := http.NewServeMux()
+			NewREST(svc, nil, WithOrganizations(f.orgs)).Register(mux)
+			body := `{"namespace": "` + tc.ns + `", "name": "sre", "modelConfig": "own", "toolset": ["preset:read-only"], "mode": "commit", "repository": "giantswarm/elsewhere", "branch": "main", "path": "other"}`
+			recorder := httptest.NewRecorder()
+			mux.ServeHTTP(recorder, httptest.NewRequestWithContext(f.ctx, http.MethodPost, Prefix+"/agents", strings.NewReader(body)))
+
+			require.Equal(t, http.StatusNotImplemented, recorder.Code, recorder.Body.String())
+			answer, _ := decode(t, recorder.Body.String())["error"].(map[string]any)
+			assert.Equal(t, "unsupported", answer["code"])
+			assert.Contains(t, answer["message"], tc.needs+", and namespace "+tc.ns+" does not name its organization (its label "+apov1alpha1.OrganizationLabel+" is empty)")
+			assert.NotContains(t, answer["message"], "tenants.commit.repository", "the installation has the organizations commit mode")
+			assert.Empty(t, fake.PullRequests())
+		})
+	}
 }
 
 // An organization Namespace that a Flux Kustomization applies carries its
