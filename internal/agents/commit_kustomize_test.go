@@ -1,0 +1,199 @@
+package agents
+
+import (
+	"context"
+	"maps"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/giantswarm/gitops-commit/layout"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+)
+
+// kustomizeBuild builds dir of files with the kustomize CLI, as Flux's
+// kustomize-controller builds the path of a Kustomization, and returns what
+// it printed, with the temporary directory that holds the files named
+// "<root>". It skips t where kustomize is not on PATH.
+func kustomizeBuild(t *testing.T, files map[string][]byte, dir string) (string, error) {
+	t.Helper()
+	bin, err := exec.LookPath("kustomize")
+	if err != nil {
+		t.Skip("kustomize is not on PATH")
+	}
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	require.NoError(t, err)
+	for p, content := range files {
+		full := filepath.Join(root, filepath.FromSlash(p))
+		require.NoError(t, os.MkdirAll(filepath.Dir(full), 0o750))
+		require.NoError(t, os.WriteFile(full, content, 0o600))
+	}
+	out, err := exec.CommandContext(t.Context(), bin, "build", filepath.Join(root, dir)).CombinedOutput() //nolint:gosec // the kustomize CLI on the test's own files
+	return strings.ReplaceAll(string(out), root, "<root>"), err
+}
+
+// withChange is files with change applied: a path and its content, nil to
+// remove it.
+func withChange(files, change map[string][]byte) map[string][]byte {
+	out := maps.Clone(files)
+	for p, content := range change {
+		if content == nil {
+			delete(out, p)
+			continue
+		}
+		out[p] = content
+	}
+	return out
+}
+
+// plannedChange is the change of res, the files of a dry run: a path and
+// the content the commit writes, nil where it removes the file.
+func plannedChange(res *CommitResult) map[string][]byte {
+	change := map[string][]byte{}
+	for _, f := range res.Files {
+		switch layout.Action(f.Action) {
+		case layout.Remove:
+			change[f.Path] = nil
+		case layout.Add, layout.Update:
+			change[f.Path] = []byte(f.Content)
+		}
+	}
+	return change
+}
+
+// A delete that removes the last file of agent-manager's directory, where
+// the target path's kustomization.yaml on the branch that the delete commits
+// to lists the directory and the delete leaves that file as it is, is
+// refused, and nothing is committed (giantswarm/agent-manager#582). The
+// base's target path has no kustomization.yaml, or one that does not list
+// the directory, so the plan takes no entry out. After the merge Kustomize
+// would fail on the directory that is gone, and Flux would apply nothing of
+// the target path, not only the agent: the branch builds its other objects,
+// and the branch with the delete's planned files does not build. On an open
+// pull request's head the conflict names the head; on a branch cut after the
+// base changed it asks to call again, and the next plan takes the entry out.
+func TestAgentDeleteThatRemovesTheDirectoryChecksTheBranchsKustomization(t *testing.T) {
+	apps := []byte("apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: apps\n  namespace: kagent\n")
+	listsBoth := []byte("resources:\n  - apps.yaml\n  - agent-manager\n")
+	onHead := func(head string) string {
+		return "conflict: the target path agents in giantswarm/fleet has a kustomization.yaml that lists agent-manager's directory agents/agent-manager on " + head + ", the head of the open pull request that this write adds to, and the write, planned against the base branch main, leaves that kustomization.yaml as it is and removes agent-manager's directory, which it lists, so Flux would fail on a path that does not exist. Take agent-manager out of it, or make the two branches agree, then call again; nothing was written"
+	}
+	object := commitBranch("delete", "kagent", "gitops")
+	for _, tc := range []struct {
+		name string
+		// base changes main before the delete; branch is the change, after
+		// it, of the branch that the delete commits to: the open pull
+		// request's head, or main before the delete cuts its head (cut).
+		base, branch map[string][]byte
+		cut          bool
+		refused      func(head string) string
+	}{
+		{"an open pull request's head, where the base's kustomization.yaml does not list the directory", map[string][]byte{"agents/apps.yaml": apps, "agents/kustomization.yaml": []byte("resources:\n  - apps.yaml\n")}, map[string][]byte{"agents/kustomization.yaml": listsBoth}, false, onHead},
+		{"an open pull request's head, where the base has no kustomization.yaml", map[string][]byte{"agents/apps.yaml": apps, "agents/kustomization.yaml": nil}, map[string][]byte{"agents/kustomization.yaml": listsBoth}, false, onHead},
+		{"a branch cut after the base gained a kustomization.yaml that lists the directory", map[string][]byte{"agents/apps.yaml": apps, "agents/kustomization.yaml": nil}, map[string][]byte{"agents/kustomization.yaml": listsBoth}, true, func(string) string {
+			return "conflict: the target path agents in giantswarm/fleet has a kustomization.yaml that lists agent-manager's directory agents/agent-manager on main now, and this write, planned before that, would leave that kustomization.yaml as it is and remove agent-manager's directory, which it lists, so Flux would fail on a path that does not exist. Call again; nothing was written"
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f, fake, ctx := gitOpsFixture(t, true)
+			require.NoError(t, fake.Commit(ctx, fleetRepo, "main", "base", tc.base))
+			require.NoError(t, f.dyn.Resource(hrGVR).Namespace("kagent").Delete(ctx, "verifier", metav1.DeleteOptions{}))
+			dry, err := f.svc.Delete(ctx, In(""), "gitops", false, WriteOptions{Mode: ModeCommit, DryRun: true})
+			require.NoError(t, err, "a dry run reads the base alone, which fits the delete")
+			branch := withChange(fake.Files(fleetRepo, "main"), tc.branch)
+
+			t.Run("Flux's build of the target path", func(t *testing.T) {
+				out, err := kustomizeBuild(t, branch, "agents")
+				require.NoError(t, err, out)
+				assert.Contains(t, out, "name: apps", "the branch builds the target path's other objects")
+				out, err = kustomizeBuild(t, withChange(branch, plannedChange(dry.Commit)), "agents")
+				require.Error(t, err, "the branch with the delete's planned files does not build:\n%s", out)
+				assert.Contains(t, out, "agent-manager")
+				assert.NotContains(t, out, "name: apps", "nothing of the target path is built")
+				t.Logf("kustomize build of the branch with the delete's planned files:\n%s", out)
+			})
+
+			forge := &baseMovingForge{Fake: fake, object: object, change: func(map[string][]byte) map[string][]byte { return tc.branch }}
+			head, before, prs := "", "", 0
+			if tc.cut {
+				f.svc.cfg.GitHub = func(string) (GitHubRemote, error) { return forge, nil }
+			} else {
+				head, prs = pullRequestWith(t, fake, Head(object), tc.branch).Head, 1
+				before, err = fake.Head(ctx, fleetRepo, head)
+				require.NoError(t, err)
+			}
+
+			_, err = f.svc.Delete(ctx, In(""), "gitops", false, WriteOptions{Mode: ModeCommit})
+			require.ErrorIs(t, err, ErrConflict)
+			assert.Equal(t, tc.refused(head), err.Error())
+			if tc.cut {
+				require.NotEmpty(t, forge.cut)
+				head = forge.cut
+				before, err = fake.Head(ctx, fleetRepo, "main")
+				require.NoError(t, err)
+			}
+			after, err := fake.Head(ctx, fleetRepo, head)
+			require.NoError(t, err)
+			assert.Equal(t, before, after, "nothing is committed on the branch")
+			assert.Len(t, fake.PullRequests(), prs, "no pull request opens")
+		})
+	}
+}
+
+// A write whose plan leaves the target path's kustomization.yaml on the base
+// as it is, where Kustomize reads that file otherwise than agent-manager's
+// plan, is refused on the base, also on a dry run, and nothing is written
+// (giantswarm/agent-manager#582). agent-manager's plan reads the first of
+// two resources keys, and Kustomize the last: an update, which keeps the
+// directory, of a base whose first key lists agent-manager's directory and
+// whose last does not would not be applied. A delete of the directory's last
+// agent, where Kustomize reads an entry that the plan does not take out (in
+// a later resources key, or in the bases), would remove a directory that the
+// file lists. The answer names the file and what to change in it, not "call
+// again": the base did not change, and a call again would plan the same
+// write.
+func TestAgentWriteChecksTheBasesKustomizationAsKustomizeReadsIt(t *testing.T) {
+	keeps := "conflict: agents/kustomization.yaml in giantswarm/fleet on main does not list agent-manager's directory agents/agent-manager as Kustomize reads it, and this write would leave that file as it is, so Flux would not apply the directory: agent-manager reads only the first resources key, and Kustomize reads the last. Keep one resources key that lists agent-manager, then call again; nothing was written"
+	removes := "conflict: agents/kustomization.yaml in giantswarm/fleet on main lists agent-manager's directory agents/agent-manager as Kustomize reads it, and this write would leave that file as it is and remove agent-manager's directory, which it lists, so Flux would fail on a path that does not exist: agent-manager takes the directory out only of the first resources key, as agent-manager or ./agent-manager/, and Kustomize also reads a later resources key, the bases and other forms of the entry. Take agent-manager out of agents/kustomization.yaml, then call again; nothing was written"
+	update := func(ctx context.Context, f *fixture, w WriteOptions) error {
+		_, err := f.svc.Update(ctx, Update{Name: "gitops", Description: str("reviews"), WriteOptions: w})
+		return err
+	}
+	deleteLast := func(ctx context.Context, f *fixture, w WriteOptions) error {
+		if err := f.dyn.Resource(hrGVR).Namespace("kagent").Delete(ctx, "verifier", metav1.DeleteOptions{}); err != nil {
+			return err
+		}
+		_, err := f.svc.Delete(ctx, In(""), "gitops", false, w)
+		return err
+	}
+	for _, tc := range []struct {
+		name          string
+		kustomization string
+		write         func(ctx context.Context, f *fixture, w WriteOptions) error
+		refused       string
+	}{
+		{"an update, where the last resources key does not list the directory", "resources:\n  - agent-manager\nresources:\n  - apps.yaml\n", update, keeps},
+		{"a delete of the last agent, where the last resources key lists the directory", "resources:\n  - apps.yaml\nresources:\n  - agent-manager\n", deleteLast, removes},
+		{"a delete of the last agent, where the bases list the directory", "bases:\n  - agent-manager\n", deleteLast, removes},
+	} {
+		for _, dryRun := range []bool{true, false} {
+			run := "a write"
+			if dryRun {
+				run = "a dry run"
+			}
+			t.Run(tc.name+"/"+run, func(t *testing.T) {
+				f, fake, ctx := gitOpsFixture(t, true)
+				require.NoError(t, fake.Commit(ctx, fleetRepo, "main", "base", map[string][]byte{"agents/kustomization.yaml": []byte(tc.kustomization)}))
+
+				err := tc.write(ctx, f, WriteOptions{Mode: ModeCommit, DryRun: dryRun})
+				require.ErrorIs(t, err, ErrConflict)
+				assert.Equal(t, tc.refused, err.Error())
+				assert.Empty(t, fake.PullRequests(), "no pull request opens")
+			})
+		}
+	}
+}

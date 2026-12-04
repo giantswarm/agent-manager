@@ -709,7 +709,17 @@ standard manifests a kubectl or GitOps user would apply, returns them on
   path with more than one kustomization file, which Kustomize refuses, is
   answered `conflict`, also on a dry run, with the files and the way out:
   rename the file to `kustomization.yaml`, or list `agent-manager` in it.
-  agent-manager never changes that file. Where it lists the directory, a
+  agent-manager never changes that file. A `kustomization.yaml` there that
+  the write leaves as it is, and that Kustomize reads otherwise than
+  agent-manager's plan, is answered `conflict` too, also on a dry run:
+  agent-manager reads the first of two `resources` keys and an entry
+  `agent-manager` or `./agent-manager/`, and Kustomize reads the last key,
+  the `bases` and other forms of the entry. Where the write keeps files in
+  `agent-manager/` and Kustomize does not read the entry, keep one
+  `resources` key that lists `agent-manager`; where the write removes the
+  directory and Kustomize reads an entry that agent-manager does not take
+  out, take `agent-manager` out of the file. Where a `kustomization.yml` or
+  `Kustomization` lists the directory, a
   delete of the last agent keeps `agent-manager/kustomization.yaml` with an
   empty list, so Flux builds the directory and prunes the release. A
   `kustomization.yml` or `Kustomization` in `agent-manager/` itself is refused
@@ -744,10 +754,13 @@ standard manifests a kubectl or GitOps user would apply, returns them on
   does not list `agent-manager`, where the write does not change that file,
   is answered `conflict`, whatever kustomization file the base has there: the
   write, planned against the base, leaves that file as it is, so Flux would
-  not apply the directory (on a head that was cut, call again: the write is
-  then planned against that file and lists `agent-manager` in it; a write
-  that removes the last file of `agent-manager/` is never refused for this:
-  nothing is left there for Flux to apply).
+  not apply the directory. A write that removes the `agent-manager/`
+  directory with its last file is answered `conflict` where that
+  `kustomization.yaml` lists `agent-manager`: Flux would fail on a path that
+  does not exist and prune nothing, the agent's release included. On a head
+  that was cut, call again: the write is then planned against that file, and
+  adds `agent-manager` to it or takes it out. A delete that keeps
+  `agent-manager/kustomization.yaml` with an empty list fits either file.
   So is a chart source's file that holds more than the chart source on that
   branch, where the write planned against the base removes or rewrites it. A
   dry run reads the base alone.
