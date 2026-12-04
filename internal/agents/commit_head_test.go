@@ -246,7 +246,9 @@ func TestAgentWriteGoesOnWhereTheHeadRenamesTheTargetPathsKustomization(t *testi
 // delete too where agent-manager's directory stays after it, with an empty
 // kustomization.yaml (giantswarm/agent-manager#582): one that keepDirectory
 // keeps, or one that the head has and the delete, planned against a base
-// without it, leaves as it is. Flux builds the target path after each.
+// without it, leaves as it is, while that one lists no file that the delete
+// removes (giantswarm/agent-manager#584 item 2). Flux builds the target path
+// after each.
 func TestAgentDeleteThatEmptiesTheDirectoryGoesOnWhereTheHeadDoesNotListIt(t *testing.T) {
 	for _, tc := range []struct {
 		name string
@@ -258,6 +260,11 @@ func TestAgentDeleteThatEmptiesTheDirectoryGoesOnWhereTheHeadDoesNotListIt(t *te
 		{"no kustomization file on the base, and none in agent-manager's directory", map[string][]byte{"agents/kustomization.yaml": nil, "agents/agent-manager/kustomization.yaml": nil}, map[string][]byte{"agents/kustomization.yaml": []byte("resources: []\n")}},
 		{"a kustomization.yaml that lists agent-manager in place of the base's kustomization.yml, which keeps the directory", map[string][]byte{"agents/kustomization.yaml": nil, "agents/kustomization.yml": listsAgentManager}, map[string][]byte{"agents/kustomization.yml": nil, "agents/kustomization.yaml": listsAgentManager}},
 		{"a kustomization.yaml that lists agent-manager, and an empty one in agent-manager's directory, both only on the head", map[string][]byte{"agents/kustomization.yaml": nil, "agents/agent-manager/kustomization.yaml": nil}, map[string][]byte{"agents/kustomization.yaml": listsAgentManager, "agents/agent-manager/kustomization.yaml": []byte("resources: []\n")}},
+		{"a kustomization.yaml that lists agent-manager, and one in agent-manager's directory that lists only a file of the head, which the delete keeps", map[string][]byte{"agents/kustomization.yaml": nil, "agents/agent-manager/kustomization.yaml": nil}, map[string][]byte{
+			"agents/kustomization.yaml":               listsAgentManager,
+			"agents/agent-manager/kustomization.yaml": []byte("resources:\n  - settings.yaml\n"),
+			"agents/agent-manager/settings.yaml":      []byte("apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: settings\n  namespace: kagent\n"),
+		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f, fake, ctx := gitOpsFixture(t, true)
