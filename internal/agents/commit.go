@@ -1228,9 +1228,9 @@ func (c *agentCommit) open(ctx context.Context, write map[string][]byte, remove 
 // whose plan empties the directory and keeps it with an empty list
 // (keepDirectory) fits either. On the base, the target path's
 // kustomization.yaml that the commit leaves, the base's or the one that
-// the plan writes, must fit the directory as Kustomize reads it
-// (kustomizeAgrees), also on a dry run: an unchanged base never gets
-// stillListed's "call again".
+// the plan writes, must fit the directory as Kustomize reads it, and list a
+// directory that keeps a file once (kustomizeAgrees), also on a dry run: an
+// unchanged base never gets stillListed's "call again".
 func (c *agentCommit) plan(ctx context.Context, write map[string][]byte, remove []string) (commit.Change, []layout.File, error) {
 	above, err := c.listedAbove(ctx)
 	if err != nil {
@@ -1602,10 +1602,16 @@ func (b branchRead) keepsOwnKustomization(ctx context.Context, own string) (bool
 // same file, and stillListed would refuse it with "call again", which plans
 // the same write; stillListed does not check a file that the commit writes.
 // So the base is refused here, also on a dry run, with what to change in
-// the file. A base without the file, where the plan writes none, is not
-// refused. plan calls it only where the target path lists no directory in a
-// file of another name, so the plan removes the directory whenever it
-// empties it.
+// the file. Where the directory keeps a file, a file that fits must list it
+// once (commitDirectoryEntries): Kustomize refuses to add the directory's
+// objects twice, so Flux would apply nothing of the target path. The parent
+// step adds the entry to the first resources key also where the bases or
+// another form list it (giantswarm/agent-manager#584 item 4), and a base can
+// list it twice already; neither changes by a call again, so the answer asks
+// to list agent-manager once, under resources. A base without the file, where
+// the plan writes none, is not refused. plan calls it only where the target
+// path lists no directory in a file of another name, so the plan removes the
+// directory whenever it empties it.
 func (c *agentCommit) kustomizeAgrees(ctx context.Context, change commit.Change, emptied bool) error {
 	p := path.Join(c.loc.Directory, layout.KustomizationFile)
 	content, written := change.Files[p]
@@ -1624,10 +1630,18 @@ func (c *agentCommit) kustomizeAgrees(ctx context.Context, change commit.Change,
 			return commitError(c.gh, err)
 		}
 	}
+	dir := c.loc.directory().Path()
 	if fitsDirectory(content, emptied) {
+		// Where the plan removes the directory, a file that fits lists none.
+		if n, _ := commitDirectoryEntries(content); n > 1 {
+			how := fmt.Sprintf("lists agent-manager's directory %s more than once as Kustomize reads it, and this write would leave that file as it is", dir)
+			if written {
+				how = fmt.Sprintf("lists agent-manager's directory %s in a key or a form that agent-manager does not read, and this write would add %s to that file's first resources key: agent-manager reads only that key and an entry %s or ./%s/, and Kustomize also reads a later resources key, the bases and other forms of the entry", dir, CommitDirectory, CommitDirectory, CommitDirectory)
+			}
+			return conflictf("%s in %s on %s %s. Kustomize refuses to add the directory's objects twice and builds nothing of the target path, so Flux would apply nothing of it. List %s once in %s, under resources as %s or ./%s/, and take out every other entry of it, in the bases too, then call again; nothing was written", p, c.loc.Repository, c.loc.Branch, how, CommitDirectory, p, CommitDirectory, CommitDirectory)
+		}
 		return nil
 	}
-	dir := c.loc.directory().Path()
 	// A plan that writes the file adds the entry to its first resources key
 	// where the directory keeps a file: one key is enough, and the directory
 	// may not exist on the base yet, as for the first create of the path.
@@ -1664,13 +1678,28 @@ func emptiesDirectory(plan *layout.Plan, dir layout.Directory) bool {
 }
 
 // listsCommitDirectory reports whether content, a kustomization file, lists
-// agent-manager's directory (kustomizeResources).
+// agent-manager's directory (commitDirectoryEntries).
 func listsCommitDirectory(content []byte) (bool, error) {
+	n, err := commitDirectoryEntries(content)
+	return n > 0, err
+}
+
+// commitDirectoryEntries counts the entries of content, a kustomization file,
+// that Kustomize builds (kustomizeResources) and that name agent-manager's
+// directory, in any form: agent-manager, ./agent-manager and agent-manager/
+// are one directory.
+func commitDirectoryEntries(content []byte) (int, error) {
 	entries, err := kustomizeResources(content)
 	if err != nil {
-		return false, err
+		return 0, err
 	}
-	return slices.ContainsFunc(entries, func(r string) bool { return path.Clean(r) == CommitDirectory }), nil
+	n := 0
+	for _, r := range entries {
+		if path.Clean(r) == CommitDirectory {
+			n++
+		}
+	}
+	return n, nil
 }
 
 // kustomizeResources are the entries of content, a kustomization file, that
