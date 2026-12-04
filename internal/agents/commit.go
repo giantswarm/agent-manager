@@ -328,7 +328,9 @@ func (s *Service) namespaceOwner(ctx context.Context, st *site) (commitLocation,
 // that no Kustomization lists the Namespace. In a namespace of an
 // organization whose path agent-manager does not know, the no-target refusal
 // asks for no target, which requireOrganizationPath would refuse there, and
-// says why (nameTarget).
+// says why; where agent-manager could not read whether the namespace belongs
+// to an organization, it asks for none either, and says to call again later
+// (nameTarget).
 func (s *Service) namespaceTarget(ctx context.Context, st *site) (commitLocation, error) {
 	nsObj, readErr := st.flux.Resource(namespaceGVR).Get(ctx, st.fluxNS, metav1.GetOptions{})
 	if readErr == nil {

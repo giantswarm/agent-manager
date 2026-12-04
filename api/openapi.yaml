@@ -43,7 +43,9 @@ info:
     does not know (no organizations commit mode, or an empty organization
     label), the `unconfirmed` answer names that cause instead, and, where the
     Kustomization is gone or has recorded no inventory yet, to call again once
-    Flux applied it. `commit`
+    Flux applied it. Where agent-manager cannot read whether the namespace
+    belongs to an organization, it names that failed read and says to call
+    again later. `commit`
     writes the manifests as files into `agent-manager/` under the directory the
     owning Kustomization builds from (or under `path` of the `repository` and
     `branch` the caller names, only where agent-manager finds no target of its
