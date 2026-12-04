@@ -282,9 +282,9 @@ path or the public path.
   (`list_organizations` for a caller who manages it, `get_organization`, and the
   answers of `update_organization` and `delete_organization`) are set only where the
   Kustomization lists the object. Where it cannot confirm the labels (gone, no
-  inventory yet, nobody may read it, or the read failed), `gitops` is absent: Flux
-  may apply the object, so mode `apply` refuses it, and mode `commit` answers as the
-  table above says. Forged labels
+  inventory yet, nobody may read it, or the read failed), `gitOpsUnconfirmed` says
+  why and `gitops` is absent: Flux may apply the object, so mode `apply` refuses it,
+  and mode `commit` answers as the table above says. Forged labels
   report neither. One request reads each Kustomization once.
 - After an organization's delete pull request merged, the installation's
   Kustomization no longer lists it, so its answers carry no `gitops`;
