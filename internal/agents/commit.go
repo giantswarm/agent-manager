@@ -325,7 +325,10 @@ func (s *Service) namespaceOwner(ctx context.Context, st *site) (commitLocation,
 // no Kustomization owns; in exchange such a caller may name a target where a
 // Kustomization that lists the Namespace would give another one. A read that
 // fails for any other reason, such as a timeout, is an error: it is no proof
-// that no Kustomization lists the Namespace.
+// that no Kustomization lists the Namespace. In a namespace of an
+// organization whose path agent-manager does not know, the no-target refusal
+// asks for no target, which requireOrganizationPath would refuse there, and
+// says why (nameTarget).
 func (s *Service) namespaceTarget(ctx context.Context, st *site) (commitLocation, error) {
 	nsObj, readErr := st.flux.Resource(namespaceGVR).Get(ctx, st.fluxNS, metav1.GetOptions{})
 	if readErr == nil {
@@ -342,7 +345,7 @@ func (s *Service) namespaceTarget(ctx context.Context, st *site) (commitLocation
 		if readErr != nil && !apierrors.IsForbidden(readErr) && !apierrors.IsNotFound(readErr) {
 			return commitLocation{}, wrapKube(readErr, "get Namespace "+st.fluxNS)
 		}
-		return commitLocation{}, noTargetError{invalidf("no Flux Kustomization owns the agents of namespace %s (none lists its agent chart source, an agent release or the Namespace in its inventory): name the target with repository, branch and path, or use mode apply", st.fluxNS)}
+		return commitLocation{}, noTargetError{invalidf("no Flux Kustomization owns the agents of namespace %s (none lists its agent chart source, an agent release or the Namespace in its inventory): %s", st.fluxNS, s.nameTarget(ctx, st).or("use mode apply"))}
 	}
 	switch {
 	case readErr == nil, apierrors.IsNotFound(readErr):
@@ -377,7 +380,19 @@ type OrganizationNamespace struct {
 	// carries none. Commit mode follows them when the caller may not read the
 	// Namespace; it reads no other label of it this way.
 	NamespaceLabels map[string]string
+	// Unnamed is set on an answer that names no Content (ok false, and
+	// organizationPath's pathless answer) where the namespace does not name
+	// its organization: its organization label (apov1alpha1.OrganizationLabel)
+	// is empty, on an installation with the organizations commit mode. Unset,
+	// such an answer means that the installation has no organizations commit
+	// mode, or that the namespace is no organization's (noOrganizationPath).
+	Unnamed bool
 }
+
+// pathless reports whether o names no Content: organizationPath's answer for
+// an organization namespace without the organizations commit mode, or one
+// that does not name its organization (Unnamed).
+func (o OrganizationNamespace) pathless() bool { return o.Content == (provenance.Location{}) }
 
 // pathName names Content in an answer: the content path, or the public path.
 func (o OrganizationNamespace) pathName() string {
@@ -538,7 +553,48 @@ type agentCommit struct {
 	remote GitHubRemote
 	gh     *GitHubUserAccessToken
 	log    *slog.Logger
+	// named is the branch that the answers of c's checks name, when c reads
+	// one commit of the branch a write commits to (at): loc.Branch is then
+	// that commit. Empty for loc.Branch, the base.
+	named string
+	// rechecks are the file checks that c ran on the base. Each one runs
+	// again on the branch that the write commits to, before the commit
+	// (commitOn): the base read is the early answer, and the branch decides.
+	rechecks []branchCheck
 }
+
+// branchCheck is a file check of a write in mode commit, run again on b,
+// one commit of the branch that the write commits to.
+type branchCheck func(ctx context.Context, b branchRead) error
+
+// branchRead is an agentCommit that reads one commit of the branch that a
+// write commits to, with what the write commits there.
+type branchRead struct {
+	*agentCommit
+	// base is the base branch, which the write was planned against.
+	base string
+	// files are the files that the commit writes, by path; nil removes one.
+	files map[string][]byte
+	// reused: the branch is the head of the object's open pull request,
+	// which carries the earlier commits of the same verb on the object.
+	// Otherwise the write cut it from the base.
+	reused bool
+}
+
+// recheck keeps check, a check that c passed on the base, to run again on
+// the branch that the write commits to.
+func (c *agentCommit) recheck(check branchCheck) { c.rechecks = append(c.rechecks, check) }
+
+// at is c reading the commit sha of the branch that a write commits to,
+// whose answers name branch.
+func (c *agentCommit) at(sha, branch string) *agentCommit {
+	b := *c
+	b.loc.Branch, b.named, b.rechecks = sha, branch, nil
+	return &b
+}
+
+// branchName is the branch that c reads, as an answer names it.
+func (c *agentCommit) branchName() string { return cmp.Or(c.named, c.loc.Branch) }
 
 func (s *Service) newCommit(ctx context.Context, loc commitLocation) (*agentCommit, error) {
 	remote, gh, err := s.gitHubFor(ctx)
@@ -565,7 +621,7 @@ func (s *Service) siteCommit(ctx context.Context, st *site, loc commitLocation, 
 		return nil, err
 	}
 	if org != nil && org.Public {
-		if err := c.requireContentKustomized(ctx, loc); err != nil {
+		if err := c.requireContentKustomized(ctx); err != nil {
 			return nil, err
 		}
 	}
@@ -586,15 +642,22 @@ func (s *Service) siteCommit(ctx context.Context, st *site, loc commitLocation, 
 //     agent-manager finds none, must be the content path (the owner's
 //     decision of 2026-12-03): so a caller does not open the pull request of
 //     an organization's agent in a repository or directory that the
-//     organization's own Kustomization does not apply.
+//     organization's own Kustomization does not apply. Without the
+//     organizations commit mode, which names the content path, or where the
+//     namespace does not name its organization (pathless), no target that the
+//     caller names is taken there (giantswarm/agent-manager#555), and the
+//     refusal says which of the two holds (noOrganizationsCommit).
 func requireOrganizationPath(st *site, loc commitLocation, org *OrganizationNamespace, named bool) error {
-	if org == nil || samePath(loc.Location, org.Content) {
+	if org == nil || (!org.pathless() && samePath(loc.Location, org.Content)) {
 		return nil
 	}
 	own := org.Content
 	if !org.Public {
-		if !named {
+		switch {
+		case !named:
 			return nil
+		case org.pathless():
+			return noOrganizationsCommit(*org, st.fluxNS, namedTargetNeeds(st.fluxNS))
 		}
 		return invalidf("in the organization namespace %s, mode commit takes a target that you name only where agent-manager finds none, and then only the organization's content path %s of %s on %s, which the Kustomization %s applies. The target you named, %s of %s on %s, is another: name the content path, or leave repository, branch and path out; nothing was written", st.fluxNS, own.Directory, own.Repository, own.Branch, st.fluxNS, loc.Directory, loc.Repository, loc.Branch)
 	}
@@ -605,15 +668,26 @@ func requireOrganizationPath(st *site, loc commitLocation, org *OrganizationName
 	return conflictf("%s. The Flux labels of its objects lead to %s of %s on %s, another target: nothing was written", msg, loc.Directory, loc.Repository, loc.Branch)
 }
 
-// requireContentKustomized refuses a write into the public path loc while
-// its content path has no kustomization file (ContentKustomized).
-func (c *agentCommit) requireContentKustomized(ctx context.Context, loc commitLocation) error {
-	listed, err := ContentKustomized(ctx, c.remote, loc.Location)
+// requireContentKustomized refuses a write into the public path of c while
+// its content path has no kustomization file (ContentKustomized), on the
+// base and again on the branch that the write commits to.
+func (c *agentCommit) requireContentKustomized(ctx context.Context) error {
+	if err := c.contentKustomized(ctx); err != nil {
+		return err
+	}
+	c.recheck(func(ctx context.Context, b branchRead) error { return b.contentKustomized(ctx) })
+	return nil
+}
+
+// contentKustomized is requireContentKustomized's check on the branch that
+// c reads.
+func (c *agentCommit) contentKustomized(ctx context.Context) error {
+	listed, err := ContentKustomized(ctx, c.remote, c.loc.Location)
 	if err != nil {
 		return commitError(c.gh, err)
 	}
 	if !listed {
-		return ContentNotKustomized(loc.Location)
+		return ContentNotKustomized(c.loc.Location)
 	}
 	return nil
 }
@@ -628,16 +702,16 @@ func samePath(a, b provenance.Location) bool {
 // kustomization from.
 var KustomizationFiles = []string{"kustomization.yaml", "kustomization.yml", "Kustomization"}
 
-// DirectoryKustomization is a kustomization file of a directory on the base
-// branch: its repository-relative path and its content.
+// DirectoryKustomization is a kustomization file of a directory on a branch,
+// or at a commit: its repository-relative path and its content.
 type DirectoryKustomization struct {
 	Path    string
 	Content []byte
 }
 
 // ReadKustomizations reads the kustomization files that the directory of loc
-// has on its branch, in the order of KustomizationFiles. A read that fails
-// otherwise is returned as it is.
+// has on its branch, or at the commit loc.Branch names, in the order of
+// KustomizationFiles. A read that fails otherwise is returned as it is.
 func ReadKustomizations(ctx context.Context, r commit.Reader, loc provenance.Location) ([]DirectoryKustomization, error) {
 	var found []DirectoryKustomization
 	for _, name := range KustomizationFiles {
@@ -687,9 +761,9 @@ func KustomizedDirectory(what string, loc provenance.Location) string {
 
 // ContentKustomized reports whether the content path above public, an
 // organization's public path, has a kustomization file of any of
-// KustomizationFiles on the base branch. A write into the public path is
-// refused without one (ContentNotKustomized). A read that fails otherwise is
-// returned as it is.
+// KustomizationFiles on public's branch, or at the commit public.Branch
+// names. A write into the public path is refused without one
+// (ContentNotKustomized). A read that fails otherwise is returned as it is.
 func ContentKustomized(ctx context.Context, r commit.Reader, public provenance.Location) (bool, error) {
 	content := public
 	content.Directory = path.Dir(public.Directory)
@@ -755,14 +829,18 @@ func (c *agentCommit) releaseFileMissing(hr *unstructured.Unstructured, p string
 // leave hr in place; so is a file of more than one YAML document, whose
 // other objects the delete would remove with it (releaseFileRefused). Its
 // spec.values do not count: a delete removes the release whatever they are.
+// The check runs again on the branch that the delete commits to
+// (recheckRelease).
 func (c *agentCommit) requireReleaseFile(ctx context.Context, hr *unstructured.Unstructured) (string, error) {
+	const why = "a delete in mode commit removes that file: correct the file in git and call again, or remove the release from the file that defines it"
 	p, content, err := c.readReleaseFile(ctx, hr)
 	if err != nil {
 		return "", err
 	}
 	if _, err := decodeRelease(content, hr, c.loc); err != nil {
-		return "", c.releaseFileRefused(p, hr, err, "a delete in mode commit removes that file: correct the file in git and call again, or remove the release from the file that defines it")
+		return "", c.releaseFileRefused(p, hr, err, why)
 	}
+	c.recheckRelease(p, hr, why)
 	return p, nil
 }
 
@@ -772,31 +850,60 @@ func (c *agentCommit) requireReleaseFile(ctx context.Context, hr *unstructured.U
 // write that rewrites the release's file starts from these, not from the
 // live release's, which lack a merged change until Flux applies it. A file
 // that does not hold hr (decodeReleaseValues) is refused with a conflict
-// that names the file (releaseFileRefused).
+// that names the file (releaseFileRefused). The check runs again on the
+// branch that the write commits to (recheckRelease).
 func (c *agentCommit) releaseFileValues(ctx context.Context, hr *unstructured.Unstructured) (string, map[string]any, error) {
+	const why = "a write in mode commit starts from the values of that file: correct the file in git, then call again"
 	p, content, err := c.readReleaseFile(ctx, hr)
 	if err != nil {
 		return "", nil, err
 	}
 	values, err := decodeReleaseValues(content, hr, c.loc)
 	if err != nil {
-		return "", nil, c.releaseFileRefused(p, hr, err, "a write in mode commit starts from the values of that file: correct the file in git, then call again")
+		return "", nil, c.releaseFileRefused(p, hr, err, why)
 	}
+	c.recheckRelease(p, hr, why)
 	return p, values, nil
 }
 
-// releaseFileRefused is the conflict that refuses p, hr's file on the base
-// branch, which decodeRelease refused with err; why says what the write does
-// with the file and what the caller can do. A file of more than one YAML
-// document (documentsError) may hold hr and more, and its refusal says so:
-// agent-manager keeps a release alone in its file, so a write would rewrite
-// the file as the release alone and a delete or a move would remove it, and
-// the other objects would leave git.
+// recheckRelease checks p, hr's file, again on the branch that the write
+// commits to, as requireReleaseFile and releaseFileValues checked it on the
+// base: it must hold hr (decodeRelease), or the write is refused with the
+// same conflict (releaseFileRefused). A branch without the file is refused
+// as the base would be (releaseFileMissing), except where the write removes
+// the file on the head of the object's open pull request: an earlier commit
+// of that pull request removed it, and nothing of it is lost.
+func (c *agentCommit) recheckRelease(p string, hr *unstructured.Unstructured, why string) {
+	c.recheck(func(ctx context.Context, b branchRead) error {
+		content, err := b.remote.ReadFile(ctx, b.loc.Repository, b.loc.Branch, p)
+		switch {
+		case errors.Is(err, commit.ErrFileNotFound):
+			if removed, planned := b.files[p]; b.reused && planned && removed == nil {
+				return nil
+			}
+			return b.releaseFileMissing(hr, p)
+		case err != nil:
+			return commitError(b.gh, err)
+		}
+		if _, err := decodeRelease(content, hr, b.loc); err != nil {
+			return b.releaseFileRefused(p, hr, err, why)
+		}
+		return nil
+	})
+}
+
+// releaseFileRefused is the conflict that refuses p, hr's file on the branch
+// that c reads, which decodeRelease refused with err; why says what the
+// write does with the file and what the caller can do. A file of more than
+// one YAML document (documentsError) may hold hr and more, and its refusal
+// says so: agent-manager keeps a release alone in its file, so a write would
+// rewrite the file as the release alone and a delete or a move would remove
+// it, and the other objects would leave git.
 func (c *agentCommit) releaseFileRefused(p string, hr *unstructured.Unstructured, err error, why string) error {
 	if n, ok := errors.AsType[documentsError](err); ok {
-		return conflictf("%s in %s on %s holds %d YAML documents, and agent-manager keeps HelmRelease %s/%s alone in its file: a write in mode commit rewrites that file as the release alone, and a delete or a move removes it, so the other objects would leave git and Flux would prune them. Move them into a file of their own, then call again; nothing was written", p, c.loc.Repository, c.loc.Branch, int(n), hr.GetNamespace(), hr.GetName())
+		return conflictf("%s in %s on %s holds %d YAML documents, and agent-manager keeps HelmRelease %s/%s alone in its file: a write in mode commit rewrites that file as the release alone, and a delete or a move removes it, so the other objects would leave git and Flux would prune them. Move them into a file of their own, then call again; nothing was written", p, c.loc.Repository, c.branchName(), int(n), hr.GetNamespace(), hr.GetName())
 	}
-	return conflictf("%s in %s on %s does not hold HelmRelease %s/%s (%v), and %s; nothing was written", p, c.loc.Repository, c.loc.Branch, hr.GetNamespace(), hr.GetName(), err, why)
+	return conflictf("%s in %s on %s does not hold HelmRelease %s/%s (%v), and %s; nothing was written", p, c.loc.Repository, c.branchName(), hr.GetNamespace(), hr.GetName(), err, why)
 }
 
 // documentsError is decodeRelease's refusal of a release file of this many
@@ -826,6 +933,27 @@ func (n documentsError) Error() string {
 // as is every file where the caller read no Kustomization. The version may
 // be any the group serves.
 func decodeRelease(content []byte, hr *unstructured.Unstructured, loc commitLocation) (*unstructured.Unstructured, error) {
+	obj, err := decodeObject(content)
+	if err != nil {
+		return nil, err
+	}
+	gvk := obj.GroupVersionKind()
+	if gvk.Group != hr.GroupVersionKind().Group || gvk.Kind != "HelmRelease" || obj.GetName() != hr.GetName() {
+		return nil, fmt.Errorf("it holds %s %s", path.Join(obj.GetAPIVersion(), obj.GetKind()), obj.GetName())
+	}
+	if ns := obj.GetNamespace(); loc.targetNamespace == "" && ns != hr.GetNamespace() && slices.Contains(loc.applied, strings.Join([]string{ns, obj.GetName(), gvk.Group, gvk.Kind}, "_")) {
+		return nil, fmt.Errorf("it holds HelmRelease %s/%s, a second release that the Kustomization %s applies: its inventory lists it, and it sets no spec.targetNamespace", ns, obj.GetName(), loc.kustomization)
+	}
+	return obj, nil
+}
+
+// decodeObject decodes content, a file that agent-manager keeps one object
+// in, as that object: the file must have one YAML document that is not empty
+// (yamlDocuments), its first, decoded from the file's own bytes. A file of
+// more than one such document is refused (documentsError), whatever they
+// hold: a write or a delete of the file would take the other objects out of
+// git.
+func decodeObject(content []byte) (*unstructured.Unstructured, error) {
 	n, err := yamlDocuments(content)
 	if err != nil {
 		return nil, err
@@ -843,18 +971,181 @@ func decodeRelease(content []byte, hr *unstructured.Unstructured, loc commitLoca
 		// The decoder's message quotes the whole file.
 		return nil, errors.New("it holds no Kubernetes object")
 	}
-	gvk := obj.GroupVersionKind()
-	if gvk.Group != hr.GroupVersionKind().Group || gvk.Kind != "HelmRelease" || obj.GetName() != hr.GetName() {
-		return nil, fmt.Errorf("it holds %s %s", path.Join(obj.GetAPIVersion(), obj.GetKind()), obj.GetName())
-	}
-	if ns := obj.GetNamespace(); loc.targetNamespace == "" && ns != hr.GetNamespace() && slices.Contains(loc.applied, strings.Join([]string{ns, obj.GetName(), gvk.Group, gvk.Kind}, "_")) {
-		return nil, fmt.Errorf("it holds HelmRelease %s/%s, a second release that the Kustomization %s applies: its inventory lists it, and it sets no spec.targetNamespace", ns, obj.GetName(), loc.kustomization)
-	}
 	return obj, nil
 }
 
+// decodeChartSource checks content, the file of the chart source ns/name in
+// agent-manager's directory, with the rule of decodeRelease: the file holds
+// the chart source when it has one YAML document that is not empty
+// (decodeObject), and that document is an object of group, of kind
+// OCIRepository and of name, in ns or of no namespace. ns is the chart
+// source's namespace, the release's own unless its chartRef names another.
+// Unlike decodeRelease it does not ask Flux's inventory about another
+// namespace: a file it refuses is kept, and an orphan chart source is inert.
+func decodeChartSource(content []byte, group, ns, name string) error {
+	obj, err := decodeObject(content)
+	if err != nil {
+		return err
+	}
+	if gvk := obj.GroupVersionKind(); gvk.Group != group || gvk.Kind != kindOCIRepository || obj.GetName() != name {
+		return fmt.Errorf("it holds %s %s", path.Join(obj.GetAPIVersion(), obj.GetKind()), obj.GetName())
+	}
+	if other := obj.GetNamespace(); other != "" && other != ns {
+		return fmt.Errorf("it holds OCIRepository %s/%s, of another namespace", other, name)
+	}
+	return nil
+}
+
+// writeChartSource adds to write, the files of a create in mode commit at
+// the target of c, the chart source's file of agent-manager's directory,
+// composed, where the create writes it, and returns why a file of the chart
+// source that the directory carries stays as it is, for the answer. ns is
+// the namespace of the new release and of its chart source; live: the
+// namespace has that chart source.
+//
+// The create writes the file where the namespace has no chart source yet, or
+// where the directory carries the file already, while the file holds that
+// chart source alone (decodeChartSource), the rule of chartSourceFile: a
+// rewrite would take any other object out of git, and Flux would prune it
+// (giantswarm/agent-manager#561). A file that does not stays as it is:
+//
+//   - Where the namespace has the chart source, the new release renders from
+//     it after the merge, as where the directory has no file of it. The file
+//     goes into write with its own content, so the plan leaves it unchanged
+//     (keptAsItIs) and lists it in agent-manager's kustomization.yaml, as it
+//     lists a file that the create rewrites. Where the directory has no
+//     kustomization.yaml, Flux generates its kustomization from every file
+//     there, and layout.Build lists in the one that it adds only the files
+//     of the write: without the entry Flux would prune the file's objects.
+//     Where the directory's kustomization.yaml leaves the file out, the
+//     entry is new, as it is where the create rewrites the file.
+//   - Where it has none, the new release needs a chart source from git, and
+//     agent-manager cannot write one into the file, nor tell what Flux builds
+//     of the file as it is. The create is refused with a conflict that names
+//     the file and how to go on.
+//
+// The file is read on the base branch, as layout.Build reads the files it
+// plans; a read that fails otherwise is an error. A file to write is checked
+// again on the branch that the write commits to (chartSourceAlone).
+func (s *Service) writeChartSource(ctx context.Context, c *agentCommit, ns string, live bool, composed []byte, write map[string][]byte) (string, error) {
+	name, group := s.cfg.Compose.ChartName, s.ociRepositoryGVR().Group
+	p := c.file(kindOCIRepository, name)
+	content, err := c.remote.ReadFile(ctx, c.loc.Repository, c.loc.Branch, p)
+	switch {
+	case errors.Is(err, commit.ErrFileNotFound):
+		if live {
+			return "", nil
+		}
+	case err != nil:
+		return "", commitError(c.gh, err)
+	default:
+		refused := decodeChartSource(content, group, ns, name)
+		switch {
+		case refused == nil:
+		case live:
+			write[p] = content
+			c.recheck(func(_ context.Context, b branchRead) error { return b.keptAsItIs(p) })
+			return fmt.Sprintf("the file of the chart source OCIRepository %s/%s, %s in %s on %s, stays as it is: %v, and agent-manager writes it only while it holds that chart source alone, so that no other object leaves git. The new release renders from the chart source that the namespace has", ns, name, p, c.loc.Repository, c.loc.Branch, refused), nil
+		default:
+			return "", conflictf("namespace %s has no agent chart source (OCIRepository %s) yet, and its file in agent-manager's directory, %s in %s on %s, does not hold it alone: %v. The new release needs that chart source from git, and agent-manager writes it only into a file that holds it alone, so that no other object leaves git and Flux does not prune it. Move the other objects of the file into a file of their own, then call again; if the file holds the chart source and Flux has not applied it yet, call again once Flux has applied it. Nothing was written", ns, name, p, c.loc.Repository, c.loc.Branch, refused)
+		}
+	}
+	write[p] = composed
+	c.recheck(func(ctx context.Context, b branchRead) error {
+		return b.chartSourceAlone(ctx, p, group, ns, name)
+	})
+	return "", nil
+}
+
+// keptAsItIs refuses a write whose commit changes p, a file of the chart
+// source that writeChartSource keeps and puts into the write with its
+// content on the base, so that layout.Build lists it: the plan changes it
+// only where the base changed between that read and layout.Build's, and the
+// commit would then write the older content over the newer one. A file that
+// the plan leaves unchanged is listed whatever happens to the directory's
+// kustomization.yaml meanwhile: layout.Build reads that once.
+func (b branchRead) keptAsItIs(p string) error {
+	if _, planned := b.files[p]; !planned {
+		return nil
+	}
+	return conflictf("%s in %s on %s changed while agent-manager planned this write, which leaves that file as it is. Call again; nothing was written", p, b.loc.Repository, b.base)
+}
+
+// chartSourceFile is the file of the chart source name that a write in mode
+// commit of hr, a release of the target of c, removes with hr's file: the
+// delete of hr, or its move, takes the chart source with it (name is
+// sourceToRemove's). The file is read on the base branch, as hr's file is
+// (readReleaseFile), and it is removed only while it holds that chart source
+// alone (decodeChartSource): another object in it would leave git with it,
+// and Flux would prune it. A file that does not, or a chart source of which
+// agent-manager's directory has no file, is kept: the path returned is empty,
+// and the reason names the file and why, for the answer. The release's own
+// file, releaseFile, goes all the same. A release named like the chart source
+// has the chart source's path as its file (requireOwnFile refuses such a
+// name for a new agent): that file is the release's, and the chart source
+// has no file of its own. A read that fails otherwise is an error, as
+// layout.Build's of the same file would be. A file to remove is checked
+// again on the branch that the write commits to (chartSourceAlone).
+func (s *Service) chartSourceFile(ctx context.Context, c *agentCommit, hr *unstructured.Unstructured, name, releaseFile string) (string, string, error) {
+	ns := orDefault(chartRefOf(hr).Namespace, hr.GetNamespace())
+	p := c.file(kindOCIRepository, name)
+	if p == releaseFile {
+		return "", fmt.Sprintf("the chart source OCIRepository %s/%s stays: agent-manager's directory has no file of its own for it, since the release has its name", ns, name), nil
+	}
+	content, err := c.remote.ReadFile(ctx, c.loc.Repository, c.loc.Branch, p)
+	if errors.Is(err, commit.ErrFileNotFound) {
+		return "", fmt.Sprintf("the chart source OCIRepository %s/%s stays: agent-manager's directory has no file of it (%s in %s on %s)", ns, name, p, c.loc.Repository, c.loc.Branch), nil
+	}
+	if err != nil {
+		return "", "", commitError(c.gh, err)
+	}
+	group := s.ociRepositoryGVR().Group
+	if refused := decodeChartSource(content, group, ns, name); refused != nil {
+		return "", fmt.Sprintf("the file of the chart source OCIRepository %s/%s, %s in %s on %s, stays: %v, and agent-manager removes it only while it holds that chart source alone, so that no other object leaves git", ns, name, p, c.loc.Repository, c.loc.Branch, refused), nil
+	}
+	c.recheck(func(ctx context.Context, b branchRead) error {
+		return b.chartSourceAlone(ctx, p, group, ns, name)
+	})
+	return p, "", nil
+}
+
+// chartSourceAlone checks p, the file of the chart source ns/name of group
+// that a write removes (chartSourceFile) or rewrites (writeChartSource),
+// on b, the branch that the write commits to, as those checked it on the
+// base: it must hold that chart source alone (decodeChartSource). The write
+// was planned against the base, which keeps a file that holds more, so here
+// it is refused: removing or rewriting the file would take its other objects
+// out of git. A branch without the file loses nothing by the write, and
+// neither does a commit that does not change the file: layout.Build leaves
+// out a file that the write gives the base's content.
+func (b branchRead) chartSourceAlone(ctx context.Context, p, group, ns, name string) error {
+	written, planned := b.files[p]
+	if !planned {
+		return nil
+	}
+	does := "removes"
+	if written != nil {
+		does = "rewrites"
+	}
+	content, err := b.remote.ReadFile(ctx, b.loc.Repository, b.loc.Branch, p)
+	switch {
+	case errors.Is(err, commit.ErrFileNotFound):
+		return nil
+	case err != nil:
+		return commitError(b.gh, err)
+	}
+	refused := decodeChartSource(content, group, ns, name)
+	if refused == nil {
+		return nil
+	}
+	if b.reused {
+		return conflictf("%s in %s on %s, the head of the open pull request that this write adds to, does not hold the chart source OCIRepository %s/%s alone (%v), and the write, planned against the base branch %s, %s it: the other objects would leave git, and Flux would prune them. Move them into a file of their own, then call again; nothing was written", p, b.loc.Repository, b.branchName(), ns, name, refused, b.base, does)
+	}
+	return conflictf("%s in %s on %s does not hold the chart source OCIRepository %s/%s alone now (%v), and this write, planned before that, %s it: the other objects would leave git, and Flux would prune them. Call again: agent-manager then plans the write against the file as it is now; nothing was written", p, b.loc.Repository, b.base, ns, name, refused, does)
+}
+
 // yamlDocuments counts the YAML documents of content that are not empty. It
-// reads them with the YAML parser of sigs.k8s.io/yaml, which decodeRelease
+// reads them with the YAML parser of sigs.k8s.io/yaml, which decodeObject
 // decodes the file's first document with, and it does not change the file's
 // bytes. A document that is null, or of comments alone, such as one after a
 // trailing "---", is empty, as Kustomize leaves it out.
@@ -921,7 +1212,20 @@ func (c *agentCommit) open(ctx context.Context, write map[string][]byte, remove 
 // kustomization file but a kustomization.yaml (ownKustomization). A write
 // that empties the directory keeps the target's path (keepTargetPath), or,
 // where that other file lists the directory, the directory itself
-// (keepDirectory).
+// (keepDirectory). Both checks run again on the branch that the write
+// commits to, and there a target path that lists the directory in a
+// kustomization file of another name, where the base does not, must fit the
+// plan (listedNow): the plan's change of the target path's
+// kustomization.yaml and of agent-manager's own one is made for the base.
+// A target path that has a kustomization.yaml there, which the commit does
+// not write, must fit what the commit leaves of the directory, whatever
+// kustomization file the base has (stillListed): the plan leaves that file
+// as it is. It must list the directory while the directory keeps a file,
+// and must not list it where the commit removes the directory. A write
+// whose plan empties the directory and keeps it with an empty list
+// (keepDirectory) fits either. On the base, the plan itself must leave that
+// kustomization.yaml as Kustomize reads it (kustomizeAgrees), also on a dry
+// run: an unchanged base never gets stillListed's "call again".
 func (c *agentCommit) plan(ctx context.Context, write map[string][]byte, remove []string) (commit.Change, []layout.File, error) {
 	listed, err := c.listedAbove(ctx)
 	if err != nil {
@@ -934,7 +1238,31 @@ func (c *agentCommit) plan(ctx context.Context, write map[string][]byte, remove 
 	if err != nil {
 		return commit.Change{}, nil, commitError(c.gh, err)
 	}
+	emptied := emptiesDirectory(plan, c.loc.directory())
 	change := plan.Change()
+	// A target path that lists the directory in a file of another name has
+	// no kustomization.yaml (OtherKustomization).
+	if !listed {
+		if err := c.kustomizeAgrees(ctx, change, emptied); err != nil {
+			return commit.Change{}, nil, err
+		}
+	}
+	c.recheck(func(ctx context.Context, b branchRead) error {
+		again, err := b.listedAbove(ctx)
+		if err != nil {
+			return err
+		}
+		switch {
+		case again && !listed:
+			err = b.listedNow()
+		case !again:
+			err = b.stillListed(ctx, listed, emptied)
+		}
+		if err != nil {
+			return err
+		}
+		return b.ownKustomization(ctx)
+	})
 	files := plan.Files
 	if listed {
 		if files, err = c.keepDirectory(ctx, &change, files); err != nil {
@@ -950,8 +1278,11 @@ func (c *agentCommit) plan(ctx context.Context, write map[string][]byte, remove 
 
 // land lands changes, the planned changes of one repository and branch, the
 // location of c, as one pull request as the caller, or reports files on a
-// dry run (open).
-func (c *agentCommit) land(ctx context.Context, changes []commit.Change, files []layout.File, object, title, body string, dryRun bool) (*CommitResult, error) {
+// dry run (open). A dry run reads the base alone. A write commits to the
+// head of the object's open pull request, or to a head of its own cut from
+// the base, after the file checks of c and of others, the other commits
+// whose changes land with c's, run again there (commitOn).
+func (c *agentCommit) land(ctx context.Context, changes []commit.Change, files []layout.File, object, title, body string, dryRun bool, others ...*agentCommit) (*CommitResult, error) {
 	out := &CommitResult{
 		Repository: c.loc.Repository.String(), Base: c.loc.Branch, Directory: c.loc.directory().Path(),
 		Kustomization: c.loc.kustomization, Prune: c.loc.prune, Branch: Head(object), Author: c.gh.Login,
@@ -974,11 +1305,10 @@ func (c *agentCommit) land(ctx context.Context, changes []commit.Change, files [
 	if len(open) > 0 {
 		out.Branch = open[0].Head
 	}
-	prs, err := commit.Open(ctx, c.remote, commit.Request{Branch: out.Branch, Title: title, Body: body + "\n\nOpened by agent-manager as @" + c.gh.Login + "."}, changes)
+	pr, err := c.commitOn(ctx, out.Branch, len(open) > 0, changes, title, body+"\n\nOpened by agent-manager as @"+c.gh.Login+".", others)
 	if err != nil {
-		return nil, commitError(c.gh, err)
+		return nil, err
 	}
-	pr := prs[0]
 	if len(open) > 0 && pr.Number != open[0].Number {
 		// The pull request found open was closed or merged after the lookup,
 		// and the commit landed on its branch in another pull request: one
@@ -998,13 +1328,72 @@ func (c *agentCommit) land(ctx context.Context, changes []commit.Change, files [
 	return out, nil
 }
 
+// commitOn lands changes on branch as one commit, and opens its pull request
+// against the base, or finds the one open there: commit.Open for the one
+// repository and base of c, with the file checks of c and of others run
+// again in between (rechecks). CreateBranch cuts branch from the base, or,
+// for reused, the head of the object's open pull request, brings it up to
+// date with the base. Head then names one commit of it, which every check
+// reads, so the files checked are the ones the commit goes on: a head that
+// differs from the base (giantswarm/agent-manager#541), and a base that
+// changed after the plan read it and before the cut, are checked as they
+// are. A check that refuses commits nothing of the write. A head that is
+// behind the base has the base merged into it first, by CreateBranch, also
+// when a check then refuses the write: the checks read the commit that the
+// write would go on. A branch cut stays without a commit, as when a later
+// step fails: the remote deletes no branch, and no later write uses it.
+func (c *agentCommit) commitOn(ctx context.Context, branch string, reused bool, changes []commit.Change, title, body string, others []*agentCommit) (commit.PullRequest, error) {
+	repo, base := c.loc.Repository, c.loc.Branch
+	files := map[string][]byte{}
+	for _, ch := range changes {
+		if !strings.EqualFold(ch.Location.Repository.String(), repo.String()) || ch.Location.Branch != base {
+			return commit.PullRequest{}, commitError(c.gh, fmt.Errorf("%w: %s on %s and %s on %s", commit.ErrConflictingBase, repo, base, ch.Location.Repository, ch.Location.Branch))
+		}
+		for p, content := range ch.Files {
+			if _, dup := files[p]; dup {
+				return commit.PullRequest{}, commitError(c.gh, fmt.Errorf("%w: %s %s", commit.ErrDuplicatePath, repo, p))
+			}
+			files[p] = content
+		}
+	}
+	if err := c.remote.CreateBranch(ctx, repo, branch, base); err != nil {
+		return commit.PullRequest{}, commitError(c.gh, err)
+	}
+	sha, err := c.remote.Head(ctx, repo, branch)
+	if err != nil {
+		return commit.PullRequest{}, commitError(c.gh, err)
+	}
+	// A cut branch is the base at the cut: answers name the base.
+	named := base
+	if reused {
+		named = branch
+	}
+	for _, own := range append([]*agentCommit{c}, others...) {
+		b := branchRead{agentCommit: own.at(sha, named), base: base, files: files, reused: reused}
+		for _, check := range own.rechecks {
+			if err := check(ctx, b); err != nil {
+				return commit.PullRequest{}, err
+			}
+		}
+	}
+	if err := c.remote.Commit(ctx, repo, branch, title, files); err != nil {
+		return commit.PullRequest{}, commitError(c.gh, err)
+	}
+	pr, err := c.remote.OpenPullRequest(ctx, repo, branch, base, title, body)
+	if err != nil {
+		return commit.PullRequest{}, commitError(c.gh, err)
+	}
+	return pr, nil
+}
+
 // listedAbove checks the kustomization files of the target's path, the
-// directory above agent-manager's, on the base branch. layout.Build's parent
+// directory above agent-manager's, on the branch that c reads: the base, or
+// the branch that the write commits to (plan). layout.Build's parent
 // step lists agent-manager's directory only in a kustomization.yaml, and
 // Flux builds only what a directory's kustomization file lists. So a target
 // path whose one kustomization file is a kustomization.yml or a
-// Kustomization is refused while that file does not list the directory in
-// its resources: Flux would never apply it. When it lists the directory,
+// Kustomization is refused while that file does not list the directory
+// (listsCommitDirectory): Flux would never apply it. When it lists the directory,
 // listed is true and the write goes on: Flux applies the directory, and the
 // file stays as it is. The repository's root is checked too. A path with a
 // kustomization.yaml alone, or with no kustomization file, whose
@@ -1019,18 +1408,204 @@ func (c *agentCommit) listedAbove(ctx context.Context) (bool, error) {
 	if err != nil || other == nil {
 		return false, err
 	}
-	// Read as Kustomize reads it (sigs.k8s.io/yaml): aliases resolve, and of
-	// two resources keys the last counts.
-	var kustomization struct {
-		Resources []string `json:"resources"`
-	}
-	if err := yaml.Unmarshal(other.Content, &kustomization); err != nil {
+	listed, err := listsCommitDirectory(other.Content)
+	if err != nil {
 		return false, conflictf("%s in %s does not parse as a kustomization (%v): fix it, or rename it to %s, then call again; nothing was written", other.Path, c.loc.Repository, err, layout.KustomizationFile)
 	}
-	if slices.ContainsFunc(kustomization.Resources, func(r string) bool { return path.Clean(r) == CommitDirectory }) {
+	if listed {
 		return true, nil
 	}
 	return false, conflictf("%s has %s and no %s, and %s does not list agent-manager's directory %s: Flux builds only what it lists, so it would not apply that directory, and agent-manager lists the directory only in a %s. Rename %s to %s, or add %s to its resources, then call again; nothing was written", KustomizedDirectory("the target path", c.loc.Location), other.Path, layout.KustomizationFile, path.Base(other.Path), c.loc.directory().Path(), layout.KustomizationFile, other.Path, layout.KustomizationFile, CommitDirectory)
+}
+
+// listedNow refuses a write whose target path lists agent-manager's
+// directory in a kustomization file of another name on b, the branch that
+// the write commits to, and not on the base (listedAbove), where the plan,
+// made against the base, does not fit that file. A plan that writes the
+// target path's kustomization.yaml would add a second kustomization file
+// beside it, which Kustomize refuses. A plan that removes agent-manager's
+// kustomization.yaml with the directory's last file would remove the
+// directory that the file lists, and Flux would fail on a path that does
+// not exist: keepDirectory keeps it only where the base lists it so. Any
+// other plan changes no kustomization of the target path and fits. A target
+// path with no kustomization file of another name on b is stillListed's,
+// whatever the base has there.
+func (b branchRead) listedNow() error {
+	var would string
+	if content, planned := b.files[path.Join(b.loc.Directory, layout.KustomizationFile)]; planned && content != nil {
+		would = "add a " + layout.KustomizationFile + " beside it, which Kustomize refuses"
+	} else if content, planned := b.files[path.Join(b.loc.directory().Path(), layout.KustomizationFile)]; planned && content == nil {
+		would = "remove " + listedGone
+	} else {
+		return nil
+	}
+	what := KustomizedDirectory("the target path", b.loc.Location)
+	if b.reused {
+		return conflictf("%s has a kustomization file of another name that lists agent-manager's directory on %s, the head of the open pull request that this write adds to, and none on the base branch %s, which agent-manager plans the write against: on that head the write would %s. Make the two branches agree, then call again; nothing was written", what, b.branchName(), b.base, would)
+	}
+	return conflictf("%s has a kustomization file of another name that lists agent-manager's directory on %s now, and had none when agent-manager planned this write: the write would %s. Call again; nothing was written", what, b.base, would)
+}
+
+// listedGone is what a write that removes agent-manager's directory does
+// where a kustomization file of the target path still lists it.
+const listedGone = "agent-manager's directory, which it lists, so Flux would fail on a path that does not exist"
+
+// stillListed refuses a write whose target path has a kustomization.yaml on
+// b, the branch that the write commits to, that does not fit what the
+// commit leaves of agent-manager's directory (fitsDirectory), where the
+// commit does not write that file, whatever kustomization file the base has
+// there; listedAbove found none of another name on b. layout.Build's parent
+// step changes the target path's kustomization.yaml only where the base's must
+// gain or lose the directory's entry, so a plan that leaves it was made for
+// a base that fits. Where the directory keeps a file, that base lists the
+// directory there, or in a file of another name (otherName), or has no
+// kustomization file there, and a branch whose kustomization.yaml does not
+// list it is refused: after the merge Flux would not apply the directory.
+// Where the plan empties the directory (emptied, emptiesDirectory) and the
+// commit removes it, that base does not list it there, and a branch whose
+// kustomization.yaml lists it is refused: after the merge Flux would fail on
+// a directory that does not exist and prune nothing, the agent's release
+// included (listedNow's refusal, for a kustomization.yaml). Where the
+// emptied directory stays with a kustomization.yaml, Flux builds it whether
+// the file lists it or not: the commit keeps it with an empty list
+// (keepDirectory), or b has one there where the base has none, and the
+// commit, planned against the base, leaves it as it is. A person can change the
+// head of an open pull request so; a cut branch has a base that changed
+// after the plan read it, for example by the merge of the delete of the
+// directory's last agent, and a call again plans the write against the file
+// as it is now, where layout.Build adds or takes out the directory's entry.
+// A branch with no kustomization file there fits every plan: Flux generates
+// the path's kustomization from every file and directory in it.
+func (b branchRead) stillListed(ctx context.Context, otherName, emptied bool) error {
+	p := path.Join(b.loc.Directory, layout.KustomizationFile)
+	if _, planned := b.files[p]; planned {
+		return nil
+	}
+	if emptied {
+		own := path.Join(b.loc.directory().Path(), layout.KustomizationFile)
+		kept, planned := b.files[own]
+		if planned && kept != nil {
+			return nil
+		}
+		if !planned {
+			if stays, err := b.exists(ctx, own); err != nil || stays {
+				return err
+			}
+		}
+	}
+	content, err := b.remote.ReadFile(ctx, b.loc.Repository, b.loc.Branch, p)
+	switch {
+	case errors.Is(err, commit.ErrFileNotFound):
+		return nil
+	case err != nil:
+		return commitError(b.gh, err)
+	}
+	if fitsDirectory(content, emptied) {
+		return nil
+	}
+	what := KustomizedDirectory("the target path", b.loc.Location)
+	dir := b.loc.directory().Path()
+	lists := "does not list"
+	if emptied {
+		lists = "lists"
+	}
+	if b.reused {
+		planned := fmt.Sprintf("the write, planned against the base branch %s, leaves that %s as it is", b.base, layout.KustomizationFile)
+		if otherName {
+			planned = fmt.Sprintf("lists the directory in a kustomization file of another name on the base branch %s, which agent-manager plans the write against: the write leaves that %s as it is", b.base, layout.KustomizationFile)
+		}
+		then, fix := ", so Flux would not apply the directory", "Add "+CommitDirectory+" to its resources"
+		if emptied {
+			then, fix = " and removes "+listedGone, "Take "+CommitDirectory+" out of it"
+		}
+		return conflictf("%s has a %s that %s agent-manager's directory %s on %s, the head of the open pull request that this write adds to, and %s%s. %s, or make the two branches agree, then call again; nothing was written", what, layout.KustomizationFile, lists, dir, b.branchName(), planned, then, fix)
+	}
+	planned := fmt.Sprintf("this write, planned before that, would leave that %s as it is", layout.KustomizationFile)
+	if otherName {
+		planned = fmt.Sprintf("listed the directory in a kustomization file of another name when agent-manager planned this write: the write would leave that %s as it is", layout.KustomizationFile)
+	}
+	then := ", so Flux would not apply the directory"
+	if emptied {
+		then = " and remove " + listedGone
+	}
+	return conflictf("%s has a %s that %s agent-manager's directory %s on %s now, and %s%s. Call again; nothing was written", what, layout.KustomizationFile, lists, dir, b.base, planned, then)
+}
+
+// kustomizeAgrees refuses a write whose plan leaves the target path's
+// kustomization.yaml on the base, the branch that c reads, as it is, where
+// that file does not fit what the commit leaves of agent-manager's
+// directory as Kustomize reads it (fitsDirectory). layout.Build's parent
+// step reads the file's first resources key and an entry agent-manager or
+// ./agent-manager/; Kustomize reads the last resources key, the bases and
+// every form of the entry. So where the directory keeps a file, the parent
+// step can find an entry that Kustomize does not read, and leave the file;
+// and where the plan empties the directory (emptied), Kustomize can read an
+// entry that the parent step does not take out. After the merge Flux would
+// not apply the directory, or fail on a path that does not exist. A branch
+// cut from an unchanged base holds the same file, and stillListed would
+// refuse it with "call again", which plans the same write: so the base is
+// refused here, also on a dry run, with what to change in the file. A plan
+// that writes the file, and a base without one, are not refused. plan calls
+// it only where the target path lists no directory in a file of another
+// name, so the plan removes the directory whenever it empties it.
+func (c *agentCommit) kustomizeAgrees(ctx context.Context, change commit.Change, emptied bool) error {
+	p := path.Join(c.loc.Directory, layout.KustomizationFile)
+	if _, planned := change.Files[p]; planned {
+		return nil
+	}
+	content, err := c.remote.ReadFile(ctx, c.loc.Repository, c.loc.Branch, p)
+	switch {
+	case errors.Is(err, commit.ErrFileNotFound):
+		return nil
+	case err != nil:
+		return commitError(c.gh, err)
+	}
+	if fitsDirectory(content, emptied) {
+		return nil
+	}
+	dir := c.loc.directory().Path()
+	if emptied {
+		return conflictf("%s in %s on %s lists agent-manager's directory %s as Kustomize reads it, and this write would leave that file as it is and remove %s: agent-manager takes the directory out only of the first resources key, as %s or ./%s/, and Kustomize also reads a later resources key, the bases and other forms of the entry. Take %s out of %s, then call again; nothing was written", p, c.loc.Repository, c.loc.Branch, dir, listedGone, CommitDirectory, CommitDirectory, CommitDirectory, p)
+	}
+	return conflictf("%s in %s on %s does not list agent-manager's directory %s as Kustomize reads it, and this write would leave that file as it is, so Flux would not apply the directory: agent-manager reads only the first resources key, and Kustomize reads the last. Keep one resources key that lists %s, then call again; nothing was written", p, c.loc.Repository, c.loc.Branch, dir, CommitDirectory)
+}
+
+// fitsDirectory reports whether content, the target path's
+// kustomization.yaml that a commit leaves as it is, fits what the commit
+// leaves of agent-manager's directory, as Kustomize reads the file
+// (listsCommitDirectory): it lists
+// the directory while the directory keeps a file, and does not list it
+// where the commit removes the directory (removed). A file that does not
+// parse lists nothing: Flux cannot build it either.
+func fitsDirectory(content []byte, removed bool) bool {
+	listed, err := listsCommitDirectory(content)
+	return (err == nil && listed) != removed
+}
+
+// emptiesDirectory reports whether plan, layout.Build's plan for dir, leaves
+// dir without a file to list: layout.Build plans dir's kustomization.yaml
+// (added, updated or unchanged) while dir keeps a file, and otherwise removes
+// it, or plans none where the base has none. Read it before keepDirectory,
+// which keeps that kustomization.yaml with an empty list.
+func emptiesDirectory(plan *layout.Plan, dir layout.Directory) bool {
+	own := path.Join(dir.Path(), layout.KustomizationFile)
+	return !slices.ContainsFunc(plan.Files, func(f layout.File) bool { return f.Path == own && f.Action != layout.Remove })
+}
+
+// listsCommitDirectory reports whether content, a kustomization file, lists
+// agent-manager's directory in its resources, or in its bases, which
+// Kustomize adds to the resources (FixKustomization). It reads the file as
+// Kustomize reads it (sigs.k8s.io/yaml): aliases resolve, and of two keys of
+// one name the last counts.
+func listsCommitDirectory(content []byte) (bool, error) {
+	var kustomization struct {
+		Resources []string `json:"resources"`
+		Bases     []string `json:"bases"`
+	}
+	if err := yaml.Unmarshal(content, &kustomization); err != nil {
+		return false, err
+	}
+	return slices.ContainsFunc(slices.Concat(kustomization.Resources, kustomization.Bases), func(r string) bool { return path.Clean(r) == CommitDirectory }), nil
 }
 
 // ownKustomization refuses a write while agent-manager's directory has a

@@ -371,6 +371,9 @@ var wantHints = map[string]hints{
 	// start_session messages an agent, which acts on the world with its tools.
 	ToolStartSession: annotations(writes, additive, notIdempotent, openWorld),
 	// delete_session ends a conversation for good, so clients ask first.
+	// rename_session sets the name it is given: the same call twice changes
+	// nothing more.
+	ToolRenameSession:  annotations(writes, additive, idempotent, closedWorld),
 	ToolDeleteSession:  annotations(writes, destructive, notIdempotent, closedWorld),
 	ToolToolchainUsers: annotations(readOnly, additive, notIdempotent, closedWorld),
 	// The organization tools act on the cluster only. A create adds; a set or
@@ -470,6 +473,8 @@ func TestMCPToolsMirrorREST(t *testing.T) {
 			assert.Contains(t, tool.InputSchema.Properties, "message")
 		case ToolDeleteSession:
 			assert.ElementsMatch(t, []string{"sessionId"}, tool.InputSchema.Required)
+		case ToolRenameSession:
+			assert.ElementsMatch(t, []string{"sessionId", "sessionName"}, tool.InputSchema.Required)
 		}
 		want, known := wantHints[tool.Name]
 		require.True(t, known, "no expected hints for %s", tool.Name)

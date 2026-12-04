@@ -53,6 +53,7 @@ const (
 	ToolGetSessionTurn     = "get_session_turn"
 	ToolStartSession       = "start_session"
 	ToolDeleteSession      = "delete_session"
+	ToolRenameSession      = "rename_session"
 	ToolToolchainUsers     = "toolchain_users"
 )
 
@@ -61,7 +62,7 @@ func ToolNames() []string {
 	return []string{
 		ToolGetInfo, ToolListAgents, ToolGetAgent, ToolCreateAgent, ToolUpdateAgent, ToolUpdateAgentAccess, ToolSetAgentApproval, ToolListApprovalGrants,
 		ToolDeleteAgent, ToolMoveAgent, ToolGetAgentStatus, ToolValidateAgent, ToolListModelConfigs, ToolListEgressPolicies, ToolListSkills,
-		ToolListSessions, ToolGetSession, ToolGetSessionTurn, ToolStartSession, ToolDeleteSession, ToolToolchainUsers,
+		ToolListSessions, ToolGetSession, ToolGetSessionTurn, ToolStartSession, ToolRenameSession, ToolDeleteSession, ToolToolchainUsers,
 	}
 }
 
@@ -519,7 +520,7 @@ func NewMCPServer(svc *agents.Service, version string, opts ...Option) *mcpserve
 
 	addStrict(s, mcp.NewTool(ToolMoveAgent,
 		tooldescmcpgo.Describe("Move an organization's agent between its organization namespace and its public namespace, as you.",
-			"to: public shares it with every person, private takes it back. Writes its HelmRelease in the target with the same values, then deletes the source, and kagent its Sessions, every person's. Needs writes in both namespaces (the organization's admins). Moves no MCP server, keeps the tool list. dryRun names your Sessions that go, counts others' where kagent lets you, names tool-list servers outside the public namespaces and grants, which stay. A name the target holds is refused."),
+			"to: public shares it with every person, private takes it back. Writes its HelmRelease in the target with the same values, then deletes the source, and kagent its Sessions, every person's. A model the target lacks becomes its default (modelChange); no default: refused. Needs writes in both namespaces. Moves no MCP server. dryRun names your Sessions that go, counts others' where kagent lets you, tool-list servers outside public namespaces, grants, which stay. A name the target holds is refused."),
 		mcp.WithString(argName, mcp.Required(), mcp.Description("Agent name, in both namespaces")),
 		mcp.WithString(argOrganization, mcp.Required(), mcp.Description("The organization's name (list_organizations)")),
 		mcp.WithString(argTo, mcp.Required(), mcp.Enum(moveToPublic, moveToPrivate), mcp.Description("public: from the organization namespace to its public namespace; private: back")),
@@ -685,6 +686,17 @@ func NewMCPServer(svc *agents.Service, version string, opts ...Option) *mcpserve
 		mcp.WithIdempotentHintAnnotation(false),
 		mcp.WithOpenWorldHintAnnotation(true),
 	), t.startSession)
+
+	s.AddTool(mcp.NewTool(ToolRenameSession,
+		tooldescmcpgo.Describe("Rename one of your conversations.",
+			"Another person's session is refused as not_found."),
+		mcp.WithString(argSessionID, mcp.Required(), mcp.Description("Session id (a UUID, from start_session or list_sessions)")),
+		mcp.WithString(argSessionName, mcp.Required(), mcp.Description("The conversation's new display name (at most 200 characters)")),
+		mcp.WithReadOnlyHintAnnotation(false),
+		mcp.WithDestructiveHintAnnotation(false),
+		mcp.WithIdempotentHintAnnotation(true),
+		mcp.WithOpenWorldHintAnnotation(false),
+	), t.renameSession)
 
 	s.AddTool(mcp.NewTool(ToolDeleteSession,
 		tooldescmcpgo.Describe("Delete one of your conversations and its state for good; it cannot be read back.",
@@ -1094,6 +1106,22 @@ func (t *tools) getSessionTurn(ctx context.Context, req mcp.CallToolRequest) (*m
 		return errResult(fmt.Errorf("%w: %v", agents.ErrInvalid, err)), nil
 	}
 	res, err := t.svc.GetSessionTurn(ctx, in)
+	if err != nil {
+		return errResult(err), nil
+	}
+	return jsonResult(res)
+}
+
+func (t *tools) renameSession(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+	id, err := req.RequireString(argSessionID)
+	if err != nil {
+		return errResult(fmt.Errorf("%w: %v", agents.ErrInvalid, err)), nil
+	}
+	name, err := req.RequireString(argSessionName)
+	if err != nil {
+		return errResult(fmt.Errorf("%w: %v", agents.ErrInvalid, err)), nil
+	}
+	res, err := t.svc.RenameSession(ctx, id, name)
 	if err != nil {
 		return errResult(err), nil
 	}

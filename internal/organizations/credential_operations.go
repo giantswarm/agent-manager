@@ -319,7 +319,7 @@ func (s *Service) landResource(ctx context.Context, writer *contentWriter, write
 			return invalidf("each credential Secret must contain one credential key")
 		}
 		seenSecrets[credential.Secret] = true
-		references, _, err := s.references(ctx, caller, writer.org.Name, credential.Secret)
+		references, _, err := s.references(ctx, caller, writer.flux, writer.org.Name, credential.Secret)
 		if err != nil {
 			return err
 		}

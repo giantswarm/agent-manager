@@ -100,7 +100,8 @@ type Config struct {
 	// Namespace. Commit mode writes an organization's first agent there, when
 	// no Flux object of its namespace names a target. Nil, or ok false: no
 	// such target (no organizations commit mode, or ns is no organization
-	// namespace).
+	// namespace, or one whose organization label is empty: the answer is
+	// then OrganizationNamespace.Unnamed).
 	OrganizationContent func(ctx context.Context, ns string) (org OrganizationNamespace, ok bool, err error)
 	// KustomizationReader is agent-manager's own ServiceAccount client on the
 	// installation. Where the caller may not read an organization's own Flux
@@ -1721,9 +1722,11 @@ func (s *Service) Create(ctx context.Context, spec Spec) (*CreateResult, error) 
 // createCommit is Create in commit mode: the HelmRelease as a file of
 // agent-manager's directory in the repository that owns the namespace, with
 // the shared chart source beside it when the namespace has none yet (or the
-// directory carries it already), in one pull request as the caller. An
-// organization's content path never takes the chart source: the namespace
-// must have agent-platform-operator's. Nothing is written live.
+// directory carries it already), in one pull request as the caller. A file
+// of the chart source that holds more than that chart source stays as it is
+// (writeChartSource). An organization's content path never takes the chart
+// source: the namespace must have agent-platform-operator's. Nothing is
+// written live.
 func (s *Service) createCommit(ctx context.Context, st *site, spec Spec, values map[string]any, res *CreateResult) (*CreateResult, error) {
 	ns, dyn := st.fluxNS, st.flux
 	if err := s.requireOwnFile(st.releaseName(spec.Name)); err != nil {
@@ -1758,13 +1761,8 @@ func (s *Service) createCommit(ctx context.Context, st *site, spec Spec, values 
 	}
 	write := map[string][]byte{c.file("HelmRelease", st.releaseName(spec.Name)): []byte(res.Manifests.HelmRelease)}
 	if !loc.liveChartSource {
-		sourceFile := c.file(kindOCIRepository, s.cfg.Compose.ChartName)
-		inDirectory, err := c.exists(ctx, sourceFile)
-		if err != nil {
+		if res.OCIRepositoryKept, err = s.writeChartSource(ctx, c, ns, source != nil, []byte(res.Manifests.OCIRepository), write); err != nil {
 			return nil, err
-		}
-		if source == nil || inDirectory {
-			write[sourceFile] = []byte(res.Manifests.OCIRepository)
 		}
 	}
 	res.Created.OCIRepository = source == nil
@@ -2371,9 +2369,10 @@ func (s *Service) sourceToRemove(ctx context.Context, dyn dynamic.Interface, hr 
 
 // deleteCommit is Delete in commit mode: the release's file removed from
 // agent-manager's directory, with the chart source's file when no other
-// release references it, in one pull request as the caller. The target is
-// found as for the other writes of the release (releaseCommit), and the file
-// must hold the release (requireReleaseFile). Nothing is deleted live; a
+// release references it and the file holds the chart source alone
+// (chartSourceFile), in one pull request as the caller. The target is found
+// as for the other writes of the release (releaseCommit), and the file must
+// hold the release (requireReleaseFile). Nothing is deleted live; a
 // Kustomization that does not prune leaves the release after the merge,
 // which the answer names.
 func (s *Service) deleteCommit(ctx context.Context, st *site, hr *unstructured.Unstructured, w WriteOptions, res *DeleteResult) (*DeleteResult, error) {
@@ -2387,8 +2386,14 @@ func (s *Service) deleteCommit(ctx context.Context, st *site, hr *unstructured.U
 	}
 	remove := []string{p}
 	source, kept := s.sourceToRemove(ctx, st.flux, hr)
+	file := ""
 	if source != "" {
-		remove = append(remove, c.file(kindOCIRepository, source))
+		if file, kept, err = s.chartSourceFile(ctx, c, hr, source, p); err != nil {
+			return nil, err
+		}
+	}
+	if file != "" {
+		remove = append(remove, file)
 	} else {
 		res.OCIRepositoryKept = kept
 	}

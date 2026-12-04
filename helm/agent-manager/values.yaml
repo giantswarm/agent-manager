@@ -658,6 +658,7 @@ muster:
         get_session: Allow
         get_session_turn: Allow
         start_session: Allow
+        rename_session: Allow
         delete_session: Allow
         toolchain_users: Allow
         list_organizations: Allow
@@ -765,7 +766,10 @@ tenants:
   # read. Empty: the `kustomize.toolkit.fluxcd.io/name` label alone decides,
   # so a member who sets the namespace label to another namespace, where the
   # ServiceAccount's read is refused, keeps a release out of the inventory
-  # check. The check needs this value.
+  # check. The check needs this value. With it, the ServiceAccount also reads
+  # the Kustomization that an `Organization`'s labels name (the
+  # installation's, which an organizations-admin may not read), in this
+  # namespace only; empty, it reads none for an `Organization`.
   fluxNamespace: ""
   commit:
     # -- The installation's repository (`owner/name`) the organization

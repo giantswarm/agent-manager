@@ -1,11 +1,14 @@
 package agents
 
 import (
+	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
 
+	apov1alpha1 "github.com/giantswarm/agent-platform-operator/api/v1alpha1"
 	"github.com/giantswarm/gitops-commit/commit"
 	"github.com/giantswarm/gitops-commit/layout"
 	"google.golang.org/grpc/codes"
@@ -27,7 +30,8 @@ import (
 // source's is deleted. Kubernetes RBAC decides both writes; today only the
 // organization's admins may write both namespaces. The move takes no MCP
 // server along and rewrites no tool list: the values move unchanged, so the
-// target must hold what they name.
+// target must hold what they name, except for a model the target lacks,
+// which the move switches to the target's default model (moveModel).
 
 // Move is move_agent's request.
 type Move struct {
@@ -62,6 +66,10 @@ type MoveResult struct {
 	// source deleted (mode apply), or the pull request does both (mode
 	// commit, once merged). False on a dry run.
 	Moved bool `json:"moved"`
+	// ModelChange is the switch of the agent's model to the target's
+	// default model, when the target has no ModelConfig of the model that
+	// the values name; nil when the model stays.
+	ModelChange *ModelChange `json:"modelChange,omitempty"`
 	// Sessions are the agent's Sessions that go with its source Agent.
 	Sessions MoveSessions `json:"sessions"`
 	// PrivateServers are the selectors of the agent's tool list that name an
@@ -70,7 +78,8 @@ type MoveResult struct {
 	PrivateServers []string `json:"privateServers,omitempty"`
 	// Warnings say what works only in part after the move.
 	Warnings []string `json:"warnings,omitempty"`
-	// Notes say what does not move with the agent.
+	// Notes say what does not move with the agent, and in mode commit the
+	// chart source's file that the pull request keeps (chartSourceFile).
 	Notes []string `json:"notes,omitempty"`
 	// Dropped are the source's approval grants the move dropped (mode
 	// apply); SessionSync whether the source's running Sessions were told.
@@ -81,6 +90,16 @@ type MoveResult struct {
 	// RequestedBy is the authenticated caller the move ran as.
 	RequestedBy string `json:"requestedBy,omitempty"`
 	WriteOutcome
+}
+
+// ModelChange is a move's switch of the agent's model: From, the
+// ModelConfig that its values name, does not exist in the target namespace,
+// so the moved release names To, the target's default model. Reason says so
+// in one sentence, which the answer's notes repeat.
+type ModelChange struct {
+	From   string `json:"from"`
+	To     string `json:"to"`
+	Reason string `json:"reason"`
 }
 
 // MoveSessions are the Sessions of the agent that the move ends: kagent
@@ -121,7 +140,8 @@ type SessionCount struct {
 
 // Move moves the agent m.Name from m.From to m.To, two namespaces of one
 // organization on the installation, as the caller. Mode apply writes the
-// agent's HelmRelease in the target with the source's values and then
+// agent's HelmRelease in the target with the source's values, where a model
+// the target lacks becomes the target's default model (moveModel), and then
 // deletes the source's, after a dry run of both writes: a write the API
 // server refuses, or a name the target holds, writes and deletes nothing,
 // and a failed write in the target deletes nothing. Mode commit opens one
@@ -178,13 +198,20 @@ func (s *Service) Move(ctx context.Context, m Move) (*MoveResult, error) {
 		}
 		return nil, err
 	}
-	if err := s.requireTargetFits(ctx, to, m.Name, values); err != nil {
+	change, err := s.moveModel(ctx, to, values)
+	if err != nil {
+		return nil, err
+	}
+	if err := s.requireTargetFits(ctx, to, m.Name, values, change); err != nil {
 		return nil, err
 	}
 	res := &MoveResult{
 		Name: m.Name, From: MoveEnd{Namespace: from.ns(), Public: !m.ToPublic}, To: MoveEnd{Namespace: to.ns(), Public: m.ToPublic},
-		RequestedBy: RequestedBy(ctx), WriteOutcome: WriteOutcome{Mode: mode, DryRun: m.DryRun},
+		ModelChange: change, RequestedBy: RequestedBy(ctx), WriteOutcome: WriteOutcome{Mode: mode, DryRun: m.DryRun},
 		Manifests: to.manifests(m.Name, values),
+	}
+	if change != nil {
+		res.Notes = append(res.Notes, change.Reason)
 	}
 	res.Sessions = s.movedSessions(ctx, from.ns(), m.Name)
 	if m.ToPublic {
@@ -202,26 +229,77 @@ func (s *Service) Move(ctx context.Context, m Move) (*MoveResult, error) {
 	return s.moveLive(ctx, m, from, to, hr, obj, res)
 }
 
+// moveModel makes the model that values name one of the target namespace
+// to's: when to has no ModelConfig of that name, the move writes to's
+// default model (namespaceModels.defaultModel, as a create without a model
+// takes it) into values in its place, and answers the switch. Values that
+// name no model, and a model that to holds, stay as they are. A model that
+// to lacks while to has no default model, none or several marked, is
+// refused: nothing was written. The model that the chart renders decides:
+// the escape hatch extraAgentSpec.modelConfig.name when the values set the
+// key, which the chart renders over modelConfig.name (an empty one too),
+// else modelConfig.name. The move never rewrites the override: one that to
+// holds, or an empty one, moves as it is, with modelConfig.name unchanged
+// and no switch to answer, as the Agent runs on the override; one that to
+// lacks is refused, as no switch of modelConfig.name would reach the Agent.
+func (s *Service) moveModel(ctx context.Context, to *site, values map[string]any) (*ModelChange, error) {
+	name, _, _ := unstructured.NestedString(values, "modelConfig", "name")
+	override, overridden, _ := unstructured.NestedFieldNoCopy(values, "extraAgentSpec", "modelConfig", "name")
+	if overridden {
+		name, _ = override.(string)
+	}
+	if name == "" {
+		return nil, nil
+	}
+	models, err := s.readModelConfigs(ctx, to)
+	if err != nil {
+		return nil, err
+	}
+	if _, ok := models.find(name); ok {
+		return nil, nil
+	}
+	if overridden {
+		return nil, invalidf("extraAgentSpec.modelConfig: the agent's values set extraAgentSpec.modelConfig.name %q, which the chart renders over modelConfig.name, and namespace %s has no ModelConfig %q, so the move cannot switch the agent to a model there; take extraAgentSpec.modelConfig out where the values are managed first; nothing was written", name, to.ns(), name)
+	}
+	def, ok := models.defaultModel()
+	if !ok {
+		if len(models.configs) == 0 {
+			who, err := s.whoAddsModels(ctx, to)
+			if err != nil {
+				return nil, err
+			}
+			return nil, invalidf("modelConfig %q does not exist in namespace %s, which has no ModelConfigs, so no default model for the move to switch the agent to: %s, then call again; nothing was written", name, to.ns(), who)
+		}
+		several := ""
+		if len(models.marked) > 1 {
+			several = fmt.Sprintf(" (%s are all marked as the default)", strings.Join(models.marked, ", "))
+		}
+		return nil, invalidf("modelConfig %q does not exist in namespace %s, and %s has no default model%s for the move to switch the agent to (ModelConfigs there: %s): have an admin mark one as the default (annotation %s=true), or change the agent's model, first; nothing was written",
+			name, to.ns(), to.ns(), several, strings.Join(models.names(), ", "), apov1alpha1.DefaultModelConfigAnnotation)
+	}
+	if err := unstructured.SetNestedField(values, def.Name, "modelConfig", "name"); err != nil {
+		return nil, err
+	}
+	return &ModelChange{From: name, To: def.Name, Reason: fmt.Sprintf("modelConfig %s does not exist in namespace %s: the move switches the agent to %s, the default model of %s", name, to.ns(), def.Name, to.ns())}, nil
+}
+
 // requireTargetFits refuses values that name what the target namespace does
-// not hold: the values move unchanged, and each of these is local to its
-// namespace: the ModelConfig, egress policies, connectors, Harness and
-// default workspace, then, on a coding Harness, the model's protocol and the
-// plugins' format against the target's objects, the agent chart source, and
-// the chart's schema and the API server's dry run of the rendered objects in
-// the target.
-func (s *Service) requireTargetFits(ctx context.Context, to *site, name string, values map[string]any) error {
+// not hold: the values move unchanged but for the model that moveModel
+// switched (change), and each of these is local to its namespace: egress
+// policies, connectors, Harness and default workspace, then, on a coding
+// Harness, the model's protocol and the plugins' format against the target's
+// objects, the agent chart source, and the chart's schema and the API
+// server's dry run of the rendered objects in the target.
+func (s *Service) requireTargetFits(ctx context.Context, to *site, name string, values map[string]any, change *ModelChange) error {
+	switched := ""
+	if change != nil {
+		switched = fmt.Sprintf(" but for the model %s, which it switches to %s, the default model there", change.From, change.To)
+	}
 	fits := func(err error) error {
 		if err == nil {
 			return nil
 		}
-		return fmt.Errorf("%w; move_agent takes the agent's values unchanged, so the target namespace %s must hold what they name: change the agent, or add it there, first; nothing was written", err, to.ns())
-	}
-	if mc, _ := values["modelConfig"].(map[string]any); mc != nil {
-		if model, _ := mc["name"].(string); model != "" {
-			if err := fits(s.requireModelConfig(ctx, to, model)); err != nil {
-				return err
-			}
-		}
+		return fmt.Errorf("%w; move_agent takes the agent's values unchanged%s, so the target namespace %s must hold what they name: change the agent, or add it there, first; nothing was written", err, switched, to.ns())
 	}
 	if err := fits(s.requireEgressPolicies(ctx, to, egressPolicyRefsFromValues(values))); err != nil {
 		return err
@@ -327,7 +405,8 @@ type moveInGit struct {
 // of the source's file, also when they differ from the live release's (a
 // merged change Flux has not applied yet). Both directories must be in one
 // repository and on one branch, and the target's must not hold the agent's
-// file yet.
+// file yet, on the base and on the branch that the move commits to
+// (targetFree).
 func (s *Service) planMoveCommit(ctx context.Context, from, to *site, name string, hr *unstructured.Unstructured) (*moveInGit, error) {
 	// The target's release is named after the agent, as a create names it,
 	// whatever the source's release is named.
@@ -358,7 +437,7 @@ func (s *Service) planMoveCommit(ctx context.Context, from, to *site, name strin
 	}
 	add := &agentCommit{loc: target, remote: drop.remote, gh: drop.gh, log: s.log}
 	if toOrg != nil && toOrg.Public {
-		if err := add.requireContentKustomized(ctx, target); err != nil {
+		if err := add.requireContentKustomized(ctx); err != nil {
 			return nil, err
 		}
 	}
@@ -366,20 +445,63 @@ func (s *Service) planMoveCommit(ctx context.Context, from, to *site, name strin
 	if taken, err := add.exists(ctx, file); err != nil {
 		return nil, err
 	} else if taken {
-		return nil, conflictf("%s in %s on %s already holds the agent's file in %s, though no release of that name runs there: a merged pull request Flux has not applied yet, or a file it does not apply. The agent moves only into a namespace where its name is free; nothing was written", file, target.Repository, target.Branch, to.ns())
+		return nil, targetTaken(file, target.Repository.String(), target.Branch, to.ns())
 	}
+	add.recheck(func(ctx context.Context, b branchRead) error {
+		return b.targetFree(ctx, file, to.ns())
+	})
 	return &moveInGit{add: add, drop: drop, sourceFile: sourceFile, target: file, values: values}, nil
+}
+
+// targetTaken refuses a move whose target's file, file in repository on
+// branch, is in git already in the namespace ns.
+func targetTaken(file, repository, branch, ns string) error {
+	return conflictf("%s in %s on %s already holds the agent's file in %s, though no release of that name runs there: a merged pull request Flux has not applied yet, or a file it does not apply. The agent moves only into a namespace where its name is free; nothing was written", file, repository, branch, ns)
+}
+
+// targetFree is planMoveCommit's check of the target's file, file of the
+// namespace ns, on b, the branch that the move commits to: the branch must
+// not carry it (targetTaken), so that the move never overwrites it. On the
+// head of the move's open pull request it may carry what the move writes
+// there: an earlier commit of that pull request wrote it, and nothing of it
+// is lost. Another file there is refused, naming that head: the move would
+// overwrite it.
+func (b branchRead) targetFree(ctx context.Context, file, ns string) error {
+	content, err := b.remote.ReadFile(ctx, b.loc.Repository, b.loc.Branch, file)
+	switch {
+	case errors.Is(err, commit.ErrFileNotFound):
+		return nil
+	case err != nil:
+		return commitError(b.gh, err)
+	case !b.reused:
+		return targetTaken(file, b.loc.Repository.String(), b.branchName(), ns)
+	case bytes.Equal(content, b.files[file]):
+		return nil
+	}
+	return conflictf("%s in %s on %s, the head of the open pull request that this move adds to, holds another file than the one the move writes in %s, and the move would overwrite it. Make that file the agent's release as the move writes it, or close the pull request, then call again; nothing was written", file, b.loc.Repository, b.branchName(), ns)
 }
 
 // moveCommit is the rest of Move in mode commit: one pull request, as the
 // caller, that adds the release's file, with the values of the source's
-// file in git, under agent-manager's directory of the target's path and
-// removes the source's. Nothing is written live.
+// file in git (and the model that moveModel switched to, which the pull
+// request's body names), under agent-manager's directory of the target's
+// path and removes the source's, with the chart source's file there when no other
+// release of the source namespace uses it and the file holds the chart
+// source alone (chartSourceFile); a note names a file kept. Nothing is
+// written live.
 func (s *Service) moveCommit(ctx context.Context, m Move, from, to *site, hr *unstructured.Unstructured, git *moveInGit, res *MoveResult) (*MoveResult, error) {
 	add, drop := git.add, git.drop
 	remove := []string{git.sourceFile}
 	if name, _ := s.sourceToRemove(ctx, from.flux, hr); name != "" {
-		remove = append(remove, drop.file(kindOCIRepository, name))
+		file, kept, err := s.chartSourceFile(ctx, drop, hr, name, git.sourceFile)
+		if err != nil {
+			return nil, err
+		}
+		if file != "" {
+			remove = append(remove, file)
+		} else {
+			res.Notes = append(res.Notes, kept)
+		}
 	}
 	added, addedFiles, err := add.plan(ctx, map[string][]byte{git.target: []byte(res.Manifests.HelmRelease)}, nil)
 	if err != nil {
@@ -399,7 +521,10 @@ func (s *Service) moveCommit(ctx context.Context, m Move, from, to *site, hr *un
 	title := fmt.Sprintf("feat(agents): move agent %s from %s to %s", m.Name, from.ns(), to.ns())
 	body := fmt.Sprintf("Moves the agent `%s` of organization `%s` from namespace `%s` to `%s`: its HelmRelease, with the values of its file, from `%s` to `%s`. After the merge Flux installs it in `%s` and uninstalls it from `%s`, and kagent deletes the Sessions of the agent there.",
 		m.Name, m.Organization, from.ns(), to.ns(), drop.loc.directory().Path(), add.loc.directory().Path(), to.ns(), from.ns())
-	if res.Commit, err = add.land(ctx, []commit.Change{added, removed}, files, commitBranch("move", from.ns(), m.Name), title, body, m.DryRun); err != nil {
+	if change := res.ModelChange; change != nil {
+		body += fmt.Sprintf("\n\nNamespace `%s` has no ModelConfig `%s`, the agent's model: the moved release names `%s`, the default model of `%s`.", to.ns(), change.From, change.To, to.ns())
+	}
+	if res.Commit, err = add.land(ctx, []commit.Change{added, removed}, files, commitBranch("move", from.ns(), m.Name), title, body, m.DryRun, drop); err != nil {
 		return nil, err
 	}
 	if source := drop.loc; !source.prune && source.kustomization != "" {

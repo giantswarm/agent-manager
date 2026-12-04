@@ -183,8 +183,9 @@ func TestTheMoveDryRunStatesOtherPeoplesSessionsItMayNotCount(t *testing.T) {
 
 // A move that cannot complete changes nothing: a write the API server
 // refuses the caller (who may not write both namespaces), a name the target
-// holds, values that name what the target does not hold, no direction, and a
-// person who is no member of the organization. The source stays and the
+// holds, a model the target lacks while it has no default model to switch
+// to, values that name what else the target does not hold, no direction, and
+// a person who is no member of the organization. The source stays and the
 // target gets nothing.
 func TestARefusedMoveWritesAndDeletesNothing(t *testing.T) {
 	for _, tc := range []struct {
@@ -208,13 +209,29 @@ func TestARefusedMoveWritesAndDeletesNothing(t *testing.T) {
 		targetHolds: true,
 		want:        "conflict: HelmRelease " + pubNS + "/sre already exists; use update_agent to change it; the agent moves only into a namespace where its name is free; nothing was written",
 	}, {
-		name: "the target has not the agent's model",
+		name: "the target lacks the agent's model and has no default model",
 		setup: func(t *testing.T, f *orgFixture) {
 			require.NoError(t, f.dyn.Tracker().Add(model("claude", false)))
 			text, isErr := f.call(t, ToolUpdateAgent, map[string]any{"organization": "payments", "name": "sre", "modelConfig": "claude"})
 			require.False(t, isErr, text)
 		},
-		want: "invalid_request: modelConfig \"claude\" does not exist in namespace " + pubNS + "; valid: own; move_agent takes the agent's values unchanged, so the target namespace " + pubNS + " must hold what they name: change the agent, or add it there, first; nothing was written",
+		want: "invalid_request: modelConfig \"claude\" does not exist in namespace " + pubNS + ", and " + pubNS + " has no default model for the move to switch the agent to (ModelConfigs there: own): have an admin mark one as the default (annotation agent-platform.giantswarm.io/is-default-model-config=true), or change the agent's model, first; nothing was written",
+	}, {
+		name: "the target lacks the agent's model and has no ModelConfigs",
+		setup: func(t *testing.T, f *orgFixture) {
+			require.NoError(t, f.dyn.Tracker().Delete(mcGVR, pubNS, "own"))
+		},
+		want: "invalid_request: modelConfig \"own\" does not exist in namespace " + pubNS + ", which has no ModelConfigs, so no default model for the move to switch the agent to: an admin of the organization adds one in the portal or with set_organization_model, then call again; nothing was written",
+	}, {
+		name: "the target lacks the agent's model and marks several as the default",
+		setup: func(t *testing.T, f *orgFixture) {
+			for _, mc := range []*unstructured.Unstructured{model("claude", false), in(model("haiku", true), pubNS), in(model("opus", true), pubNS)} {
+				require.NoError(t, f.dyn.Tracker().Add(mc))
+			}
+			text, isErr := f.call(t, ToolUpdateAgent, map[string]any{"organization": "payments", "name": "sre", "modelConfig": "claude"})
+			require.False(t, isErr, text)
+		},
+		want: "invalid_request: modelConfig \"claude\" does not exist in namespace " + pubNS + ", and " + pubNS + " has no default model (haiku, opus are all marked as the default) for the move to switch the agent to (ModelConfigs there: haiku, opus, own): have an admin mark one as the default (annotation agent-platform.giantswarm.io/is-default-model-config=true), or change the agent's model, first; nothing was written",
 	}, {
 		name: "the agent's default workspace is of the source",
 		setup: func(t *testing.T, f *orgFixture) {
@@ -386,6 +403,70 @@ func TestAMoveInModeCommitIsOnePullRequest(t *testing.T) {
 			assert.NotContains(t, string(head[contentKustomization]), "public", "the content path's kustomization.yaml never lists public")
 			assert.Empty(t, liveWrites(f), "nothing is written live")
 			assert.NotNil(t, f.get(t, hrGVR, map[bool]string{false: orgNS, true: pubNS}[tc.public], "sre"), "the source stays until the merge")
+
+			// A second move while its pull request is open adds to it: the
+			// head holds the target's file that the move writes and lacks the
+			// source's, as the pull request's first commit left them, and the
+			// checks of both files on the head let it go on.
+			text, isErr = f.call(t, ToolMoveAgent, map[string]any{"organization": "payments", "name": "sre", "to": tc.to, "mode": "commit"})
+			require.False(t, isErr, text)
+			require.Len(t, fake.PullRequests(), 1)
+		})
+	}
+}
+
+// A second move in mode commit while its pull request is open adds to that
+// pull request's head, and its file checks run again on one commit of that
+// head before the commit (giantswarm/agent-manager#541): the source's
+// release file, which the move's other commit reads, the target's file,
+// which the move writes, and the content path's kustomization file, which a
+// write into the public path needs. A head that fails one is refused, and
+// nothing is committed.
+func TestASecondMoveInModeCommitChecksTheHeadOfItsPullRequest(t *testing.T) {
+	sourceFile := paymentsPath + "/agent-manager/sre.yaml"
+	targetFile := publicPath + "/agent-manager/sre.yaml"
+	for _, tc := range []struct {
+		name string
+		// edit is a person's change of the head, given main's files and
+		// the head's: a path and its content, nil to remove it.
+		edit    func(main, head map[string][]byte) map[string][]byte
+		refused func(head string) string
+	}{
+		{"the source's release file of two documents", func(main, _ map[string][]byte) map[string][]byte {
+			return map[string][]byte{sourceFile: []byte(string(main[sourceFile]) + "\n---\napiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: settings\n")}
+		}, func(head string) string {
+			return "conflict: " + sourceFile + " in " + mcRepo.String() + " on " + head + " holds 2 YAML documents"
+		}},
+		{"another target file", func(_, head map[string][]byte) map[string][]byte {
+			return map[string][]byte{targetFile: []byte(string(head[targetFile]) + "# edited\n")}
+		}, func(head string) string {
+			return "conflict: " + targetFile + " in " + mcRepo.String() + " on " + head + ", the head of the open pull request that this move adds to, holds another file than the one the move writes"
+		}},
+		{"a content path without a kustomization file", func(_, _ map[string][]byte) map[string][]byte {
+			return map[string][]byte{contentKustomization: nil}
+		}, func(string) string {
+			return "conflict: the content path " + paymentsPath + " in " + mcRepo.String() + " has no kustomization file"
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f, fake := publicCommitFixture(t, privateAgentInGit(), orgChartSource())
+			applyAgent(t, f, false)
+			args := map[string]any{"organization": "payments", "name": "sre", "to": "public", "mode": "commit"}
+			text, isErr := f.call(t, ToolMoveAgent, args)
+			require.False(t, isErr, text)
+			require.Len(t, fake.PullRequests(), 1)
+			pr := fake.PullRequests()[0]
+			require.NoError(t, fake.Commit(t.Context(), mcRepo, pr.Head, "a person edits the pull request", tc.edit(fake.Files(mcRepo, "main"), fake.Files(mcRepo, pr.Head))))
+			before, err := fake.Head(t.Context(), mcRepo, pr.Head)
+			require.NoError(t, err)
+
+			text, isErr = f.call(t, ToolMoveAgent, args)
+			require.True(t, isErr, text)
+			assert.True(t, strings.HasPrefix(text, tc.refused(pr.Head)), text)
+			after, err := fake.Head(t.Context(), mcRepo, pr.Head)
+			require.NoError(t, err)
+			assert.Equal(t, before, after, "nothing is committed on the head")
+			assert.Len(t, fake.PullRequests(), 1)
 		})
 	}
 }
