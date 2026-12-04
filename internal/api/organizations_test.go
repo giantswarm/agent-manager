@@ -229,6 +229,7 @@ func newOrgFixtureOf(t *testing.T, configure func(*organizations.Config), seed b
 	)
 	f.sa = sa
 	f.credentials = newFakeCredentialAPI(t)
+	f.credentials.dyn = f.dyn
 	cfg := organizations.Config{
 		Namespaces:    organizations.NewNamespaces(sa, f.dyn, "kagent"),
 		CredentialAPI: f.credentials.client(t),
