@@ -132,7 +132,14 @@ Secret. Commits, over MCP and REST, use the configured RFC 8693 manager App gran
   target of a Kustomization that lists the release, stays as it is. Without the
   organizations commit mode (`tenants.commit.repository`), which names the content
   path, a target that the caller names in an organization namespace is refused
-  (`unsupported`), and nothing is written. The public
+  (`unsupported`), and nothing is written. So it is in a namespace whose
+  organization label (`agent-platform.giantswarm.io/organization`) is empty, also
+  with the organizations commit mode, and the refusal names that label, not a
+  missing mode. In both cases the answers in which agent-manager finds no target
+  ask for no target: labels that cannot be confirmed (`conflict` in mode commit,
+  `gitops_owned` in mode apply) say to call again once Flux applied the
+  Kustomization, and a new agent that no object of the namespace gives a target
+  (`invalid_request`) says to use mode apply; each names the cause. The public
   namespace keeps its own rule (see [The public path](#the-public-path)), and
   `move_agent` takes no target.
 
@@ -309,7 +316,8 @@ and an organization namespace's object of the same name do not wait for each oth
   the public path (`invalid_request`). A target that the Flux labels lead to and that
   is not the public path is refused too (`conflict`). Without the organizations commit
   mode, which names the public path, mode commit refuses a public namespace
-  (`unsupported`).
+  (`unsupported`), and so it does for a public namespace whose organization label is
+  empty, naming that label.
 - The content path's `kustomization.yaml` never lists `public`, whatever the public
   write: gitops-commit's `layout.Build` would list the public path in the
   `kustomization.yaml` above it, the content path's, and agent-manager leaves that

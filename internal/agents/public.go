@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"slices"
 
+	apov1alpha1 "github.com/giantswarm/agent-platform-operator/api/v1alpha1"
 	"golang.org/x/sync/errgroup"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime/schema"
@@ -190,14 +191,16 @@ func (s *Service) privateManaged(ctx context.Context) []string {
 // its name now, so one created since the list was read counts too, and so
 // does one the configuration names.
 //
-// Without the organizations commit mode no path is known (Config.Tenants
-// finds the namespace, Config.OrganizationContent names no path for it). A
-// public namespace is then refused: no target would keep its files out of
-// the content path. An organization namespace is an OrganizationNamespace
-// without Content (pathless): a target that agent-manager finds stays, and
-// one that the caller names is refused, as the public namespace is
-// (noOrganizationsCommit), so that no pull request of an organization's agent
-// opens where the organization's own Kustomization does not apply it.
+// Without the organizations commit mode, or where the namespace does not
+// name its organization (OrganizationNamespace.Unnamed), no path is known
+// (Config.Tenants finds the namespace, Config.OrganizationContent names no
+// path for it). A public namespace is then refused: no target would keep its
+// files out of the content path. An organization namespace is an
+// OrganizationNamespace without Content (pathless), Unnamed as
+// Config.OrganizationContent answered: a target that agent-manager finds
+// stays, and one that the caller names is refused, as the public namespace
+// is (noOrganizationsCommit), so that no pull request of an organization's
+// agent opens where the organization's own Kustomization does not apply it.
 func (s *Service) organizationPath(ctx context.Context, st *site) (*OrganizationNamespace, error) {
 	if st.loc.IsSet() {
 		return nil, nil
@@ -215,7 +218,7 @@ func (s *Service) organizationPath(ctx context.Context, st *site) (*Organization
 			return nil, fmt.Errorf("%w: whether %s is a public namespace: %v; nothing was written", ErrUnsupported, st.fluxNS, err)
 		}
 		if public {
-			return nil, noOrganizationsCommit(fmt.Sprintf("mode commit writes the public namespace %s into its organization's public path", st.fluxNS))
+			return nil, noOrganizationsCommit(org, st.fluxNS, publicPathNeeds(st.fluxNS))
 		}
 		if !ok {
 			held, err := s.cfg.Tenants.Holds(ctx, st.fluxNS)
@@ -223,7 +226,7 @@ func (s *Service) organizationPath(ctx context.Context, st *site) (*Organization
 				return nil, fmt.Errorf("%w: whether %s is an organization namespace: %v; nothing was written", ErrUnsupported, st.fluxNS, err)
 			}
 			if held {
-				return &OrganizationNamespace{}, nil
+				return &OrganizationNamespace{Unnamed: org.Unnamed}, nil
 			}
 		}
 	}
@@ -233,10 +236,37 @@ func (s *Service) organizationPath(ctx context.Context, st *site) (*Organization
 	return nil, nil
 }
 
+// publicPathNeeds is what a write in mode commit needs in ns, an
+// organization's public namespace (noOrganizationPath's what).
+func publicPathNeeds(ns string) string {
+	return fmt.Sprintf("mode commit writes the public namespace %s into its organization's public path", ns)
+}
+
+// namedTargetNeeds is what a target that the caller names needs in ns, an
+// organization namespace (noOrganizationPath's what).
+func namedTargetNeeds(ns string) string {
+	return fmt.Sprintf("in the organization namespace %s, mode commit takes a target that you name only where agent-manager finds none, and then only the organization's content path", ns)
+}
+
+// noOrganizationPath is why agent-manager knows no organization's path for
+// ns, a namespace of an organization (organizationPath): what states what a
+// write in mode commit needs there, and ends with that path. org is
+// Config.OrganizationContent's answer for ns, which names no path: Unnamed,
+// the namespace does not name its organization (its label
+// apov1alpha1.OrganizationLabel is empty), though the installation has the
+// organizations commit mode; else the installation has no organizations
+// commit mode (tenants.commit.repository, --organizations-repository), which
+// alone names that path.
+func noOrganizationPath(org OrganizationNamespace, ns, what string) string {
+	if org.Unnamed {
+		return fmt.Sprintf("%s, and namespace %s does not name its organization (its label %s is empty), so agent-manager knows no such path for it", what, ns, apov1alpha1.OrganizationLabel)
+	}
+	return what + ", which only the organizations commit mode names (tenants.commit.repository), and this installation has none"
+}
+
 // noOrganizationsCommit refuses, as unsupported, a write in mode commit whose
-// target only the organizations commit mode names (tenants.commit.repository,
-// --organizations-repository), on an installation without it. what states
-// what the write needs, and ends with that path.
-func noOrganizationsCommit(what string) error {
-	return fmt.Errorf("%w: %s, which only the organizations commit mode names (tenants.commit.repository), and this installation has none: use mode apply; nothing was written", ErrUnsupported, what)
+// target is the path of an organization that agent-manager does not know for
+// ns (noOrganizationPath, which states the cause).
+func noOrganizationsCommit(org OrganizationNamespace, ns, what string) error {
+	return fmt.Errorf("%w: %s: use mode apply; nothing was written", ErrUnsupported, noOrganizationPath(org, ns, what))
 }

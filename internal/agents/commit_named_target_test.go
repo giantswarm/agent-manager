@@ -509,7 +509,12 @@ func TestAnOrganizationNamespaceTakesOnlyItsContentPathAsANamedTarget(t *testing
 // pull request there, although git holds the release's file. A target that a
 // Kustomization gives stays: the Kustomization flux-system/pay lists first,
 // and each write goes to its target, named or not; another target named is
-// refused, naming the found one.
+// refused, naming the found one. Where agent-manager finds no target, no
+// answer asks the caller to name one, which would be refused: labels that
+// cannot be confirmed (the Kustomization flux-system/pay is gone), in mode
+// commit and in mode apply's refusal, and a new agent that no object of the
+// namespace gives a target keep their codes and name the organizations commit
+// mode, with the way out that holds (giantswarm/agent-manager#577).
 func TestAnOrganizationNamespaceWithoutTheOrganizationsCommitModeTakesNoNamedTarget(t *testing.T) {
 	// withoutCommitMode is what the organizations service answers for every
 	// namespace without the organizations commit mode
@@ -590,6 +595,35 @@ func TestAnOrganizationNamespaceWithoutTheOrganizationsCommitModeTakesNoNamedTar
 			assert.Equal(t, "tenants/pay/agent-manager", found.Directory)
 			assert.Equal(t, "flux-system/pay", found.Kustomization)
 			require.Len(t, fake.PullRequests(), 1)
+		})
+	}
+
+	gone := map[string]any{KustomizationNameLabel: "pay", KustomizationNamespaceLabel: "flux-system"}
+	for _, tc := range []struct {
+		name   string
+		labels map[string]any
+		// tool is the write of writes, in mode.
+		tool int
+		mode string
+		code error
+		// wayOut is what the answer leaves the caller.
+		wayOut string
+	}{
+		{"labels that cannot be confirmed/update_agent", gone, 0, ModeCommit, ErrConflict, "call again once Flux applied the Kustomization"},
+		{"labels that cannot be confirmed/delete_agent", gone, 1, ModeCommit, ErrConflict, "call again once Flux applied the Kustomization"},
+		{"labels that cannot be confirmed/create_agent", gone, 2, ModeCommit, ErrConflict, "call again once Flux applied the Kustomization"},
+		{"no object of the namespace gives a target/create_agent", nil, 2, ModeCommit, ErrInvalid, "use mode apply"},
+		{"labels that cannot be confirmed/mode apply/update_agent", gone, 0, ModeApply, ErrGitOpsOwned, "call again once Flux applied the Kustomization"},
+	} {
+		t.Run("no target found/"+tc.name, func(t *testing.T) {
+			f, fake, ctx := unfoundReleaseFixture(t, tc.labels)
+			f.svc.cfg.OrganizationContent = withoutCommitMode
+
+			_, err := writes[tc.tool].write(ctx, f.svc, WriteOptions{Mode: tc.mode})
+			require.ErrorIs(t, err, tc.code)
+			assert.Contains(t, err.Error(), "in the organization namespace "+orgNS+", mode commit takes a target that you name only where agent-manager finds none, and then only the organization's content path, which only the organizations commit mode names (tenants.commit.repository), and this installation has none: "+tc.wayOut)
+			assert.NotContains(t, err.Error(), "repository, branch and path", "no answer asks for a target that would be refused")
+			assert.Empty(t, fake.PullRequests())
 		})
 	}
 }

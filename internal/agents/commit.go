@@ -325,7 +325,10 @@ func (s *Service) namespaceOwner(ctx context.Context, st *site) (commitLocation,
 // no Kustomization owns; in exchange such a caller may name a target where a
 // Kustomization that lists the Namespace would give another one. A read that
 // fails for any other reason, such as a timeout, is an error: it is no proof
-// that no Kustomization lists the Namespace.
+// that no Kustomization lists the Namespace. In a namespace of an
+// organization whose path agent-manager does not know, the no-target refusal
+// asks for no target, which requireOrganizationPath would refuse there, and
+// says why (nameTarget).
 func (s *Service) namespaceTarget(ctx context.Context, st *site) (commitLocation, error) {
 	nsObj, readErr := st.flux.Resource(namespaceGVR).Get(ctx, st.fluxNS, metav1.GetOptions{})
 	if readErr == nil {
@@ -342,7 +345,7 @@ func (s *Service) namespaceTarget(ctx context.Context, st *site) (commitLocation
 		if readErr != nil && !apierrors.IsForbidden(readErr) && !apierrors.IsNotFound(readErr) {
 			return commitLocation{}, wrapKube(readErr, "get Namespace "+st.fluxNS)
 		}
-		return commitLocation{}, noTargetError{invalidf("no Flux Kustomization owns the agents of namespace %s (none lists its agent chart source, an agent release or the Namespace in its inventory): name the target with repository, branch and path, or use mode apply", st.fluxNS)}
+		return commitLocation{}, noTargetError{invalidf("no Flux Kustomization owns the agents of namespace %s (none lists its agent chart source, an agent release or the Namespace in its inventory): %s", st.fluxNS, s.nameTarget(ctx, st).or("use mode apply"))}
 	}
 	switch {
 	case readErr == nil, apierrors.IsNotFound(readErr):
@@ -377,10 +380,18 @@ type OrganizationNamespace struct {
 	// carries none. Commit mode follows them when the caller may not read the
 	// Namespace; it reads no other label of it this way.
 	NamespaceLabels map[string]string
+	// Unnamed is set on an answer that names no Content (ok false, and
+	// organizationPath's pathless answer) where the namespace does not name
+	// its organization: its organization label (apov1alpha1.OrganizationLabel)
+	// is empty, on an installation with the organizations commit mode. Unset,
+	// such an answer means that the installation has no organizations commit
+	// mode, or that the namespace is no organization's (noOrganizationPath).
+	Unnamed bool
 }
 
 // pathless reports whether o names no Content: organizationPath's answer for
-// an organization namespace without the organizations commit mode.
+// an organization namespace without the organizations commit mode, or one
+// that does not name its organization (Unnamed).
 func (o OrganizationNamespace) pathless() bool { return o.Content == (provenance.Location{}) }
 
 // pathName names Content in an answer: the content path, or the public path.
@@ -632,8 +643,10 @@ func (s *Service) siteCommit(ctx context.Context, st *site, loc commitLocation, 
 //     decision of 2026-12-03): so a caller does not open the pull request of
 //     an organization's agent in a repository or directory that the
 //     organization's own Kustomization does not apply. Without the
-//     organizations commit mode, which names the content path (pathless), no
-//     target that the caller names is taken there (giantswarm/agent-manager#555).
+//     organizations commit mode, which names the content path, or where the
+//     namespace does not name its organization (pathless), no target that the
+//     caller names is taken there (giantswarm/agent-manager#555), and the
+//     refusal says which of the two holds (noOrganizationsCommit).
 func requireOrganizationPath(st *site, loc commitLocation, org *OrganizationNamespace, named bool) error {
 	if org == nil || (!org.pathless() && samePath(loc.Location, org.Content)) {
 		return nil
@@ -644,7 +657,7 @@ func requireOrganizationPath(st *site, loc commitLocation, org *OrganizationName
 		case !named:
 			return nil
 		case org.pathless():
-			return noOrganizationsCommit(fmt.Sprintf("in the organization namespace %s, mode commit takes a target that you name only where agent-manager finds none, and then only the organization's content path", st.fluxNS))
+			return noOrganizationsCommit(*org, st.fluxNS, namedTargetNeeds(st.fluxNS))
 		}
 		return invalidf("in the organization namespace %s, mode commit takes a target that you name only where agent-manager finds none, and then only the organization's content path %s of %s on %s, which the Kustomization %s applies. The target you named, %s of %s on %s, is another: name the content path, or leave repository, branch and path out; nothing was written", st.fluxNS, own.Directory, own.Repository, own.Branch, st.fluxNS, loc.Directory, loc.Repository, loc.Branch)
 	}

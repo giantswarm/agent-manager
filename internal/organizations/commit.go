@@ -251,15 +251,21 @@ func (c *CommitConfig) publicPath(name string) layout.Directory {
 // as the organization tools write them, with the Flux labels of the
 // Namespace, read with agent-manager's ServiceAccount. ok is false without
 // the organizations commit mode, and for a namespace that is no organization
-// namespace or does not name its organization. The agent tools write the
-// namespace's first agent there (agents.Config.OrganizationContent).
+// namespace or does not name its organization; the answer is then Unnamed
+// for an organization namespace whose organization label is empty, with the
+// organizations commit mode, so that a refusal names the label and not a
+// missing mode. The agent tools write the namespace's first agent there
+// (agents.Config.OrganizationContent).
 func (s *Service) ContentLocation(ctx context.Context, ns string) (agents.OrganizationNamespace, bool, error) {
 	if s.cfg.Commit == nil || s.cfg.Namespaces == nil {
 		return agents.OrganizationNamespace{}, false, nil
 	}
 	org, ok, err := s.cfg.Namespaces.Get(ctx, ns)
-	if err != nil || !ok || org.Organization == "" {
+	if err != nil || !ok {
 		return agents.OrganizationNamespace{}, false, err
+	}
+	if org.Organization == "" {
+		return agents.OrganizationNamespace{Unnamed: true}, false, nil
 	}
 	dir := s.cfg.Commit.contentDir(org.Organization)
 	if org.Public {

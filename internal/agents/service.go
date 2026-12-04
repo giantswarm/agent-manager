@@ -100,7 +100,8 @@ type Config struct {
 	// Namespace. Commit mode writes an organization's first agent there, when
 	// no Flux object of its namespace names a target. Nil, or ok false: no
 	// such target (no organizations commit mode, or ns is no organization
-	// namespace).
+	// namespace, or one whose organization label is empty: the answer is
+	// then OrganizationNamespace.Unnamed).
 	OrganizationContent func(ctx context.Context, ns string) (org OrganizationNamespace, ok bool, err error)
 	// KustomizationReader is agent-manager's own ServiceAccount client on the
 	// installation. Where the caller may not read an organization's own Flux
