@@ -270,24 +270,21 @@ path or the public path.
   may not read another one, or the ServiceAccount does not read it, mode commit takes
   the labels alone (the last row above), and mode apply refuses. The agent tools answer
   `forbidden` there instead.
-- A credential follows its consumer: the credential form's mode is `commit` where the
-  consumer's Kustomization lists it or cannot be confirmed, and `apply` where it does
-  not list it, and the form's save in mode `apply` is refused only for a consumer that
-  Flux applies, or may.
+- A credential follows its consumer: `replace_organization_credential` in mode
+  `apply` is refused for a consumer that Flux applies, or may, and in mode `commit`
+  for a live consumer that git does not apply.
 - `delete_organization` reads the `Organization`'s label alone, not the inventory: its
   second step, Erase now, follows the merge that takes the organization out of the
   installation Kustomization's inventory. So mode `apply` refuses the delete of a
   labelled organization, and mode `commit` refuses an organization without the label.
 - What an answer reports follows the same rule, as the writes decide it, never the
-  labels alone: `fromGit` of a credential's consumer (in the credential form's
-  references and a credential operation's) and `gitops` of an organization
+  labels alone: `gitops` of an organization
   (`list_organizations` for a caller who manages it, `get_organization`, and the
   answers of `update_organization` and `delete_organization`) are set only where the
   Kustomization lists the object. Where it cannot confirm the labels (gone, no
-  inventory yet, nobody may read it, or the read failed), the new
-  `gitOpsUnconfirmed` says why, and `fromGit` and `gitops` are absent: Flux may apply
-  the object, so mode `apply` refuses it, and mode `commit` answers as the table above
-  says (the credential form offers mode `commit` for it). Forged labels
+  inventory yet, nobody may read it, or the read failed), `gitops` is absent: Flux
+  may apply the object, so mode `apply` refuses it, and mode `commit` answers as the
+  table above says. Forged labels
   report neither. One request reads each Kustomization once.
 - After an organization's delete pull request merged, the installation's
   Kustomization no longer lists it, so its answers carry no `gitops`;
@@ -305,7 +302,7 @@ and an organization namespace's object of the same name do not wait for each oth
 
 - The organization tools (`set_organization_model`, `set_organization_connector`,
   `set_organization_egress_policy`, `delete_organization_object`,
-  `replace_organization_credential` and the credential form's save) write the
+  and `replace_organization_credential`) write the
   public path as they write the content path: its `kustomization.yaml` lists their
   files where it has one, keeps an empty list when the last one goes, and Flux
   generates the public path's kustomization where it has none.

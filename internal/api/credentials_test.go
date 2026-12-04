@@ -5,11 +5,9 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
-	"net/http"
-	"net/url"
+	"maps"
 	"sync"
 	"testing"
-	"time"
 
 	"github.com/mark3labs/mcp-go/mcp"
 	mcpserver "github.com/mark3labs/mcp-go/server"
@@ -42,6 +40,14 @@ func seedSecret(t *testing.T, f *orgFixture, name, key string) {
 	require.NoError(t, err)
 }
 
+// seedUsableSecret is seedSecret with the Secret's entry in the namespace's
+// credential-destinations list allowing sent.
+func seedUsableSecret(t *testing.T, f *orgFixture, name, key string, sent ...string) {
+	t.Helper()
+	seedSecret(t, f, name, key)
+	allowSecret(t, f.dyn, orgNS, name, sent...)
+}
+
 // Every organization tool, called with arguments that reach its answer:
 // none of them carries a credential Secret's value, whether the Secret is
 // present or replaced.
@@ -60,7 +66,7 @@ func TestNoOrganizationToolAnswerCarriesASecretValue(t *testing.T) {
 		ToolRemoveOrganizationMember:  {"organization": "payments", "group": "payments-devs"},
 		ToolSetOrganizationModel:      {"organization": "payments", "name": "claude"},
 		ToolListOrganizationConnector: {"organization": "payments"},
-		ToolSetOrganizationConnector:  {"organization": "payments", "name": "gh", "url": "https://mcp.github.example/mcp", "credentialHeader": "Authorization"},
+		ToolSetOrganizationConnector:  {"organization": "payments", "name": "gh", "url": "https://mcp.github.example/mcp", "credentialHeader": "Authorization", "credentialSecret": "tenant-credential-gh"}, // #nosec G101 -- a Secret's name
 		ToolSetOrganizationEgress: {"organization": "payments", "name": "github", "destinations": []any{map[string]any{
 			"origin": "https://api.github.com", "credentialHeader": "Authorization", "credentialSecret": "tenant-credential-gh"}}}, // #nosec G101 -- a Secret's name
 		ToolDeleteOrganizationObject:      {"organization": "payments", "kind": organizations.KindConnector, "name": "gh"},
@@ -169,10 +175,10 @@ func resultText(t *testing.T, res map[string]any) string {
 	return content[0].(map[string]any)["text"].(string)
 }
 
-// A missing credential is answered with a URL elicitation of its form: a
-// -32042 error before protocol 2026-07-28, an input_required result from
-// it; a client without URL elicitation gets the link as text. No shape
-// carries a value.
+// A missing credential is answered with a URL elicitation of its page on
+// credential-api: a -32042 error before protocol 2026-07-28, an
+// input_required result from it; a client without URL elicitation gets the
+// link as text. No shape carries a value.
 func TestAMissingCredentialIsAURLElicitation(t *testing.T) {
 	arguments := map[string]any{"organization": "payments", "name": "claude", "provider": "Anthropic", "model": "claude-sonnet-4-6"}
 	for _, modern := range []bool{false, true} {
@@ -204,11 +210,9 @@ func TestAMissingCredentialIsAURLElicitation(t *testing.T) {
 				elicitation = requests[0].(map[string]any)
 			}
 			require.Equal(t, "url", elicitation["mode"])
-			link, err := url.Parse(elicitation["url"].(string))
-			require.NoError(t, err)
-			id := link.Query().Get("operation")
-			require.NotEmpty(t, id)
-			require.NotEmpty(t, elicitation["elicitationId"])
+			operation := fixture.credentials.pending(t)
+			require.Equal(t, operation.status.URL, elicitation["url"])
+			require.Equal(t, operation.status.ID, elicitation["elicitationId"])
 			require.Nil(t, fixture.get(t, mcGVR, orgNS, "claude"))
 			if modern {
 				accepted := modernMeta(true)
@@ -216,24 +220,11 @@ func TestAMissingCredentialIsAURLElicitation(t *testing.T) {
 				retry := rawCall(t, ctx, fixture.srv, toolCall(ToolSetOrganizationModel, arguments, accepted))
 				require.Equal(t, "input_required", retry["result"].(map[string]any)["resultType"], "accepting navigation does not save a credential")
 			}
-			confirmation := confirmOperation(t, fixture, id)
-			status, body, _ := operationHTTP(t, fixture, http.MethodPost, id, confirmation.Version, valuesBody(t, confirmation.Result, "synthetic-value"), nil)
-			require.Equal(t, http.StatusOK, status, body)
-			if !modern {
-				session := mcpserver.ClientSessionFromContext(ctx).(*legacySession)
-				select {
-				case notification := <-session.ch:
-					raw, err := json.Marshal(notification)
-					require.NoError(t, err)
-					require.Contains(t, string(raw), "notifications/elicitation/complete")
-					require.Contains(t, string(raw), elicitation["elicitationId"])
-				case <-time.After(3 * time.Second):
-					t.Fatal("no elicitation completion notification")
-				}
-			}
+			fixture.credentials.save(t, fixture.dyn, "synthetic-value")
 			retry := rawCall(t, ctx, fixture.srv, toolCall(ToolSetOrganizationModel, arguments, extra))
 			require.Nil(t, retry["error"], retry)
 			require.Contains(t, resultText(t, retry), `"state":"present"`)
+			require.Equal(t, "tenant-credential-modelconfig-claude-x7k2q", fixture.get(t, mcGVR, orgNS, "claude").Object["spec"].(map[string]any)["apiKeySecret"])
 		})
 	}
 }
@@ -265,7 +256,7 @@ func TestCredentialFallbackAndDryRun(t *testing.T) {
 	result := prepareModelOperation(t, fixture, nil)
 	require.True(t, result.Pending)
 	require.NotEmpty(t, result.Credentials[0].FormURL)
-	require.Contains(t, result.Credentials[0].Next, "Never send the value")
+	require.Contains(t, result.Credentials[0].Next, "Never send a value")
 	fixture = newOrgFixture(t)
 	text, failed := fixture.call(t, ToolSetOrganizationModel, map[string]any{"organization": "payments", "name": "claude", "provider": "Anthropic", "model": "claude-sonnet-4-6", "dryRun": true})
 	require.False(t, failed, text)
@@ -281,7 +272,7 @@ func TestCredentialWithoutURLElicitationIsAStructuredResultWithAResourceLink(t *
 		structured, content := structuredCredentialResult(t, fixture, arguments)
 		credential := structured["credentials"].([]any)[0].(map[string]any)
 		formURL := credential["formUrl"].(string)
-		require.Contains(t, formURL, "https://portal.example.com/credentials?operation=")
+		require.Equal(t, fixture.credentials.pending(t).status.URL, formURL)
 		require.Contains(t, credential["next"], formURL)
 		require.Len(t, content, 2)
 		link := content[1].(map[string]any)
@@ -354,6 +345,26 @@ func outputSchema(t *testing.T, fixture *orgFixture, name string) *jsonschema.Sc
 	}
 	t.Fatalf("tools/list has no tool %s", name)
 	return nil
+}
+
+// prepareModelOperation calls set_organization_model for model claude of
+// payments, with extra arguments, and returns its pending answer.
+func prepareModelOperation(t *testing.T, fixture *orgFixture, extra map[string]any) organizations.ResourceResult {
+	t.Helper()
+	text, failed := fixture.call(t, ToolSetOrganizationModel, modelArguments(extra))
+	require.False(t, failed, text)
+	var result organizations.ResourceResult
+	require.NoError(t, json.Unmarshal([]byte(text), &result))
+	require.NotEmpty(t, result.CredentialOperation, text)
+	return result
+}
+
+// modelArguments are the arguments of set_organization_model for model
+// claude of payments, with extra.
+func modelArguments(extra map[string]any) map[string]any {
+	arguments := map[string]any{"organization": "payments", "name": "claude", "provider": "Anthropic", "model": "claude-sonnet-4-6"}
+	maps.Copy(arguments, extra)
+	return arguments
 }
 
 func TestCredentialWriteToolsDeclareTheirOutputSchema(t *testing.T) {

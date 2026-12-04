@@ -69,8 +69,6 @@ MCP-server-writer half.
 | One turn of a session: its messages, paged within `maxBytes`, or one tool call whole | `GET /api/v1/sessions/{id}/turns/{turn}[?detail=&toolCall=&fromMessage=&maxBytes=]` | `get_session_turn` | no |
 | Rename one of the caller's sessions (`SessionService/UpdateSessionName`) | `PATCH /api/v1/sessions/{id}` | `rename_session` | the kagent Session |
 | Delete one of the caller's sessions and its runtime state | `DELETE /api/v1/sessions/{id}` | `delete_session` | the kagent Session |
-| The objects of an organization namespace that read a credential Secret (ModelConfigs, RemoteMCPServers, EgressPolicies), the key each reads, a connector's URL and the origins an EgressPolicy sends it to; with `kind` and `name`, the `mode` a write for that object takes | `GET /api/v1/organizations/{organization}/credentials/{secret}[?kind=&name=]` | — | no |
-| Confirm, save or cancel a user-bound credential operation (see [Credential operations](docs/organization-credentials.md)) | `GET`, `POST`, `DELETE /api/v1/credential-operations/{operation}` | — | Secret and consumers, or one pull request in commit mode |
 | Health | `GET /healthz`, `GET /readyz` | — | no |
 
 The MCP tools take an organization by its name, `organization`, and never an
@@ -85,21 +83,14 @@ The three writes take `dryRun` and `mode` (`apply` | `commit`, see
 column is files of a pull request, nothing live. `validate_agent` takes
 `mode` too and answers as the write would.
 
-Errors are `{"error":{"code":"not_found|invalid_request|conflict|gitops_owned|forbidden|unauthenticated|auth_required|unsupported|precondition_failed|precondition_required|credential_consumers_changed|credential_operation_other_login|already_exists|backend_error","message":"…"}}`;
+Errors are `{"error":{"code":"not_found|invalid_request|conflict|gitops_owned|forbidden|unauthenticated|auth_required|unsupported|already_exists|backend_error","message":"…"}}`;
 `unsupported` (501) is something this installation is not configured for,
 `backend_error` (502) a failure of the API server, Git or a store behind it;
-`precondition_failed` (412) and `precondition_required` (428) answer a
-credential save or cancellation whose `If-Match` is stale or missing;
-`credential_consumers_changed` (409) a credential save of
-`replace_organization_credential` whose consumers changed since the
-preparation (see [organization credentials](docs/organization-credentials.md));
-`credential_operation_other_login` (403) a credential operation read, save or
-cancellation by another login of the person who prepared it;
 `already_exists` (409) a create of an organization model, connector or egress
 policy whose name is taken (`set_organization_model`,
 `set_organization_connector` or `set_organization_egress_policy` with
-`create`), and a credential save whose
-operation creates an object that exists by then;
+`create`), also when the call is repeated after the person entered its
+credential;
 `conflict` (409) covers an agent that "exists already", "suspended" and "bare
 Agent", the cases `force` overrides where documented;
 `gitops_owned` (409) is an apply-mode write to a release, or an
@@ -871,7 +862,7 @@ client id *is* the apiserver's `--oidc-client-id` (`requiredAudiences: []`).
 client that retrieves the person's App user grant per call that needs it.
 MCP keeps its platform identity registration (`forwardToken`) and lists the
 App under `auth.providerApps`. The trust policy and prerequisites are in
-[Credential operations](docs/organization-credentials.md#github-authorization).
+[organization credentials](docs/organization-credentials.md#github-authorization).
 
 Without `--enable-oauth` the service checks no identity and acts as its
 ServiceAccount (the Role per managed namespace: HelmReleases and
@@ -994,28 +985,20 @@ Every write is dry-run as the caller first, all of a call's writes before any
 of them, so RBAC, schemas and admission refuse before anything changes; a
 refusal names the role that is missing and who can grant it. No tool takes or
 returns a secret value: a model's key, a connector's and an egress policy's
-credential are Secrets named by reference (`tenant-credential-…`). When one is
-missing, `set_organization_model`, `set_organization_connector` and
-`set_organization_egress_policy` answer with an MCP URL elicitation of a
-client-owned credential UI; `replace_organization_credential`, which takes the
-Secret and key and changes no object, answers with one for a new value. The server prepares
-the intended change without writing consumers, and supplies a user-bound
-operation ID through the configured `credentials.uiURL` RFC 6570 template. A client
-without `elicitation.url` receives the result as `structuredContent`, declared
-by the tools' `outputSchema`, with a `resource_link` to the credential UI from
-protocol 2025-06-18 and the link in `credentials[].next`. A dry run
-creates no operation. Without a configured UI, a change requiring credential
-input is refused before writing resources.
-
-The UI authenticates the person, fetches the operation's confirmation and
-ETag, and submits only the requested Secret/key values over HTTPS with
-`If-Match`. Apply mode writes the Secret and consumers as the person. Commit
-mode encrypts the Secret and opens one pull request with the consumer changes
-as the person. Retrying the original MCP call returns its receipt; accepting
-URL navigation alone never completes the operation. Values enter no MCP
-argument, result, operation record, log or trace. See
-[Credential operations](docs/organization-credentials.md) for the API,
-replacement rules, trust policy and recovery behavior.
+credential are Secrets named by reference (`tenant-credential-…`). When a
+person must enter one, or allow one to be sent somewhere new,
+`set_organization_model` and `set_organization_egress_policy` open an
+operation in [credential-api](https://github.com/giantswarm/credential-api)
+and answer with an MCP URL elicitation of its page;
+`replace_organization_credential`, which takes the Secret and key and changes
+no object, does the same for a new value. A client without `elicitation.url`
+receives the result as `structuredContent` with a `resource_link` to the page
+and the link in `credentials[].next`. The person signs in there; the repeated
+call writes the objects, or in commit mode opens one pull request with them,
+the encrypted Secret and the destination list. A dry run opens no operation;
+without `credentials.apiURL` such a write is refused. Values enter no MCP
+argument, result, log or trace. See
+[organization credentials](docs/organization-credentials.md).
 
 `start_session` reads workspace and toolchain information through Muster. See
 [URL elicitation](docs/url-elicitation.md) for caller consent, sealed retries

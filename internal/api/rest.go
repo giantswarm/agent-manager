@@ -32,8 +32,8 @@ type REST struct {
 	log  *slog.Logger
 }
 
-// NewREST builds the REST handler set; WithOrganizations serves the
-// credential route from orgs, which answers unsupported without it.
+// NewREST builds the REST handler set; WithOrganizations adds the
+// organizations' public agents to the public listing.
 func NewREST(svc *agents.Service, log *slog.Logger, opts ...Option) *REST {
 	if log == nil {
 		log = slog.Default()
@@ -66,10 +66,6 @@ func (h *REST) Register(mux *http.ServeMux) {
 	mux.HandleFunc("GET "+Prefix+"/sessions/{id}/turns/{turn}", h.getSessionTurn)
 	mux.HandleFunc("DELETE "+Prefix+"/sessions/{id}", h.deleteSession)
 	mux.HandleFunc("GET "+Prefix+"/toolchains/{name}/users", h.toolchainUsers)
-	mux.HandleFunc("GET "+Prefix+"/organizations/{organization}/credentials/{secret}", h.getCredential)
-	mux.HandleFunc("GET "+Prefix+"/credential-operations/{operation}", h.getCredentialOperation)
-	mux.HandleFunc("POST "+Prefix+"/credential-operations/{operation}", h.saveCredentialOperation)
-	mux.HandleFunc("DELETE "+Prefix+"/credential-operations/{operation}", h.cancelCredentialOperation)
 }
 
 type errorBody struct {
@@ -550,11 +546,7 @@ var errorCodes = []struct {
 	status   int
 	code     string
 }{
-	{organizations.ErrCredentialOperationChanged, http.StatusPreconditionFailed, "precondition_failed"},
-	{organizations.ErrCredentialConsumersChanged, http.StatusConflict, "credential_consumers_changed"},
-	{organizations.ErrCredentialOperationOtherLogin, http.StatusForbidden, "credential_operation_other_login"},
 	{organizations.ErrAlreadyExists, http.StatusConflict, "already_exists"},
-	{errIfMatchRequired, http.StatusPreconditionRequired, "precondition_required"},
 	{agents.ErrNotFound, http.StatusNotFound, "not_found"},
 	{agents.ErrInvalid, http.StatusBadRequest, "invalid_request"},
 	{agents.ErrGitOpsOwned, http.StatusConflict, "gitops_owned"},
