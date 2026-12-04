@@ -11,6 +11,9 @@ import (
 	"github.com/stretchr/testify/require"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime"
+	dynamicfake "k8s.io/client-go/dynamic/fake"
+	k8stesting "k8s.io/client-go/testing"
 
 	"github.com/giantswarm/agent-manager/internal/agents"
 )
@@ -37,7 +40,7 @@ func withSettings() *unstructured.Unstructured {
 // and the display name; promptCaching false turns the default off.
 func TestSetModelNewAnthropicModelCachesByDefault(t *testing.T) {
 	fixture := newOrgFixture(t)
-	seedSecret(t, fixture, "tenant-credential-claude", "apiKey")
+	seedSecret(t, fixture, "tenant-credential-modelconfig-claude", "apiKey")
 	text, failed := fixture.call(t, ToolSetOrganizationModel, map[string]any{"organization": "payments", "name": "claude", "provider": "Anthropic", "model": "claude-sonnet-5-5", "maxTokens": 32000, "displayName": "Claude Sonnet"})
 	require.False(t, failed, text)
 	live := fixture.get(t, mcGVR, orgNS, "claude")
@@ -45,7 +48,7 @@ func TestSetModelNewAnthropicModelCachesByDefault(t *testing.T) {
 	assert.Equal(t, "Claude Sonnet", live.GetAnnotations()[agents.DisplayNameAnnotation])
 
 	fixture = newOrgFixture(t)
-	seedSecret(t, fixture, "tenant-credential-claude", "apiKey")
+	seedSecret(t, fixture, "tenant-credential-modelconfig-claude", "apiKey")
 	text, failed = fixture.call(t, ToolSetOrganizationModel, map[string]any{"organization": "payments", "name": "claude", "provider": "Anthropic", "model": "claude-sonnet-5-5", "promptCaching": false})
 	require.False(t, failed, text)
 	assert.Equal(t, map[string]any{"promptCaching": false}, modelBlock(t, fixture.get(t, mcGVR, orgNS, "claude"), "anthropic"))
@@ -117,7 +120,7 @@ func TestSetModelSettingsFollowTheProvider(t *testing.T) {
 // the display name; an update keeps what the file says.
 func TestSetModelSettingsInCommitMode(t *testing.T) {
 	fixture, forge := commitFixture(t, nil)
-	seedSecret(t, fixture, "tenant-credential-haiku", "apiKey")
+	seedUsableSecret(t, fixture, "tenant-credential-modelconfig-haiku", "apiKey", "provider:Anthropic")
 	text, failed := fixture.call(t, ToolSetOrganizationModel, map[string]any{"organization": "payments", "name": "haiku", "provider": "Anthropic", "model": "claude-haiku", "maxTokens": 8000, "displayName": "Claude Haiku", "mode": "commit"})
 	require.False(t, failed, text)
 	require.Len(t, forge.PullRequests(), 1)
@@ -142,7 +145,7 @@ func TestSetModelSettingsInCommitMode(t *testing.T) {
 }
 
 // withoutSecret is m without a credential reference: its provider change is
-// not refused, and the Secret defaults to tenant-credential-<name>.
+// not refused, and the Secret defaults to tenant-credential-modelconfig-<name>.
 func withoutSecret(m *unstructured.Unstructured) *unstructured.Unstructured {
 	unstructured.RemoveNestedField(m.Object, "spec", "apiKeySecret")
 	unstructured.RemoveNestedField(m.Object, "spec", "apiKeySecretKey")
@@ -154,7 +157,7 @@ func withoutSecret(m *unstructured.Unstructured) *unstructured.Unstructured {
 // and a new Anthropic block caches by default. In apply and commit mode.
 func TestSetModelProviderChangeMovesTheSettings(t *testing.T) {
 	fixture := newOrgFixture(t, withoutSecret(withSettings()))
-	seedSecret(t, fixture, "tenant-credential-claude", "apiKey")
+	seedSecret(t, fixture, "tenant-credential-modelconfig-claude", "apiKey")
 	text, failed := fixture.call(t, ToolSetOrganizationModel, map[string]any{"organization": "payments", "name": "claude", "provider": "OpenAI", "model": "gpt-5"})
 	require.False(t, failed, text)
 	live := fixture.get(t, mcGVR, orgNS, "claude")
@@ -165,7 +168,7 @@ func TestSetModelProviderChangeMovesTheSettings(t *testing.T) {
 	_ = unstructured.SetNestedField(openai.Object, "OpenAI", "spec", "provider")
 	_ = unstructured.SetNestedField(openai.Object, map[string]any{"maxTokens": int64(32000), "baseUrl": "http://llm/v1"}, "spec", "openAI")
 	fixture = newOrgFixture(t, openai)
-	seedSecret(t, fixture, "tenant-credential-claude", "apiKey")
+	seedSecret(t, fixture, "tenant-credential-modelconfig-claude", "apiKey")
 	text, failed = fixture.call(t, ToolSetOrganizationModel, map[string]any{"organization": "payments", "name": "claude", "provider": "Anthropic", "model": "claude-sonnet-5-5"})
 	require.False(t, failed, text)
 	live = fixture.get(t, mcGVR, orgNS, "claude")
@@ -177,7 +180,7 @@ func TestSetModelProviderChangeMovesTheSettings(t *testing.T) {
 	livePrevious := withoutSecret(withSettings())
 	livePrevious.SetLabels(fromGitLabels("payments"))
 	fixture, forge := commitFixture(t, map[string][]byte{path: gitManifest(t, inGit)}, livePrevious)
-	seedSecret(t, fixture, "tenant-credential-claude", "apiKey")
+	seedUsableSecret(t, fixture, "tenant-credential-modelconfig-claude", "apiKey", "provider:Mistral")
 	text, failed = fixture.call(t, ToolSetOrganizationModel, map[string]any{"organization": "payments", "name": "claude", "provider": "Mistral", "model": "mistral-large", "mode": "commit"})
 	require.False(t, failed, text)
 	require.Len(t, forge.PullRequests(), 1)
@@ -196,6 +199,7 @@ func TestSetModelInCommitModeTakesTheDefaultedProvider(t *testing.T) {
 	_ = unstructured.SetNestedField(live.Object, "OpenAI", "spec", "provider")
 	live.SetLabels(fromGitLabels("payments"))
 	fixture, forge := commitFixture(t, map[string][]byte{path: gitManifest(t, inGit)}, live)
+	defaultModelProvider(fixture.dyn, "OpenAI")
 	seedSecret(t, fixture, "tenant-credential-claude", "apiKey")
 	text, failed := fixture.call(t, ToolSetOrganizationModel, map[string]any{"organization": "payments", "name": "claude", "maxTokens": 4096, "mode": "commit"})
 	require.False(t, failed, text)
@@ -312,4 +316,30 @@ func TestListModelConfigsReportsTheSettings(t *testing.T) {
 		assert.Equal(t, false, uncached["promptCaching"])
 		assert.NotContains(t, uncached, "cacheTTL")
 	}
+}
+
+// defaultModelProvider answers a dry-run write of a ModelConfig without a
+// provider with provider, as kagent's schema default does.
+func defaultModelProvider(dyn *dynamicfake.FakeDynamicClient, provider string) {
+	dyn.PrependReactor("*", "modelconfigs", func(action k8stesting.Action) (bool, runtime.Object, error) {
+		var object *unstructured.Unstructured
+		switch typed := action.(type) {
+		case k8stesting.CreateActionImpl:
+			if len(typed.CreateOptions.DryRun) == 0 {
+				return false, nil, nil
+			}
+			object = typed.GetObject().(*unstructured.Unstructured).DeepCopy()
+		case k8stesting.UpdateActionImpl:
+			if len(typed.UpdateOptions.DryRun) == 0 {
+				return false, nil, nil
+			}
+			object = typed.GetObject().(*unstructured.Unstructured).DeepCopy()
+		default:
+			return false, nil, nil
+		}
+		if current, _, _ := unstructured.NestedString(object.Object, "spec", "provider"); current == "" {
+			_ = unstructured.SetNestedField(object.Object, provider, "spec", "provider")
+		}
+		return true, object, nil
+	})
 }

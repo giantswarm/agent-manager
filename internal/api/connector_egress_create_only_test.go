@@ -2,7 +2,6 @@ package api
 
 import (
 	"encoding/json"
-	"net/http"
 	"strings"
 	"testing"
 
@@ -21,9 +20,11 @@ import (
 // that exists and the arguments of a new one of the same name.
 type createOnlySubject struct {
 	tool, name, secret, file string
-	gvr                      schema.GroupVersionResource
-	existing                 func() *unstructured.Unstructured
-	arguments                map[string]any
+	// sent are the destinations a write of arguments sends secret to.
+	sent      []string
+	gvr       schema.GroupVersionResource
+	existing  func() *unstructured.Unstructured
+	arguments map[string]any
 	// spec is the field a write of arguments changes, as the live object has it.
 	spec func(t *testing.T, fixture *orgFixture) any
 }
@@ -33,7 +34,7 @@ func createOnlySubjects() []createOnlySubject {
 		{ // #nosec G101 -- Secret names, no credentials
 			tool: ToolSetOrganizationConnector, name: "gh", secret: "tenant-credential-gh", file: paymentsPath + "/remotemcpserver-gh.yaml", gvr: serverGVR,
 			existing:  func() *unstructured.Unstructured { return connector("gh", "tenant-credential-gh", "token") },
-			arguments: map[string]any{"organization": "payments", "name": "gh", "url": "https://new.example.com/mcp", "credentialHeader": "Authorization"},
+			arguments: map[string]any{"organization": "payments", "name": "gh", "url": "https://new.example.com/mcp", "credentialHeader": "Authorization", "credentialSecret": ghSecret},
 			spec: func(t *testing.T, fixture *orgFixture) any {
 				value, _, err := unstructured.NestedString(fixture.get(t, serverGVR, orgNS, "gh").Object, "spec", "url")
 				require.NoError(t, err)
@@ -41,11 +42,11 @@ func createOnlySubjects() []createOnlySubject {
 			},
 		},
 		{ // #nosec G101 -- Secret names, no credentials
-			tool: ToolSetOrganizationEgress, name: "github", secret: "tenant-credential-github", file: paymentsPath + "/egresspolicy-github.yaml", gvr: egressGVR,
+			tool: ToolSetOrganizationEgress, name: "github", secret: "tenant-credential-github", file: paymentsPath + "/egresspolicy-github.yaml", gvr: egressGVR, sent: []string{"https://new.example.com"},
 			existing: func() *unstructured.Unstructured {
 				return egressPolicy("github", map[string]any{"origin": "https://api.github.com"})
 			},
-			arguments: map[string]any{"organization": "payments", "name": "github", "destinations": []any{map[string]any{"origin": "https://new.example.com", "credentialHeader": "Authorization"}}},
+			arguments: map[string]any{"organization": "payments", "name": "github", "destinations": []any{map[string]any{"origin": "https://new.example.com", "credentialHeader": "Authorization", "credentialSecret": githubSecret}}},
 			spec: func(t *testing.T, fixture *orgFixture) any {
 				value, _, err := unstructured.NestedSlice(fixture.get(t, egressGVR, orgNS, "github").Object, "spec", "destinations")
 				require.NoError(t, err)
@@ -160,25 +161,25 @@ func TestSetConnectorAndEgressCreateInCommitModeRefusesAnExistingObject(t *testi
 	}
 }
 
-// A new connector or egress policy that waits for its key is refused at the
-// save when an object of that name exists by then; no Secret is written.
-func TestSetConnectorAndEgressCreateSaveRefusesAnObjectMadeSincePreparation(t *testing.T) {
-	for _, subject := range createOnlySubjects() {
-		t.Run(subject.tool, func(t *testing.T) {
-			fixture := newOrgFixture(t)
-			text, failed := subject.call(t, fixture, nil)
-			require.False(t, failed, text)
-			var result organizations.ResourceResult
-			require.NoError(t, json.Unmarshal([]byte(text), &result))
-			require.NotEmpty(t, result.CredentialOperation, text)
-			confirmation := confirmOperation(t, fixture, result.CredentialOperation)
-			_, err := fixture.dyn.Resource(subject.gvr).Namespace(orgNS).Create(t.Context(), subject.existing(), metav1.CreateOptions{})
-			require.NoError(t, err)
-			status, answer, _ := operationHTTP(t, fixture, http.MethodPost, result.CredentialOperation, confirmation.Version, valuesBody(t, result, "first-value"), nil)
-			require.Equal(t, http.StatusConflict, status, answer)
-			require.Equal(t, "already_exists", errorCode(t, answer))
-			require.NotContains(t, answer, "first-value")
-			requireNoSecret(t, fixture, subject.secret)
-		})
-	}
+// A new egress policy that waits for its key is refused with already_exists
+// when the call is repeated after the save and an object of that name exists
+// by then; the object is left as it is.
+func TestSetEgressCreateRefusesAnObjectMadeWhileTheCredentialWasEntered(t *testing.T) {
+	subject := createOnlySubjects()[1]
+	fixture := newOrgFixture(t)
+	ensureDestinationLists(t, fixture)
+	text, failed := subject.call(t, fixture, nil)
+	require.False(t, failed, text)
+	var result organizations.ResourceResult
+	require.NoError(t, json.Unmarshal([]byte(text), &result))
+	require.NotEmpty(t, result.CredentialOperation, text)
+	_, err := fixture.dyn.Resource(subject.gvr).Namespace(orgNS).Create(t.Context(), subject.existing(), metav1.CreateOptions{})
+	require.NoError(t, err)
+	before := subject.spec(t, fixture)
+	fixture.credentials.save(t, fixture.dyn, "first-value")
+
+	text, failed = subject.call(t, fixture, nil)
+	requireAlreadyExists(t, text, failed)
+	require.NotContains(t, text, "first-value")
+	require.Equal(t, before, subject.spec(t, fixture))
 }

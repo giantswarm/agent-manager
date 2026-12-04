@@ -17,8 +17,8 @@
 //
 // No tool takes or returns a secret value: models, connectors and egress
 // policies name their credential Secret by reference, and a missing or
-// replaced credential is answered with the credential UI link.
-// The authenticated HTTPS save is the only credential-value input.
+// replaced credential is answered with the link of a credential-api
+// operation, where the person enters it.
 package organizations
 
 import (
@@ -26,8 +26,8 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"slices"
 
+	"github.com/giantswarm/credential-api/client"
 	orgv1alpha1 "github.com/giantswarm/organization-operator/api/v1alpha1"
 	authorizationv1 "k8s.io/api/authorization/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -65,7 +65,7 @@ const (
 	PruneAnnotation = "kustomize.toolkit.fluxcd.io/prune"
 	PruneEnabled    = "enabled"
 	// CredentialPrefix starts the name of every credential Secret of an
-	// organization: what the credential UI writes.
+	// organization: what credential-api writes for agent-manager.
 	CredentialPrefix = "tenant-credential-" // #nosec G101 -- a name prefix, not a credential
 )
 
@@ -76,9 +76,10 @@ var rbacGVR = schema.GroupVersionResource{Group: "rbac.authorization.k8s.io", Ve
 
 // Config is what the tools need besides the caller's client.
 type Config struct {
-	PlatformNamespace    string
-	CredentialUIURL      string
-	CredentialOperations *CredentialOperations
+	PlatformNamespace string
+	// CredentialAPI opens the operations in which a person enters or allows
+	// a credential; nil: a write that needs one is refused.
+	CredentialAPI *client.Client
 	// Namespaces finds the organization namespaces with the ServiceAccount.
 	Namespaces *Namespaces
 	// KagentAPIVersion is the api.kagent.dev version of the ModelConfigs,
@@ -315,7 +316,7 @@ func do(ctx context.Context, dyn dynamic.Interface, w write, dryRun []string) (*
 	if dryRun != nil {
 		what = "dry run of " + what
 	}
-	if w.op == opCreate && apierrors.IsAlreadyExists(err) && slices.Contains(credentialKinds, w.kind) {
+	if w.op == opCreate && apierrors.IsAlreadyExists(err) && isResourceKind(w.kind) {
 		// A model, connector or egress policy made since the read: the
 		// create refuses it, marked so a create-only call and a save say so.
 		return object, nameTaken{kubeErr(err, what, w.reason)}

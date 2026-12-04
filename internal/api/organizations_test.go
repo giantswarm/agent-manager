@@ -14,6 +14,7 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/giantswarm/credential-api/destinations"
 	"github.com/giantswarm/mcp-oauth/handler"
 	"github.com/giantswarm/mcp-oauth/providers"
 
@@ -87,6 +88,8 @@ type orgFixture struct {
 	// cfg and provider build the tools again, with another logger.
 	cfg      organizations.Config
 	provider kube.Provider
+	// credentials is the fake credential-api the tools open operations at.
+	credentials *fakeCredentialAPI
 }
 
 const orgNS = "agents-payments-x7k2q"
@@ -225,10 +228,11 @@ func newOrgFixtureOf(t *testing.T, configure func(*organizations.Config), seed b
 		namespace("plain", nil),
 	)
 	f.sa = sa
-	cfg := organizations.Config{ // #nosec G101 -- synthetic UI URL and isolated fake store
-		Namespaces:           organizations.NewNamespaces(sa, f.dyn, "kagent"),
-		CredentialUIURL:      "https://portal.example.com/credentials?operation={operation}",
-		CredentialOperations: organizations.NewCredentialOperations(operationMaps(t)),
+	f.credentials = newFakeCredentialAPI(t)
+	f.credentials.dyn = f.dyn
+	cfg := organizations.Config{
+		Namespaces:    organizations.NewNamespaces(sa, f.dyn, "kagent"),
+		CredentialAPI: f.credentials.client(t),
 	}
 	if configure != nil {
 		configure(&cfg)
@@ -241,6 +245,18 @@ func newOrgFixtureOf(t *testing.T, configure func(*organizations.Config), seed b
 	f.srv = NewMCPServer(svc, "test", WithOrganizations(orgs), WithLifecycle(t.Context()))
 	f.ctx = handler.ContextWithUserInfo(t.Context(), &providers.UserInfo{Issuer: "https://identity.example.com", ClientID: "platform", ID: "a", Email: "alice@example.com"})
 	return f
+}
+
+// ensureDestinationLists gives orgNS, pubNS and the installation namespace
+// kagent an empty credential-destinations list where they have none, as the
+// platform creates it before people save credentials there.
+func ensureDestinationLists(t *testing.T, f *orgFixture) {
+	t.Helper()
+	for _, ns := range []string{orgNS, pubNS, "kagent"} {
+		if _, err := f.dyn.Tracker().Get(configMapGVR, ns, destinations.ConfigMapName); apierrors.IsNotFound(err) {
+			seedList(t, f.dyn, ns, map[string]any{})
+		}
+	}
 }
 
 type logBuffer struct {
@@ -621,8 +637,8 @@ func marked(u *unstructured.Unstructured) bool {
 // model until one is chosen.
 func TestTheDefaultModelMark(t *testing.T) {
 	f := newOrgFixture(t)
-	seedSecret(t, f, "tenant-credential-claude", "apiKey")
-	seedSecret(t, f, "tenant-credential-haiku", "apiKey")
+	seedSecret(t, f, "tenant-credential-modelconfig-claude", "apiKey")
+	seedSecret(t, f, "tenant-credential-modelconfig-haiku", "apiKey")
 	add := func(name string, extra map[string]any) (string, bool) {
 		args := map[string]any{"organization": "payments", "name": name, "provider": "Anthropic", "model": "claude-sonnet-4-6"}
 		for k, v := range extra {
@@ -673,7 +689,7 @@ func rivalCreate(t *testing.T, f *orgFixture, rival string) {
 // answer reads the models again and names the two marks and the fix.
 func TestTwoConcurrentFirstModelsNameTheDoubleMark(t *testing.T) {
 	f := newOrgFixture(t)
-	seedSecret(t, f, "tenant-credential-claude", "apiKey")
+	seedSecret(t, f, "tenant-credential-modelconfig-claude", "apiKey")
 	rivalCreate(t, f, "gpt")
 	text, isErr := f.call(t, ToolSetOrganizationModel, map[string]any{"organization": "payments", "name": "claude", "provider": "Anthropic", "model": "claude-sonnet-4-6"})
 	require.False(t, isErr, text)
@@ -686,10 +702,10 @@ func TestTwoConcurrentFirstModelsNameTheDoubleMark(t *testing.T) {
 }
 
 // No organization tool takes a secret value; a missing credential is
-// answered with the Dev Portal's form link, and a present one never crosses
-// back.
+// answered with credential-api's page, and a present one never crosses back.
 func TestCredentialsAreReferencesOnly(t *testing.T) {
 	f := newOrgFixture(t)
+	ensureDestinationLists(t, f)
 	listReq, _ := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": 1, "method": "tools/list"})
 	out, _ := json.Marshal(f.srv.HandleMessage(context.Background(), listReq))
 	var listed struct {
@@ -733,11 +749,11 @@ func TestCredentialsAreReferencesOnly(t *testing.T) {
 	require.False(t, isErr, text)
 	cred := decode(t, text)["credentials"].([]any)[0].(map[string]any)
 	assert.Equal(t, organizations.CredentialMissing, cred["state"])
-	assert.Contains(t, cred["formUrl"], "https://portal.example.com/credentials?operation=")
+	assert.Equal(t, f.credentials.pending(t).status.URL, cred["formUrl"])
 	assert.Contains(t, cred["next"], cred["formUrl"])
 
 	seedSecret(t, f, "tenant-credential-gh", "token")
-	text, isErr = f.call(t, ToolSetOrganizationConnector, map[string]any{"organization": "payments", "name": "gh", "url": "https://mcp.github.example/mcp", "credentialHeader": "Authorization"})
+	text, isErr = f.call(t, ToolSetOrganizationConnector, map[string]any{"organization": "payments", "name": "gh", "url": "https://mcp.github.example/mcp", "credentialHeader": "Authorization", "credentialSecret": "tenant-credential-gh"}) // #nosec G101 -- a Secret's name, not a credential
 	require.False(t, isErr, text)
 	assert.NotContains(t, text, liveValue)
 	cred = decode(t, text)["credentials"].([]any)[0].(map[string]any)

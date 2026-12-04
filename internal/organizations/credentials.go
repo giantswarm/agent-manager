@@ -10,6 +10,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 
 	"github.com/giantswarm/agent-manager/internal/kube"
 )
@@ -27,23 +28,28 @@ const (
 	// CredentialReplace: a person enters a new value for it
 	// (replace_organization_credential).
 	CredentialReplace = "replace"
+	// CredentialAllow: the Secret exists, and a person allows it to be sent
+	// where the object sends it.
+	CredentialAllow = "allow"
 )
 
+var secretGVR = schema.GroupVersionResource{Version: "v1", Resource: "secrets"}
+
 // Credential is a credential Secret an object names, by reference only: the
-// value is typed in the credential UI, never in a tool call,
-// and no tool answer, log or trace carries it.
+// value is typed on credential-api's page, never in a tool call, and no tool
+// answer, log or trace carries it.
 type Credential struct {
-	InputFormat string `json:"inputFormat,omitempty"`
 	// Secret and Key name where the value lives in the organization
 	// namespace.
 	Secret string `json:"secret"`
 	Key    string `json:"key"`
 	// Committed means a pull request exists, without asserting a live value.
 	State string `json:"state"`
-	// FormURL grants no authority; the UI authenticates ownership separately.
+	// FormURL is credential-api's page of the open operation; it grants no
+	// authority: the page signs the person in.
 	FormURL string `json:"formUrl,omitempty"`
-	// Next tells the person what to do when the value is missing or to be
-	// replaced.
+	// Next tells the person what to do when the value is missing, to be
+	// replaced or to be allowed a destination.
 	Next string `json:"next,omitempty"`
 
 	// exists says the Secret exists, whatever State the caller asked for.
@@ -56,7 +62,7 @@ func credentialRef(secret, key string) error {
 		return err
 	}
 	if !strings.HasPrefix(secret, CredentialPrefix) {
-		return invalidf("credential Secret %q must start with %s: the credential UI writes only those, and admission lets an organization name only those", secret, CredentialPrefix)
+		return invalidf("credential Secret %q must start with %s: credential-api writes only those, and admission lets an organization name only those", secret, CredentialPrefix)
 	}
 	if key == "" {
 		return invalidf("credential Secret %s needs a key", secret)
@@ -149,27 +155,18 @@ func credentialSecretWrite(ns, name, op string, data map[string]any) write {
 	return write{gvr: secretGVR, kind: kindSecret, op: op, obj: secret.Object, ns: ns, name: name, what: "credential Secret " + ns + "/" + name, reason: wayOrganizationAdmin(ns)}
 }
 
-// NeedsInput reports whether a person has to enter the credential's value in
-// the credential UI, and the form has a link: the credential
-// is missing or the caller asked to replace it.
+// NeedsInput reports whether a person has to act on credential-api's page
+// of an open operation.
 func (c Credential) NeedsInput() bool {
-	return c.FormURL != "" && (c.State == CredentialMissing || c.State == CredentialReplace)
+	return c.FormURL != "" && (c.State == CredentialMissing || c.State == CredentialReplace || c.State == CredentialAllow)
 }
 
 // next words what to do about c for the objects users ("ModelConfig claude")
-// that read it.
+// that read it, before any operation is open.
 func (s *Service) next(c Credential, users ...string) string {
 	verb := "uses"
 	if len(users) != 1 {
 		verb = "use"
 	}
-	what := fmt.Sprintf("the value of key %s of Secret %s, which %s %s", c.Key, c.Secret, strings.Join(users, ", "), verb)
-	lead := "A person enters " + what
-	if c.State == CredentialMissing {
-		lead = "The credential is missing: a person enters " + what
-	}
-	if c.FormURL == "" {
-		return lead + " in the credential UI (prepare a credential operation to obtain a link). Never pass the value to a tool or a chat."
-	}
-	return lead + " in the credential UI: " + c.FormURL + " . Never pass the value to a tool or a chat."
+	return fmt.Sprintf("A person enters the value of key %s of Secret %s, which %s %s, on credential-api's page; call again without dryRun for the link. Never pass the value to a tool or a chat.", c.Key, c.Secret, strings.Join(users, ", "), verb)
 }

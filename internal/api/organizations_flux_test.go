@@ -4,10 +4,10 @@ import (
 	"encoding/json"
 	"errors"
 	"log/slog"
-	"net/http"
 	"strings"
 	"testing"
 
+	"github.com/giantswarm/credential-api/client"
 	"github.com/giantswarm/gitops-commit/target"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -334,63 +334,41 @@ func TestListOrganizationsReadsEachKustomizationOnce(t *testing.T) {
 	assert.Equal(t, 1, kustomizationReads(f.dyn))
 }
 
-// A credential follows its consumer's Kustomization: the credential route
-// offers mode commit for a consumer that the Kustomization lists, or that it
-// cannot confirm, and mode apply for one whose labels it does not list, whose
-// credential the form then saves live. The references report the same
-// answer (fromGit, gitOpsUnconfirmed), never the labels alone, with one read
-// of the Kustomization for the references and the mode.
+// A credential follows its consumer's Kustomization: replacing it in mode
+// apply is refused for a consumer that the Kustomization lists, and opens an
+// operation for one whose labels it does not list, with one read of the
+// Kustomization.
 func TestACredentialFollowsTheInventoryOfItsConsumersKustomization(t *testing.T) {
 	consumer := func(ks string) *unstructured.Unstructured {
-		gh := connector("gh", ghSecret, "token")
-		require.NoError(t, unstructured.SetNestedField(gh.Object, "https://mcp.example.com/mcp", "spec", "url"))
-		gh.SetLabels(fromGitLabels(ks))
-		return gh
+		claude := sharedModel("token")
+		claude.SetLabels(fromGitLabels(ks))
+		return claude
 	}
 	for name, tc := range map[string]struct {
-		objs  []runtime.Object
-		setup func(*testing.T, *orgFixture)
-		mode  string
-		// fromGit and unconfirmed are what the consumer's reference reports.
-		fromGit, unconfirmed bool
+		objs   []runtime.Object
+		listed bool
 	}{
-		"listed": {objs: []runtime.Object{consumer("payments")}, mode: agents.ModeCommit, fromGit: true},
-		"forged": {objs: []runtime.Object{consumer("apps"), kubetest.Kustomization(fluxNS, "apps")}, mode: agents.ModeApply},
-		"its Kustomization is gone": {objs: []runtime.Object{consumer("apps")}, mode: agents.ModeCommit, unconfirmed: true,
-			setup: func(t *testing.T, f *orgFixture) {
-				require.NoError(t, f.dyn.Tracker().Delete(target.KustomizationGVR, fluxNS, "apps"))
-			}},
+		"listed": {objs: []runtime.Object{consumer("payments")}, listed: true},
+		"forged": {objs: []runtime.Object{consumer("apps"), kubetest.Kustomization(fluxNS, "apps")}},
 	} {
 		t.Run(name, func(t *testing.T) {
-			f, _ := commitFixture(t, nil, tc.objs...)
-			if tc.setup != nil {
-				tc.setup(t, f)
+			f := newOrgFixture(t, tc.objs...)
+			ensureDestinationLists(t, f)
+			seedSecret(t, f, sharedSecret, "token")
+			answer, failed := f.call(t, ToolReplaceOrganizationCredential, replaceArguments(nil))
+			assert.Equal(t, 1, kustomizationReads(f.dyn), "one read of the Kustomization")
+			if tc.listed {
+				require.True(t, failed, answer)
+				assert.True(t, strings.HasPrefix(answer, "gitops_owned:"), answer)
+				assert.Empty(t, f.credentials.opened)
+				return
 			}
-			r := newRoute(t, f)
-			status, text := r.do(t, r.ctx, http.MethodGet, credentialsPath+ghSecret+"?kind=RemoteMCPServer&name=gh", nil)
-			require.Equal(t, http.StatusOK, status, text)
-			use := decode(t, text)
-			assert.Equal(t, tc.mode, use["mode"])
-			references := use["references"].([]any)
-			require.Len(t, references, 1, text)
-			reference := references[0].(map[string]any)
-			assert.Equal(t, tc.fromGit, reference["fromGit"] == true, text)
-			assert.Equal(t, tc.unconfirmed, reference["gitOpsUnconfirmed"] != nil, text)
-			assert.Equal(t, 1, kustomizationReads(f.dyn), "one read of the Kustomization for the references and the mode")
+			require.False(t, failed, answer)
+			var result organizations.ResourceResult
+			require.NoError(t, json.Unmarshal([]byte(answer), &result))
+			require.True(t, result.Pending, answer)
+			require.Len(t, f.credentials.opened, 1)
+			assert.Equal(t, client.ModeApply, f.credentials.opened[0].Mode)
 		})
 	}
-
-	f := newOrgFixture(t, consumer("apps"), kubetest.Kustomization(fluxNS, "apps"))
-	answer, failed := f.call(t, ToolSetOrganizationConnector, map[string]any{"organization": "payments", "name": "gh"})
-	require.False(t, failed, answer)
-	var result organizations.ResourceResult
-	require.NoError(t, json.Unmarshal([]byte(answer), &result))
-	require.True(t, result.Pending, answer)
-	confirmation := confirmOperation(t, f, result.CredentialOperation)
-	require.Len(t, confirmation.References, 1)
-	assert.False(t, confirmation.References[0].FromGit, "the form shows the forged consumer as written live")
-	assert.Empty(t, confirmation.References[0].GitOpsUnconfirmed)
-	status, answer, _ := operationHTTP(t, f, http.MethodPost, result.CredentialOperation, confirmation.Version, valuesBody(t, result, "synthetic-value"), nil)
-	require.Equal(t, http.StatusOK, status, answer)
-	assert.NotNil(t, f.get(t, secretGVR, orgNS, ghSecret), "the credential is saved live")
 }

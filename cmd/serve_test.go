@@ -94,57 +94,27 @@ func TestValidateGitHubTokenExchangeOptions(t *testing.T) {
 	require.ErrorContains(t, validateCredentialOptions(&serveOptions{githubExchangeClientFile: "/etc/agent-manager/github-token-exchange/client-id"}, dexSettings), "--github-token-exchange-endpoint")
 }
 
-func TestCredentialOptionsWithoutTenants(t *testing.T) {
-	options := serveOptions{ // #nosec G101 -- URL fixture with no credential values.
-		oauthEnabled:                  true,
-		downstreamOAuth:               true,
-		credentialUIURL:               "https://portal.example.com/customize/models/credentials/test/{namespace}/{operation}",
-		credentialOperationsNamespace: "model-operations",
-	}
-	require.False(t, options.multiTenant)
+func TestCredentialAPIOptions(t *testing.T) {
+	options := serveOptions{oauthEnabled: true, downstreamOAuth: true, credentialAPIURL: "http://credential-api.agent-platform-credential-api.svc:8080", credentialAPITokenFile: "/var/run/secrets/credential-api/token"} // #nosec G101 -- a URL and a file path, no credential
 	require.NoError(t, validateCredentialOptions(&options, dexSettings))
-	for _, missing := range []string{"OAuth", "downstream", "namespace"} {
+	for _, missing := range []string{"OAuth", "downstream", "token"} {
 		incomplete := options
 		switch missing {
 		case "OAuth":
 			incomplete.oauthEnabled = false
 		case "downstream":
 			incomplete.downstreamOAuth = false
-		case "namespace":
-			incomplete.credentialOperationsNamespace = ""
+		case "token":
+			incomplete.credentialAPITokenFile = ""
 		}
 		require.Error(t, validateCredentialOptions(&incomplete, dexSettings), missing)
 	}
-	options.credentialUIURL = "https://portal.example.com/organizations/{organization}/{operation}"
-	require.ErrorContains(t, validateCredentialOptions(&options, dexSettings), "{namespace}")
-	options.multiTenant = true
-	require.NoError(t, validateCredentialOptions(&options, dexSettings))
 }
 
-func TestOrganizationToolsNeedTenancyOrAnInstallationForm(t *testing.T) {
+func TestOrganizationToolsNeedTenancyOrCredentialAPI(t *testing.T) {
 	require.False(t, organizationToolsEnabled(&serveOptions{oauthEnabled: true, downstreamOAuth: true}))
 	require.True(t, organizationToolsEnabled(&serveOptions{multiTenant: true, downstreamOAuth: true}))
-	withForm := serveOptions{oauthEnabled: true, downstreamOAuth: true, credentialUIURL: "https://portal.example.com/customize/models/credentials/test/{namespace}/{operation}"} // #nosec G101 -- URL fixture with no credential values.
-	require.True(t, organizationToolsEnabled(&withForm))
-}
-
-func TestCredentialUIURLWithoutTenantsNamesTheNamespace(t *testing.T) {
-	options := serveOptions{oauthEnabled: true, downstreamOAuth: true, credentialOperationsNamespace: "model-operations"}
-	for template, valid := range map[string]bool{
-		"https://portal.example.com/models/{namespace}/{operation}":              true,
-		"https://portal.example.com/models?namespace={namespace}&op={operation}": true,
-		"https://portal.example.com/models/{operation}":                          false,
-		"https://portal.example.com/x/{organization}/{namespace}/{operation}":    false,
-		"https://portal.example.com/models{?namespace,operation}":                true,
-		"https://portal.example.com/models/{namespace}":                          false,
-	} {
-		options.credentialUIURL = template
-		if valid {
-			require.NoError(t, validateCredentialOptions(&options, dexSettings), template)
-		} else {
-			require.Error(t, validateCredentialOptions(&options, dexSettings), template)
-		}
-	}
+	require.True(t, organizationToolsEnabled(&serveOptions{oauthEnabled: true, downstreamOAuth: true, credentialAPIURL: "http://credential-api:8080"})) // #nosec G101 -- a URL, no credential
 }
 
 func TestWarnDeprecatedOAuthOptions(t *testing.T) {

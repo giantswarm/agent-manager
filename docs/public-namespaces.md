@@ -46,7 +46,7 @@ example, `get_agent` with `organization: acme`, `name: triage` and
   organization's name and `public: true`, for every caller: every person
   reaches a public namespace.
 - `set_organization_model` with `public: true` writes the public namespace's
-  own ModelConfig, and the credential form saves its key there.
+  own ModelConfig, and credential-api writes its key there.
 - Mode commit with `public: true` writes the organization's public path,
   `<contentPrefix>/<name>/public`, which the Kustomization
   `public-agents-<name>` applies into the public namespace: an agent's files
