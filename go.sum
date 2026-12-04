@@ -189,6 +189,8 @@ github.com/giantswarm/credential-api/client v0.3.0/go.mod h1:a+0boiu8GDjhA7mf1bz
 github.com/giantswarm/credential-api/client v0.3.0 h1:GAfSoGfMjtwt6DMg8ddi1T8C/ykNrJzwjsT1sF4ES5A=
 github.com/giantswarm/credential-api/client v0.3.1-0.20261204143225-1b06db3df670/go.mod h1:a+0boiu8GDjhA7mf1bz0OmuAptIh/eCljlGLqBT5aDg=
 github.com/giantswarm/credential-api/client v0.3.1-0.20261204143225-1b06db3df670 h1:HMpXHHzKsRd4DmYIM1rBsV9WWmRIBrgtT/KofSPQt74=
+github.com/giantswarm/credential-api/client v0.3.1-0.20261204151811-7c7813702629/go.mod h1:a+0boiu8GDjhA7mf1bz0OmuAptIh/eCljlGLqBT5aDg=
+github.com/giantswarm/credential-api/client v0.3.1-0.20261204151811-7c7813702629 h1:vpD4e8/AWQ/94wO8yJwE8ur6NBqLmLbs0JPMJXBOXHw=
 github.com/giantswarm/credential-api/destinations v0.1.0/go.mod h1:NRwGgAllKh2Rg4tw7qXvwOP3b+FxZPKhK2dEpbi+1Yc=
 github.com/giantswarm/credential-api/destinations v0.1.0 h1:jjWx6lMCD2xaa6Q2gFOc6XTVEcgyImgoQri9kYUw2hI=
 github.com/giantswarm/gitops-commit v0.13.0/go.mod h1:1IpWg3lPvGLQ63XQXcTItxe6H1PHmtIzqFmuPBZ0bTc=

@@ -796,7 +796,8 @@ credentials:
   # Service: where a person enters or allows the credential of a model or an
   # egress policy, on credential-api's own page. Empty: such a write is
   # refused. Needs `oauth.enabled` and `oauth.downstream.enabled`, and
-  # agent-manager's ServiceAccount among credential-api's managers.
+  # agent-manager's ServiceAccount bound to credential-api's
+  # `credential-api:manager` ClusterRole.
   apiURL: ""
   # -- Audience of the projected ServiceAccount token agent-manager sends to
   # credential-api: credential-api's `audience`.

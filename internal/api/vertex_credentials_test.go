@@ -106,7 +106,21 @@ func requireGoogleKeyFileField(t *testing.T, request client.Request, key string)
 	field, ok := request.Fields.Properties[key]
 	require.True(t, ok, "field %s of %v", key, request.Fields)
 	require.Equal(t, "file", field.Type)
-	require.Equal(t, client.FormatGoogleServiceAccount, field.Format)
+	require.Equal(t, client.MediaTypeJSON, field.ContentMediaType)
+	var schema struct {
+		Schema     string                    `json:"$schema"`
+		Type       string                    `json:"type"`
+		Required   []string                  `json:"required"`
+		Properties map[string]map[string]any `json:"properties"`
+	}
+	require.NoError(t, json.Unmarshal(field.ContentSchema, &schema))
+	require.Equal(t, "https://json-schema.org/draft/2020-12/schema", schema.Schema)
+	require.Equal(t, "object", schema.Type)
+	require.ElementsMatch(t, []string{"type", "project_id", "private_key_id", "private_key", "client_email"}, schema.Required)
+	require.Equal(t, "service_account", schema.Properties["type"]["const"])
+	for _, name := range []string{"project_id", "private_key_id", "private_key", "client_email"} {
+		require.Equal(t, "string", schema.Properties[name]["type"], name)
+	}
 	require.True(t, field.WriteOnly)
 	require.Contains(t, request.Fields.Required, key)
 }
@@ -148,7 +162,7 @@ func TestVertexCredentialOperations(t *testing.T) {
 			text, failed := fixture.call(t, ToolReplaceOrganizationCredential, map[string]any{"organization": "payments", "secret": operation.status.Secret, "key": "GOOGLE_APPLICATION_CREDENTIALS"})
 			require.False(t, failed, text)
 			replace := fixture.credentials.opened[len(fixture.credentials.opened)-1]
-			require.True(t, replace.Replace)
+			require.Equal(t, client.ActionReplace, replace.Action)
 			requireGoogleKeyFileField(t, replace, "GOOGLE_APPLICATION_CREDENTIALS")
 		})
 	}
@@ -187,7 +201,6 @@ func TestInstallationModelCredentialAuthorization(t *testing.T) {
 	prepareModelOperation(t, fixture, arguments)
 	require.Len(t, fixture.credentials.opened, 1)
 	require.Equal(t, "kagent", fixture.credentials.opened[0].Namespace)
-	require.Empty(t, fixture.credentials.opened[0].Organization)
 	operation := fixture.credentials.save(t, fixture.dyn, "installation-test-key")
 	fixture.deny = func(namespace, verb, resource, name string) bool { return resource == "*" }
 	text, failed := fixture.call(t, ToolSetOrganizationModel, arguments)
@@ -342,6 +355,7 @@ func TestInstallationKeylessModelProviderChangeAsksForACredential(t *testing.T) 
 		configuration.Namespaces = nil
 		configuration.PlatformNamespace = "kagent"
 	}, keyless)
+	ensureDestinationLists(t, fixture)
 
 	answer, failed := fixture.call(t, ToolSetOrganizationModel, map[string]any{"name": "local", "displayName": "Local model"})
 	require.False(t, failed, answer)
@@ -408,6 +422,7 @@ func TestKeylessEditsOpenAFormOutsideInstallationModels(t *testing.T) {
 					configuration.PlatformNamespace = "kagent"
 				}
 			}, keylessModel(test.namespace, test.provider))
+			ensureDestinationLists(t, fixture)
 			args := map[string]any{"name": "claude", "displayName": "Edited"}
 			if test.namespace == orgNS {
 				args["organization"] = "payments"
@@ -462,7 +477,7 @@ func TestNewVertexModelOnAnExistingSecretReplacesIt(t *testing.T) {
 	result := prepareModelOperation(t, fixture, arguments)
 	require.Equal(t, organizations.CredentialReplace, result.Credentials[0].State)
 	request := fixture.credentials.opened[0]
-	require.True(t, request.Replace)
+	require.Equal(t, client.ActionReplace, request.Action)
 	requireGoogleKeyFileField(t, request, "GOOGLE_APPLICATION_CREDENTIALS")
 	require.Nil(t, fixture.get(t, mcGVR, orgNS, "claude"))
 	saveAndRepeat(t, fixture, vertexKey(t), ToolSetOrganizationModel, arguments)

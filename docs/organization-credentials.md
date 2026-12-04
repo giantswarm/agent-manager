@@ -41,6 +41,12 @@ them (defaults included). The call then answers pending, writing nothing:
   new one. Once the person saved, the repeated call writes the objects, naming
   the credential credential-api wrote.
 
+The platform creates each namespace's `credential-destinations` list;
+credential-api refuses to save a credential in a namespace without it. Where the namespace
+has no live list, a write that needs a person is refused with `conflict` and
+writes nothing, as is a commit-mode write in an organization namespace with
+neither a live list nor `destinations.yaml`.
+
 A connector's credential cannot be entered or allowed yet: neither
 credential-api nor the destination admission policy knows `RemoteMCPServer`
 (giantswarm/giantswarm#39284). A connector may name an existing Secret.
@@ -59,19 +65,17 @@ encrypted Secret and the whole destination list (`destinations.yaml` in the
 content path), then acknowledges the file. The objects the person confirms are
 the content path's files after the merge, each dry-run so admission and
 defaults apply: git is what Flux applies. A live object that sends the
-credential and that git does not apply is refused. An organization namespace
-with neither a live list nor `destinations.yaml` is refused until
-credential-api has created the list. The credential's state `committed` means
-a pull request exists, not that Flux applied it. See
+credential and that git does not apply is refused. The credential's state
+`committed` means a pull request exists, not that Flux applied it. See
 [repository requirements](organizations-commit-mode.md).
 
 ## Models
 
 Native `AnthropicVertexAI` and `GeminiVertexAI` take nonsecret `projectID` and
 `location`; their credential key defaults to `GOOGLE_APPLICATION_CREDENTIALS`,
-and the page asks for a Google service account key file, which credential-api
-checks. `location` is `global`, `us`, `eu` or a Google region such as
-`europe-west1`; `projectID` is a Google project ID. Vertex AI calls go from the
+and the page asks for a Google service account key file, which the page checks
+against the key's JSON Schema. `location` is `global`, `us`, `eu` or a Google
+region such as `europe-west1`; `projectID` is a Google project ID. Vertex AI calls go from the
 agent to Google directly: the LLM gateway's metering, rate limits and spend
 reporting do not apply to them. Model deletion keeps its Secret.
 
@@ -174,7 +178,7 @@ credentials:
 `credentials.apiURL` (`--credential-api-url`) is credential-api's manager API.
 agent-manager authenticates with a projected ServiceAccount token for
 `credentials.audience` (`--credential-api-token-file`), read on every call; it
-never forwards the person's token. Its ServiceAccount must be among
-credential-api's `managers`, with the `tenant-credential-` prefix. OAuth and
-downstream authorization are required: the person who enters a credential is
-the caller.
+never forwards the person's token. Its ServiceAccount must be bound to
+credential-api's `credential-api:manager` ClusterRole, cluster-wide or per
+namespace, which the agent-platform chart does. OAuth and downstream
+authorization are required: the person who enters a credential is the caller.

@@ -44,6 +44,7 @@ func sharedEgress() *unstructured.Unstructured {
 
 func replaceCredential(t *testing.T, fixture *orgFixture, extra map[string]any) organizations.ResourceResult {
 	t.Helper()
+	ensureDestinationLists(t, fixture)
 	text, failed := fixture.call(t, ToolReplaceOrganizationCredential, replaceArguments(extra))
 	require.False(t, failed, text)
 	var result organizations.ResourceResult
@@ -116,8 +117,7 @@ func TestReplaceCredentialOpensAReplaceForEveryConsumerAndWritesNoObject(t *test
 
 	require.Len(t, fixture.credentials.opened, 1)
 	request := fixture.credentials.opened[0]
-	require.True(t, request.Replace)
-	require.False(t, request.DestinationsOnly)
+	require.Equal(t, client.ActionReplace, request.Action)
 	require.Equal(t, sharedSecret, request.Secret)
 	require.Equal(t, orgNS, request.Namespace)
 	require.Equal(t, client.ModeApply, request.Mode)
@@ -269,7 +269,7 @@ func TestReplaceCredentialCommitsTheSecretOnly(t *testing.T) {
 	require.Equal(t, 1, kustomizationReads(fixture.dyn), "the replace reads the consumers' Kustomization once")
 	request := fixture.credentials.opened[0]
 	require.Equal(t, client.ModeCommit, request.Mode)
-	require.True(t, request.Replace)
+	require.Equal(t, client.ActionReplace, request.Action)
 	require.NotEmpty(t, request.Recipients)
 	require.Empty(t, forge.PullRequests())
 

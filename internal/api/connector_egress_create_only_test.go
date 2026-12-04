@@ -167,6 +167,7 @@ func TestSetConnectorAndEgressCreateInCommitModeRefusesAnExistingObject(t *testi
 func TestSetEgressCreateRefusesAnObjectMadeWhileTheCredentialWasEntered(t *testing.T) {
 	subject := createOnlySubjects()[1]
 	fixture := newOrgFixture(t)
+	ensureDestinationLists(t, fixture)
 	text, failed := subject.call(t, fixture, nil)
 	require.False(t, failed, text)
 	var result organizations.ResourceResult

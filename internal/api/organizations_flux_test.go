@@ -353,6 +353,7 @@ func TestACredentialFollowsTheInventoryOfItsConsumersKustomization(t *testing.T)
 	} {
 		t.Run(name, func(t *testing.T) {
 			f := newOrgFixture(t, tc.objs...)
+			ensureDestinationLists(t, f)
 			seedSecret(t, f, sharedSecret, "token")
 			answer, failed := f.call(t, ToolReplaceOrganizationCredential, replaceArguments(nil))
 			assert.Equal(t, 1, kustomizationReads(f.dyn), "one read of the Kustomization")

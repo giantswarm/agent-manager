@@ -14,6 +14,7 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/giantswarm/credential-api/destinations"
 	"github.com/giantswarm/mcp-oauth/handler"
 	"github.com/giantswarm/mcp-oauth/providers"
 
@@ -243,6 +244,18 @@ func newOrgFixtureOf(t *testing.T, configure func(*organizations.Config), seed b
 	f.srv = NewMCPServer(svc, "test", WithOrganizations(orgs), WithLifecycle(t.Context()))
 	f.ctx = handler.ContextWithUserInfo(t.Context(), &providers.UserInfo{Issuer: "https://identity.example.com", ClientID: "platform", ID: "a", Email: "alice@example.com"})
 	return f
+}
+
+// ensureDestinationLists gives orgNS, pubNS and the installation namespace
+// kagent an empty credential-destinations list where they have none, as the
+// platform creates it before people save credentials there.
+func ensureDestinationLists(t *testing.T, f *orgFixture) {
+	t.Helper()
+	for _, ns := range []string{orgNS, pubNS, "kagent"} {
+		if _, err := f.dyn.Tracker().Get(configMapGVR, ns, destinations.ConfigMapName); apierrors.IsNotFound(err) {
+			seedList(t, f.dyn, ns, map[string]any{})
+		}
+	}
 }
 
 type logBuffer struct {
@@ -691,6 +704,7 @@ func TestTwoConcurrentFirstModelsNameTheDoubleMark(t *testing.T) {
 // answered with credential-api's page, and a present one never crosses back.
 func TestCredentialsAreReferencesOnly(t *testing.T) {
 	f := newOrgFixture(t)
+	ensureDestinationLists(t, f)
 	listReq, _ := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": 1, "method": "tools/list"})
 	out, _ := json.Marshal(f.srv.HandleMessage(context.Background(), listReq))
 	var listed struct {
