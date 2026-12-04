@@ -82,7 +82,10 @@ endpoints, excluding Vertex) apply to installation models only; an
 organization model with one of them is refused. In the installation namespace
 a model may reference any existing Secret, such as one GitOps or Helm manages,
 and its value is replaced where it is managed. Installation commit mode
-requires an explicit `tenants.commit.platformModelsPath`.
+requires an explicit `tenants.commit.platformModelsPath`. Where credential-api does not serve the installation
+namespace (with organizations, until the installation moves its models to the Platform public namespace
+`public-agents`), an installation model's key is refused with `unsupported`, writing nothing: a platform engineer adds
+the key as an encrypted Secret in the installation's git, and the model names it with `credentialSecret`.
 
 `set_organization_model` refuses a change of the provider of an existing model
 that keeps the model's credential Secret, with `conflict` (`409`), in apply and

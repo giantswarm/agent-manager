@@ -6,6 +6,7 @@ import (
 	"crypto/x509"
 	"encoding/json"
 	"encoding/pem"
+	"strings"
 	"testing"
 
 	"github.com/giantswarm/credential-api/client"
@@ -217,6 +218,22 @@ func TestInstallationModelCredentialSave(t *testing.T) {
 	require.False(t, failed, deleted)
 	require.Nil(t, fixture.get(t, mcGVR, "kagent", "claude"))
 	require.NotNil(t, fixture.get(t, secretGVR, "kagent", operation.status.Secret))
+}
+
+// An installation whose credential-api does not serve the namespace of its models (with organizations, until the
+// installation moves them to the Platform public namespace) refuses an installation model's key and names the git
+// path, writing nothing.
+func TestInstallationModelKeyIsRefusedWhereCredentialAPIDoesNotServeTheNamespace(t *testing.T) {
+	fixture := newOrgFixtureWith(t, func(configuration *organizations.Config) {
+		configuration.Namespaces = nil
+		configuration.PlatformNamespace = "kagent"
+	})
+	fixture.credentials.notServed = map[string]bool{"kagent": true}
+	text, failed := fixture.call(t, ToolSetOrganizationModel, modelArguments(map[string]any{"organization": "", "provider": "GeminiVertexAI", "projectID": "vertex-test", "location": "global"}))
+	require.True(t, failed, text)
+	require.True(t, strings.HasPrefix(text, "unsupported:"), text)
+	require.Contains(t, text, "encrypted Secret in the installation's git")
+	require.Nil(t, fixture.get(t, mcGVR, "kagent", "claude"))
 }
 
 func TestInstallationModelToolsKeepOrganizationManagementDisabled(t *testing.T) {
