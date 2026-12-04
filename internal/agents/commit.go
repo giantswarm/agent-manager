@@ -1217,9 +1217,11 @@ func (c *agentCommit) open(ctx context.Context, write map[string][]byte, remove 
 // kustomization file of another name, where the base does not, must fit the
 // plan (listedNow): the plan's change of the target path's
 // kustomization.yaml and of agent-manager's own one is made for the base.
-// The other way round, a target path that has a kustomization.yaml there,
-// where the base lists the directory in a file of another name, must list
-// the directory in it (stillListed): the plan does not change it.
+// A target path that has a kustomization.yaml there, which the commit does
+// not write, must list the directory in it, whatever kustomization file the
+// base has (stillListed): the plan leaves that file as it is. A write whose
+// plan empties agent-manager's directory is never refused for this: nothing
+// is left there for Flux to apply.
 func (c *agentCommit) plan(ctx context.Context, write map[string][]byte, remove []string) (commit.Change, []layout.File, error) {
 	listed, err := c.listedAbove(ctx)
 	if err != nil {
@@ -1228,6 +1230,11 @@ func (c *agentCommit) plan(ctx context.Context, write map[string][]byte, remove 
 	if err := c.ownKustomization(ctx); err != nil {
 		return commit.Change{}, nil, err
 	}
+	plan, err := layout.Build(ctx, c.remote, c.loc.directory(), write, remove)
+	if err != nil {
+		return commit.Change{}, nil, commitError(c.gh, err)
+	}
+	emptied := emptiesDirectory(plan, c.loc.directory())
 	c.recheck(func(ctx context.Context, b branchRead) error {
 		again, err := b.listedAbove(ctx)
 		if err != nil {
@@ -1236,18 +1243,14 @@ func (c *agentCommit) plan(ctx context.Context, write map[string][]byte, remove 
 		switch {
 		case again && !listed:
 			err = b.listedNow()
-		case listed && !again:
-			err = b.stillListed(ctx)
+		case !again && !emptied:
+			err = b.stillListed(ctx, listed)
 		}
 		if err != nil {
 			return err
 		}
 		return b.ownKustomization(ctx)
 	})
-	plan, err := layout.Build(ctx, c.remote, c.loc.directory(), write, remove)
-	if err != nil {
-		return commit.Change{}, nil, commitError(c.gh, err)
-	}
 	change := plan.Change()
 	files := plan.Files
 	if listed {
@@ -1413,11 +1416,9 @@ func (c *agentCommit) listedAbove(ctx context.Context) (bool, error) {
 // kustomization.yaml with the directory's last file would remove the
 // directory that the file lists, and Flux would fail on a path that does
 // not exist: keepDirectory keeps it only where the base lists it so. Any
-// other plan changes no kustomization of the target path and fits. The
-// other way round, a target path that lists the directory so on the base and
-// not on b, is stillListed's: the base then has no kustomization.yaml there
-// for the plan to change, so a kustomization.yaml on b must list the
-// directory itself.
+// other plan changes no kustomization of the target path and fits. A target
+// path with no kustomization file of another name on b is stillListed's,
+// whatever the base has there.
 func (b branchRead) listedNow() error {
 	var would string
 	if content, planned := b.files[path.Join(b.loc.Directory, layout.KustomizationFile)]; planned && content != nil {
@@ -1434,18 +1435,30 @@ func (b branchRead) listedNow() error {
 	return conflictf("%s has a kustomization file of another name that lists agent-manager's directory on %s now, and had none when agent-manager planned this write: the write would %s. Call again; nothing was written", what, b.base, would)
 }
 
-// stillListed refuses a write whose target path lists agent-manager's
-// directory in a kustomization file of another name on the base
-// (listedAbove), and has a kustomization.yaml in its place on b, the branch
-// that the write commits to, that does not list the directory. The plan,
-// made against the base, does not change that kustomization.yaml:
-// layout.Build's parent step finds none on the base. So after the merge Flux
-// would not apply agent-manager's directory. A kustomization.yaml that does
-// not parse lists nothing: Flux cannot build it either. A branch with no
-// kustomization file there fits every plan: Flux generates the path's
-// kustomization from every file and directory in it.
-func (b branchRead) stillListed(ctx context.Context) error {
+// stillListed refuses a write whose target path has a kustomization.yaml on
+// b, the branch that the write commits to, that does not list
+// agent-manager's directory, where the commit does not write that file,
+// whatever kustomization file the base has there; listedAbove found none of
+// another name on b. layout.Build's parent step changes the target path's
+// kustomization.yaml only where the base's must gain or lose the
+// directory's entry, so a plan that leaves it, and keeps a file in the
+// directory, was made for a base that lists the directory there, or in a
+// file of another name (otherName), or has no kustomization file there.
+// After the merge Flux would not apply agent-manager's directory. A person
+// can change the head of an open pull request so; a cut branch has a base
+// that changed after the plan read it, for example by the merge of the
+// delete of the directory's last agent, and a call again plans the write
+// against the file as it is now, where layout.Build lists the directory.
+// plan does not call it for a write that empties the directory
+// (emptiesDirectory): nothing is left there for Flux to apply. A
+// kustomization.yaml that does not parse lists nothing: Flux cannot build it
+// either. A branch with no kustomization file there fits every plan: Flux
+// generates the path's kustomization from every file and directory in it.
+func (b branchRead) stillListed(ctx context.Context, otherName bool) error {
 	p := path.Join(b.loc.Directory, layout.KustomizationFile)
+	if _, planned := b.files[p]; planned {
+		return nil
+	}
 	content, err := b.remote.ReadFile(ctx, b.loc.Repository, b.loc.Branch, p)
 	switch {
 	case errors.Is(err, commit.ErrFileNotFound):
@@ -1459,9 +1472,27 @@ func (b branchRead) stillListed(ctx context.Context) error {
 	what := KustomizedDirectory("the target path", b.loc.Location)
 	dir := b.loc.directory().Path()
 	if b.reused {
-		return conflictf("%s has a %s that does not list agent-manager's directory %s on %s, the head of the open pull request that this write adds to, and lists the directory in a kustomization file of another name on the base branch %s, which agent-manager plans the write against: the write leaves that %s as it is, so Flux would not apply the directory. Add %s to its resources, or make the two branches agree, then call again; nothing was written", what, layout.KustomizationFile, dir, b.branchName(), b.base, layout.KustomizationFile, CommitDirectory)
+		planned := fmt.Sprintf("the write, planned against the base branch %s, leaves that %s as it is", b.base, layout.KustomizationFile)
+		if otherName {
+			planned = fmt.Sprintf("lists the directory in a kustomization file of another name on the base branch %s, which agent-manager plans the write against: the write leaves that %s as it is", b.base, layout.KustomizationFile)
+		}
+		return conflictf("%s has a %s that does not list agent-manager's directory %s on %s, the head of the open pull request that this write adds to, and %s, so Flux would not apply the directory. Add %s to its resources, or make the two branches agree, then call again; nothing was written", what, layout.KustomizationFile, dir, b.branchName(), planned, CommitDirectory)
 	}
-	return conflictf("%s has a %s that does not list agent-manager's directory %s on %s now, and listed the directory in a kustomization file of another name when agent-manager planned this write: the write would leave that %s as it is, so Flux would not apply the directory. Call again; nothing was written", what, layout.KustomizationFile, dir, b.base, layout.KustomizationFile)
+	planned := fmt.Sprintf("this write, planned before that, would leave that %s as it is", layout.KustomizationFile)
+	if otherName {
+		planned = fmt.Sprintf("listed the directory in a kustomization file of another name when agent-manager planned this write: the write would leave that %s as it is", layout.KustomizationFile)
+	}
+	return conflictf("%s has a %s that does not list agent-manager's directory %s on %s now, and %s, so Flux would not apply the directory. Call again; nothing was written", what, layout.KustomizationFile, dir, b.base, planned)
+}
+
+// emptiesDirectory reports whether plan, layout.Build's plan for dir, leaves
+// dir without a file to list: layout.Build plans dir's kustomization.yaml
+// (added, updated or unchanged) while dir keeps a file, and otherwise removes
+// it, or plans none where the base has none. Read it before keepDirectory,
+// which keeps that kustomization.yaml with an empty list.
+func emptiesDirectory(plan *layout.Plan, dir layout.Directory) bool {
+	own := path.Join(dir.Path(), layout.KustomizationFile)
+	return !slices.ContainsFunc(plan.Files, func(f layout.File) bool { return f.Path == own && f.Action != layout.Remove })
 }
 
 // listsCommitDirectory reports whether content, a kustomization file, lists

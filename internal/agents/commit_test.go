@@ -560,6 +560,10 @@ func testCommitInAPublicNamespace(t *testing.T, configured bool) {
 // keeps the directory instead, with an empty kustomization.yaml: the
 // kustomization.yml goes on listing it, and Flux would fail on a directory
 // that does not exist before it prunes (giantswarm/agent-manager#502 item 2).
+// A path whose kustomization.yaml does not list the directory, which the
+// delete therefore leaves as it is, does not refuse the delete on the branch
+// that it commits to: the delete empties agent-manager's directory, and
+// leaves nothing there for Flux to apply (giantswarm/agent-manager#573).
 func TestCommitDeleteOfTheLastAgentKeepsItsTargetPath(t *testing.T) {
 	const otherPath = "clusters/other"
 	const contentDir = orgContent + "/agent-manager"
@@ -584,6 +588,7 @@ func TestCommitDeleteOfTheLastAgentKeepsItsTargetPath(t *testing.T) {
 		{"a path the caller names", "named", nil, true, false},
 		{"the repository's root, which no merge removes", "root", map[string][]byte{"README.md": []byte("fleet\n")}, false, false},
 		{"content path with a kustomization.yaml", "refused", map[string][]byte{orgContent + "/kustomization.yaml": []byte("resources:\n  - agent-manager\n")}, false, false},
+		{"content path with a kustomization.yaml that does not list the directory", "refused", map[string][]byte{orgContent + "/kustomization.yaml": []byte("resources: []\n")}, false, false},
 		{"content path with a .gitkeep", "refused", map[string][]byte{orgContent + "/.gitkeep": []byte("\n")}, false, false},
 		{"content path with another agent", "refused", map[string][]byte{
 			contentDir + "/kustomization.yaml": []byte("resources:\n  - first.yaml\n  - second.yaml\n"),
