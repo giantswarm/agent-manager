@@ -719,7 +719,7 @@ func NewMCPServer(svc *agents.Service, version string, opts ...Option) *mcpserve
 		mcp.WithOpenWorldHintAnnotation(false),
 	), t.toolchainUsers)
 
-	addOrganizationTools(s, o.orgs, o.lifecycle)
+	addOrganizationTools(s, o.orgs)
 	return s
 }
 
