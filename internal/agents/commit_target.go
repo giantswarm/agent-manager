@@ -69,22 +69,39 @@ const nameAnyTarget = "name the target with repository, branch and path"
 
 // targetWay is how an answer in which agent-manager finds no target of the
 // site goes on (nameTarget). name tells the caller to name a target in its
-// place. none, where set, is why mode commit takes no target that the caller
-// names in the site, and the answer then asks for none.
+// place. none, where set, is why the answer asks for no target: mode commit
+// takes no target that the caller names in the site, or, where unread is
+// set, agent-manager could not read whether it takes one there, and none
+// then ends with its own way out, to call again later (unreadNamespace).
 type targetWay struct {
-	name string
-	none string
+	name   string
+	none   string
+	unread bool
 }
 
 // anyTarget is the way of an answer outside an organization's namespaces:
 // name any target (nameAnyTarget).
 func anyTarget() targetWay { return targetWay{name: nameAnyTarget} }
 
+// unreadNamespace is the way of an answer where agent-manager could not read
+// whether ns, the site's namespace, belongs to an organization (err, the
+// failed read of its ServiceAccount): that read decides whether mode commit
+// takes a target that the caller names there (organizationPath), so the
+// answer asks for none, and says to call again later, when the read may
+// answer.
+func unreadNamespace(ns string, err error) targetWay {
+	return targetWay{none: fmt.Sprintf("agent-manager could not read whether namespace %s belongs to an organization (%v), which decides the target that mode commit takes there: call again later", ns, err), unread: true}
+}
+
 // or ends an answer that goes on by w with other, its other way out: name
 // the target, or other; where no target that the caller names is taken,
-// why, then other.
+// why, then other; where agent-manager could not read whether one is taken,
+// why and to call again later, or other.
 func (w targetWay) or(other string) string {
-	if w.none != "" {
+	switch {
+	case w.unread:
+		return w.none + ", or " + other
+	case w.none != "":
 		return w.none + ": " + other
 	}
 	return w.name + ", or " + other
@@ -96,18 +113,26 @@ func (w targetWay) or(other string) string {
 // taken there (requireOrganizationPath). In a namespace of an organization
 // whose path agent-manager does not know, it asks for no target, which would
 // be refused there, and says why (noNamedTarget). Elsewhere it names any
-// target, nameAnyTarget. The writes read the organization namespace before
-// they look for a target (organizationPath); where that read failed, the
-// write has failed with it, and the answer here is nameAnyTarget.
+// target, nameAnyTarget. Where agent-manager's read of the namespace fails,
+// Config.OrganizationContent's or Config.Tenants', it cannot tell which of
+// these holds, and asks for no target either (unreadNamespace): a target
+// named after that answer may be one that the namespace refuses. The writes
+// in mode commit read the namespace before they look for a target
+// (organizationPath), and fail where that read fails; this reads it again,
+// and mode apply's refusal (gitOpsRefusal) reads it here alone.
 func (s *Service) nameTarget(ctx context.Context, st *site) targetWay {
 	org, ok, err := s.organizationNamespace(ctx, st)
 	switch {
 	case err != nil:
-		return anyTarget()
+		return unreadNamespace(st.fluxNS, err)
 	case ok:
 		return targetWay{name: fmt.Sprintf("name the organization's %s (repository %s, branch %s, path %q)", org.pathName(), org.Content.Repository, org.Content.Branch, org.Content.Directory)}
 	}
-	return targetWay{name: nameAnyTarget, none: s.noNamedTarget(ctx, st, org)}
+	none, err := s.noNamedTarget(ctx, st, org)
+	if err != nil {
+		return unreadNamespace(st.fluxNS, err)
+	}
+	return targetWay{name: nameAnyTarget, none: none}
 }
 
 // noNamedTarget is why mode commit takes no target that the caller names in
@@ -117,29 +142,29 @@ func (s *Service) nameTarget(ctx context.Context, st *site) targetWay {
 // of an organization: in its public namespace organizationPath's refusal, in
 // its organization namespace requireOrganizationPath's refusal of a named
 // target, each without its way out (noOrganizationPath). Empty for any other
-// site, and where Config.Tenants cannot read the namespace now: the answer
-// then names a target as outside an organization. A write in mode commit that
-// names one reads the namespace again (organizationPath), and is refused
-// where that read fails or finds a namespace of an organization, so no named
-// target is taken there; mode apply's refusal (gitOpsRefusal) reads it here
-// alone. It is read only for an answer that asks for a target: targetError
-// takes it as a function.
-func (s *Service) noNamedTarget(ctx context.Context, st *site, org OrganizationNamespace) string {
+// site. err is Config.Tenants' read that failed now: whether the site is a
+// public namespace (Public) or an organization namespace (Holds). A write in
+// mode commit that names a target reads the namespace again
+// (organizationPath), and is refused where that read fails or finds a
+// namespace of an organization, so no named target is taken there. It is
+// read only for an answer that asks for a target: targetError takes it as a
+// function.
+func (s *Service) noNamedTarget(ctx context.Context, st *site, org OrganizationNamespace) (string, error) {
 	if st.loc.IsSet() || s.cfg.Tenants == nil {
-		return ""
+		return "", nil
 	}
 	public, err := s.cfg.Tenants.Public(ctx, st.fluxNS)
 	switch {
 	case err != nil:
-		return ""
+		return "", err
 	case public:
-		return noOrganizationPath(org, st.fluxNS, publicPathNeeds(st.fluxNS))
+		return noOrganizationPath(org, st.fluxNS, publicPathNeeds(st.fluxNS)), nil
 	}
 	held, err := s.cfg.Tenants.Holds(ctx, st.fluxNS)
 	if err != nil || !held {
-		return ""
+		return "", err
 	}
-	return noOrganizationPath(org, st.fluxNS, namedTargetNeeds(st.fluxNS))
+	return noOrganizationPath(org, st.fluxNS, namedTargetNeeds(st.fluxNS)), nil
 }
 
 // targetLocation is the commit location of t, a target the resolver found.
@@ -335,8 +360,9 @@ func foundNone(err error) bool {
 // that no Kustomization lists (notApplied) stay as they are, for the caller to
 // tell apart. Labels it cannot confirm, and a Kustomization that moves the
 // namespace's objects elsewhere, are conflicts that name the way out, the
-// target to name among them, or why none that the caller names is taken
-// (way, read only for them: nameTarget or anyTarget), and leave a target
+// target to name among them, or why none that the caller names is taken, or
+// why agent-manager cannot tell (way, read only for them: nameTarget or
+// anyTarget), and leave a target
 // that the caller names in their place (noTargetError). A read
 // the API server refused, did not authenticate or did not find is
 // ErrForbidden, ErrUnauthenticated or ErrNotFound, as wrapKube answers; the
@@ -439,9 +465,11 @@ func (o fluxOwner) listed() bool {
 // why (nameTarget), and, only for labels that the resolver cannot confirm
 // (target.ErrUnconfirmed), to call again once Flux applied the Kustomization:
 // a read that the API server refused, or a source that gives no commit
-// target, stays as it is however often Flux applies it. A release that its
-// Kustomization applies from a source that is no GitRepository is refused
-// naming that source (nonGitSource).
+// target, stays as it is however often Flux applies it. Where agent-manager
+// could not read whether the namespace belongs to an organization, it asks
+// for no target either, and says to call again later (unreadNamespace). A
+// release that its Kustomization applies from a source that is no
+// GitRepository is refused naming that source (nonGitSource).
 func (s *Service) gitOpsRefusal(ctx context.Context, st *site, hr *unstructured.Unstructured) error {
 	owner := s.fluxOwnerOf(ctx, st, hr)
 	release, ks := hr.GetNamespace()+"/"+hr.GetName(), hr.GetLabels()[KustomizationNameLabel]

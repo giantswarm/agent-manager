@@ -142,7 +142,10 @@ Secret. Commits, over MCP and REST, use the configured RFC 8693 manager App gran
   a target (`invalid_request`), or whose Namespace's Kustomization moves objects to
   another namespace (`conflict`), says to use mode apply; and mode apply's refusal
   of labels whose Kustomization nobody may read, or whose source gives no commit
-  target, gives the cause alone. The public
+  target, gives the cause alone. Where agent-manager's own read of the Namespace
+  fails, so that it cannot tell whether the namespace belongs to an organization,
+  these answers ask for no target either: they keep their codes, name that read
+  with its error, and say to call again later. The public
   namespace keeps its own rule (see [The public path](#the-public-path)), and
   `move_agent` takes no target.
 

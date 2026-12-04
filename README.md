@@ -630,7 +630,11 @@ standard manifests a kubectl or GitOps user would apply, returns them on
   (`agent-platform.giantswarm.io/organization`) is empty, and the refusal names
   that label. There the answers in which agent-manager finds no target ask for
   none: they keep their code and name the cause, with the way out that holds
-  (call again once Flux applied the Kustomization, or use mode apply).
+  (call again once Flux applied the Kustomization, or use mode apply). Where
+  agent-manager's own read of the Namespace fails (a timeout, say), so that it
+  cannot tell whether the namespace belongs to an organization, these answers
+  ask for no target either: they name that read with its error and say to call
+  again later.
   A Flux read that fails, a refused one included, is
   answered as without a named target, and so is a release whose Kustomization's
   source gives no GitHub target. For a new agent outside an organization, the
