@@ -280,7 +280,7 @@ path or the public path.
 - What an answer reports follows the same rule, as the writes decide it, never the
   labels alone: `gitops` of an organization
   (`list_organizations` for a caller who manages it, `get_organization`, and the
-  answers of `update_organization` and `delete_organization`) are set only where the
+  answers of `update_organization` and `delete_organization`) is set only where the
   Kustomization lists the object. Where it cannot confirm the labels (gone, no
   inventory yet, nobody may read it, or the read failed), `gitOpsUnconfirmed` says
   why and `gitops` is absent: Flux may apply the object, so mode `apply` refuses it,
