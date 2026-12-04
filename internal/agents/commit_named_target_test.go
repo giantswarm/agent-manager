@@ -3,6 +3,7 @@ package agents
 import (
 	"context"
 	"errors"
+	"sync/atomic"
 	"testing"
 
 	"github.com/giantswarm/gitops-commit/commit"
@@ -517,7 +518,12 @@ func TestAnOrganizationNamespaceTakesOnlyItsContentPathAsANamedTarget(t *testing
 // objects elsewhere keep their codes and name the organizations commit mode,
 // with the way out that holds; mode apply's refusal of labels whose
 // Kustomization the caller may not read gives no call again, which would not
-// change it (giantswarm/agent-manager#577).
+// change it (giantswarm/agent-manager#577). Where agent-manager's read of the
+// Namespace fails during the target search, so that it cannot tell whether
+// the namespace belongs to an organization, these answers ask for no target
+// either: they keep their codes, name that read with its error, and say to
+// call again later, before the way out that holds in either case
+// (giantswarm/agent-manager#579).
 func TestAnOrganizationNamespaceWithoutTheOrganizationsCommitModeTakesNoNamedTarget(t *testing.T) {
 	// withoutCommitMode is what the organizations service answers for every
 	// namespace without the organizations commit mode
@@ -603,6 +609,20 @@ func TestAnOrganizationNamespaceWithoutTheOrganizationsCommitModeTakesNoNamedTar
 
 	gone := map[string]any{KustomizationNameLabel: "pay", KustomizationNamespaceLabel: "flux-system"}
 	const retry = ": call again once Flux applied the Kustomization"
+	// moving is a Kustomization that lists the Namespace and moves its
+	// objects elsewhere (spec.targetNamespace).
+	moving := func(t *testing.T, f *fixture) {
+		mustCreate(t, f, ksGVR, &unstructured.Unstructured{Object: map[string]any{
+			"apiVersion": "kustomize.toolkit.fluxcd.io/v1", "kind": "Kustomization",
+			"metadata": map[string]any{"name": "pay", "namespace": "flux-system"},
+			"spec":     map[string]any{"path": "./tenants/pay", "prune": true, "targetNamespace": "elsewhere", "sourceRef": map[string]any{"kind": "GitRepository", "name": "fleet"}},
+			"status":   fluxInventory(namespaceID(orgNS)),
+		}})
+		mustCreate(t, f, namespaceGVR, &unstructured.Unstructured{Object: map[string]any{
+			"apiVersion": "v1", "kind": "Namespace",
+			"metadata": map[string]any{"name": orgNS, "labels": gone},
+		}})
+	}
 	for _, tc := range []struct {
 		name   string
 		labels map[string]any
@@ -619,18 +639,7 @@ func TestAnOrganizationNamespaceWithoutTheOrganizationsCommitModeTakesNoNamedTar
 		{"labels that cannot be confirmed/delete_agent", gone, nil, 1, ModeCommit, ErrConflict, retry},
 		{"labels that cannot be confirmed/create_agent", gone, nil, 2, ModeCommit, ErrConflict, retry},
 		{"no object of the namespace gives a target/create_agent", nil, nil, 2, ModeCommit, ErrInvalid, ": use mode apply"},
-		{"a Kustomization that moves the Namespace's objects elsewhere/create_agent", nil, func(t *testing.T, f *fixture) {
-			mustCreate(t, f, ksGVR, &unstructured.Unstructured{Object: map[string]any{
-				"apiVersion": "kustomize.toolkit.fluxcd.io/v1", "kind": "Kustomization",
-				"metadata": map[string]any{"name": "pay", "namespace": "flux-system"},
-				"spec":     map[string]any{"path": "./tenants/pay", "prune": true, "targetNamespace": "elsewhere", "sourceRef": map[string]any{"kind": "GitRepository", "name": "fleet"}},
-				"status":   fluxInventory(namespaceID(orgNS)),
-			}})
-			mustCreate(t, f, namespaceGVR, &unstructured.Unstructured{Object: map[string]any{
-				"apiVersion": "v1", "kind": "Namespace",
-				"metadata": map[string]any{"name": orgNS, "labels": gone},
-			}})
-		}, 2, ModeCommit, ErrConflict, ": use mode apply"},
+		{"a Kustomization that moves the Namespace's objects elsewhere/create_agent", nil, moving, 2, ModeCommit, ErrConflict, ": use mode apply"},
 		{"labels that cannot be confirmed/mode apply/update_agent", gone, nil, 0, ModeApply, ErrGitOpsOwned, retry},
 		{"labels of a Kustomization that the caller may not read/mode apply/update_agent", gone, func(_ *testing.T, f *fixture) {
 			refuse(f, "get", ksGVR)
@@ -649,6 +658,69 @@ func TestAnOrganizationNamespaceWithoutTheOrganizationsCommitModeTakesNoNamedTar
 			assert.NotContains(t, err.Error(), "repository, branch and path", "no answer asks for a target that would be refused")
 			if tc.wayOut == "" {
 				assert.NotContains(t, err.Error(), "call again", "a refused read stays refused however often Flux applies the Kustomization")
+			}
+			assert.Empty(t, fake.PullRequests())
+		})
+	}
+
+	// failFrom makes read, Public or Holds of the fixture's fakeTenants, fail
+	// from the caller's first read of a gvr object on, the target search's:
+	// agent-manager's read of the Namespace that begins to fail after the
+	// write's own reads of it (site, organizationPath) answered.
+	failFrom := func(gvr schema.GroupVersionResource, read func(*fakeTenants) *atomic.Bool) func(*testing.T, *fixture) {
+		return func(_ *testing.T, f *fixture) {
+			failing := read(f.svc.cfg.Tenants.(*fakeTenants))
+			f.dyn.PrependReactor("get", gvr.Resource, func(k8stesting.Action) (bool, runtime.Object, error) {
+				failing.Store(true)
+				return false, nil, nil
+			})
+		}
+	}
+	public := func(f *fakeTenants) *atomic.Bool { return &f.publicFails }
+	holds := func(f *fakeTenants) *atomic.Bool { return &f.holdsFails }
+	unread := "agent-manager could not read whether namespace " + orgNS + " belongs to an organization (" + errNamespaceRead.Error() + "), which decides the target that mode commit takes there: call again later"
+	const orRetry = ", or call again once Flux applied the Kustomization"
+	for _, tc := range []struct {
+		name   string
+		labels map[string]any
+		setup  []func(*testing.T, *fixture)
+		// tool is the write of writes, in mode.
+		tool int
+		mode string
+		code error
+		// wayOut is what the answer leaves the caller after it says to call
+		// again later: its other way out, where one holds.
+		wayOut string
+	}{
+		{"labels that cannot be confirmed/update_agent", gone, []func(*testing.T, *fixture){failFrom(ksGVR, public)}, 0, ModeCommit, ErrConflict, orRetry},
+		{"no object of the namespace gives a target/create_agent", nil, []func(*testing.T, *fixture){failFrom(namespaceGVR, public)}, 2, ModeCommit, ErrInvalid, ", or use mode apply"},
+		{"a Kustomization that moves the Namespace's objects elsewhere/create_agent", nil, []func(*testing.T, *fixture){moving, failFrom(namespaceGVR, public)}, 2, ModeCommit, ErrConflict, ", or use mode apply"},
+		{"labels that cannot be confirmed/mode apply/update_agent", gone, []func(*testing.T, *fixture){failFrom(ksGVR, public)}, 0, ModeApply, ErrGitOpsOwned, orRetry},
+		{"labels that cannot be confirmed, whether it is an organization namespace/mode apply/update_agent", gone, []func(*testing.T, *fixture){failFrom(ksGVR, holds)}, 0, ModeApply, ErrGitOpsOwned, orRetry},
+		{"labels of a Kustomization that the caller may not read/mode apply/update_agent", gone, []func(*testing.T, *fixture){func(_ *testing.T, f *fixture) {
+			refuse(f, "get", ksGVR)
+		}, failFrom(ksGVR, public)}, 0, ModeApply, ErrGitOpsOwned, ""},
+		// With the organizations commit mode, Config.OrganizationContent reads
+		// the namespace first.
+		{"labels that cannot be confirmed, the organizations commit mode's read/mode apply/update_agent", gone, []func(*testing.T, *fixture){func(_ *testing.T, f *fixture) {
+			f.svc.cfg.OrganizationContent = func(context.Context, string) (OrganizationNamespace, bool, error) {
+				return OrganizationNamespace{}, false, errNamespaceRead
+			}
+		}}, 0, ModeApply, ErrGitOpsOwned, orRetry},
+	} {
+		t.Run("the namespace read fails/"+tc.name, func(t *testing.T) {
+			f, fake, ctx := unfoundReleaseFixture(t, tc.labels)
+			f.svc.cfg.OrganizationContent = withoutCommitMode
+			for _, setup := range tc.setup {
+				setup(t, f)
+			}
+
+			_, err := writes[tc.tool].write(ctx, f.svc, WriteOptions{Mode: tc.mode})
+			require.ErrorIs(t, err, tc.code)
+			assert.Contains(t, err.Error(), unread+tc.wayOut)
+			assert.NotContains(t, err.Error(), "repository, branch and path", "no answer asks for a target that the namespace may refuse")
+			if tc.wayOut == "" {
+				assert.NotContains(t, err.Error(), "once Flux applied", "a refused read stays refused however often Flux applies the Kustomization")
 			}
 			assert.Empty(t, fake.PullRequests())
 		})

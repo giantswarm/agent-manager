@@ -630,7 +630,11 @@ standard manifests a kubectl or GitOps user would apply, returns them on
   (`agent-platform.giantswarm.io/organization`) is empty, and the refusal names
   that label. There the answers in which agent-manager finds no target ask for
   none: they keep their code and name the cause, with the way out that holds
-  (call again once Flux applied the Kustomization, or use mode apply).
+  (call again once Flux applied the Kustomization, or use mode apply). Where
+  agent-manager's own read of the Namespace fails (a timeout, say), so that it
+  cannot tell whether the namespace belongs to an organization, these answers
+  ask for no target either: they name that read with its error and say to call
+  again later.
   A Flux read that fails, a refused one included, is
   answered as without a named target, and so is a release whose Kustomization's
   source gives no GitHub target. For a new agent outside an organization, the
@@ -710,18 +714,32 @@ standard manifests a kubectl or GitOps user would apply, returns them on
   answered `conflict`, also on a dry run, with the files and the way out:
   rename the file to `kustomization.yaml`, or list `agent-manager` in it.
   agent-manager never changes that file. A `kustomization.yaml` there that
-  the write leaves as it is, and that Kustomize reads otherwise than
-  agent-manager's plan, is answered `conflict` too, also on a dry run:
-  agent-manager reads the first of two `resources` keys and an entry
+  Kustomize reads otherwise than agent-manager's plan, as the write leaves it
+  or as the write changes it, is answered `conflict` too, also on a dry run:
+  agent-manager reads and edits the first of two `resources` keys and an entry
   `agent-manager` or `./agent-manager/`, and Kustomize reads the last key,
   the `bases` and other forms of the entry. Where the write keeps files in
   `agent-manager/` and Kustomize does not read the entry, keep one
-  `resources` key that lists `agent-manager`; where the write removes the
+  `resources` key that lists `agent-manager` (where the write changes the
+  file, one `resources` key: agent-manager then lists its directory there);
+  where the write removes the
   directory and Kustomize reads an entry that agent-manager does not take
-  out, take `agent-manager` out of the file. Where a `kustomization.yml` or
+  out, take `agent-manager` out of the file. Where the write keeps files in
+  `agent-manager/` and that `kustomization.yaml`, as the write leaves it or
+  changes it, lists the directory more than once as Kustomize reads it (a
+  `bases` entry beside the `resources` entry that agent-manager adds, or a
+  second entry), the write is answered `conflict` too, also on a dry run,
+  since Kustomize refuses to add the directory's objects twice: list
+  `agent-manager` once, under `resources`. Where a `kustomization.yml` or
   `Kustomization` lists the directory, a
   delete of the last agent keeps `agent-manager/kustomization.yaml` with an
-  empty list, so Flux builds the directory and prunes the release. A
+  empty list, so Flux builds the directory and prunes the release. Where
+  `agent-manager/` has no `kustomization.yaml` there, a write that removes
+  its files is answered `conflict`, also on a dry run: Kustomize builds a
+  listed directory only from its own kustomization file, so Flux cannot
+  build the path now either, and agent-manager writes none that you did
+  not. Add an `agent-manager/kustomization.yaml` that lists the directory's
+  files, then call again. A
   `kustomization.yml` or `Kustomization` in `agent-manager/` itself is refused
   the same way: agent-manager would add a `kustomization.yaml` beside it. A
   Kustomization that does not prune leaves a removed release in
@@ -763,7 +781,9 @@ standard manifests a kubectl or GitOps user would apply, returns them on
   `agent-manager` to it or takes it out. Where `agent-manager/` stays with a
   `kustomization.yaml` after a delete of its last file (one that the delete
   keeps with an empty list, or one that only that branch has), either file
-  fits.
+  fits. One that only that branch has and that lists a file the delete
+  removes is answered `conflict`: Kustomize would fail on that file. On a
+  head that was cut, call again.
   So is a chart source's file that holds more than the chart source on that
   branch, where the write planned against the base removes or rewrites it. A
   dry run reads the base alone.
