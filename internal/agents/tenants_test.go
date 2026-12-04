@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"slices"
+	"sync/atomic"
 	"testing"
 
 	"github.com/giantswarm/mcp-oauth/handler"
@@ -27,7 +28,14 @@ type fakeTenants struct {
 	owners map[string]string
 	// public names the organization of each public namespace.
 	public map[string]string
+	// publicFails and holdsFails, once set, fail Public and Holds with
+	// errNamespaceRead: agent-manager's read of the Namespace that begins to
+	// fail during a request.
+	publicFails, holdsFails atomic.Bool
 }
+
+// errNamespaceRead is a read of the Namespace that fails (fakeTenants).
+var errNamespaceRead = errors.New("get Namespace: the API server timed out")
 
 func (f *fakeTenants) Owners(context.Context) (map[string]string, error) { return f.owners, nil }
 
@@ -36,12 +44,18 @@ func (f *fakeTenants) PublicOwners(context.Context) (map[string]string, error) {
 }
 
 func (f *fakeTenants) Public(_ context.Context, ns string) (bool, error) {
+	if f.publicFails.Load() {
+		return false, errNamespaceRead
+	}
 	_, ok := f.public[ns]
 	return ok, nil
 }
 
 func (f *fakeTenants) Names(context.Context) ([]string, error) { return f.namespaces, nil }
 func (f *fakeTenants) Holds(_ context.Context, ns string) (bool, error) {
+	if f.holdsFails.Load() {
+		return false, errNamespaceRead
+	}
 	return slices.Contains(f.namespaces, ns), nil
 }
 
