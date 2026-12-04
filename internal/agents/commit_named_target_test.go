@@ -719,6 +719,9 @@ func TestAnOrganizationNamespaceWithoutTheOrganizationsCommitModeTakesNoNamedTar
 			require.ErrorIs(t, err, tc.code)
 			assert.Contains(t, err.Error(), unread+tc.wayOut)
 			assert.NotContains(t, err.Error(), "repository, branch and path", "no answer asks for a target that the namespace may refuse")
+			if tc.wayOut == "" {
+				assert.NotContains(t, err.Error(), "once Flux applied", "a refused read stays refused however often Flux applies the Kustomization")
+			}
 			assert.Empty(t, fake.PullRequests())
 		})
 	}
