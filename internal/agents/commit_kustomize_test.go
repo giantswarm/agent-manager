@@ -14,6 +14,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"sigs.k8s.io/yaml"
 )
 
 // kustomizeBuild builds dir of files with the kustomize CLI, as Flux's
@@ -178,12 +179,20 @@ func TestAgentDeleteThatRemovesTheDirectoryChecksTheBranchsKustomization(t *test
 // key lists it, would list it only in the first. So is a delete of the last
 // agent where a kustomization.yml lists the directory and agent-manager's
 // directory has no kustomization.yaml that the delete could keep (item 3).
+// So is a write that keeps the directory's files where the kustomization.yaml
+// that it leaves lists the directory more than once as Kustomize reads it
+// (item 4): a create or an update where the bases list the directory, to
+// whose resources the plan adds it, and an update where the resources list it
+// twice already. Kustomize refuses to add the directory's objects twice.
 func TestAgentWriteChecksTheBasesKustomizationAsKustomizeReadsIt(t *testing.T) {
 	keeps := "conflict: agents/kustomization.yaml in giantswarm/fleet on main does not list agent-manager's directory agents/agent-manager as Kustomize reads it, and this write would leave that file as it is, so Flux would not apply the directory: agent-manager reads only the first resources key, and Kustomize reads the last. Keep one resources key that lists agent-manager, then call again; nothing was written"
 	removes := "conflict: agents/kustomization.yaml in giantswarm/fleet on main lists agent-manager's directory agents/agent-manager as Kustomize reads it, and this write would leave that file as it is and remove agent-manager's directory, which it lists, so Flux would fail on a path that does not exist: agent-manager takes the directory out only of the first resources key, as agent-manager or ./agent-manager/, and Kustomize also reads a later resources key, the bases and other forms of the entry. Take agent-manager out of agents/kustomization.yaml, then call again; nothing was written"
 	keepsWritten := "conflict: agents/kustomization.yaml in giantswarm/fleet on main does not list agent-manager's directory agents/agent-manager as Kustomize reads it, and this write would change only that file's first resources key, so Flux would not apply the directory: agent-manager reads only the first resources key, and Kustomize reads the last. Keep one resources key, then call again: agent-manager then lists its directory there; nothing was written"
 	removesWritten := "conflict: agents/kustomization.yaml in giantswarm/fleet on main lists agent-manager's directory agents/agent-manager as Kustomize reads it, and this write would change only that file's first resources key and remove agent-manager's directory, which it lists, so Flux would fail on a path that does not exist: agent-manager takes the directory out only of the first resources key, as agent-manager or ./agent-manager/, and Kustomize also reads a later resources key, the bases and other forms of the entry. Take agent-manager out of agents/kustomization.yaml, then call again; nothing was written"
 	noOwnKustomization := "conflict: agents/kustomization.yml in giantswarm/fleet on main lists agent-manager's directory agents/agent-manager, which has no kustomization.yaml, and this write removes files of that directory: agent-manager keeps the directory after its last file only with an empty kustomization.yaml, and Kustomize builds a directory that a kustomization file lists only from the directory's own kustomization file. Add a kustomization.yaml to agents/agent-manager that lists its files, then call again; nothing was written"
+	listedOnce := ". Kustomize refuses to add the directory's objects twice and builds nothing of the target path, so Flux would apply nothing of it. List agent-manager once in agents/kustomization.yaml, under resources as agent-manager or ./agent-manager/, and take out every other entry of it, in the bases too, then call again; nothing was written"
+	twice := "conflict: agents/kustomization.yaml in giantswarm/fleet on main lists agent-manager's directory agents/agent-manager more than once as Kustomize reads it, and this write would leave that file as it is" + listedOnce
+	twiceWritten := "conflict: agents/kustomization.yaml in giantswarm/fleet on main lists agent-manager's directory agents/agent-manager in a key or a form that agent-manager does not read, and this write would add agent-manager to that file's first resources key: agent-manager reads only that key and an entry agent-manager or ./agent-manager/, and Kustomize also reads a later resources key, the bases and other forms of the entry" + listedOnce
 	update := func(ctx context.Context, f *fixture, w WriteOptions) error {
 		_, err := f.svc.Update(ctx, Update{Name: "gitops", Description: str("reviews"), WriteOptions: w})
 		return err
@@ -220,6 +229,9 @@ func TestAgentWriteChecksTheBasesKustomizationAsKustomizeReadsIt(t *testing.T) {
 		{"a delete of the last agent, where a kustomization.yml lists the directory and agent-manager's directory has no kustomization.yaml", map[string][]byte{
 			"agents/kustomization.yaml": nil, "agents/kustomization.yml": listsAgentManager, "agents/agent-manager/kustomization.yaml": nil,
 		}, deleteLast, noOwnKustomization},
+		{"an update, where the bases list the directory", kustomization("bases:\n  - agent-manager\n"), update, twiceWritten},
+		{"a create, where the bases list the directory", kustomization("bases:\n  - agent-manager\n"), create, twiceWritten},
+		{"an update, where the resources list the directory twice, as agent-manager and ./agent-manager/", kustomization("resources:\n  - agent-manager\n  - ./agent-manager/\n"), update, twice},
 	} {
 		for _, dryRun := range []bool{true, false} {
 			run := "a write"
@@ -269,4 +281,74 @@ func TestAgentDeletePlanOfTwoResourcesKeysDoesNotBuild(t *testing.T) {
 	assert.Contains(t, out, "agent-manager")
 	assert.NotContains(t, out, "name: apps", "nothing of the target path is built")
 	t.Logf("kustomize build of the base with the delete's planned files:\n%s", out)
+}
+
+// The plan that TestAgentWriteChecksTheBasesKustomizationAsKustomizeReadsIt
+// refuses for a write that keeps the directory's files, where the target
+// path's kustomization.yaml lists the directory in its bases
+// (giantswarm/agent-manager#584 item 4), does not build: gitops-commit's
+// layout.Build, as agent-manager pins it, reads only the resources key, does
+// not find the entry there, and adds agent-manager to it, so the file lists
+// the directory twice. Kustomize then refuses to add the directory's objects
+// twice, and Flux would apply nothing of the target path. The base builds.
+// Once gitops-commit counts a bases entry, the plan leaves the file, this
+// test fails, and the refusal can go.
+func TestAgentWritePlanOfABasesEntryDoesNotBuild(t *testing.T) {
+	_, fake, ctx := gitOpsFixture(t, true)
+	apps := []byte("apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: apps\n  namespace: kagent\n")
+	require.NoError(t, fake.Commit(ctx, fleetRepo, "main", "base", map[string][]byte{
+		"agents/apps.yaml":          apps,
+		"agents/kustomization.yaml": []byte("resources:\n  - apps.yaml\nbases:\n  - agent-manager\n"),
+	}))
+	base := fake.Files(fleetRepo, "main")
+	dir := layout.Directory{Location: provenance.Location{Repository: fleetRepo, Branch: "main", Directory: "agents"}, Name: CommitDirectory}
+	release := "agents/agent-manager/gitops.yaml"
+	plan, err := layout.Build(ctx, fake, dir, map[string][]byte{release: base[release]}, nil)
+	require.NoError(t, err)
+	change := plan.Change().Files
+	require.Contains(t, change, "agents/kustomization.yaml", "the plan writes the target path's kustomization.yaml")
+	var planned struct {
+		Resources []string `json:"resources"`
+		Bases     []string `json:"bases"`
+	}
+	require.NoError(t, yaml.Unmarshal(change["agents/kustomization.yaml"], &planned))
+	assert.Equal(t, []string{"apps.yaml", "agent-manager"}, planned.Resources, "the plan adds the directory to the resources")
+	assert.Equal(t, []string{"agent-manager"}, planned.Bases, "and leaves it in the bases")
+
+	t.Run("Flux's build of the target path", func(t *testing.T) {
+		out, err := kustomizeBuild(t, base, "agents")
+		require.NoError(t, err, out)
+		assert.Contains(t, out, "name: apps", "the base builds the target path")
+		out, err = kustomizeBuild(t, withChange(base, change), "agents")
+		require.Error(t, err, "the base with the write's planned files does not build:\n%s", out)
+		assert.Contains(t, out, "already registered id")
+		assert.NotContains(t, out, "name: apps", "nothing of the target path is built")
+		t.Logf("kustomize build of the base with the write's planned files:\n%s", out)
+	})
+}
+
+// A write that keeps the directory's files goes on where the target path's
+// kustomization.yaml lists the directory once, beside another resource and
+// in a form that both agent-manager's plan and Kustomize read
+// (giantswarm/agent-manager#584 item 4): the plan leaves the file as it is,
+// and Flux builds the target path.
+func TestAgentWriteGoesOnWhereTheTargetPathListsTheDirectoryOnce(t *testing.T) {
+	f, fake, ctx := gitOpsFixture(t, true)
+	apps := []byte("apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: apps\n  namespace: kagent\n")
+	listsOnce := []byte("resources:\n  - apps.yaml\n  - ./agent-manager/\n")
+	require.NoError(t, fake.Commit(ctx, fleetRepo, "main", "base", map[string][]byte{"agents/apps.yaml": apps, "agents/kustomization.yaml": listsOnce}))
+
+	res, err := updateGitops(t, f, ctx, "reviews")
+	require.NoError(t, err)
+	require.Len(t, fake.PullRequests(), 1)
+	assert.Equal(t, fake.PullRequests()[0].URL, res.Commit.PullRequest)
+	head := fake.Files(fleetRepo, fake.PullRequests()[0].Head)
+	assert.Contains(t, string(head["agents/agent-manager/gitops.yaml"]), "description: reviews")
+	assert.Equal(t, string(listsOnce), string(head["agents/kustomization.yaml"]), "the target path's kustomization.yaml stays as it is")
+
+	t.Run("Flux's build of the target path", func(t *testing.T) {
+		out, err := kustomizeBuild(t, head, "agents")
+		require.NoError(t, err, out)
+		assert.Contains(t, out, "name: apps")
+	})
 }

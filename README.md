@@ -724,7 +724,13 @@ standard manifests a kubectl or GitOps user would apply, returns them on
   file, one `resources` key: agent-manager then lists its directory there);
   where the write removes the
   directory and Kustomize reads an entry that agent-manager does not take
-  out, take `agent-manager` out of the file. Where a `kustomization.yml` or
+  out, take `agent-manager` out of the file. Where the write keeps files in
+  `agent-manager/` and that `kustomization.yaml`, as the write leaves it or
+  changes it, lists the directory more than once as Kustomize reads it (a
+  `bases` entry beside the `resources` entry that agent-manager adds, or a
+  second entry), the write is answered `conflict` too, also on a dry run,
+  since Kustomize refuses to add the directory's objects twice: list
+  `agent-manager` once, under `resources`. Where a `kustomization.yml` or
   `Kustomization` lists the directory, a
   delete of the last agent keeps `agent-manager/kustomization.yaml` with an
   empty list, so Flux builds the directory and prunes the release. Where
