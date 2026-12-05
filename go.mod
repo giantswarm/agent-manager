@@ -240,4 +240,4 @@ replace golang.org/x/mod => golang.org/x/mod v0.43.0
 
 // Same for golang.org/x/crypto < v0.56.0 (CVE-2026-56854, CVE-2026-78662; ssh source-address
 // permissions): pulled in through the Kubernetes client, never imported here.
-replace golang.org/x/crypto => golang.org/x/crypto v0.59.0
+replace golang.org/x/crypto => golang.org/x/crypto v0.60.0
