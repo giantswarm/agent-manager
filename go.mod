@@ -10,7 +10,7 @@ require (
 	// The release candidate with the Organization kind (giantswarm/agent-platform-operator#69).
 	github.com/giantswarm/agent-platform-operator v0.7.5
 	github.com/giantswarm/gitops-commit v0.13.0
-	github.com/giantswarm/mcp-oauth v1.27.0
+	github.com/giantswarm/mcp-oauth v1.29.0
 	github.com/giantswarm/mcp-toolkit v0.18.0
 	github.com/giantswarm/mcp-toolkit/k8s v0.1.1
 	github.com/giantswarm/mcp-toolkit/telemetry v0.1.1
@@ -217,7 +217,7 @@ require (
 	go.opentelemetry.io/otel/sdk/log v1.47.0 // indirect
 	go.opentelemetry.io/proto/otlp v1.11.1 // indirect
 	go.yaml.in/yaml/v3 v3.0.6 // indirect
-	golang.org/x/crypto v0.59.0 // indirect
+	golang.org/x/crypto v0.60.0 // indirect
 	golang.org/x/oauth2 v0.38.0 // indirect
 	golang.org/x/sys v0.50.0 // indirect
 	golang.org/x/term v0.48.0 // indirect
