@@ -1,24 +1,15 @@
 package api
 
 import (
-	"context"
-	"errors"
 	"net/http"
-	"net/http/httptest"
-	"slices"
 	"strconv"
-	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"k8s.io/apimachinery/pkg/runtime"
-	kubefake "k8s.io/client-go/kubernetes/fake"
-	k8stesting "k8s.io/client-go/testing"
 	"sigs.k8s.io/yaml"
 
 	contract "github.com/giantswarm/agent-manager/api"
-	"github.com/giantswarm/agent-manager/internal/organizations"
 )
 
 type contractOperation struct {
@@ -99,8 +90,7 @@ func TestTheContractListsEveryErrorCode(t *testing.T) {
 
 // No operation lists an error status that no route of the server answers.
 // The check is global, not per route: an operation that lists a status only
-// another route answers still passes. The credential routes' own statuses are
-// pinned per route by TestTheCredentialRoutesListTheirFailureStatuses.
+// another route answers still passes.
 func TestNoOperationListsAnErrorStatusNoRouteAnswers(t *testing.T) {
 	backendStatus, _ := statusFor(assert.AnError)
 	answered := []int{backendStatus}
@@ -110,67 +100,6 @@ func TestNoOperationListsAnErrorStatusNoRouteAnswers(t *testing.T) {
 	for operation, statuses := range contractErrorStatuses(t, readContract(t)) {
 		for _, status := range statuses {
 			assert.Contains(t, answered, status, "%s lists %d", operation, status)
-		}
-	}
-}
-
-// Each credential route lists the status it answers without the
-// organization tools and when its backend fails.
-func TestTheCredentialRoutesListTheirFailureStatuses(t *testing.T) {
-	listed := contractErrorStatuses(t, readContract(t))
-	operation := Prefix + "/credential-operations/" + strings.Repeat("a", 48)
-	routes := []struct {
-		operationID, method, path string
-	}{
-		{"getCredentialReferences", http.MethodGet, credentialsPath + "tenant-credential-claude"},
-		{"getCredentialOperation", http.MethodGet, operation},
-		{"saveCredentialOperation", http.MethodPost, operation},
-		{"cancelCredentialOperation", http.MethodDelete, operation},
-	}
-	failing := func(t *testing.T) *routeFixture {
-		t.Helper()
-		storeDown := func(k8stesting.Action) (bool, runtime.Object, error) {
-			return true, nil, errors.New("store down")
-		}
-		maps := kubefake.NewClientset()
-		maps.PrependReactor("get", "configmaps", storeDown)
-		f := newOrgFixtureWith(t, func(cfg *organizations.Config) {
-			cfg.CredentialOperations = organizations.NewCredentialOperations(maps.CoreV1().ConfigMaps("agent-manager"))
-		})
-		f.dyn.PrependReactor("list", "modelconfigs", storeDown)
-		return newRoute(t, f)
-	}
-	// serve returns the mux under test and the context of the request it gets.
-	outcomes := []struct {
-		name   string
-		serve  func(*testing.T) (*http.ServeMux, context.Context)
-		status int
-	}{
-		{"without the organization tools", func(t *testing.T) (*http.ServeMux, context.Context) {
-			svc, _ := newService(t)
-			mux := http.NewServeMux()
-			NewREST(svc, nil).Register(mux)
-			// The routes answer 501 before they read the caller.
-			return mux, t.Context()
-		}, http.StatusNotImplemented},
-		{"when the backend fails", func(t *testing.T) (*http.ServeMux, context.Context) {
-			r := failing(t)
-			return r.mux, r.ctx
-		}, http.StatusBadGateway},
-	}
-	for _, outcome := range outcomes {
-		for _, route := range routes {
-			t.Run(outcome.name+"/"+route.operationID, func(t *testing.T) {
-				mux, ctx := outcome.serve(t)
-				request := httptest.NewRequestWithContext(ctx, route.method, route.path, strings.NewReader(`{"values":[]}`))
-				request.Header.Set("Content-Type", "application/json")
-				request.Header.Set("If-Match", `"1"`)
-				recorder := httptest.NewRecorder()
-				mux.ServeHTTP(recorder, request)
-
-				require.Equal(t, outcome.status, recorder.Code, recorder.Body.String())
-				assert.True(t, slices.Contains(listed[route.operationID], recorder.Code), "%s answers %d, the contract lists %v", route.operationID, recorder.Code, listed[route.operationID])
-			})
 		}
 	}
 }

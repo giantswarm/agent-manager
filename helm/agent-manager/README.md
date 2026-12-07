@@ -207,8 +207,11 @@ meta chart (`components.agent-manager.enabled`), which sets `kagent.namespace`,
 | tenants.commit.objectsPath | string | `""` | The directory the installation's Kustomization applies the organization objects from: `<objectsPath>/<name>.yaml`. |
 | tenants.commit.contentPrefix | string | `"agent-platform/organizations"` | The directory of the organizations' content paths, `<contentPrefix>/<name>`: agent-platform-operator's `commitMode.path` without `{name}`. |
 | tenants.commit.platformModelsPath | string | `""` | Trusted repository-relative directory for installation model commits. |
-| credentials.uiURL | string | `""` | HTTPS RFC 6570 URI template with one {operation} expression, for organization and installation models. It uses only {operation}, {organization} and {namespace}, in the path or query, never in the host. Installation model links need {namespace} and no {organization}, required without tenants.enabled. The UI owns its routes; agent-manager supplies only a non-authorizing operation ID. Requires downstream OAuth. |
-| credentials.operationsNamespace | string | `""` | Dedicated namespace for nonsecret operation metadata. Empty derives a namespace from the release. Do not share it with application config. |
+| credentials.apiURL | string | `""` | Base URL of credential-api's manager API, normally its in-cluster Service: where a person enters or allows the credential of a model or an egress policy, on credential-api's own page. Empty: such a write is refused. Needs `oauth.enabled` and `oauth.downstream.enabled`, and agent-manager's ServiceAccount bound to credential-api's `credential-api:manager` ClusterRole. |
+| credentials.audience | string | `"credential-api"` | Audience of the projected ServiceAccount token agent-manager sends to credential-api: credential-api's `audience`. |
+| credentials.expirationSeconds | int | `3600` | Lifetime of that token, in seconds; the kubelet renews it before it expires. |
+| credentials.uiURL | string | `""` | Deprecated and ignored: agent-manager no longer renders a credential form. Accepted until every installation's configuration moved to `apiURL`. |
+| credentials.operationsNamespace | string | `""` | Deprecated and ignored, as `uiURL`. |
 | installation | string | `""` | The installation's name in the Dev Portal, reported by `get_info` as `installation`: a portal agent id is `<installation>/<namespace>/<name>`. Empty: not reported. |
 | podAnnotations | object | `{}` | Annotations on the pod. |
 | podLabels | object | `{}` | Labels on the pod. |

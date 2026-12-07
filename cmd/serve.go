@@ -15,6 +15,7 @@ import (
 	"time"
 
 	apov1alpha1 "github.com/giantswarm/agent-platform-operator/api/v1alpha1"
+	credentialclient "github.com/giantswarm/credential-api/client"
 	"github.com/giantswarm/gitops-commit/commit"
 	"github.com/giantswarm/mcp-oauth/oauthconfig"
 	"github.com/giantswarm/mcp-oauth/requeststate"
@@ -145,9 +146,9 @@ type serveOptions struct {
 	githubExchangeSecretFile      string
 	githubExchangeAudience        string
 	githubExchangeCAFile          string
-	credentialUIURL               string
+	credentialAPIURL              string
+	credentialAPITokenFile        string
 	platformModelsPath            string
-	credentialOperationsNamespace string
 	principals                    principalOptions
 }
 
@@ -240,9 +241,9 @@ environment variable named next to it; flags win over the environment.`,
 	f.StringVar(&o.githubExchangeSecretFile, "github-token-exchange-client-secret-file", envOr("AGENT_MANAGER_GITHUB_TOKEN_EXCHANGE_CLIENT_SECRET_FILE", ""), "Mounted confidential client secret file (AGENT_MANAGER_GITHUB_TOKEN_EXCHANGE_CLIENT_SECRET_FILE)")
 	f.StringVar(&o.githubExchangeAudience, "github-token-exchange-audience", envOr("AGENT_MANAGER_GITHUB_TOKEN_EXCHANGE_AUDIENCE", ""), "RFC 8693 audience of the manager App user grant, also the App named in grant_required answers (AGENT_MANAGER_GITHUB_TOKEN_EXCHANGE_AUDIENCE)")
 	f.StringVar(&o.githubExchangeCAFile, "github-token-exchange-ca-file", envOr("AGENT_MANAGER_GITHUB_TOKEN_EXCHANGE_CA_FILE", ""), "Additional CA bundle for token exchange (AGENT_MANAGER_GITHUB_TOKEN_EXCHANGE_CA_FILE)")
-	f.StringVar(&o.credentialUIURL, "credential-ui-url", envOr("AGENT_MANAGER_CREDENTIAL_UI_URL", ""), "HTTPS credential UI URL template containing {operation}, and {namespace} without {organization} for installation models; the URL grants no authority (AGENT_MANAGER_CREDENTIAL_UI_URL)")
+	f.StringVar(&o.credentialAPIURL, "credential-api-url", envOr("AGENT_MANAGER_CREDENTIAL_API_URL", ""), "Base URL of credential-api's manager API, normally its in-cluster Service, where a person enters or allows the credential of a model, connector or egress policy; empty: such a write is refused. Needs --credential-api-token-file (AGENT_MANAGER_CREDENTIAL_API_URL)")
+	f.StringVar(&o.credentialAPITokenFile, "credential-api-token-file", envOr("AGENT_MANAGER_CREDENTIAL_API_TOKEN_FILE", ""), "Projected ServiceAccount token for credential-api's audience, read on every call (AGENT_MANAGER_CREDENTIAL_API_TOKEN_FILE)")
 	f.StringVar(&o.platformModelsPath, "platform-models-path", envOr("AGENT_MANAGER_PLATFORM_MODELS_PATH", ""), "Trusted repository-relative directory for installation model commits in the configured organizations repository (AGENT_MANAGER_PLATFORM_MODELS_PATH)")
-	f.StringVar(&o.credentialOperationsNamespace, "credential-operations-namespace", envOr("AGENT_MANAGER_CREDENTIAL_OPERATIONS_NAMESPACE", ""), "Dedicated namespace for nonsecret credential operation metadata (AGENT_MANAGER_CREDENTIAL_OPERATIONS_NAMESPACE)")
 	o.principals.addFlags(cmd)
 	return cmd
 }
@@ -463,10 +464,11 @@ func runServe(ctx context.Context, o *serveOptions) error {
 			orgsCommit.User = resolveGitHub
 			orgsCommit.PlatformModelsPath = o.platformModelsPath
 		}
-		var credentialOperations *organizations.CredentialOperations
-		if o.credentialUIURL != "" {
-			credentialOperations = organizations.NewCredentialOperations(clients.Typed().CoreV1().ConfigMaps(o.credentialOperationsNamespace))
-			go credentialOperations.Expire(ctx)
+		var credentialAPI *credentialclient.Client
+		if o.credentialAPIURL != "" {
+			if credentialAPI, err = credentialclient.New(o.credentialAPIURL, credentialclient.TokenFile(o.credentialAPITokenFile), nil); err != nil {
+				return fmt.Errorf("--credential-api-url: %w", err)
+			}
 		}
 		if o.multiTenant {
 			orgNamespaces = organizations.NewNamespaces(clients.Typed(), clients.Dynamic(), o.kagentNamespace)
@@ -477,8 +479,7 @@ func runServe(ctx context.Context, o *serveOptions) error {
 			KagentAPIVersion:      kagentVersion,
 			HelmReleaseAPIVersion: helmReleaseAPI,
 			Commit:                orgsCommit,
-			CredentialUIURL:       o.credentialUIURL,
-			CredentialOperations:  credentialOperations,
+			CredentialAPI:         credentialAPI,
 			Sessions:              sessions,
 			// The organization's own Kustomization, which its members may
 			// not read, read with the ServiceAccount where the platform
@@ -487,7 +488,7 @@ func runServe(ctx context.Context, o *serveOptions) error {
 			FluxNamespace:       o.orgsFluxNamespace,
 		}, log)
 	} else if o.orgsRepository != "" {
-		return fmt.Errorf("--organizations-repository needs --multi-tenant or --credential-ui-url: it is where the organization and installation model tools commit")
+		return fmt.Errorf("--organizations-repository needs --multi-tenant or --credential-api-url: it is where the organization and installation model tools commit")
 	}
 
 	var bindings agents.SessionBinder
@@ -792,21 +793,18 @@ func gitHubRemote(enabled bool, apiURL string) agents.RemoteFor {
 
 // organizationToolsEnabled reports whether the organization and model tools
 // are served: in organization namespaces with --multi-tenant, in the kagent
-// namespace with a credential UI URL that names {namespace}.
+// namespace with credential-api.
 func organizationToolsEnabled(options *serveOptions) bool {
-	return options.multiTenant || options.credentialUIURL != ""
+	return options.multiTenant || options.credentialAPIURL != ""
 }
 
 func validateCredentialOptions(options *serveOptions, settings oauthconfig.Settings) error {
-	if options.credentialUIURL != "" {
-		if err := organizations.ValidateCredentialUIURL(options.credentialUIURL); err != nil {
-			return err
+	if options.credentialAPIURL != "" {
+		if options.credentialAPITokenFile == "" {
+			return errors.New("--credential-api-url requires --credential-api-token-file, the projected ServiceAccount token for credential-api's audience")
 		}
-		if !options.oauthEnabled || !options.downstreamOAuth || options.credentialOperationsNamespace == "" {
-			return errors.New("--credential-ui-url requires OAuth, downstream OAuth and a credential operation namespace")
-		}
-		if !options.multiTenant && !organizations.CredentialUIURLServesInstallations(options.credentialUIURL) {
-			return errors.New("--credential-ui-url requires a {namespace} expression and no {organization} without --multi-tenant: installation model links name only the namespace")
+		if !options.oauthEnabled || !options.downstreamOAuth {
+			return errors.New("--credential-api-url requires OAuth and downstream OAuth: the person who enters a credential is the caller")
 		}
 	}
 	if options.githubExchangeEndpoint != "" {

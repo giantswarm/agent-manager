@@ -2,7 +2,6 @@ package organizations
 
 import (
 	"context"
-	"fmt"
 	"strings"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -10,6 +9,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 
 	"github.com/giantswarm/agent-manager/internal/kube"
 )
@@ -27,23 +27,29 @@ const (
 	// CredentialReplace: a person enters a new value for it
 	// (replace_organization_credential).
 	CredentialReplace = "replace"
+	// CredentialDestinationsMissing: the Secret exists, and its entry in the
+	// namespace's credential-destinations list lacks a destination the object
+	// sends it to; a person adds the destinations on credential-api's page.
+	CredentialDestinationsMissing = "destinationsMissing"
 )
 
+var secretGVR = schema.GroupVersionResource{Version: "v1", Resource: "secrets"}
+
 // Credential is a credential Secret an object names, by reference only: the
-// value is typed in the credential UI, never in a tool call,
-// and no tool answer, log or trace carries it.
+// value is typed on credential-api's page, never in a tool call, and no tool
+// answer, log or trace carries it.
 type Credential struct {
-	InputFormat string `json:"inputFormat,omitempty"`
 	// Secret and Key name where the value lives in the organization
 	// namespace.
 	Secret string `json:"secret"`
 	Key    string `json:"key"`
 	// Committed means a pull request exists, without asserting a live value.
 	State string `json:"state"`
-	// FormURL grants no authority; the UI authenticates ownership separately.
-	FormURL string `json:"formUrl,omitempty"`
-	// Next tells the person what to do when the value is missing or to be
-	// replaced.
+	// Elicitation is the URL mode elicitation of the open credential-api
+	// operation, while the write is pending.
+	Elicitation *Elicitation `json:"elicitation,omitempty"`
+	// Next tells the person what to do when the value is missing, to be
+	// replaced or its destinations are missing.
 	Next string `json:"next,omitempty"`
 
 	// exists says the Secret exists, whatever State the caller asked for.
@@ -56,7 +62,7 @@ func credentialRef(secret, key string) error {
 		return err
 	}
 	if !strings.HasPrefix(secret, CredentialPrefix) {
-		return invalidf("credential Secret %q must start with %s: the credential UI writes only those, and admission lets an organization name only those", secret, CredentialPrefix)
+		return invalidf("credential Secret %q must start with %s: credential-api writes only those, and admission lets an organization name only those", secret, CredentialPrefix)
 	}
 	if key == "" {
 		return invalidf("credential Secret %s needs a key", secret)
@@ -64,14 +70,13 @@ func credentialRef(secret, key string) error {
 	return nil
 }
 
-// credential reports the state of a Secret an object of kind and name in org
-// names. It never reads the Secret: get, list and watch return its data, and
+// credential reports the state of a Secret an object in org names. It never reads the Secret: get, list and watch return its data, and
 // so does a patch, so an organization admin holds none of them on Secrets.
 // It asks the API server instead with a dry-run create of the Secret as the
 // caller, which needs only the create the admin holds and answers
 // AlreadyExists when the Secret exists. A refusal of the dry run (the caller
 // may not create the Secret, or admission refuses its name) is the error.
-func (s *Service) credential(ctx context.Context, c kube.Client, org Namespace, kind, name, secret, key string) (Credential, error) {
+func (s *Service) credential(ctx context.Context, c kube.Client, org Namespace, secret, key string) (Credential, error) {
 	exists, err := secretExists(ctx, c, org.Name, secret)
 	if err != nil {
 		return Credential{}, err
@@ -79,9 +84,6 @@ func (s *Service) credential(ctx context.Context, c kube.Client, org Namespace, 
 	cred := Credential{Secret: secret, Key: key, State: CredentialMissing, exists: exists}
 	if exists {
 		cred.State = CredentialPresent
-	}
-	if cred.State != CredentialPresent {
-		cred.Next = s.next(cred, kind+" "+name)
 	}
 	return cred, nil
 }
@@ -149,27 +151,23 @@ func credentialSecretWrite(ns, name, op string, data map[string]any) write {
 	return write{gvr: secretGVR, kind: kindSecret, op: op, obj: secret.Object, ns: ns, name: name, what: "credential Secret " + ns + "/" + name, reason: wayOrganizationAdmin(ns)}
 }
 
-// NeedsInput reports whether a person has to enter the credential's value in
-// the credential UI, and the form has a link: the credential
-// is missing or the caller asked to replace it.
-func (c Credential) NeedsInput() bool {
-	return c.FormURL != "" && (c.State == CredentialMissing || c.State == CredentialReplace)
+// ElicitationModeURL is the mode of a URL mode elicitation.
+const ElicitationModeURL = "url"
+
+// Elicitation is an MCP URL mode elicitation, with the fields and names of
+// ElicitRequestURLParams (MCP 2025-11-25, client/elicitation): the page of a
+// credential-api operation, which signs the person in; the URL grants no
+// authority. A client without URL elicitation offers it to the person from
+// the tool result.
+type Elicitation struct {
+	Mode          string `json:"mode"`
+	ElicitationID string `json:"elicitationId"`
+	URL           string `json:"url"`
+	Message       string `json:"message"`
 }
 
-// next words what to do about c for the objects users ("ModelConfig claude")
-// that read it.
-func (s *Service) next(c Credential, users ...string) string {
-	verb := "uses"
-	if len(users) != 1 {
-		verb = "use"
-	}
-	what := fmt.Sprintf("the value of key %s of Secret %s, which %s %s", c.Key, c.Secret, strings.Join(users, ", "), verb)
-	lead := "A person enters " + what
-	if c.State == CredentialMissing {
-		lead = "The credential is missing: a person enters " + what
-	}
-	if c.FormURL == "" {
-		return lead + " in the credential UI (prepare a credential operation to obtain a link). Never pass the value to a tool or a chat."
-	}
-	return lead + " in the credential UI: " + c.FormURL + " . Never pass the value to a tool or a chat."
+// NeedsInput reports whether a person has to act on credential-api's page
+// of an open operation.
+func (c Credential) NeedsInput() bool {
+	return c.Elicitation != nil && (c.State == CredentialMissing || c.State == CredentialReplace || c.State == CredentialDestinationsMissing)
 }

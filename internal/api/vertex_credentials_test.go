@@ -6,10 +6,10 @@ import (
 	"crypto/x509"
 	"encoding/json"
 	"encoding/pem"
-	"net/http"
 	"strings"
 	"testing"
 
+	"github.com/giantswarm/credential-api/client"
 	"github.com/stretchr/testify/require"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -41,7 +41,6 @@ func TestInstallationModelEndpointRejectsCredentials(t *testing.T) {
 			fixture := newOrgFixtureWith(t, func(configuration *organizations.Config) {
 				configuration.Namespaces = nil
 				configuration.PlatformNamespace = "kagent"
-				configuration.CredentialUIURL = "https://portal.example.com/model-credentials/{namespace}/{operation}"
 			})
 			answer, failed := fixture.call(t, ToolSetOrganizationModel, map[string]any{
 				"name": "new-model", "provider": "OpenAI", "model": "test-model", "endpoint": endpoint, "noCredential": true,
@@ -68,7 +67,6 @@ func TestInstallationDefaultMovePreservesExternalOwnership(t *testing.T) {
 			fixture := newOrgFixtureWith(t, func(configuration *organizations.Config) {
 				configuration.Namespaces = nil
 				configuration.PlatformNamespace = "kagent"
-				configuration.CredentialUIURL = "https://portal.example.com/model-credentials/{namespace}/{operation}"
 			}, previous)
 			answer, failed := fixture.call(t, ToolSetOrganizationModel, map[string]any{
 				"name": "new-model", "provider": "OpenAI", "model": "test-model", "noCredential": true, "default": true,
@@ -89,7 +87,6 @@ func TestInstallationDefaultMoveAllowsOwnedAndUnmanagedModels(t *testing.T) {
 			fixture := newOrgFixtureWith(t, func(configuration *organizations.Config) {
 				configuration.Namespaces = nil
 				configuration.PlatformNamespace = "kagent"
-				configuration.CredentialUIURL = "https://portal.example.com/model-credentials/{namespace}/{operation}"
 			}, previous)
 			answer, failed := fixture.call(t, ToolSetOrganizationModel, map[string]any{
 				"name": "new-model", "provider": "OpenAI", "model": "test-model", "noCredential": true, "default": true,
@@ -102,81 +99,57 @@ func TestInstallationDefaultMoveAllowsOwnedAndUnmanagedModels(t *testing.T) {
 	}
 }
 
-func TestInstallationModelsNeedANamespaceInTheCredentialUIURL(t *testing.T) {
-	for name, template := range map[string]string{
-		"no form":           "",
-		"organization form": "https://portal.example.com/organizations/test/{organization}/credentials/{operation}",
-		"organization path": "https://portal.example.com/x/{organization}/{namespace}/{operation}",
-	} {
-		t.Run(name, func(t *testing.T) {
-			fixture := newOrgFixtureWith(t, func(configuration *organizations.Config) {
-				configuration.PlatformNamespace = "kagent"
-				configuration.CredentialUIURL = template
-			})
-			answer, failed := fixture.call(t, ToolSetOrganizationModel, map[string]any{
-				"name": "keyless", "provider": "Ollama", "model": "test-model", "noCredential": true,
-				"endpoint": "https://models.example/v1",
-			})
-			require.True(t, failed, answer)
-			require.Contains(t, answer, "{namespace}")
-			require.Nil(t, fixture.get(t, mcGVR, "kagent", "keyless"))
-		})
-	}
+// requireGoogleKeyFileField says request asks for key as a Google service
+// account key file.
+func requireGoogleKeyFileField(t *testing.T, request client.Request, key string) {
+	t.Helper()
+	field, ok := request.Fields.Properties[key]
+	require.True(t, ok, "field %s of %v", key, request.Fields)
+	require.Equal(t, "string", field.Type)
+	require.Equal(t, client.MediaTypeJSON, field.ContentMediaType)
+	require.True(t, field.WriteOnly)
+	require.Contains(t, request.Fields.Required, key)
+}
+
+// saveAndRepeat plays the person's save of the one pending operation and
+// repeats the call of tool with arguments, which must succeed.
+func saveAndRepeat(t *testing.T, fixture *orgFixture, value, tool string, arguments map[string]any) (*fakeOperation, organizations.ResourceResult) {
+	t.Helper()
+	operation := fixture.credentials.save(t, fixture.dyn, value)
+	text, failed := fixture.call(t, tool, arguments)
+	require.False(t, failed, text)
+	var result organizations.ResourceResult
+	require.NoError(t, json.Unmarshal([]byte(text), &result))
+	require.False(t, result.Pending, text)
+	return operation, result
+}
+
+func vertexKey(t *testing.T) string {
+	t.Helper()
+	encoded, err := json.Marshal(vertexCredential(t))
+	require.NoError(t, err)
+	return string(encoded)
 }
 
 func TestVertexCredentialOperations(t *testing.T) {
 	for _, provider := range []string{"AnthropicVertexAI", "GeminiVertexAI"} {
 		t.Run(provider, func(t *testing.T) {
 			fixture := newOrgFixture(t)
-			result := prepareModelOperation(t, fixture, map[string]any{"provider": provider, "projectID": "vertex-test", "location": "global"})
-			confirmation := confirmOperation(t, fixture, result.CredentialOperation)
-			require.Equal(t, "google-service-account-json", confirmation.Result.Credentials[0].InputFormat)
-			require.Equal(t, "GOOGLE_APPLICATION_CREDENTIALS", confirmation.Result.Credentials[0].Key)
-			key, err := json.Marshal(vertexCredential(t))
-			require.NoError(t, err)
-			status, answer, _ := operationHTTP(t, fixture, http.MethodPost, result.CredentialOperation, confirmation.Version, valuesBody(t, result, string(key)), nil)
-			require.Equal(t, http.StatusOK, status, answer)
-			require.NotContains(t, answer, "PRIVATE KEY")
+			arguments := map[string]any{"provider": provider, "projectID": "vertex-test", "location": "global"}
+			result := prepareModelOperation(t, fixture, arguments)
+			require.Equal(t, "GOOGLE_APPLICATION_CREDENTIALS", result.Credentials[0].Key)
+			requireGoogleKeyFileField(t, fixture.credentials.opened[0], "GOOGLE_APPLICATION_CREDENTIALS")
+			operation, saved := saveAndRepeat(t, fixture, vertexKey(t), ToolSetOrganizationModel, modelArguments(arguments))
+			require.Equal(t, operation.status.Secret, saved.Credentials[0].Secret)
 			model := fixture.get(t, mcGVR, orgNS, "claude")
 			require.NotNil(t, model)
 			stored, _, _ := unstructured.NestedString(model.Object, "spec", "provider")
 			require.Equal(t, provider, stored)
-			text, failed := fixture.call(t, ToolReplaceOrganizationCredential, map[string]any{"organization": "payments", "secret": result.Credentials[0].Secret, "key": result.Credentials[0].Key})
+			text, failed := fixture.call(t, ToolReplaceOrganizationCredential, map[string]any{"organization": "payments", "secret": operation.status.Secret, "key": "GOOGLE_APPLICATION_CREDENTIALS"})
 			require.False(t, failed, text)
-			var replacement organizations.ResourceResult
-			require.NoError(t, json.Unmarshal([]byte(text), &replacement))
-			require.Equal(t, "google-service-account-json", replacement.Credentials[0].InputFormat)
-		})
-	}
-}
-
-func TestVertexCredentialValidationBeforeWrites(t *testing.T) {
-	for _, scenario := range []string{"wrong type", "foreign token endpoint", "missing email", "invalid private key", "invalid JSON"} {
-		t.Run(scenario, func(t *testing.T) {
-			fixture := newOrgFixture(t)
-			result := prepareModelOperation(t, fixture, map[string]any{"provider": "GeminiVertexAI", "projectID": "vertex-test", "location": "europe-west4"})
-			confirmation := confirmOperation(t, fixture, result.CredentialOperation)
-			key := vertexCredential(t)
-			switch scenario {
-			case "wrong type":
-				key["type"] = "external_account"
-			case "foreign token endpoint":
-				key["token_uri"] = "https://attacker.example/token"
-			case "missing email":
-				delete(key, "client_email")
-			case "invalid private key":
-				key["private_key"] = "sensitive-invalid-key"
-			}
-			encoded, err := json.Marshal(key)
-			require.NoError(t, err)
-			if scenario == "invalid JSON" {
-				encoded = []byte("sensitive-invalid-json")
-			}
-			status, answer, _ := operationHTTP(t, fixture, http.MethodPost, result.CredentialOperation, confirmation.Version, valuesBody(t, result, string(encoded)), nil)
-			require.Equal(t, http.StatusBadRequest, status, answer)
-			require.NotContains(t, answer, "sensitive-")
-			require.Nil(t, fixture.get(t, mcGVR, orgNS, "claude"))
-			require.Nil(t, fixture.get(t, secretGVR, orgNS, result.Credentials[0].Secret))
+			replace := fixture.credentials.opened[len(fixture.credentials.opened)-1]
+			require.Equal(t, client.VerbUpdate, replace.Verb)
+			requireGoogleKeyFileField(t, replace, "GOOGLE_APPLICATION_CREDENTIALS")
 		})
 	}
 }
@@ -185,23 +158,17 @@ func TestVertexCredentialSavePreservesConsumerStatus(t *testing.T) {
 	for _, provider := range []string{"AnthropicVertexAI", "GeminiVertexAI"} {
 		t.Run(provider, func(t *testing.T) {
 			fixture := newOrgFixture(t)
-			arguments := map[string]any{"provider": provider, "projectID": "vertex-test", "location": "global"}
-			result := prepareModelOperation(t, fixture, arguments)
-			confirmation := confirmOperation(t, fixture, result.CredentialOperation)
-			encoded, err := json.Marshal(vertexCredential(t))
-			require.NoError(t, err)
-			status, answer, _ := operationHTTP(t, fixture, http.MethodPost, result.CredentialOperation, confirmation.Version, valuesBody(t, result, string(encoded)), nil)
-			require.Equal(t, http.StatusOK, status, answer)
-			require.NoError(t, fixture.dyn.Resource(secretGVR).Namespace(orgNS).Delete(t.Context(), result.Credentials[0].Secret, metav1.DeleteOptions{}))
+			arguments := modelArguments(map[string]any{"provider": provider, "projectID": "vertex-test", "location": "global"})
+			prepareModelOperation(t, fixture, arguments)
+			first, _ := saveAndRepeat(t, fixture, vertexKey(t), ToolSetOrganizationModel, arguments)
+			require.NoError(t, fixture.dyn.Tracker().Delete(secretGVR, orgNS, first.status.Secret))
 			arguments["model"] = "vertex-model-edited"
-			result = prepareModelOperation(t, fixture, arguments)
-			confirmation = confirmOperation(t, fixture, result.CredentialOperation)
+			prepareModelOperation(t, fixture, arguments)
 			model := fixture.get(t, mcGVR, orgNS, "claude")
 			require.NoError(t, unstructured.SetNestedField(model.Object, "Ready", "status", "phase"))
-			_, err = fixture.dyn.Resource(mcGVR).Namespace(orgNS).UpdateStatus(t.Context(), model, metav1.UpdateOptions{})
+			_, err := fixture.dyn.Resource(mcGVR).Namespace(orgNS).UpdateStatus(t.Context(), model, metav1.UpdateOptions{})
 			require.NoError(t, err)
-			status, answer, _ = operationHTTP(t, fixture, http.MethodPost, result.CredentialOperation, confirmation.Version, valuesBody(t, result, string(encoded)), nil)
-			require.Equal(t, http.StatusOK, status, answer)
+			saveAndRepeat(t, fixture, vertexKey(t), ToolSetOrganizationModel, arguments)
 			stored := fixture.get(t, mcGVR, orgNS, "claude")
 			modelID, _, _ := unstructured.NestedString(stored.Object, "spec", "model")
 			require.Equal(t, "vertex-model-edited", modelID)
@@ -215,20 +182,18 @@ func TestInstallationModelCredentialAuthorization(t *testing.T) {
 	fixture := newOrgFixtureWith(t, func(configuration *organizations.Config) {
 		configuration.Namespaces = nil
 		configuration.PlatformNamespace = "kagent"
-		configuration.CredentialUIURL = "https://portal.example.com/model-credentials/{namespace}/{operation}"
 	})
-	result := prepareModelOperation(t, fixture, map[string]any{"organization": ""})
-	confirmation := confirmOperation(t, fixture, result.CredentialOperation)
-	require.Equal(t, "platform", confirmation.Organization.Scope)
-	require.Empty(t, confirmation.Organization.Organization)
-	require.Contains(t, result.Credentials[0].FormURL, "/kagent/")
+	arguments := modelArguments(map[string]any{"organization": ""})
+	prepareModelOperation(t, fixture, arguments)
+	require.Len(t, fixture.credentials.opened, 1)
+	require.Equal(t, "kagent", fixture.credentials.opened[0].Namespace)
+	operation := fixture.credentials.save(t, fixture.dyn, "installation-test-key")
 	fixture.deny = func(namespace, verb, resource, name string) bool { return resource == "*" }
-	readStatus, _, _ := operationHTTP(t, fixture, http.MethodGet, result.CredentialOperation, "", "", nil)
-	require.Equal(t, http.StatusForbidden, readStatus)
-	status, _, _ := operationHTTP(t, fixture, http.MethodPost, result.CredentialOperation, confirmation.Version, valuesBody(t, result, "installation-test-key"), nil)
-	require.Equal(t, http.StatusForbidden, status)
-	require.Nil(t, fixture.get(t, secretGVR, "kagent", result.Credentials[0].Secret))
-	_, failed := fixture.call(t, ToolSetOrganizationModel, map[string]any{"name": "another", "provider": "OpenAI", "model": "test"})
+	text, failed := fixture.call(t, ToolSetOrganizationModel, arguments)
+	require.True(t, failed, text)
+	require.Nil(t, fixture.get(t, mcGVR, "kagent", "claude"))
+	require.NotContains(t, text, operation.status.URL)
+	_, failed = fixture.call(t, ToolSetOrganizationModel, map[string]any{"name": "another", "provider": "OpenAI", "model": "test"})
 	require.True(t, failed)
 }
 
@@ -236,36 +201,44 @@ func TestInstallationModelCredentialSave(t *testing.T) {
 	fixture := newOrgFixtureWith(t, func(configuration *organizations.Config) {
 		configuration.Namespaces = nil
 		configuration.PlatformNamespace = "kagent"
-		configuration.CredentialUIURL = "https://portal.example.com/model-credentials/{namespace}/{operation}"
 	})
-	result := prepareModelOperation(t, fixture, map[string]any{"organization": "", "provider": "GeminiVertexAI", "projectID": "vertex-test", "location": "global"})
-	confirmation := confirmOperation(t, fixture, result.CredentialOperation)
-	encoded, err := json.Marshal(vertexCredential(t))
-	require.NoError(t, err)
-	status, answer, _ := operationHTTP(t, fixture, http.MethodPost, result.CredentialOperation, confirmation.Version, valuesBody(t, result, string(encoded)), nil)
-	require.Equal(t, http.StatusOK, status, answer)
+	arguments := modelArguments(map[string]any{"organization": "", "provider": "GeminiVertexAI", "projectID": "vertex-test", "location": "global"})
+	prepareModelOperation(t, fixture, arguments)
+	operation, _ := saveAndRepeat(t, fixture, vertexKey(t), ToolSetOrganizationModel, arguments)
 	require.NotNil(t, fixture.get(t, mcGVR, "kagent", "claude"))
 	edit, failed := fixture.call(t, ToolSetOrganizationModel, map[string]any{"name": "claude", "model": "gemini-2.5-flash", "default": true})
 	require.False(t, failed, edit)
-	text, failed := fixture.call(t, ToolReplaceOrganizationCredential, map[string]any{"secret": result.Credentials[0].Secret, "key": result.Credentials[0].Key})
+	replace := map[string]any{"secret": operation.status.Secret, "key": "GOOGLE_APPLICATION_CREDENTIALS"}
+	text, failed := fixture.call(t, ToolReplaceOrganizationCredential, replace)
 	require.False(t, failed, text)
-	var replacement organizations.ResourceResult
-	require.NoError(t, json.Unmarshal([]byte(text), &replacement))
-	require.Equal(t, "google-service-account-json", replacement.Credentials[0].InputFormat)
-	confirmation = confirmOperation(t, fixture, replacement.CredentialOperation)
-	status, answer, _ = operationHTTP(t, fixture, http.MethodPost, replacement.CredentialOperation, confirmation.Version, valuesBody(t, replacement, string(encoded)), nil)
-	require.Equal(t, http.StatusOK, status, answer)
+	requireGoogleKeyFileField(t, fixture.credentials.opened[len(fixture.credentials.opened)-1], "GOOGLE_APPLICATION_CREDENTIALS")
+	saveAndRepeat(t, fixture, vertexKey(t), ToolReplaceOrganizationCredential, replace)
 	deleted, failed := fixture.call(t, ToolDeleteOrganizationObject, map[string]any{"kind": "model", "name": "claude"})
 	require.False(t, failed, deleted)
 	require.Nil(t, fixture.get(t, mcGVR, "kagent", "claude"))
-	require.NotNil(t, fixture.get(t, secretGVR, "kagent", result.Credentials[0].Secret))
+	require.NotNil(t, fixture.get(t, secretGVR, "kagent", operation.status.Secret))
+}
+
+// An installation whose credential-api does not serve the namespace of its models (with organizations, until the
+// installation moves them to the Platform public namespace) refuses an installation model's key and names the git
+// path, writing nothing.
+func TestInstallationModelKeyIsRefusedWhereCredentialAPIDoesNotServeTheNamespace(t *testing.T) {
+	fixture := newOrgFixtureWith(t, func(configuration *organizations.Config) {
+		configuration.Namespaces = nil
+		configuration.PlatformNamespace = "kagent"
+	})
+	fixture.credentials.notServed = map[string]bool{"kagent": true}
+	text, failed := fixture.call(t, ToolSetOrganizationModel, modelArguments(map[string]any{"organization": "", "provider": "GeminiVertexAI", "projectID": "vertex-test", "location": "global"}))
+	require.True(t, failed, text)
+	require.True(t, strings.HasPrefix(text, "unsupported:"), text)
+	require.Contains(t, text, "encrypted Secret in the installation's git")
+	require.Nil(t, fixture.get(t, mcGVR, "kagent", "claude"))
 }
 
 func TestInstallationModelToolsKeepOrganizationManagementDisabled(t *testing.T) {
 	fixture := newOrgFixtureWith(t, func(configuration *organizations.Config) {
 		configuration.Namespaces = nil
 		configuration.PlatformNamespace = "kagent"
-		configuration.CredentialUIURL = "https://portal.example.com/model-credentials/{namespace}/{operation}"
 	})
 	answer, failed := fixture.call(t, ToolListOrganizations, nil)
 	require.False(t, failed, answer)
@@ -288,7 +261,6 @@ func TestInstallationCredentialWritesOnlyOwnedSecrets(t *testing.T) {
 	fixture := newOrgFixtureWith(t, func(configuration *organizations.Config) {
 		configuration.Namespaces = nil
 		configuration.PlatformNamespace = "kagent"
-		configuration.CredentialUIURL = "https://portal.example.com/model-credentials/{namespace}/{operation}"
 	}, external)
 	vertex := map[string]any{"provider": "GeminiVertexAI", "model": "gemini-2.5-flash", "projectID": "vertex-test", "location": "europe-west1"}
 	withSecret := func(name, secret string) map[string]any {
@@ -303,7 +275,7 @@ func TestInstallationCredentialWritesOnlyOwnedSecrets(t *testing.T) {
 	require.False(t, failed, answer)
 	var result organizations.ResourceResult
 	require.NoError(t, json.Unmarshal([]byte(answer), &result))
-	require.Empty(t, result.CredentialOperation)
+	require.False(t, result.Pending)
 	require.NotNil(t, fixture.get(t, mcGVR, "kagent", "gitops-model"))
 
 	answer, failed = fixture.call(t, ToolReplaceOrganizationCredential, map[string]any{"secret": "kagent-vertex-credentials", "key": "credentials.json"}) // #nosec G101 -- Secret and key names, no value.
@@ -337,7 +309,7 @@ func TestOrganizationModelsRefuseInstallationSettings(t *testing.T) {
 	}
 	fixture := newOrgFixture(t)
 	result := prepareModelOperation(t, fixture, map[string]any{"endpoint": "", "insecureSkipTLSVerify": false, "noCredential": false})
-	require.NotEmpty(t, result.CredentialOperation)
+	require.True(t, result.Pending)
 }
 
 func TestOrganizationModelInsecureSkipTLSVerifyFalseClearsDisableVerify(t *testing.T) {
@@ -368,8 +340,8 @@ func TestInstallationKeylessModelProviderChangeAsksForACredential(t *testing.T) 
 	fixture := newOrgFixtureWith(t, func(configuration *organizations.Config) {
 		configuration.Namespaces = nil
 		configuration.PlatformNamespace = "kagent"
-		configuration.CredentialUIURL = "https://portal.example.com/model-credentials/{namespace}/{operation}"
 	}, keyless)
+	ensureDestinationLists(t, fixture)
 
 	answer, failed := fixture.call(t, ToolSetOrganizationModel, map[string]any{"name": "local", "displayName": "Local model"})
 	require.False(t, failed, answer)
@@ -380,8 +352,8 @@ func TestInstallationKeylessModelProviderChangeAsksForACredential(t *testing.T) 
 	require.False(t, failed, answer)
 	var result organizations.ResourceResult
 	require.NoError(t, json.Unmarshal([]byte(answer), &result))
-	require.NotEmpty(t, result.CredentialOperation, answer)
-	require.Equal(t, organizations.CredentialPrefix+"local", result.Credentials[0].Secret)
+	require.True(t, result.Pending, answer)
+	require.Equal(t, organizations.CredentialPrefix+"modelconfig-local", result.Credentials[0].Secret)
 	provider, _, _ := unstructured.NestedString(fixture.get(t, mcGVR, "kagent", "local").Object, "spec", "provider")
 	require.Equal(t, "Ollama", provider)
 }
@@ -394,17 +366,17 @@ func TestVertexCredentialOperationsStayInTheirOrganization(t *testing.T) {
 	})
 	require.True(t, failed, answer)
 	require.Nil(t, fixture.get(t, mcGVR, billingNS, "gemini"))
+	require.Empty(t, fixture.credentials.opened)
 
-	result := prepareModelOperation(t, fixture, map[string]any{"provider": "GeminiVertexAI", "projectID": "vertex-test", "location": "europe-west1"})
-	confirmation := confirmOperation(t, fixture, result.CredentialOperation)
+	arguments := modelArguments(map[string]any{"provider": "GeminiVertexAI", "projectID": "vertex-test", "location": "europe-west1"})
+	prepareModelOperation(t, fixture, arguments)
+	require.Equal(t, orgNS, fixture.credentials.opened[0].Namespace)
+	fixture.credentials.save(t, fixture.dyn, vertexKey(t))
 	fixture.deny = func(namespace, _, _, _ string) bool { return namespace == orgNS }
-	encoded, err := json.Marshal(vertexCredential(t))
-	require.NoError(t, err)
-	status, answer, _ := operationHTTP(t, fixture, http.MethodPost, result.CredentialOperation, confirmation.Version, valuesBody(t, result, string(encoded)), nil)
-	require.Equal(t, http.StatusForbidden, status, answer)
+	answer, failed = fixture.call(t, ToolSetOrganizationModel, arguments)
+	require.True(t, failed, answer)
 	require.NotContains(t, answer, "PRIVATE KEY")
 	require.Nil(t, fixture.get(t, mcGVR, orgNS, "claude"))
-	require.Nil(t, fixture.get(t, secretGVR, orgNS, result.Credentials[0].Secret))
 }
 
 func keylessModel(namespace, provider string) *unstructured.Unstructured {
@@ -434,9 +406,9 @@ func TestKeylessEditsOpenAFormOutsideInstallationModels(t *testing.T) {
 				if test.namespace == "kagent" {
 					configuration.Namespaces = nil
 					configuration.PlatformNamespace = "kagent"
-					configuration.CredentialUIURL = "https://portal.example.com/model-credentials/{namespace}/{operation}"
 				}
 			}, keylessModel(test.namespace, test.provider))
+			ensureDestinationLists(t, fixture)
 			args := map[string]any{"name": "claude", "displayName": "Edited"}
 			if test.namespace == orgNS {
 				args["organization"] = "payments"
@@ -445,8 +417,8 @@ func TestKeylessEditsOpenAFormOutsideInstallationModels(t *testing.T) {
 			require.False(t, failed, answer)
 			var result organizations.ResourceResult
 			require.NoError(t, json.Unmarshal([]byte(answer), &result))
-			require.NotEmpty(t, result.CredentialOperation, answer)
-			require.Equal(t, organizations.CredentialPrefix+"claude", result.Credentials[0].Secret)
+			require.True(t, result.Pending, answer)
+			require.Equal(t, organizations.CredentialPrefix+"modelconfig-claude", result.Credentials[0].Secret)
 			stored := fixture.get(t, mcGVR, test.namespace, "claude")
 			secret, _, _ := unstructured.NestedString(stored.Object, "spec", "apiKeySecret")
 			require.Empty(t, secret)
@@ -455,139 +427,43 @@ func TestKeylessEditsOpenAFormOutsideInstallationModels(t *testing.T) {
 	}
 }
 
-func TestVertexProjectChangeNeedsAKeyCheckedAgainstTheNewProject(t *testing.T) {
+// A Vertex model's project changes like any setting: its credential stays.
+// Nothing checks a key against a project; the provider does when the model
+// calls it.
+func TestVertexProjectChangeKeepsTheCredential(t *testing.T) {
 	fixture := newOrgFixture(t)
-	result := prepareModelOperation(t, fixture, map[string]any{"provider": "GeminiVertexAI", "projectID": "vertex-test", "location": "europe-west1"})
-	confirmation := confirmOperation(t, fixture, result.CredentialOperation)
-	key := vertexCredential(t)
-	encoded, err := json.Marshal(key)
-	require.NoError(t, err)
-	status, answer, _ := operationHTTP(t, fixture, http.MethodPost, result.CredentialOperation, confirmation.Version, valuesBody(t, result, string(encoded)), nil)
-	require.Equal(t, http.StatusOK, status, answer)
-	seedSecret(t, fixture, "tenant-credential-other", "GOOGLE_APPLICATION_CREDENTIALS")
+	arguments := modelArguments(map[string]any{"provider": "GeminiVertexAI", "projectID": "vertex-test", "location": "europe-west1"})
+	prepareModelOperation(t, fixture, arguments)
+	operation, _ := saveAndRepeat(t, fixture, vertexKey(t), ToolSetOrganizationModel, arguments)
+	opened := len(fixture.credentials.opened)
 
-	for _, secret := range []string{"", result.Credentials[0].Secret, "tenant-credential-other"} {
-		arguments := map[string]any{"organization": "payments", "name": "claude", "projectID": "vertex-other"}
-		if secret != "" {
-			arguments["credentialSecret"] = secret
-		}
-		answer, failed := fixture.call(t, ToolSetOrganizationModel, arguments)
-		require.True(t, failed, secret+": "+answer)
-	}
-	project, _, _ := unstructured.NestedString(fixture.get(t, mcGVR, orgNS, "claude").Object, "spec", "geminiVertexAI", "projectID")
-	require.Equal(t, "vertex-test", project)
-
-	moved := prepareModelOperation(t, fixture, map[string]any{"provider": "", "model": "", "projectID": "vertex-other", "credentialSecret": "tenant-credential-claude-other"}) // #nosec G101 -- a Secret name, no value.
-	confirmation = confirmOperation(t, fixture, moved.CredentialOperation)
-	status, answer, _ = operationHTTP(t, fixture, http.MethodPost, moved.CredentialOperation, confirmation.Version, valuesBody(t, moved, string(encoded)), nil)
-	require.Equal(t, http.StatusOK, status, answer)
-	var saved organizations.ResourceResult
-	require.NoError(t, json.Unmarshal([]byte(answer), &saved))
-	require.Equal(t, "the key's service account belongs to project vertex-test and the model calls Vertex AI in project vertex-other: it needs Vertex AI access in vertex-other", saved.Note)
-	project, _, _ = unstructured.NestedString(fixture.get(t, mcGVR, orgNS, "claude").Object, "spec", "geminiVertexAI", "projectID")
+	answer, failed := fixture.call(t, ToolSetOrganizationModel, map[string]any{"organization": "payments", "name": "claude", "projectID": "vertex-other"})
+	require.False(t, failed, answer)
+	var result organizations.ResourceResult
+	require.NoError(t, json.Unmarshal([]byte(answer), &result))
+	require.False(t, result.Pending, answer)
+	require.Equal(t, organizations.CredentialPresent, result.Credentials[0].State)
+	require.Len(t, fixture.credentials.opened, opened, "no operation opens")
+	stored := fixture.get(t, mcGVR, orgNS, "claude")
+	project, _, _ := unstructured.NestedString(stored.Object, "spec", "geminiVertexAI", "projectID")
 	require.Equal(t, "vertex-other", project)
+	secret, _, _ := unstructured.NestedString(stored.Object, "spec", "apiKeySecret")
+	require.Equal(t, operation.status.Secret, secret)
 }
 
-func TestVertexKeyOfTheModelProjectSavesWithoutANote(t *testing.T) {
+// A new Vertex model that names an existing credential the list allows for
+// it uses that credential as any model does: no operation opens.
+func TestNewVertexModelOnAnExistingSecretUsesIt(t *testing.T) {
 	fixture := newOrgFixture(t)
-	result := prepareModelOperation(t, fixture, map[string]any{"provider": "GeminiVertexAI", "projectID": "vertex-test", "location": "europe-west1"})
-	confirmation := confirmOperation(t, fixture, result.CredentialOperation)
-	encoded, err := json.Marshal(vertexCredential(t))
-	require.NoError(t, err)
-	status, answer, _ := operationHTTP(t, fixture, http.MethodPost, result.CredentialOperation, confirmation.Version, valuesBody(t, result, string(encoded)), nil)
-	require.Equal(t, http.StatusOK, status, answer)
-	var saved organizations.ResourceResult
-	require.NoError(t, json.Unmarshal([]byte(answer), &saved))
-	require.Empty(t, saved.Note)
-}
-
-func TestNewVertexModelOnAnExistingSecretReplacesItThroughTheForm(t *testing.T) {
-	fixture := newOrgFixture(t)
-	seedSecret(t, fixture, "tenant-credential-shared", "GOOGLE_APPLICATION_CREDENTIALS")
-	result := prepareModelOperation(t, fixture, map[string]any{"provider": "GeminiVertexAI", "projectID": "vertex-test", "location": "europe-west1", "credentialSecret": "tenant-credential-shared"}) // #nosec G101 -- a Secret name, no value.
-	require.Equal(t, organizations.CredentialReplace, result.Credentials[0].State)
-	require.Equal(t, "google-service-account-json", result.Credentials[0].InputFormat)
-	require.Nil(t, fixture.get(t, mcGVR, orgNS, "claude"))
-	confirmation := confirmOperation(t, fixture, result.CredentialOperation)
-	status, answer, _ := operationHTTP(t, fixture, http.MethodPost, result.CredentialOperation, confirmation.Version, valuesBody(t, result, "sensitive-invalid-json"), nil)
-	require.Equal(t, http.StatusBadRequest, status, answer)
-	require.Nil(t, fixture.get(t, mcGVR, orgNS, "claude"))
-	encoded, err := json.Marshal(vertexCredential(t))
-	require.NoError(t, err)
-	status, answer, _ = operationHTTP(t, fixture, http.MethodPost, result.CredentialOperation, confirmation.Version, valuesBody(t, result, string(encoded)), nil)
-	require.Equal(t, http.StatusOK, status, answer)
-	require.NotNil(t, fixture.get(t, mcGVR, orgNS, "claude"))
-}
-
-func installationVertexOperation(t *testing.T, configure func(*organizations.Config)) (*orgFixture, organizations.ResourceResult, string) {
-	t.Helper()
-	fixture := newOrgFixtureWith(t, func(configuration *organizations.Config) {
-		configuration.Namespaces = nil
-		configuration.PlatformNamespace = "kagent"
-		configuration.CredentialUIURL = "https://portal.example.com/model-credentials/{namespace}/{operation}"
-		if configure != nil {
-			configure(configuration)
-		}
-	})
-	result := prepareModelOperation(t, fixture, map[string]any{"organization": "", "provider": "GeminiVertexAI", "projectID": "vertex-test", "location": "europe-west1"})
-	encoded, err := json.Marshal(vertexCredential(t))
-	require.NoError(t, err)
-	return fixture, result, valuesBody(t, result, string(encoded))
-}
-
-func TestInstallationVertexCredentialSizeLimitOverHTTP(t *testing.T) {
-	fixture, result, _ := installationVertexOperation(t, nil)
-	confirmation := confirmOperation(t, fixture, result.CredentialOperation)
-	key := vertexCredential(t)
-	key["padding"] = strings.Repeat("x", 64*1024)
-	encoded, err := json.Marshal(key)
-	require.NoError(t, err)
-	status, answer, _ := operationHTTP(t, fixture, http.MethodPost, result.CredentialOperation, confirmation.Version, valuesBody(t, result, string(encoded)), nil)
-	require.Equal(t, http.StatusBadRequest, status, answer)
-	require.NotContains(t, answer, "PRIVATE KEY")
-	require.Nil(t, fixture.get(t, mcGVR, "kagent", "claude"))
-	require.Nil(t, fixture.get(t, secretGVR, "kagent", result.Credentials[0].Secret))
-}
-
-func TestInstallationVertexCredentialReplayWritesOnce(t *testing.T) {
-	fixture, result, body := installationVertexOperation(t, nil)
-	confirmation := confirmOperation(t, fixture, result.CredentialOperation)
-	status, answer, _ := operationHTTP(t, fixture, http.MethodPost, result.CredentialOperation, confirmation.Version, body, nil)
-	require.Equal(t, http.StatusOK, status, answer)
-	require.NotNil(t, fixture.get(t, mcGVR, "kagent", "claude"))
-	require.NotNil(t, fixture.get(t, secretGVR, "kagent", result.Credentials[0].Secret))
-	before := len(fixture.dyn.Actions())
-	status, answer, _ = operationHTTP(t, fixture, http.MethodPost, result.CredentialOperation, confirmation.Version, body, nil)
-	require.Equal(t, http.StatusOK, status, answer)
-	for _, action := range fixture.dyn.Actions()[before:] {
-		require.NotContains(t, []string{"create", "update", "patch", "delete"}, action.GetVerb())
-	}
-	retry := prepareModelOperation(t, fixture, map[string]any{"organization": "", "provider": "GeminiVertexAI", "projectID": "vertex-test", "location": "europe-west1"})
-	require.Equal(t, result.CredentialOperation, retry.CredentialOperation)
-	require.Equal(t, organizations.CredentialPresent, retry.Credentials[0].State)
-}
-
-func TestInstallationVertexCredentialRecoversAnUnrecordedSave(t *testing.T) {
-	store := &refuseCredentialCompletion{ConfigMapInterface: operationMaps(t)}
-	fixture, result, body := installationVertexOperation(t, func(configuration *organizations.Config) {
-		configuration.CredentialOperations = organizations.NewCredentialOperations(store)
-	})
-	confirmation := confirmOperation(t, fixture, result.CredentialOperation)
-	status, _, _ := operationHTTP(t, fixture, http.MethodPost, result.CredentialOperation, confirmation.Version, body, nil)
-	require.GreaterOrEqual(t, status, 400)
-	require.True(t, store.refused)
-	require.NotNil(t, fixture.get(t, secretGVR, "kagent", result.Credentials[0].Secret))
-	confirmation = confirmOperation(t, fixture, result.CredentialOperation)
-	require.Equal(t, "saving", confirmation.State)
-	fixture.dyn.ClearActions()
-	status, answer, _ := operationHTTP(t, fixture, http.MethodPost, result.CredentialOperation, confirmation.Version, body, nil)
-	require.Equal(t, http.StatusOK, status, answer)
-	for _, action := range fixture.dyn.Actions() {
-		if action.GetResource().Resource == "secrets" {
-			require.NotContains(t, []string{"create", "update", "patch", "delete"}, action.GetVerb())
-		}
-	}
-	confirmation = confirmOperation(t, fixture, result.CredentialOperation)
-	require.Equal(t, "complete", confirmation.State)
-	require.NotNil(t, fixture.get(t, mcGVR, "kagent", "claude"))
+	seedUsableSecret(t, fixture, "tenant-credential-shared", "GOOGLE_APPLICATION_CREDENTIALS", "provider:GeminiVertexAI")
+	arguments := modelArguments(map[string]any{"provider": "GeminiVertexAI", "projectID": "vertex-test", "location": "europe-west1", "credentialSecret": "tenant-credential-shared"}) // #nosec G101 -- a Secret name, no value.
+	answer, failed := fixture.call(t, ToolSetOrganizationModel, arguments)
+	require.False(t, failed, answer)
+	var result organizations.ResourceResult
+	require.NoError(t, json.Unmarshal([]byte(answer), &result))
+	require.False(t, result.Pending, answer)
+	require.Equal(t, organizations.CredentialPresent, result.Credentials[0].State)
+	require.Empty(t, fixture.credentials.opened)
+	secret, _, _ := unstructured.NestedString(fixture.get(t, mcGVR, orgNS, "claude").Object, "spec", "apiKeySecret")
+	require.Equal(t, "tenant-credential-shared", secret)
 }

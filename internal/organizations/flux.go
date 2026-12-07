@@ -113,14 +113,6 @@ func kustomizationOf(obj *unstructured.Unstructured) string {
 	return labels[agents.KustomizationNamespaceLabel] + "/" + labels[agents.KustomizationNameLabel]
 }
 
-// mayApply reports whether Flux applies obj, or may: no answer says that it
-// does not (agents.NotApplied). A credential write for such a consumer
-// defaults to mode commit (writeMode).
-func (g fluxGate) mayApply(ctx context.Context, obj *unstructured.Unstructured) bool {
-	_, err := g.resolve(ctx, obj)
-	return !agents.NotApplied(err)
-}
-
 // liveRefusal is mode apply's answer for obj, what, an existing object:
 // nil when Flux does not apply it from git (no Flux labels, or labels that
 // the Kustomization does not list: forged, or left out of its inventory).

@@ -1,10 +1,10 @@
 package api
 
 import (
-	"net/http"
 	"strings"
 	"testing"
 
+	"github.com/giantswarm/credential-api/client"
 	"github.com/stretchr/testify/require"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 )
@@ -48,7 +48,7 @@ func TestSetModelRefusesAProviderChangeThatKeepsTheSecret(t *testing.T) {
 			require.True(t, strings.HasPrefix(text, "conflict:"), text)
 			require.Contains(t, text, "new credentialSecret")
 			require.Contains(t, text, "new model")
-			require.NotContains(t, text, "credentialOperation")
+			require.NotContains(t, text, `"elicitation":`)
 			require.Equal(t, "Anthropic", liveModelField(t, fixture, "provider"))
 			require.Equal(t, "m", liveModelField(t, fixture, "model"))
 			require.Zero(t, consumerWrites(fixture))
@@ -89,39 +89,41 @@ func TestSetModelInCommitModeRefusesAProviderChangeThatKeepsTheSecret(t *testing
 }
 
 // A provider change with a new credentialSecret that does not exist yet
-// prepares a credential operation and writes nothing; its save writes the
-// new Secret and then the provider and the reference in one write.
+// opens a credential operation for it and writes nothing; once the person
+// saved it, the repeated call writes the provider and the credential
+// credential-api named in one write.
 func TestSetModelProviderChangeWithANewSecret(t *testing.T) {
 	fixture := newOrgFixture(t, model("claude", true))
 	seedSecret(t, fixture, "tenant-credential-claude", "apiKey")
-	result := prepareModelOperation(t, fixture, map[string]any{"provider": "OpenAI", "model": "gpt-5", "credentialSecret": "tenant-credential-openai"}) // #nosec G101 -- a Secret's name, no credential
+	change := map[string]any{"provider": "OpenAI", "model": "gpt-5", "credentialSecret": "tenant-credential-openai"} // #nosec G101 -- a Secret's name, no credential
+	prepareModelOperation(t, fixture, change)
 	require.Equal(t, "Anthropic", liveModelField(t, fixture, "provider"))
 	require.Zero(t, consumerWrites(fixture))
-	requireNoSecret(t, fixture, "tenant-credential-openai")
+	require.Equal(t, []client.Consumer{{Kind: "ModelConfig", Name: "claude", Destinations: []string{"provider:OpenAI"}}}, fixture.credentials.opened[0].Consumers)
 
-	confirmation := confirmOperation(t, fixture, result.CredentialOperation)
-	status, answer, _ := operationHTTP(t, fixture, http.MethodPost, result.CredentialOperation, confirmation.Version, valuesBody(t, result, "openai-value"), nil)
-	require.Equal(t, http.StatusOK, status, answer)
-	require.NotNil(t, fixture.get(t, secretGVR, orgNS, "tenant-credential-openai"))
+	operation := fixture.credentials.save(t, fixture.dyn, "openai-value")
+	text, failed := fixture.call(t, ToolSetOrganizationModel, modelArguments(change))
+	require.False(t, failed, text)
+	require.Equal(t, "tenant-credential-openai-x7k2q", operation.status.Secret)
 	require.Equal(t, "OpenAI", liveModelField(t, fixture, "provider"))
 	require.Equal(t, "gpt-5", liveModelField(t, fixture, "model"))
-	require.Equal(t, "tenant-credential-openai", liveModelField(t, fixture, "apiKeySecret"))
+	require.Equal(t, operation.status.Secret, liveModelField(t, fixture, "apiKeySecret"))
 	require.Equal(t, 1, consumerWrites(fixture))
 }
 
 // A model that names no credential Secret has no key to send to another
 // provider: its provider change is not refused. The Secret defaults to
-// tenant-credential-<name>, as for a new model.
+// tenant-credential-modelconfig-<name>, as for a new model.
 func TestSetModelProviderChangeWithoutAStoredSecretIsNotRefused(t *testing.T) {
 	existing := model("claude", true)
 	unstructured.RemoveNestedField(existing.Object, "spec", "apiKeySecret")
 	unstructured.RemoveNestedField(existing.Object, "spec", "apiKeySecretKey")
 	fixture := newOrgFixture(t, existing)
-	seedSecret(t, fixture, "tenant-credential-claude", "apiKey")
+	seedSecret(t, fixture, "tenant-credential-modelconfig-claude", "apiKey")
 	text, failed := fixture.call(t, ToolSetOrganizationModel, map[string]any{"organization": "payments", "name": "claude", "provider": "OpenAI", "model": "gpt-5"})
 	require.False(t, failed, text)
 	require.Equal(t, "OpenAI", liveModelField(t, fixture, "provider"))
-	require.Equal(t, "tenant-credential-claude", liveModelField(t, fixture, "apiKeySecret"))
+	require.Equal(t, "tenant-credential-modelconfig-claude", liveModelField(t, fixture, "apiKeySecret"))
 }
 
 // The stored provider in another case is no provider change: the refusal

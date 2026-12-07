@@ -5,25 +5,30 @@ import (
 	"time"
 
 	mcpserver "github.com/mark3labs/mcp-go/server"
-
-	"github.com/giantswarm/agent-manager/internal/organizations"
 )
 
-func (t *orgTools) watchCredentialCompletion(ctx context.Context, result *organizations.ResourceResult) {
+// credentialWatchTimeout bounds how long a session waits for a person to save
+// a credential-api operation before no completion is sent.
+const credentialWatchTimeout = 15 * time.Minute
+
+// notifyCredentialComplete sends notifications/elicitation/complete for
+// elicitationID to the session in ctx, the one that received the URL
+// elicitation, once the person saved credential-api's operation, so that the
+// client may repeat the call (MCP 2025-11-25, client/elicitation).
+func (t *orgTools) notifyCredentialComplete(ctx context.Context, elicitationID string) {
 	session := mcpserver.ClientSessionFromContext(ctx)
 	if session == nil || t.server == nil {
 		return
 	}
-	if _, active := t.credentialWatches.LoadOrStore(result.ElicitationID, struct{}{}); active {
+	if _, active := t.credentialWatches.LoadOrStore(elicitationID, struct{}{}); active {
 		return
 	}
-	operationID, elicitationID := result.CredentialOperation, result.ElicitationID
 	go func() {
 		defer t.credentialWatches.Delete(elicitationID)
-		watchContext, cancel := context.WithTimeout(t.lifecycle, 15*time.Minute)
+		watch, cancel := context.WithTimeout(t.lifecycle, credentialWatchTimeout)
 		defer cancel()
-		if t.svc.AwaitCredentialCompletion(watchContext, operationID, elicitationID) {
-			_ = t.server.SendElicitationComplete(watchContext, session, elicitationID)
+		if t.svc.AwaitCredentialOperation(watch, elicitationID) {
+			_ = t.server.SendElicitationComplete(watch, session, elicitationID)
 		}
 	}()
 }

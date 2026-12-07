@@ -65,13 +65,25 @@
             "type": "object",
             "additionalProperties": false,
             "properties": {
+                "apiURL": {
+                    "type": "string",
+                    "description": "Base URL of credential-api's manager API, normally its in-cluster Service: where a person enters or allows the credential of a model or an egress policy, on credential-api's own page. Empty: such a write is refused. Needs `oauth.enabled` and `oauth.downstream.enabled`, and agent-manager's ServiceAccount bound to credential-api's `credential-api:manager` ClusterRole."
+                },
+                "audience": {
+                    "type": "string",
+                    "description": "Audience of the projected ServiceAccount token agent-manager sends to credential-api: credential-api's `audience`."
+                },
+                "expirationSeconds": {
+                    "type": "integer",
+                    "description": "Lifetime of that token, in seconds; the kubelet renews it before it expires."
+                },
                 "operationsNamespace": {
                     "type": "string",
-                    "description": "Dedicated namespace for nonsecret operation metadata. Empty derives a namespace from the release. Do not share it with application config."
+                    "description": "Deprecated and ignored, as `uiURL`."
                 },
                 "uiURL": {
                     "type": "string",
-                    "description": "HTTPS RFC 6570 URI template with one {operation} expression, for organization and installation models. It uses only {operation}, {organization} and {namespace}, in the path or query, never in the host. Installation model links need {namespace} and no {organization}, required without tenants.enabled. The UI owns its routes; agent-manager supplies only a non-authorizing operation ID. Requires downstream OAuth."
+                    "description": "Deprecated and ignored: agent-manager no longer renders a credential form. Accepted until every installation's configuration moved to `apiURL`."
                 }
             }
         },
