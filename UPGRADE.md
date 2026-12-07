@@ -21,6 +21,11 @@ through a version range.
   destinations the namespace's list lacks has state `destinationsMissing`.
   The error code `credential_operation_other_login` is gone: credential-api's
   page refuses another person.
+- **A Vertex AI model's project changes like any setting.** agent-manager no
+  longer checks a key against a project, so a project change keeps the
+  model's credential and a new Vertex AI model may name an existing one the
+  namespace's list allows; the provider checks the key when the model calls
+  it.
 - **`credentials.apiURL` replaces `credentials.uiURL`.** Set it to
   credential-api's manager API and bind agent-manager's ServiceAccount to
   `credential-api:manager`; the agent-platform chart does both.

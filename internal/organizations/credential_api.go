@@ -378,7 +378,7 @@ func (s *Service) landResource(ctx context.Context, w *contentWriter, writes []w
 			renameSecret(writes, admitted, credential.Secret, status.Secret)
 			credential.Secret = status.Secret
 		}
-		credential.State, credential.exists, credential.Next = CredentialPresent, true, ""
+		credential.State, credential.exists = CredentialPresent, true
 		if w.mode != agents.ModeCommit {
 			continue
 		}
@@ -527,7 +527,7 @@ func (s *Service) credentialStep(ctx context.Context, caller kube.Client, ns str
 		if named && credential.Secret == newCredentialStem(info.kubeKind, result.Name) {
 			if reused := reusableCredential(ctx, caller, ns, list, others, usesOf(admitted, credential.Secret), credential.Key); reused != "" {
 				renameSecret(writes, admitted, credential.Secret, reused)
-				credential.Secret, credential.State, credential.exists, credential.Next = reused, CredentialPresent, true, ""
+				credential.Secret, credential.State, credential.exists = reused, CredentialPresent, true
 				return stepNone
 			}
 		}

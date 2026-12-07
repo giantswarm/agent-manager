@@ -260,20 +260,6 @@ func (s *Service) SetModel(ctx context.Context, req ModelRequest) (*ResourceResu
 	if !res.Created && !providerChanged && secret == "" && req.CredentialSecret == "" && org.Scope == scopePlatform && !isVertexModel(obj) {
 		req.NoCredential = true
 	}
-	// A Vertex key is checked only when it is saved through the form, so a
-	// new Vertex model, a change to Vertex and a new project need a key the
-	// form writes.
-	vertexKeyUnchecked := isVertexModel(obj) && (res.Created || providerChanged)
-	if previous := find(items, req.Name); previous != nil && isVertexModel(previous) && isVertexModel(obj) {
-		previousProject, _, _ := unstructured.NestedString(previous.Object, "spec", vertexBlock(previous), "projectID")
-		project, _, _ := unstructured.NestedString(obj.Object, "spec", vertexBlock(obj), "projectID")
-		if previousProject != project {
-			if req.CredentialSecret == "" || req.CredentialSecret == secret {
-				return nil, invalidf("changing a Vertex project requires a new credentialSecret: the form checks its key for the new project")
-			}
-			vertexKeyUnchecked = true
-		}
-	}
 	secret = firstOf(req.CredentialSecret, secret, newCredentialStem(kubeKindModelConfig, req.Name))
 	key = firstOf(req.CredentialKey, key, modelCredentialKey(obj))
 	if err := modelCredentialRef(org, secret, key); err != nil {
@@ -345,25 +331,12 @@ func (s *Service) SetModel(ctx context.Context, req ModelRequest) (*ResourceResu
 		s.logModelWritten(ctx, req, res, obj)
 		return res, nil
 	}
-	cred, err := s.credential(ctx, c, org, "ModelConfig", req.Name, secret, key)
+	cred, err := s.credential(ctx, c, org, secret, key)
 	if err != nil {
 		return nil, err
 	}
 	if cred.State == CredentialPresent && modelKeyNotFound(find(items, req.Name), secret, key) {
 		cred.State = CredentialMissing
-		cred.Next = s.next(cred, "ModelConfig "+req.Name)
-	}
-	if vertexKeyUnchecked && cred.State == CredentialPresent {
-		switch {
-		case !res.Created:
-			return nil, invalidf("a Vertex model on a new project or provider needs a credentialSecret that does not exist yet: the form checks its key for the project")
-		case writableModelCredential(org, secret) == nil:
-			// The existing Secret was not checked for this model: the form
-			// replaces it with a key it checks. An installation Secret
-			// managed elsewhere is referenced as it is.
-			cred.State = CredentialReplace
-			cred.Next = s.next(cred, "ModelConfig "+req.Name)
-		}
 	}
 	if cred.State == CredentialMissing || cred.State == CredentialReplace {
 		if err := writableModelCredential(org, secret); err != nil {
@@ -861,7 +834,7 @@ func (s *Service) SetConnector(ctx context.Context, req ConnectorRequest) (*Reso
 			continue
 		}
 		seenCredentials[pair] = true
-		cred, err := s.credential(ctx, c, org, "RemoteMCPServer", req.Name, cc.Secret, cc.Key)
+		cred, err := s.credential(ctx, c, org, cc.Secret, cc.Key)
 		if err != nil {
 			return nil, err
 		}
@@ -1078,7 +1051,7 @@ func (s *Service) SetEgressPolicy(ctx context.Context, req EgressRequest) (*Reso
 			continue
 		}
 		seen[d.CredentialSecret+"/"+d.CredentialKey] = true
-		cred, err := s.credential(ctx, c, org, "EgressPolicy", req.Name, d.CredentialSecret, d.CredentialKey)
+		cred, err := s.credential(ctx, c, org, d.CredentialSecret, d.CredentialKey)
 		if err != nil {
 			return nil, err
 		}

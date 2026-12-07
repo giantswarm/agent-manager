@@ -2,7 +2,6 @@ package organizations
 
 import (
 	"context"
-	"fmt"
 	"strings"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -71,14 +70,13 @@ func credentialRef(secret, key string) error {
 	return nil
 }
 
-// credential reports the state of a Secret an object of kind and name in org
-// names. It never reads the Secret: get, list and watch return its data, and
+// credential reports the state of a Secret an object in org names. It never reads the Secret: get, list and watch return its data, and
 // so does a patch, so an organization admin holds none of them on Secrets.
 // It asks the API server instead with a dry-run create of the Secret as the
 // caller, which needs only the create the admin holds and answers
 // AlreadyExists when the Secret exists. A refusal of the dry run (the caller
 // may not create the Secret, or admission refuses its name) is the error.
-func (s *Service) credential(ctx context.Context, c kube.Client, org Namespace, kind, name, secret, key string) (Credential, error) {
+func (s *Service) credential(ctx context.Context, c kube.Client, org Namespace, secret, key string) (Credential, error) {
 	exists, err := secretExists(ctx, c, org.Name, secret)
 	if err != nil {
 		return Credential{}, err
@@ -86,9 +84,6 @@ func (s *Service) credential(ctx context.Context, c kube.Client, org Namespace, 
 	cred := Credential{Secret: secret, Key: key, State: CredentialMissing, exists: exists}
 	if exists {
 		cred.State = CredentialPresent
-	}
-	if cred.State != CredentialPresent {
-		cred.Next = s.next(cred, kind+" "+name)
 	}
 	return cred, nil
 }
@@ -175,14 +170,4 @@ type Elicitation struct {
 // of an open operation.
 func (c Credential) NeedsInput() bool {
 	return c.Elicitation != nil && (c.State == CredentialMissing || c.State == CredentialReplace || c.State == CredentialDestinationsMissing)
-}
-
-// next words what to do about c for the objects users ("ModelConfig claude")
-// that read it, before any operation is open.
-func (s *Service) next(c Credential, users ...string) string {
-	verb := "uses"
-	if len(users) != 1 {
-		verb = "use"
-	}
-	return fmt.Sprintf("A person enters the value of key %s of Secret %s, which %s %s, on credential-api's page; call again without dryRun for the link. Never pass the value to a tool or a chat.", c.Key, c.Secret, strings.Join(users, ", "), verb)
 }

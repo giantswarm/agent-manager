@@ -427,46 +427,43 @@ func TestKeylessEditsOpenAFormOutsideInstallationModels(t *testing.T) {
 	}
 }
 
-func TestVertexProjectChangeNeedsANewKey(t *testing.T) {
+// A Vertex model's project changes like any setting: its credential stays.
+// Nothing checks a key against a project; the provider does when the model
+// calls it.
+func TestVertexProjectChangeKeepsTheCredential(t *testing.T) {
 	fixture := newOrgFixture(t)
 	arguments := modelArguments(map[string]any{"provider": "GeminiVertexAI", "projectID": "vertex-test", "location": "europe-west1"})
 	prepareModelOperation(t, fixture, arguments)
 	operation, _ := saveAndRepeat(t, fixture, vertexKey(t), ToolSetOrganizationModel, arguments)
-	seedSecret(t, fixture, "tenant-credential-other", "GOOGLE_APPLICATION_CREDENTIALS")
+	opened := len(fixture.credentials.opened)
 
-	for _, secret := range []string{"", operation.status.Secret, "tenant-credential-other"} {
-		arguments := map[string]any{"organization": "payments", "name": "claude", "projectID": "vertex-other"}
-		if secret != "" {
-			arguments["credentialSecret"] = secret
-		}
-		answer, failed := fixture.call(t, ToolSetOrganizationModel, arguments)
-		require.True(t, failed, secret+": "+answer)
-	}
-	project, _, _ := unstructured.NestedString(fixture.get(t, mcGVR, orgNS, "claude").Object, "spec", "geminiVertexAI", "projectID")
-	require.Equal(t, "vertex-test", project)
-
-	move := modelArguments(map[string]any{"provider": "", "model": "", "projectID": "vertex-other", "credentialSecret": "tenant-credential-claude-other"}) // #nosec G101 -- a Secret name, no value.
-	prepareModelOperation(t, fixture, move)
-	requireGoogleKeyFileField(t, fixture.credentials.opened[len(fixture.credentials.opened)-1], "GOOGLE_APPLICATION_CREDENTIALS")
-	moved, _ := saveAndRepeat(t, fixture, vertexKey(t), ToolSetOrganizationModel, move)
+	answer, failed := fixture.call(t, ToolSetOrganizationModel, map[string]any{"organization": "payments", "name": "claude", "projectID": "vertex-other"})
+	require.False(t, failed, answer)
+	var result organizations.ResourceResult
+	require.NoError(t, json.Unmarshal([]byte(answer), &result))
+	require.False(t, result.Pending, answer)
+	require.Equal(t, organizations.CredentialPresent, result.Credentials[0].State)
+	require.Len(t, fixture.credentials.opened, opened, "no operation opens")
 	stored := fixture.get(t, mcGVR, orgNS, "claude")
-	project, _, _ = unstructured.NestedString(stored.Object, "spec", "geminiVertexAI", "projectID")
+	project, _, _ := unstructured.NestedString(stored.Object, "spec", "geminiVertexAI", "projectID")
 	require.Equal(t, "vertex-other", project)
 	secret, _, _ := unstructured.NestedString(stored.Object, "spec", "apiKeySecret")
-	require.Equal(t, moved.status.Secret, secret)
+	require.Equal(t, operation.status.Secret, secret)
 }
 
-func TestNewVertexModelOnAnExistingSecretReplacesIt(t *testing.T) {
+// A new Vertex model that names an existing credential the list allows for
+// it uses that credential as any model does: no operation opens.
+func TestNewVertexModelOnAnExistingSecretUsesIt(t *testing.T) {
 	fixture := newOrgFixture(t)
-	seedSecret(t, fixture, "tenant-credential-shared", "GOOGLE_APPLICATION_CREDENTIALS")
+	seedUsableSecret(t, fixture, "tenant-credential-shared", "GOOGLE_APPLICATION_CREDENTIALS", "provider:GeminiVertexAI")
 	arguments := modelArguments(map[string]any{"provider": "GeminiVertexAI", "projectID": "vertex-test", "location": "europe-west1", "credentialSecret": "tenant-credential-shared"}) // #nosec G101 -- a Secret name, no value.
-	result := prepareModelOperation(t, fixture, arguments)
-	require.Equal(t, organizations.CredentialReplace, result.Credentials[0].State)
-	request := fixture.credentials.opened[0]
-	require.Equal(t, client.VerbUpdate, request.Verb)
-	requireGoogleKeyFileField(t, request, "GOOGLE_APPLICATION_CREDENTIALS")
-	require.Nil(t, fixture.get(t, mcGVR, orgNS, "claude"))
-	saveAndRepeat(t, fixture, vertexKey(t), ToolSetOrganizationModel, arguments)
+	answer, failed := fixture.call(t, ToolSetOrganizationModel, arguments)
+	require.False(t, failed, answer)
+	var result organizations.ResourceResult
+	require.NoError(t, json.Unmarshal([]byte(answer), &result))
+	require.False(t, result.Pending, answer)
+	require.Equal(t, organizations.CredentialPresent, result.Credentials[0].State)
+	require.Empty(t, fixture.credentials.opened)
 	secret, _, _ := unstructured.NestedString(fixture.get(t, mcGVR, orgNS, "claude").Object, "spec", "apiKeySecret")
 	require.Equal(t, "tenant-credential-shared", secret)
 }
