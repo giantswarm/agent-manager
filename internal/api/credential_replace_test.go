@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/giantswarm/credential-api/client"
+	"github.com/giantswarm/credential-api/destinations"
 
 	"github.com/stretchr/testify/require"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -117,7 +118,7 @@ func TestReplaceCredentialOpensAReplaceForEveryConsumerAndWritesNoObject(t *test
 
 	require.Len(t, fixture.credentials.opened, 1)
 	request := fixture.credentials.opened[0]
-	require.Equal(t, client.ActionReplace, request.Action)
+	require.Equal(t, client.VerbUpdate, request.Verb)
 	require.Equal(t, sharedSecret, request.Secret)
 	require.Equal(t, orgNS, request.Namespace)
 	require.Equal(t, client.ModeApply, request.Mode)
@@ -269,7 +270,7 @@ func TestReplaceCredentialCommitsTheSecretOnly(t *testing.T) {
 	require.Equal(t, 1, kustomizationReads(fixture.dyn), "the replace reads the consumers' Kustomization once")
 	request := fixture.credentials.opened[0]
 	require.Equal(t, client.ModeCommit, request.Mode)
-	require.Equal(t, client.ActionReplace, request.Action)
+	require.Equal(t, client.VerbUpdate, request.Verb)
 	require.NotEmpty(t, request.Recipients)
 	require.Empty(t, forge.PullRequests())
 
@@ -288,6 +289,42 @@ func TestReplaceCredentialCommitsTheSecretOnly(t *testing.T) {
 	}
 	require.Equal(t, []string{result.CredentialOperation}, fixture.credentials.acked)
 	require.Zero(t, consumerWrites(fixture))
+}
+
+// In commit mode the entry credential-api returns is added to the one the
+// repository's list holds, so a destination another pending pull request
+// added before this one merged is kept.
+func TestReplaceCredentialAddsToTheRepositorysEntry(t *testing.T) {
+	modelFile, egressFile := paymentsPath+"/modelconfig-claude.yaml", paymentsPath+"/egresspolicy-github.yaml"
+	listFile := paymentsPath + "/destinations.yaml"
+	committed := &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": "v1", "kind": "ConfigMap",
+		"metadata": map[string]any{"name": destinations.ConfigMapName},
+		"data":     map[string]any{sharedSecret: "https://git-only.example.com"}, // #nosec G101 -- a destination, no credential
+	}}
+	base := map[string][]byte{
+		modelFile:                            gitManifest(t, sharedModel("token")),
+		egressFile:                           gitManifest(t, sharedEgress()),
+		listFile:                             gitManifest(t, committed),
+		paymentsPath + "/kustomization.yaml": []byte("resources:\n  - modelconfig-claude.yaml\n  - egresspolicy-github.yaml\n  - destinations.yaml\n"),
+	}
+	liveModel, liveEgress := sharedModel("token"), sharedEgress()
+	liveModel.SetLabels(fromGitLabels("payments"))
+	liveEgress.SetLabels(fromGitLabels("payments"))
+	fixture, forge := commitFixture(t, base, liveModel, liveEgress)
+	seedSecret(t, fixture, sharedSecret, "token")
+	seedList(t, fixture.dyn, orgNS, map[string]any{sharedSecret: "https://api.github.com,https://uploads.github.com,provider:Anthropic"}) // #nosec G101 -- destinations, no credential
+
+	replaceCredential(t, fixture, map[string]any{"mode": "commit"})
+	operation := fixture.credentials.save(t, fixture.dyn, "rotated-value")
+	text, failed := fixture.call(t, ToolReplaceOrganizationCredential, replaceArguments(map[string]any{"mode": "commit"}))
+	require.False(t, failed, text)
+	require.Len(t, forge.PullRequests(), 1)
+	list := parseFile(t, forge.Files(mcRepo, forge.PullRequests()[0].Head)[listFile])
+	entry, _, _ := unstructured.NestedString(list.Object, "data", sharedSecret)
+	for _, destination := range append(operation.status.Destinations, "https://git-only.example.com") {
+		require.Contains(t, destinations.ParseEntry(entry), destination)
+	}
 }
 
 // In commit mode the person confirms what git applies after the merge: a

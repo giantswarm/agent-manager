@@ -107,20 +107,6 @@ func requireGoogleKeyFileField(t *testing.T, request client.Request, key string)
 	require.True(t, ok, "field %s of %v", key, request.Fields)
 	require.Equal(t, "file", field.Type)
 	require.Equal(t, client.MediaTypeJSON, field.ContentMediaType)
-	var schema struct {
-		Schema     string                    `json:"$schema"`
-		Type       string                    `json:"type"`
-		Required   []string                  `json:"required"`
-		Properties map[string]map[string]any `json:"properties"`
-	}
-	require.NoError(t, json.Unmarshal(field.ContentSchema, &schema))
-	require.Equal(t, "https://json-schema.org/draft/2020-12/schema", schema.Schema)
-	require.Equal(t, "object", schema.Type)
-	require.ElementsMatch(t, []string{"type", "project_id", "private_key_id", "private_key", "client_email"}, schema.Required)
-	require.Equal(t, "service_account", schema.Properties["type"]["const"])
-	for _, name := range []string{"project_id", "private_key_id", "private_key", "client_email"} {
-		require.Equal(t, "string", schema.Properties[name]["type"], name)
-	}
 	require.True(t, field.WriteOnly)
 	require.Contains(t, request.Fields.Required, key)
 }
@@ -162,7 +148,7 @@ func TestVertexCredentialOperations(t *testing.T) {
 			text, failed := fixture.call(t, ToolReplaceOrganizationCredential, map[string]any{"organization": "payments", "secret": operation.status.Secret, "key": "GOOGLE_APPLICATION_CREDENTIALS"})
 			require.False(t, failed, text)
 			replace := fixture.credentials.opened[len(fixture.credentials.opened)-1]
-			require.Equal(t, client.ActionReplace, replace.Action)
+			require.Equal(t, client.VerbUpdate, replace.Verb)
 			requireGoogleKeyFileField(t, replace, "GOOGLE_APPLICATION_CREDENTIALS")
 		})
 	}
@@ -477,7 +463,7 @@ func TestNewVertexModelOnAnExistingSecretReplacesIt(t *testing.T) {
 	result := prepareModelOperation(t, fixture, arguments)
 	require.Equal(t, organizations.CredentialReplace, result.Credentials[0].State)
 	request := fixture.credentials.opened[0]
-	require.Equal(t, client.ActionReplace, request.Action)
+	require.Equal(t, client.VerbUpdate, request.Verb)
 	requireGoogleKeyFileField(t, request, "GOOGLE_APPLICATION_CREDENTIALS")
 	require.Nil(t, fixture.get(t, mcGVR, orgNS, "claude"))
 	saveAndRepeat(t, fixture, vertexKey(t), ToolSetOrganizationModel, arguments)

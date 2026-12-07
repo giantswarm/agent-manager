@@ -52,7 +52,7 @@ func TestANewCredentialIsEnteredOnCredentialAPIsPageThenTheObjectIsWritten(t *te
 
 	require.Len(t, fixture.credentials.opened, 1)
 	request := fixture.credentials.opened[0]
-	require.Equal(t, client.ActionEnter, request.Action)
+	require.Equal(t, client.VerbCreate, request.Verb)
 	require.Equal(t, "tenant-credential-modelconfig-claude", request.Secret)
 	require.Equal(t, client.ModeApply, request.Mode)
 	require.Equal(t, orgNS, request.Namespace)
@@ -199,7 +199,7 @@ func TestAnExistingCredentialIsAllowedForANewDestination(t *testing.T) {
 
 	require.Len(t, fixture.credentials.opened, 1)
 	request := fixture.credentials.opened[0]
-	require.Equal(t, client.ActionAllow, request.Action)
+	require.Equal(t, client.VerbUpdate, request.Verb)
 	require.Empty(t, request.Fields.Properties)
 	require.Equal(t, "tenant-credential-shared", request.Secret)
 	require.Equal(t, []client.Consumer{{Kind: "ModelConfig", Name: "claude", Destinations: []string{"provider:Anthropic"}}}, request.Consumers)

@@ -59,15 +59,14 @@ const (
 	stepAllow
 )
 
-// action is credential-api's action for step.
-func (step credentialStep) action() string {
-	switch step {
-	case stepReplace:
-		return client.ActionReplace
-	case stepAllow:
-		return client.ActionAllow
+// verb is the Kubernetes verb credential-api reviews for step on the Secret:
+// a new credential is created, an existing one updated, with fields for a new
+// value or without them to only add destinations.
+func (step credentialStep) verb() string {
+	if step == stepEnter {
+		return client.VerbCreate
 	}
-	return client.ActionEnter
+	return client.VerbUpdate
 }
 
 // newCredentialStem is the name a new credential of an object of kind starts
@@ -382,7 +381,9 @@ func (s *Service) landResource(ctx context.Context, w *contentWriter, writes []w
 		if w.mode != agents.ModeCommit {
 			continue
 		}
-		if err := list.Set(status.Secret, status.Destinations); err != nil {
+		// Another pending pull request may add to the same entry, so the status's
+		// destinations are added to the one the repository holds.
+		if err := list.Set(status.Secret, append(list.Entry(status.Secret), status.Destinations...)); err != nil {
 			return fmt.Errorf("%w: credential %s: %v", agents.ErrInvalid, status.Secret, err)
 		}
 		listChanged = true
@@ -581,7 +582,7 @@ func (s *Service) openCredential(ctx context.Context, w *contentWriter, credenti
 		Namespace:   w.org.Name,
 		Secret:      credential.Secret,
 		Mode:        w.mode,
-		Action:      step.action(),
+		Verb:        step.verb(),
 		Description: title,
 	}
 	for _, use := range uses {
@@ -641,23 +642,10 @@ func (s *Service) receiveFile(ctx context.Context, w *contentWriter, status clie
 	return nil
 }
 
-// googleServiceAccountKeySchema is the JSON Schema 2020-12 a Google service
-// account key file matches.
-var googleServiceAccountKeySchema = json.RawMessage(`{
-  "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "type": "object",
-  "required": ["type", "project_id", "private_key_id", "private_key", "client_email"],
-  "properties": {
-    "type": {"const": "service_account"},
-    "project_id": {"type": "string"},
-    "private_key_id": {"type": "string"},
-    "private_key": {"type": "string"},
-    "client_email": {"type": "string"}
-  }
-}`)
-
 // credentialFields asks for every key the uses read, key at least: a Google
 // service account key file for a Vertex AI model, a text value otherwise.
+// credential-api checks only that the key file is JSON; the model's provider
+// checks the key when it is used.
 func credentialFields(key string, uses []credentialUse) client.Fields {
 	fields := client.Fields{Type: "object", Properties: map[string]client.Field{}}
 	add := func(name string, keyFile bool) {
@@ -665,7 +653,7 @@ func credentialFields(key string, uses []credentialUse) client.Fields {
 		field.WriteOnly = true
 		if keyFile {
 			field.Type, field.Title, field.MaxLength = "file", "Google service account key", 64*1024
-			field.ContentMediaType, field.ContentSchema = client.MediaTypeJSON, googleServiceAccountKeySchema
+			field.ContentMediaType = client.MediaTypeJSON
 		} else if field.Type == "" {
 			field.Type, field.Title = "string", name
 		}

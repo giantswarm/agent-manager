@@ -16,9 +16,9 @@ credential the objects name:
 | Credential | What the person does on credential-api's page |
 |---|---|
 | Does not exist, and the namespace's `credential-destinations` list allows another credential for every destination of the objects | Nothing: the objects name that credential instead |
-| Does not exist | Enters a new one; credential-api names it `tenant-credential-<kind>-<name>-<suffix>` |
-| Exists, `replace_organization_credential`, or its model reports the key missing | Enters a new value |
-| Exists, and the list lacks a destination of the objects | Allows the credential to be sent there (no value) |
+| Does not exist | Enters a new one (verb `create`); credential-api names it `tenant-credential-<kind>-<name>-<suffix>` |
+| Exists, `replace_organization_credential`, or its model reports the key missing | Enters a new value (verb `update`); the credential keeps where it is already sent |
+| Exists, and the list lacks a destination of the objects | Allows the credential to be sent there (verb `update`, no value) |
 
 agent-manager opens the operation through
 [`credential-api/client`](https://github.com/giantswarm/credential-api/tree/main/client),
@@ -53,14 +53,17 @@ Without `--credential-api-url` every write that needs a person is refused with
 
 ## Apply and commit mode
 
-In apply mode credential-api writes the list entry, then the Secret, as the
-person; agent-manager writes the objects after the repeated call.
+In apply mode credential-api writes the Secret as the person, then adds the
+credential's destinations to its list entry; agent-manager writes the objects
+after the repeated call. Every save adds destinations and none removes one.
 
 In commit mode agent-manager sends the repository's age recipients from its
 `.sops.yaml` and credential-api encrypts the value. The repeated call fetches
 the encrypted Secret and opens one pull request with the objects, the
 encrypted Secret and the whole destination list (`destinations.yaml` in the
-content path), then acknowledges the file. The objects the person confirms are
+content path), the credential's entry added to the one the repository holds so
+another pending pull request's destinations are kept, then acknowledges the
+file. The objects the person confirms are
 the content path's files after the merge, each dry-run so admission and
 defaults apply: git is what Flux applies. A live object that sends the
 credential and that git does not apply is refused. The credential's state
@@ -71,8 +74,8 @@ credential and that git does not apply is refused. The credential's state
 
 Native `AnthropicVertexAI` and `GeminiVertexAI` take nonsecret `projectID` and
 `location`; their credential key defaults to `GOOGLE_APPLICATION_CREDENTIALS`,
-and the page asks for a Google service account key file, which the page checks
-against the key's JSON Schema. `location` is `global`, `us`, `eu` or a Google
+and the page asks for a Google service account key file, which credential-api
+checks only for being JSON; the provider checks the key when the model uses it. `location` is `global`, `us`, `eu` or a Google
 region such as `europe-west1`; `projectID` is a Google project ID. Vertex AI calls go from the
 agent to Google directly: the LLM gateway's metering, rate limits and spend
 reporting do not apply to them. Model deletion keeps its Secret.

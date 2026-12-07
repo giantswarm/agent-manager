@@ -97,8 +97,8 @@ func fakeOperationID(request client.Request) string {
 func (a *fakeCredentialAPI) open(w http.ResponseWriter, r *http.Request) {
 	var request client.Request
 	if json.NewDecoder(r.Body).Decode(&request) != nil || request.RequestID == "" || request.Person.Subject == "" || len(request.Consumers) == 0 ||
-		!slices.Contains([]string{client.ActionEnter, client.ActionReplace, client.ActionAllow}, request.Action) ||
-		(request.Action == client.ActionAllow) != (len(request.Fields.Properties) == 0) {
+		!slices.Contains([]string{client.VerbCreate, client.VerbUpdate}, request.Verb) ||
+		(request.Verb == client.VerbCreate && len(request.Fields.Properties) == 0) {
 		problem(w, http.StatusBadRequest, "invalid credential request")
 		return
 	}
@@ -107,8 +107,8 @@ func (a *fakeCredentialAPI) open(w http.ResponseWriter, r *http.Request) {
 	a.opened = append(a.opened, request)
 	if a.notServed[request.Namespace] {
 		w.Header().Set("Content-Type", "application/problem+json")
-		w.WriteHeader(http.StatusBadRequest)
-		_ = json.NewEncoder(w).Encode(map[string]any{"type": "https://github.com/giantswarm/credential-api/blob/main/docs/api.md#namespace-not-served", "status": http.StatusBadRequest, "detail": "namespace not served"})
+		w.WriteHeader(http.StatusForbidden)
+		_ = json.NewEncoder(w).Encode(map[string]any{"type": "https://github.com/giantswarm/credential-api/blob/main/docs/api.md#namespace-not-served", "status": http.StatusForbidden, "detail": "namespace not served"})
 		return
 	}
 	if _, err := a.dyn.Tracker().Get(configMapGVR, request.Namespace, destinations.ConfigMapName); err != nil {
@@ -123,11 +123,11 @@ func (a *fakeCredentialAPI) open(w http.ResponseWriter, r *http.Request) {
 			problem(w, http.StatusConflict, "operation changed; refresh the confirmation")
 			return
 		}
-		writeStatus(w, http.StatusCreated, existing.view())
+		writeStatus(w, http.StatusOK, existing.view())
 		return
 	}
 	name := request.Secret
-	if request.Action == client.ActionEnter {
+	if request.Verb == client.VerbCreate {
 		name += "-x7k2q"
 	}
 	operation := &fakeOperation{request: request, status: client.Status{ID: id, State: client.StatePending, Mode: request.Mode, URL: "https://credentials.example.com/credentials/" + id, Secret: name}}
@@ -225,17 +225,14 @@ func (a *fakeCredentialAPI) save(t *testing.T, dyn *dynamicfake.FakeDynamicClien
 	for _, consumer := range request.Consumers {
 		sent = append(sent, consumer.Destinations...)
 	}
-	if request.Action == client.ActionAllow {
-		sent = append(sent, list.Entry(operation.status.Secret)...)
-	}
-	require.NoError(t, list.Set(operation.status.Secret, sent))
+	require.NoError(t, list.Set(operation.status.Secret, append(sent, list.Entry(operation.status.Secret)...)))
 	operation.status.State, operation.status.Destinations = client.StateComplete, list.Entry(operation.status.Secret)
 	values := map[string][]byte{}
 	for key := range request.Fields.Properties {
 		values[key] = []byte(value)
 	}
 	if request.Mode == client.ModeCommit {
-		if request.Action != client.ActionAllow {
+		if !destinationsOnly(request) {
 			file, err := sopsenc.EncryptSecret(sopsenc.Secret{Name: operation.status.Secret, Namespace: request.Namespace, Data: values}, request.Recipients)
 			require.NoError(t, err)
 			operation.file, operation.status.FileState = file, client.FileWaiting
@@ -248,7 +245,7 @@ func (a *fakeCredentialAPI) save(t *testing.T, dyn *dynamicfake.FakeDynamicClien
 	}
 	require.NoError(t, unstructured.SetNestedMap(object.(*unstructured.Unstructured).Object, entries, "data"))
 	require.NoError(t, dyn.Tracker().Update(configMapGVR, object, request.Namespace))
-	if request.Action == client.ActionAllow {
+	if destinationsOnly(request) {
 		return operation
 	}
 	encoded := map[string]any{}
@@ -366,4 +363,9 @@ func egressPolicy(name string, destinations ...any) *unstructured.Unstructured {
 		"metadata": map[string]any{"name": name, "namespace": orgNS},
 		"spec":     map[string]any{"destinations": destinations},
 	}}
+}
+
+// destinationsOnly is an update without fields: it keeps the Secret's value.
+func destinationsOnly(request client.Request) bool {
+	return request.Verb == client.VerbUpdate && len(request.Fields.Properties) == 0
 }
