@@ -7,6 +7,28 @@ A section is headed with the version that ships it (`## 4.1.0 — <title>`).
 A pull request that adds notes heads them `## Next — <title>`; the release
 renames each `Next` to its version.
 
+## Next — credentials entered on credential-api
+
+- **`credentials.apiURL` replaces `credentials.uiURL`.** Set it to
+  credential-api's manager API and bind agent-manager's ServiceAccount to
+  `credential-api:manager`; the agent-platform chart does both.
+  `credentials.uiURL` and `credentials.operationsNamespace` are accepted and
+  ignored. Without `apiURL`, a write that needs a person to enter or allow a
+  credential is refused with `unsupported`, and without `tenants.enabled` the
+  installation model tools are not served.
+- **The credential operation routes are removed.** `GET`, `POST` and `DELETE
+  /api/v1/credential-operations/{operation}` and `GET
+  /api/v1/organizations/{organization}/credentials/{secret}` answer `404`.
+  Upgrade the developer portal to a version that opens credential-api's page
+  first.
+- **Unfinished operations are dropped.** Operations opened before the upgrade
+  are not carried over: the person repeats the call and enters the credential
+  on credential-api's page. Delete the old operations namespace once no
+  release uses it.
+- **Each namespace needs its `credential-destinations` list.** credential-api
+  opens no operation in a namespace without it; such a write is refused with
+  `conflict`.
+
 ## 4.1.0 — tool approval per agent
 
 - **Initial messages can pause.** `start_session` with `message` requests
@@ -46,8 +68,7 @@ giantswarm/agent-platform#1489, not through a version range.
 - **Credential UI template.** `credentials.uiURL` takes `{operation}`,
   `{organization}` and `{namespace}`. A template with `{parent}` is refused.
 - **Pending credential operations.** Operations prepared before the upgrade get
-  new IDs. Finish or cancel them before upgrading; see
-  [Upgrading with unfinished operations](docs/organization-credentials.md#upgrading-with-unfinished-operations).
+  new IDs. Finish or cancel them before upgrading.
 - **Renamed values.** The chart takes mcp-oauth's layout
   (`oauth.resourceServer`, `oauth.authorizationServer`). The old names keep
   working, deprecated, and the install notes name each one that is set. Move
