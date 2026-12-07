@@ -25,8 +25,10 @@ var credentialInputOutcome = map[mcp.ElicitationResponseAction]string{
 // runWrite answers a write that may need a person to enter or allow a
 // credential: fn opens, or finds again, the credential-api operation of the
 // call, and the client repeats the call once the person saved it there. A
-// client that declared URL elicitation gets the operation's page as one; any
-// other gets the result, with the page as a resource link for the person.
+// client that declared URL elicitation gets the operation's page as one,
+// before protocol 2026-07-28 followed by notifications/elicitation/complete
+// once the person saved it; any other gets the result, with the page as a
+// resource link for the person.
 func (t *orgTools) runWrite(fn func(context.Context, mcp.CallToolRequest) (*organizations.ResourceResult, error)) mcpserver.ToolHandlerFunc {
 	return func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 		if t.svc == nil {
@@ -88,6 +90,7 @@ func (t *orgTools) runWrite(fn func(context.Context, mcp.CallToolRequest) (*orga
 		if mcp.IsModernProtocol(mcpserver.RequestProtocolVersion(ctx)) {
 			return mcpserver.NewInputRequestBuilder("").Elicit(credentialInputPrefix+res.CredentialOperation, *elicitation).ToolResult(), nil
 		}
+		t.notifyCredentialComplete(ctx, res.CredentialOperation)
 		return nil, mcp.URLElicitationRequiredError{Elicitations: []mcp.ElicitationParams{*elicitation}}
 	}
 }

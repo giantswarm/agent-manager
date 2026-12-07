@@ -47,6 +47,9 @@ type fakeCredentialAPI struct {
 	// notServed are the namespaces the fake refuses as credential-api refuses one its namespace selector does not
 	// match.
 	notServed map[string]bool
+	// listFull refuses every operation as credential-api refuses one whose
+	// entry or list would exceed its size limit.
+	listFull bool
 	// dyn is the API server whose credential-destinations lists the fake
 	// requires, as credential-api requires one to open an operation.
 	dyn    *dynamicfake.FakeDynamicClient
@@ -109,6 +112,12 @@ func (a *fakeCredentialAPI) open(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/problem+json")
 		w.WriteHeader(http.StatusForbidden)
 		_ = json.NewEncoder(w).Encode(map[string]any{"type": "https://github.com/giantswarm/credential-api/blob/main/docs/api.md#namespace-not-served", "status": http.StatusForbidden, "detail": "namespace not served"})
+		return
+	}
+	if a.listFull {
+		w.Header().Set("Content-Type", "application/problem+json")
+		w.WriteHeader(http.StatusConflict)
+		_ = json.NewEncoder(w).Encode(map[string]any{"type": "https://github.com/giantswarm/credential-api/blob/main/docs/api.md#destination-list-full", "status": http.StatusConflict, "detail": "destination list full"})
 		return
 	}
 	if _, err := a.dyn.Tracker().Get(configMapGVR, request.Namespace, destinations.ConfigMapName); err != nil {

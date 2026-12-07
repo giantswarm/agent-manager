@@ -12,6 +12,7 @@ import (
 	"path"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/giantswarm/credential-api/client"
 	"github.com/giantswarm/credential-api/destinations"
@@ -384,7 +385,7 @@ func (s *Service) landResource(ctx context.Context, w *contentWriter, writes []w
 		// Another pending pull request may add to the same entry, so the status's
 		// destinations are added to the one the repository holds.
 		if err := list.Set(status.Secret, append(list.Entry(status.Secret), status.Destinations...)); err != nil {
-			return fmt.Errorf("%w: credential %s: %v", agents.ErrInvalid, status.Secret, err)
+			return destinationListFull(w.org.Name, status.Secret)
 		}
 		listChanged = true
 		credential.State = CredentialCommitted
@@ -603,6 +604,9 @@ func (s *Service) openCredential(ctx context.Context, w *contentWriter, credenti
 	if errors.Is(err, client.ErrDestinationListMissing) {
 		return client.Status{}, destinationListMissing(w.org)
 	}
+	if errors.Is(err, client.ErrDestinationListFull) {
+		return client.Status{}, destinationListFull(w.org.Name, credential.Secret)
+	}
 	if err != nil {
 		return client.Status{}, credentialAPIError(err)
 	}
@@ -707,6 +711,46 @@ func destinationListMissing(org Namespace) error {
 	return fmt.Errorf("%w: the platform has not set namespace %s up for credentials yet: it has no ConfigMap %s; nothing was written. Ask a platform engineer to set the namespace up", agents.ErrConflict, org.Name, destinations.ConfigMapName)
 }
 
+// destinationListFull answers a credential whose entry in ns's destination
+// list, or the list, would exceed its size limit: no destination is ever
+// removed, so repeating the call cannot succeed.
+func destinationListFull(ns, secret string) error {
+	return fmt.Errorf("%w: the entry of credential %s in ConfigMap %s/%s, or the list, would exceed its size limit; nothing was written. Name a credential that already allows these destinations, or ask a platform engineer", agents.ErrConflict, secret, ns, destinations.ConfigMapName)
+}
+
+// AwaitCredentialOperation polls the credential-api operation id until it
+// ends: true once the person saved it, false when it was cancelled or ended
+// uncertain, expired, could not be read, or ctx ended.
+func (s *Service) AwaitCredentialOperation(ctx context.Context, id string) bool {
+	if s.cfg.CredentialAPI == nil {
+		return false
+	}
+	ticker := time.NewTicker(credentialStatusInterval)
+	defer ticker.Stop()
+	for {
+		status, err := s.cfg.CredentialAPI.Status(ctx, id)
+		if err != nil {
+			return false
+		}
+		switch status.State {
+		case client.StateComplete:
+			return true
+		case client.StatePending, client.StateSaving:
+		default:
+			return false
+		}
+		select {
+		case <-ctx.Done():
+			return false
+		case <-ticker.C:
+		}
+	}
+}
+
+// credentialStatusInterval is how often AwaitCredentialOperation reads an
+// operation's status.
+const credentialStatusInterval = time.Second
+
 // credentialAPIError is credential-api's refusal as the tools answer it.
 func credentialAPIError(err error) error {
 	var refusal *client.Error
@@ -714,6 +758,9 @@ func credentialAPIError(err error) error {
 		return fmt.Errorf("credential-api is unavailable: %w", err)
 	}
 	detail := "credential-api: " + refusal.Detail
+	if refusal.Detail == "" {
+		detail = refusal.Error()
+	}
 	switch refusal.Status {
 	case http.StatusBadRequest:
 		return fmt.Errorf("%w: %s", agents.ErrInvalid, detail)
@@ -724,7 +771,7 @@ func credentialAPIError(err error) error {
 	case http.StatusForbidden:
 		return fmt.Errorf("%w: %s (agent-manager is not allowed to open this credential operation)", agents.ErrUnsupported, detail)
 	}
-	return errors.New(detail)
+	return fmt.Errorf("credential-api is unavailable: %w", refusal)
 }
 
 // credentialNext tells the person what to do about credential, with link

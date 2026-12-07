@@ -1294,7 +1294,7 @@ Only the Secret is written, by credential-api; its page (credentials[].next) lis
       "type": "boolean"
     },
     "requestId": {
-      "description": "Idempotency key, at most 128 characters. Reuse on retries; use a fresh key for another save or a refreshed confirmation.",
+      "description": "Idempotency key (max 128 chars): the same key and arguments find the same credential operation; use a new key after a cancelled or uncertain one.",
       "type": "string"
     },
     "secret": {
@@ -1466,7 +1466,7 @@ A credential field sets the Secret-backed header it names (default: the only one
       "type": "boolean"
     },
     "requestId": {
-      "description": "Idempotency key, at most 128 characters. Reuse on retries; use a fresh key for another save or a refreshed confirmation.",
+      "description": "Idempotency key (max 128 chars): the same key and arguments find the same credential operation; use a new key after a cancelled or uncertain one.",
       "type": "string"
     },
     "url": {
@@ -1554,7 +1554,7 @@ destinations replaces the whole list. A credentialHeader makes the egress gatewa
       "type": "boolean"
     },
     "requestId": {
-      "description": "Idempotency key, at most 128 characters. Reuse on retries; use a fresh key for another save or a refreshed confirmation.",
+      "description": "Idempotency key (max 128 chars): the same key and arguments find the same credential operation; use a new key after a cancelled or uncertain one.",
       "type": "string"
     }
   },
@@ -1663,7 +1663,7 @@ A new model becomes the default when none is set; default true moves the mark. N
       "type": "boolean"
     },
     "requestId": {
-      "description": "Idempotency key, at most 128 characters. Reuse on retries; use a fresh key for another save or a refreshed confirmation.",
+      "description": "Idempotency key (max 128 chars): the same key and arguments find the same credential operation; use a new key after a cancelled or uncertain one.",
       "type": "string"
     }
   },

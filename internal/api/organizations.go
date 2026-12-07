@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log/slog"
 	"strconv"
+	"sync"
 
 	tooldescmcpgo "github.com/giantswarm/mcp-toolkit/tooldesc/mcpgo"
 	orgv1alpha1 "github.com/giantswarm/organization-operator/api/v1alpha1"
@@ -123,7 +124,12 @@ func WithOrganizations(orgs *organizations.Service) Option {
 }
 
 type orgTools struct {
-	svc *organizations.Service
+	svc       *organizations.Service
+	server    *mcpserver.MCPServer
+	lifecycle context.Context
+	// credentialWatches are the elicitation IDs whose completion a goroutine
+	// awaits, one per ID.
+	credentialWatches sync.Map
 }
 
 func (t *orgTools) addTool(server *mcpserver.MCPServer, tool mcp.Tool, handler mcpserver.ToolHandlerFunc) {
@@ -166,8 +172,11 @@ func bindArgs(req mcp.CallToolRequest, into any) error {
 	return nil
 }
 
-func addOrganizationTools(s *mcpserver.MCPServer, orgs *organizations.Service) {
-	t := &orgTools{svc: orgs}
+func addOrganizationTools(s *mcpserver.MCPServer, orgs *organizations.Service, lifecycle context.Context) {
+	if lifecycle == nil {
+		lifecycle = context.Background()
+	}
+	t := &orgTools{svc: orgs, server: s, lifecycle: lifecycle}
 	orgNameProp := mcp.WithString(argName, mcp.Required(), mcp.Description("The organization's name: the name of its Organization (at most 56 characters, no dot)"))
 	orgProp := mcp.WithString(argOrganization, mcp.Required(), mcp.Description(organizationArgDescription))
 	modelOrgProp := mcp.WithString(argOrganization, mcp.Description(organizationArgDescription+"; omit for the installation's models (cluster admins)"))
@@ -182,7 +191,7 @@ func addOrganizationTools(s *mcpserver.MCPServer, orgs *organizations.Service) {
 	memberPublicProp := mcp.WithBoolean(argPublic, mcp.Description("Refused when true: members are of the organization namespace; the public one binds the admins and every person."))
 	dryRun := mcp.WithBoolean(argDryRun, mcp.Description("Check every write with the API server as you and write nothing (default false)"))
 	modeProp := mcp.WithString(argMode, mcp.Enum(agents.ModeApply, agents.ModeCommit), mcp.Description("apply (default): write live as you; refused with gitops_owned for what git applies. commit: dry-run as you, then open a pull request as you"))
-	credentialRequestID := mcp.WithString(argRequestID, mcp.Description("Idempotency key, at most 128 characters. Reuse on retries; use a fresh key for another save or a refreshed confirmation."))
+	credentialRequestID := mcp.WithString(argRequestID, mcp.Description("Idempotency key (max 128 chars): the same key and arguments find the same credential operation; use a new key after a cancelled or uncertain one."))
 	stringList := map[string]any{"type": schemaString}
 	credSecretDesc := "Secret in the target namespace, by name; organizations need tenant-credential-...; never a value"
 

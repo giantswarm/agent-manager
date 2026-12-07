@@ -145,6 +145,24 @@ func TestANamespaceWithoutADestinationListIsRefused(t *testing.T) {
 	require.Empty(t, fixture.credentials.operations)
 }
 
+// A credential whose destination list entry would exceed its size limit is
+// refused with conflict, without the advice to start over: a repeat cannot
+// succeed while no destination is removed.
+func TestAFullDestinationListIsRefused(t *testing.T) {
+	fixture := newOrgFixture(t)
+	ensureDestinationLists(t, fixture)
+	fixture.credentials.mu.Lock()
+	fixture.credentials.listFull = true
+	fixture.credentials.mu.Unlock()
+	text, failed := fixture.call(t, ToolSetOrganizationModel, modelArguments(nil))
+	require.True(t, failed, text)
+	require.True(t, strings.HasPrefix(text, "conflict:"), text)
+	require.Contains(t, text, "would exceed its size limit")
+	require.NotContains(t, text, "another requestId")
+	require.Nil(t, fixture.get(t, mcGVR, orgNS, "claude"))
+	require.Empty(t, fixture.credentials.operations)
+}
+
 // A new credential of the model's own name reuses a credential the list
 // already allows where the model sends it: no operation opens, and the model
 // names that credential.
