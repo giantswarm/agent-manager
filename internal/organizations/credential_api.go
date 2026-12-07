@@ -47,24 +47,26 @@ var errNoCredentialAPI = fmt.Errorf("%w: no credential-api is configured, so no 
 var errConnectorCredential = fmt.Errorf("%w: a connector's credential cannot be entered or allowed yet; nothing was written", agents.ErrUnsupported)
 
 // credentialStep is what a person does on credential-api's page before the
-// objects that send a credential are written.
+// objects that send a credential are written, named after credential-api's
+// verbs.
 type credentialStep int
 
 const (
 	stepNone credentialStep = iota
-	// stepEnter: enter a new credential, which credential-api names.
-	stepEnter
-	// stepReplace: enter a new value of an existing credential.
-	stepReplace
-	// stepAllow: allow an existing credential to be sent to new destinations.
-	stepAllow
+	// stepCreate: enter a new credential, which credential-api names
+	// (client.VerbCreate).
+	stepCreate
+	// stepUpdate: enter a new value of an existing credential
+	// (client.VerbUpdate with fields).
+	stepUpdate
+	// stepAddDestinations: add destinations to an existing credential's entry
+	// (client.VerbUpdate without fields).
+	stepAddDestinations
 )
 
-// verb is the Kubernetes verb credential-api reviews for step on the Secret:
-// a new credential is created, an existing one updated, with fields for a new
-// value or without them to only add destinations.
+// verb is the Kubernetes verb credential-api reviews for step on the Secret.
 func (step credentialStep) verb() string {
-	if step == stepEnter {
+	if step == stepCreate {
 		return client.VerbCreate
 	}
 	return client.VerbUpdate
@@ -361,17 +363,15 @@ func (s *Service) landResource(ctx context.Context, w *contentWriter, writes []w
 			continue
 		}
 		uses := usesOf(admitted, credential.Secret)
-		if step != stepAllow {
+		if step != stepAddDestinations {
 			uses = append(uses, usesOf(others, credential.Secret)...)
 		}
 		status, err := s.openCredential(ctx, w, *credential, step, uses, title)
 		if err != nil {
 			return err
 		}
-		if pending, err := credentialPending(status, credential); pending || err != nil {
-			if pending {
-				result.CredentialOperation, result.Pending = status.ID, true
-			}
+		if pending, err := credentialPending(status, result, credential); pending || err != nil {
+			result.Pending = pending
 			return err
 		}
 		if status.Secret != credential.Secret {
@@ -389,7 +389,7 @@ func (s *Service) landResource(ctx context.Context, w *contentWriter, writes []w
 		}
 		listChanged = true
 		credential.State = CredentialCommitted
-		if step != stepAllow {
+		if step != stepAddDestinations {
 			if err := s.receiveFile(ctx, w, status, &files); err != nil {
 				return err
 			}
@@ -521,7 +521,7 @@ func (w *contentWriter) refuseLiveSenders(ctx context.Context, live []*unstructu
 func (s *Service) credentialStep(ctx context.Context, caller kube.Client, ns string, list destinations.List, others, admitted []*unstructured.Unstructured, writes []write, result *ResourceResult, credential *Credential) credentialStep {
 	switch {
 	case credential.State == CredentialReplace || (credential.State == CredentialMissing && credential.exists):
-		return stepReplace
+		return stepUpdate
 	case credential.State == CredentialMissing:
 		info, named := kinds[result.Kind]
 		if named && credential.Secret == newCredentialStem(info.kubeKind, result.Name) {
@@ -531,10 +531,10 @@ func (s *Service) credentialStep(ctx context.Context, caller kube.Client, ns str
 				return stepNone
 			}
 		}
-		return stepEnter
+		return stepCreate
 	case list != nil && !list.Allows(credential.Secret, destinationsOf(usesOf(admitted, credential.Secret))):
-		credential.State = CredentialAllow
-		return stepAllow
+		credential.State = CredentialDestinationsMissing
+		return stepAddDestinations
 	}
 	return stepNone
 }
@@ -589,7 +589,7 @@ func (s *Service) openCredential(ctx context.Context, w *contentWriter, credenti
 	for _, use := range uses {
 		request.Consumers = append(request.Consumers, use.consumer)
 	}
-	if step != stepAllow {
+	if step != stepAddDestinations {
 		request.Fields = credentialFields(credential.Key, uses)
 		if w.mode == agents.ModeCommit {
 			if request.Recipients, err = w.recipients(ctx, contentFile(w.dir, kindSecret, credential.Secret)); err != nil {
@@ -614,14 +614,14 @@ func (s *Service) openCredential(ctx context.Context, w *contentWriter, credenti
 }
 
 // credentialPending reports whether the person has yet to save status's
-// operation, giving credential its page; an operation that ended without a
-// save is the error.
-func credentialPending(status client.Status, credential *Credential) (bool, error) {
+// operation, giving credential its elicitation; an operation that ended
+// without a save is the error.
+func credentialPending(status client.Status, result *ResourceResult, credential *Credential) (bool, error) {
 	switch status.State {
 	case client.StateComplete:
 		return false, nil
 	case client.StatePending, client.StateSaving:
-		credential.FormURL = status.URL
+		credential.Elicitation = &Elicitation{Mode: ElicitationModeURL, ElicitationID: status.ID, URL: status.URL, Message: elicitationMessage(result, *credential)}
 		credential.Next = credentialNext(*credential, status.URL)
 		return true, nil
 	case client.StateCancelled:
@@ -774,11 +774,23 @@ func credentialAPIError(err error) error {
 	return fmt.Errorf("credential-api is unavailable: %w", refusal)
 }
 
+// elicitationMessage is the message of credential's elicitation: what the
+// person does on credential-api's page for the write of result.
+func elicitationMessage(result *ResourceResult, credential Credential) string {
+	switch {
+	case credential.State == CredentialDestinationsMissing:
+		return fmt.Sprintf("Allow credential %s to be sent where %s %s sends it, on credential-api's page.", credential.Secret, result.Kind, result.Name)
+	case result.Kind == KindCredential:
+		return fmt.Sprintf("Enter a new value of credential %s on credential-api's page, which lists every object that uses it.", credential.Secret)
+	}
+	return fmt.Sprintf("Enter the credential that %s %s uses on credential-api's page.", result.Kind, result.Name)
+}
+
 // credentialNext tells the person what to do about credential, with link
 // when an operation is open.
 func credentialNext(credential Credential, link string) string {
 	what := fmt.Sprintf("enter the value of key %s of credential %s", credential.Key, credential.Secret)
-	if credential.State == CredentialAllow {
+	if credential.State == CredentialDestinationsMissing {
 		what = fmt.Sprintf("allow credential %s to be sent where this object sends it", credential.Secret)
 	}
 	if link == "" {

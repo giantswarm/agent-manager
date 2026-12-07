@@ -28,9 +28,10 @@ const (
 	// CredentialReplace: a person enters a new value for it
 	// (replace_organization_credential).
 	CredentialReplace = "replace"
-	// CredentialAllow: the Secret exists, and a person allows it to be sent
-	// where the object sends it.
-	CredentialAllow = "allow"
+	// CredentialDestinationsMissing: the Secret exists, and its entry in the
+	// namespace's credential-destinations list lacks a destination the object
+	// sends it to; a person adds the destinations on credential-api's page.
+	CredentialDestinationsMissing = "destinationsMissing"
 )
 
 var secretGVR = schema.GroupVersionResource{Version: "v1", Resource: "secrets"}
@@ -45,11 +46,11 @@ type Credential struct {
 	Key    string `json:"key"`
 	// Committed means a pull request exists, without asserting a live value.
 	State string `json:"state"`
-	// FormURL is credential-api's page of the open operation; it grants no
-	// authority: the page signs the person in.
-	FormURL string `json:"formUrl,omitempty"`
+	// Elicitation is the URL mode elicitation of the open credential-api
+	// operation, while the write is pending.
+	Elicitation *Elicitation `json:"elicitation,omitempty"`
 	// Next tells the person what to do when the value is missing, to be
-	// replaced or to be allowed a destination.
+	// replaced or its destinations are missing.
 	Next string `json:"next,omitempty"`
 
 	// exists says the Secret exists, whatever State the caller asked for.
@@ -155,10 +156,25 @@ func credentialSecretWrite(ns, name, op string, data map[string]any) write {
 	return write{gvr: secretGVR, kind: kindSecret, op: op, obj: secret.Object, ns: ns, name: name, what: "credential Secret " + ns + "/" + name, reason: wayOrganizationAdmin(ns)}
 }
 
+// ElicitationModeURL is the mode of a URL mode elicitation.
+const ElicitationModeURL = "url"
+
+// Elicitation is an MCP URL mode elicitation, with the fields and names of
+// ElicitRequestURLParams (MCP 2025-11-25, client/elicitation): the page of a
+// credential-api operation, which signs the person in; the URL grants no
+// authority. A client without URL elicitation offers it to the person from
+// the tool result.
+type Elicitation struct {
+	Mode          string `json:"mode"`
+	ElicitationID string `json:"elicitationId"`
+	URL           string `json:"url"`
+	Message       string `json:"message"`
+}
+
 // NeedsInput reports whether a person has to act on credential-api's page
 // of an open operation.
 func (c Credential) NeedsInput() bool {
-	return c.FormURL != "" && (c.State == CredentialMissing || c.State == CredentialReplace || c.State == CredentialAllow)
+	return c.Elicitation != nil && (c.State == CredentialMissing || c.State == CredentialReplace || c.State == CredentialDestinationsMissing)
 }
 
 // next words what to do about c for the objects users ("ModelConfig claude")

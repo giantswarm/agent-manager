@@ -9,6 +9,18 @@ renames each `Next` to its version.
 
 ## Next — credentials entered on credential-api
 
+**Breaking.** Take this major only with the agent-platform chart that wires
+credential-api and a developer portal that opens credential-api's page, not
+through a version range.
+
+- **Pending credential answers follow MCP's URL elicitation.** A pending
+  credential carries `credentials[].elicitation` (`mode`, `elicitationId`,
+  `url`, `message`, as MCP's URL mode elicitation) in place of
+  `credentials[].formUrl`, the top-level `credentialOperation` and
+  `elicitationId`, and `credentials[].inputFormat`. A credential whose
+  destinations the namespace's list lacks has state `destinationsMissing`.
+  The error code `credential_operation_other_login` is gone: credential-api's
+  page refuses another person.
 - **`credentials.apiURL` replaces `credentials.uiURL`.** Set it to
   credential-api's manager API and bind agent-manager's ServiceAccount to
   `credential-api:manager`; the agent-platform chart does both.

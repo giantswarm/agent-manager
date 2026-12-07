@@ -47,20 +47,28 @@ func (t *orgTools) runWrite(fn func(context.Context, mcp.CallToolRequest) (*orga
 			delete(bound, argRequestID)
 			req.Params.Arguments = bound
 		}
+		// The operation is bound to the person and the OAuth client, not to
+		// the MCP session: a client that reconnects finds the same operation
+		// (MCP 2025-11-25, client/elicitation: bind elicitation requests to
+		// the client and user identity, not to session IDs).
 		clientID := ""
 		if user := agents.User(ctx); user != nil {
 			clientID = user.ClientID
-		}
-		if session := mcpserver.ClientSessionFromContext(ctx); session != nil {
-			clientID += "/" + session.SessionID()
 		}
 		ctx = organizations.ContextWithCredentialRequest(ctx, req.Params.Name, string(arguments), clientID)
 		res, err := fn(ctx, req)
 		if err != nil {
 			return errResult(err), nil
 		}
-		if res.Pending {
-			if response, ok := req.Params.InputResponses[credentialInputPrefix+res.CredentialOperation]; ok {
+		var pending *organizations.Elicitation
+		for _, c := range res.Credentials {
+			if c.NeedsInput() {
+				pending = c.Elicitation
+				break
+			}
+		}
+		if pending != nil {
+			if response, ok := req.Params.InputResponses[credentialInputPrefix+pending.ElicitationID]; ok {
 				if response.DecodeFor(mcp.MethodElicitationCreate) != nil {
 					return errResult(errCredentialBody), nil
 				}
@@ -69,29 +77,20 @@ func (t *orgTools) runWrite(fn func(context.Context, mcp.CallToolRequest) (*orga
 				}
 			}
 		}
-		if res.DryRun || !clientSupportsURLElicitation(ctx) {
+		if pending == nil || res.DryRun || !clientSupportsURLElicitation(ctx) {
 			return credentialResult(ctx, res)
 		}
-		var elicitation *mcp.ElicitationParams
-		for _, c := range res.Credentials {
-			if c.NeedsInput() {
-				elicitation = &mcp.ElicitationParams{
-					Mode:          mcp.ElicitationModeURL,
-					Message:       credentialInputMessage(res, c),
-					URL:           c.FormURL,
-					ElicitationID: res.CredentialOperation,
-				}
-				break
-			}
-		}
-		if elicitation == nil {
-			return credentialResult(ctx, res)
+		elicitation := mcp.ElicitationParams{
+			Mode:          mcp.ElicitationModeURL,
+			Message:       pending.Message,
+			URL:           pending.URL,
+			ElicitationID: pending.ElicitationID,
 		}
 		if mcp.IsModernProtocol(mcpserver.RequestProtocolVersion(ctx)) {
-			return mcpserver.NewInputRequestBuilder("").Elicit(credentialInputPrefix+res.CredentialOperation, *elicitation).ToolResult(), nil
+			return mcpserver.NewInputRequestBuilder("").Elicit(credentialInputPrefix+pending.ElicitationID, elicitation).ToolResult(), nil
 		}
-		t.notifyCredentialComplete(ctx, res.CredentialOperation)
-		return nil, mcp.URLElicitationRequiredError{Elicitations: []mcp.ElicitationParams{*elicitation}}
+		t.notifyCredentialComplete(ctx, pending.ElicitationID)
+		return nil, mcp.URLElicitationRequiredError{Elicitations: []mcp.ElicitationParams{elicitation}}
 	}
 }
 
@@ -100,16 +99,6 @@ func elicitationAction(response *mcp.ElicitationResult) mcp.ElicitationResponseA
 		return ""
 	}
 	return response.Action
-}
-
-func credentialInputMessage(res *organizations.ResourceResult, c organizations.Credential) string {
-	switch {
-	case c.State == organizations.CredentialAllow:
-		return fmt.Sprintf("Allow credential %s to be sent where %s %s sends it, on credential-api's page.", c.Secret, res.Kind, res.Name)
-	case res.Kind == organizations.KindCredential:
-		return fmt.Sprintf("Enter a new value of credential %s on credential-api's page, which lists every object that uses it.", c.Secret)
-	}
-	return fmt.Sprintf("Enter the credential that %s %s uses on credential-api's page.", res.Kind, res.Name)
 }
 
 // credentialResult answers a credential write as the tools' outputSchema
@@ -126,8 +115,8 @@ func credentialResult(ctx context.Context, res *organizations.ResourceResult) (*
 		return result, nil
 	}
 	for _, c := range res.Credentials {
-		if c.FormURL != "" {
-			link := mcp.NewResourceLink(c.FormURL, "credential-api", credentialInputMessage(res, c), "text/html")
+		if c.Elicitation != nil {
+			link := mcp.NewResourceLink(c.Elicitation.URL, "credential-api", c.Elicitation.Message, "text/html")
 			link.Annotations = &mcp.Annotations{Audience: []mcp.Role{mcp.RoleUser}}
 			result.Content = append(result.Content, link)
 		}

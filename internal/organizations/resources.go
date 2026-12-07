@@ -87,13 +87,12 @@ type ResourceResult struct {
 	// Credentials are the credential Secrets the object names, by
 	// reference, with what to do about a missing one.
 	Credentials []Credential `json:"credentials,omitempty"`
-	// CredentialOperation is the open credential-api operation the write
-	// waits for, while Pending.
-	CredentialOperation string `json:"credentialOperation,omitempty"`
-	Pending             bool   `json:"pending,omitempty"`
-	Note                string `json:"note,omitempty"`
-	DryRun              bool   `json:"dryRun,omitempty"`
-	RequestedBy         string `json:"requestedBy,omitempty"`
+	// Pending: the write waits for a person on the elicitation of one of
+	// Credentials; nothing was written.
+	Pending     bool   `json:"pending,omitempty"`
+	Note        string `json:"note,omitempty"`
+	DryRun      bool   `json:"dryRun,omitempty"`
+	RequestedBy string `json:"requestedBy,omitempty"`
 	// Commit is the pull request of a write in mode commit.
 	Commit *CommitResult `json:"commit,omitempty"`
 }
@@ -419,7 +418,7 @@ func (s *Service) doubleMarkNote(ctx context.Context, c kube.Client, gvr schema.
 }
 
 func (s *Service) logModelWritten(ctx context.Context, req ModelRequest, res *ResourceResult, obj *unstructured.Unstructured) {
-	if req.DryRun || res.Commit != nil || res.CredentialOperation != "" {
+	if req.DryRun || res.Commit != nil || res.Pending {
 		return
 	}
 	s.log.Info("organization model written", agents.UserAttr(ctx), fieldNamespace, res.Namespace, "name", req.Name, "created", res.Created, "default", agents.IsMarkedDefault(obj), "credential", !req.NoCredential)
@@ -871,7 +870,7 @@ func (s *Service) SetConnector(ctx context.Context, req ConnectorRequest) (*Reso
 	if err = s.landResource(ctx, w, []write{wr}, res, "connector-"+req.Name, "chore(organizations): set connector "+req.Name); err != nil {
 		return nil, createOnly(err, req.Create, "RemoteMCPServer", ns, req.Name)
 	}
-	if !req.DryRun && res.Commit == nil && res.CredentialOperation == "" {
+	if !req.DryRun && res.Commit == nil && !res.Pending {
 		s.log.Info("organization connector written", agents.UserAttr(ctx), fieldNamespace, ns, "name", req.Name, "created", res.Created)
 	}
 	return res, nil
@@ -1088,7 +1087,7 @@ func (s *Service) SetEgressPolicy(ctx context.Context, req EgressRequest) (*Reso
 	if err = s.landResource(ctx, w, []write{wr}, res, "egress-"+req.Name, "chore(organizations): set egress policy "+req.Name); err != nil {
 		return nil, createOnly(err, req.Create, "EgressPolicy", ns, req.Name)
 	}
-	if !req.DryRun && res.Commit == nil && res.CredentialOperation == "" {
+	if !req.DryRun && res.Commit == nil && !res.Pending {
 		s.log.Info("organization egress policy written", agents.UserAttr(ctx), fieldNamespace, ns, "name", req.Name, "created", res.Created)
 	}
 	return res, nil

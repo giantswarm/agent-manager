@@ -172,7 +172,7 @@ func TestSetEgressCreateRefusesAnObjectMadeWhileTheCredentialWasEntered(t *testi
 	require.False(t, failed, text)
 	var result organizations.ResourceResult
 	require.NoError(t, json.Unmarshal([]byte(text), &result))
-	require.NotEmpty(t, result.CredentialOperation, text)
+	require.True(t, result.Pending, text)
 	_, err := fixture.dyn.Resource(subject.gvr).Namespace(orgNS).Create(t.Context(), subject.existing(), metav1.CreateOptions{})
 	require.NoError(t, err)
 	before := subject.spec(t, fixture)

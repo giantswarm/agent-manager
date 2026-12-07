@@ -275,7 +275,7 @@ func TestInstallationCredentialWritesOnlyOwnedSecrets(t *testing.T) {
 	require.False(t, failed, answer)
 	var result organizations.ResourceResult
 	require.NoError(t, json.Unmarshal([]byte(answer), &result))
-	require.Empty(t, result.CredentialOperation)
+	require.False(t, result.Pending)
 	require.NotNil(t, fixture.get(t, mcGVR, "kagent", "gitops-model"))
 
 	answer, failed = fixture.call(t, ToolReplaceOrganizationCredential, map[string]any{"secret": "kagent-vertex-credentials", "key": "credentials.json"}) // #nosec G101 -- Secret and key names, no value.
@@ -309,7 +309,7 @@ func TestOrganizationModelsRefuseInstallationSettings(t *testing.T) {
 	}
 	fixture := newOrgFixture(t)
 	result := prepareModelOperation(t, fixture, map[string]any{"endpoint": "", "insecureSkipTLSVerify": false, "noCredential": false})
-	require.NotEmpty(t, result.CredentialOperation)
+	require.True(t, result.Pending)
 }
 
 func TestOrganizationModelInsecureSkipTLSVerifyFalseClearsDisableVerify(t *testing.T) {
@@ -352,7 +352,7 @@ func TestInstallationKeylessModelProviderChangeAsksForACredential(t *testing.T) 
 	require.False(t, failed, answer)
 	var result organizations.ResourceResult
 	require.NoError(t, json.Unmarshal([]byte(answer), &result))
-	require.NotEmpty(t, result.CredentialOperation, answer)
+	require.True(t, result.Pending, answer)
 	require.Equal(t, organizations.CredentialPrefix+"modelconfig-local", result.Credentials[0].Secret)
 	provider, _, _ := unstructured.NestedString(fixture.get(t, mcGVR, "kagent", "local").Object, "spec", "provider")
 	require.Equal(t, "Ollama", provider)
@@ -417,7 +417,7 @@ func TestKeylessEditsOpenAFormOutsideInstallationModels(t *testing.T) {
 			require.False(t, failed, answer)
 			var result organizations.ResourceResult
 			require.NoError(t, json.Unmarshal([]byte(answer), &result))
-			require.NotEmpty(t, result.CredentialOperation, answer)
+			require.True(t, result.Pending, answer)
 			require.Equal(t, organizations.CredentialPrefix+"modelconfig-claude", result.Credentials[0].Secret)
 			stored := fixture.get(t, mcGVR, test.namespace, "claude")
 			secret, _, _ := unstructured.NestedString(stored.Object, "spec", "apiKeySecret")

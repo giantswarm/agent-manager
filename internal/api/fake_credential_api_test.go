@@ -26,6 +26,8 @@ import (
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	dynamicfake "k8s.io/client-go/dynamic/fake"
 	k8stesting "k8s.io/client-go/testing"
+
+	"github.com/giantswarm/agent-manager/internal/organizations"
 )
 
 var configMapGVR = schema.GroupVersionResource{Version: "v1", Resource: "configmaps"}
@@ -377,4 +379,17 @@ func egressPolicy(name string, destinations ...any) *unstructured.Unstructured {
 // destinationsOnly is an update without fields: it keeps the Secret's value.
 func destinationsOnly(request client.Request) bool {
 	return request.Verb == client.VerbUpdate && len(request.Fields.Properties) == 0
+}
+
+// pendingElicitation is the elicitation of result's credential that waits for
+// a person; it fails the test when none does.
+func pendingElicitation(t *testing.T, result organizations.ResourceResult) *organizations.Elicitation {
+	t.Helper()
+	for _, credential := range result.Credentials {
+		if credential.Elicitation != nil {
+			return credential.Elicitation
+		}
+	}
+	require.Fail(t, "no credential waits for a person")
+	return nil
 }

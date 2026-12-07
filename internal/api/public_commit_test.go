@@ -221,7 +221,7 @@ func TestEveryPublicWriteInCommitModeLandsInThePublicPath(t *testing.T) {
 			if tc.save {
 				var prepared organizations.ResourceResult
 				require.NoError(t, json.Unmarshal([]byte(text), &prepared))
-				require.NotEmpty(t, prepared.CredentialOperation, text)
+				require.True(t, prepared.Pending, text)
 				f.credentials.save(t, f.dyn, "synthetic-credential")
 				text, isErr = f.call(t, tc.tool, args)
 				require.False(t, isErr, text)

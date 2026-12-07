@@ -48,7 +48,7 @@ func TestSetModelRefusesAProviderChangeThatKeepsTheSecret(t *testing.T) {
 			require.True(t, strings.HasPrefix(text, "conflict:"), text)
 			require.Contains(t, text, "new credentialSecret")
 			require.Contains(t, text, "new model")
-			require.NotContains(t, text, "credentialOperation")
+			require.NotContains(t, text, `"elicitation":`)
 			require.Equal(t, "Anthropic", liveModelField(t, fixture, "provider"))
 			require.Equal(t, "m", liveModelField(t, fixture, "model"))
 			require.Zero(t, consumerWrites(fixture))

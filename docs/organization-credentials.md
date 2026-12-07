@@ -13,12 +13,12 @@ A model or egress write first dry-runs its objects as the caller, so admission
 refuses a bad write before anyone is asked for a value. Then, for each
 credential the objects name:
 
-| Credential | What the person does on credential-api's page |
-|---|---|
-| Does not exist, and the namespace's `credential-destinations` list allows another credential for every destination of the objects | Nothing: the objects name that credential instead |
-| Does not exist | Enters a new one (verb `create`); credential-api names it `tenant-credential-<kind>-<name>-<suffix>` |
-| Exists, `replace_organization_credential`, or its model reports the key missing | Enters a new value (verb `update`); the credential keeps where it is already sent |
-| Exists, and the list lacks a destination of the objects | Allows the credential to be sent there (verb `update`, no value) |
+| Credential | `credentials[].state` | What the person does on credential-api's page |
+|---|---|---|
+| Does not exist, and the namespace's `credential-destinations` list allows another credential for every destination of the objects | `present` | Nothing: the objects name that credential instead |
+| Does not exist | `missing` | Enters a new one (verb `create`); credential-api names it `tenant-credential-<kind>-<name>-<suffix>` |
+| Exists, `replace_organization_credential`, or its model reports the key missing | `replace` or `missing` | Enters a new value (verb `update`); the credential keeps where it is already sent |
+| Exists, and the list lacks a destination of the objects | `destinationsMissing` | Adds the destinations to the credential's entry (verb `update`, no value) |
 
 agent-manager opens the operation through
 [`credential-api/client`](https://github.com/giantswarm/credential-api/tree/main/client),
@@ -30,12 +30,17 @@ them (defaults included). The call then answers pending, writing nothing:
 
 - A client that declared URL elicitation gets the operation's page as one
   ([MCP 2025-11-25](https://modelcontextprotocol.io/specification/2025-11-25/client/elicitation):
-  `-32042`; [2026-07-28](https://modelcontextprotocol.io/specification/2026-07-28/client/elicitation):
-  `input_required`). Any other gets the result with the page as a
+  `-32042`, then `notifications/elicitation/complete` once the person saved;
+  [2026-07-28](https://modelcontextprotocol.io/specification/2026-07-28/client/elicitation):
+  `input_required`). Any other gets the result, in which
+  `credentials[].elicitation` is the same URL mode elicitation
+  (`mode`, `elicitationId`, `url`, `message`), with the page as a
   `resource_link` for the person and in `credentials[].next`.
 - The page signs the person in and accepts only the person who started the
   call. The link grants no authority. A delegated caller cannot open an
-  operation.
+  operation. The operation is bound to the person (issuer and subject), the
+  OAuth client, the tool and its arguments, not to the MCP session, so a
+  client that reconnects finds the same operation.
 - The client repeats the call with the same arguments. Optional `requestId`
   distinguishes intentional repeats; a cancelled or uncertain operation needs a
   new one. Once the person saved, the repeated call writes the objects, naming
@@ -50,6 +55,22 @@ credential-api nor the destination admission policy knows `RemoteMCPServer`
 (giantswarm/giantswarm#39284). A connector may name an existing Secret.
 Without `--credential-api-url` every write that needs a person is refused with
 `unsupported`.
+
+## Terms
+
+These are credential-api's terms; no standard defines them.
+
+- **Destination**: where an object sends a credential, as the destination
+  admission policy compares it. It is an opaque string: the origin of an
+  HTTPS address (`https://api.github.com`), `provider:<Name>` or
+  `endpoint:<organization>`. OAuth's `aud` claim and RFC 8707 resource
+  indicators restrict tokens an authorization server issues, not static keys,
+  so they are not used.
+- **Consumer**: an object that references a credential Secret and sends it to
+  destinations (a ModelConfig or an EgressPolicy).
+- **Destination list**: the namespace's `credential-destinations` ConfigMap,
+  one entry per credential Secret listing the destinations it may be sent to.
+  Admission refuses an object that sends a credential elsewhere.
 
 ## Apply and commit mode
 

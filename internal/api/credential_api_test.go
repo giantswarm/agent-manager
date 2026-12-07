@@ -62,11 +62,11 @@ func TestANewCredentialIsEnteredOnCredentialAPIsPageThenTheObjectIsWritten(t *te
 	require.Equal(t, "string", request.Fields.Properties["apiKey"].Type)
 	require.True(t, request.Fields.Properties["apiKey"].WriteOnly)
 	operation := fixture.credentials.pending(t)
-	require.Equal(t, operation.status.ID, result.CredentialOperation)
-	require.Equal(t, operation.status.URL, result.Credentials[0].FormURL)
+	require.Equal(t, operation.status.ID, pendingElicitation(t, result).ElicitationID)
+	require.Equal(t, operation.status.URL, result.Credentials[0].Elicitation.URL)
 
 	again := prepareModelOperation(t, fixture, nil)
-	require.Equal(t, result.CredentialOperation, again.CredentialOperation, "the repeated call finds the same operation")
+	require.Equal(t, pendingElicitation(t, result).ElicitationID, pendingElicitation(t, again).ElicitationID, "the repeated call finds the same operation")
 	require.Nil(t, fixture.get(t, mcGVR, orgNS, "claude"))
 
 	_, saved := saveAndRepeat(t, fixture, "synthetic-value", ToolSetOrganizationModel, modelArguments(nil))
@@ -107,7 +107,7 @@ func TestANewCredentialInCommitModeLandsInOnePullRequest(t *testing.T) {
 		require.NotContains(t, string(raw), "synthetic-value")
 	}
 	require.Contains(t, commitFiles(t, mustJSON(t, saved)), secretFile)
-	require.Equal(t, []string{result.CredentialOperation}, fixture.credentials.acked)
+	require.Equal(t, []string{pendingElicitation(t, result).ElicitationID}, fixture.credentials.acked)
 	require.Nil(t, fixture.get(t, mcGVR, orgNS, "claude"), "nothing live")
 	requireNoSecret(t, fixture, newModelCredential)
 }
@@ -211,7 +211,7 @@ func TestAnExistingCredentialIsAllowedForANewDestination(t *testing.T) {
 	seedUsableSecret(t, fixture, "tenant-credential-shared", "apiKey", "provider:OpenAI")
 	arguments := modelArguments(map[string]any{"credentialSecret": sharedSecret})
 	result := prepareModelOperation(t, fixture, arguments)
-	require.Equal(t, organizations.CredentialAllow, result.Credentials[0].State)
+	require.Equal(t, organizations.CredentialDestinationsMissing, result.Credentials[0].State)
 	require.Contains(t, result.Credentials[0].Next, "allow credential tenant-credential-shared")
 	require.Nil(t, fixture.get(t, mcGVR, orgNS, "claude"))
 

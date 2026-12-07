@@ -273,12 +273,12 @@ func TestCredentialFallbackAndDryRun(t *testing.T) {
 	fixture := newOrgFixture(t)
 	result := prepareModelOperation(t, fixture, nil)
 	require.True(t, result.Pending)
-	require.NotEmpty(t, result.Credentials[0].FormURL)
+	require.NotNil(t, result.Credentials[0].Elicitation)
 	require.Contains(t, result.Credentials[0].Next, "Never send a value")
 	fixture = newOrgFixture(t)
 	text, failed := fixture.call(t, ToolSetOrganizationModel, map[string]any{"organization": "payments", "name": "claude", "provider": "Anthropic", "model": "claude-sonnet-4-6", "dryRun": true})
 	require.False(t, failed, text)
-	require.NotContains(t, text, "credentialOperation")
+	require.NotContains(t, text, `"elicitation":`)
 	require.Nil(t, fixture.get(t, mcGVR, orgNS, "claude"))
 }
 
@@ -290,13 +290,16 @@ func TestCredentialWithoutURLElicitationIsAStructuredResultWithAResourceLink(t *
 		ensureDestinationLists(t, fixture)
 		structured, content := structuredCredentialResult(t, fixture, arguments)
 		credential := structured["credentials"].([]any)[0].(map[string]any)
-		formURL := credential["formUrl"].(string)
-		require.Equal(t, fixture.credentials.pending(t).status.URL, formURL)
-		require.Contains(t, credential["next"], formURL)
+		elicitation := credential["elicitation"].(map[string]any)
+		operation := fixture.credentials.pending(t)
+		require.Equal(t, map[string]any{"mode": "url", "elicitationId": operation.status.ID, "url": operation.status.URL, "message": elicitation["message"]}, elicitation, "the shape of MCP's ElicitRequestURLParams")
+		require.NotEmpty(t, elicitation["message"])
+		pageURL := elicitation["url"].(string)
+		require.Contains(t, credential["next"], pageURL)
 		require.Len(t, content, 2)
 		link := content[1].(map[string]any)
 		require.Equal(t, "resource_link", link["type"])
-		require.Equal(t, formURL, link["uri"])
+		require.Equal(t, pageURL, link["uri"])
 		require.Equal(t, map[string]any{"audience": []any{"user"}}, link["annotations"])
 	})
 
@@ -376,7 +379,7 @@ func prepareModelOperation(t *testing.T, fixture *orgFixture, extra map[string]a
 	require.False(t, failed, text)
 	var result organizations.ResourceResult
 	require.NoError(t, json.Unmarshal([]byte(text), &result))
-	require.NotEmpty(t, result.CredentialOperation, text)
+	require.True(t, result.Pending, text)
 	return result
 }
 
@@ -402,4 +405,23 @@ func TestCredentialWriteToolsDeclareTheirOutputSchema(t *testing.T) {
 	for _, name := range []string{ToolSetOrganizationModel, ToolSetOrganizationConnector, ToolSetOrganizationEgress} {
 		require.True(t, declared[name], name)
 	}
+}
+
+// The credential operation is bound to the person and the OAuth client, not
+// to the MCP session: the repeated call from another session, as after a
+// reconnect, finds the same operation instead of opening a second one.
+func TestACredentialOperationOutlivesTheSession(t *testing.T) {
+	fixture := newOrgFixture(t)
+	ensureDestinationLists(t, fixture)
+	arguments := map[string]any{"organization": "payments", "name": "claude", "provider": "Anthropic", "model": "claude-sonnet-4-6"}
+	first, failed := fixture.call(t, ToolSetOrganizationModel, arguments)
+	require.False(t, failed, first)
+	ctx := legacyContext(t, fixture, mcp.ProtocolVersion20250326, false)
+	again := rawCall(t, ctx, fixture.srv, toolCall(ToolSetOrganizationModel, arguments, nil))
+	require.Nil(t, again["error"], again)
+	var opened, reopened organizations.ResourceResult
+	require.NoError(t, json.Unmarshal([]byte(first), &opened))
+	require.NoError(t, json.Unmarshal([]byte(resultText(t, again)), &reopened))
+	require.Equal(t, pendingElicitation(t, opened).ElicitationID, pendingElicitation(t, reopened).ElicitationID)
+	require.Len(t, fixture.credentials.operations, 1)
 }

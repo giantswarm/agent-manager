@@ -51,7 +51,7 @@ func replaceCredential(t *testing.T, fixture *orgFixture, extra map[string]any) 
 	var result organizations.ResourceResult
 	require.NoError(t, json.Unmarshal([]byte(text), &result))
 	require.True(t, result.Pending, text)
-	require.NotEmpty(t, result.CredentialOperation, text)
+	require.True(t, result.Pending, text)
 	return result
 }
 
@@ -114,7 +114,7 @@ func TestReplaceCredentialOpensAReplaceForEveryConsumerAndWritesNoObject(t *test
 	require.Equal(t, sharedSecret, result.Name)
 	require.Len(t, result.Credentials, 1)
 	require.Equal(t, organizations.CredentialReplace, result.Credentials[0].State)
-	require.Equal(t, fixture.credentials.pending(t).status.URL, result.Credentials[0].FormURL)
+	require.Equal(t, fixture.credentials.pending(t).status.URL, result.Credentials[0].Elicitation.URL)
 
 	require.Len(t, fixture.credentials.opened, 1)
 	request := fixture.credentials.opened[0]
@@ -222,7 +222,7 @@ func TestReplaceCredentialRefusals(t *testing.T) {
 			require.True(t, failed, text)
 			require.True(t, strings.HasPrefix(text, scenario.prefix), text)
 			require.Contains(t, text, scenario.contains)
-			require.NotContains(t, text, "credentialOperation")
+			require.NotContains(t, text, `"elicitation":`)
 			require.Empty(t, fixture.credentials.opened)
 			if scenario.seed {
 				require.Equal(t, map[string]any{"token": encoded(liveValue)}, secretData(t, fixture, sharedSecret))
@@ -287,7 +287,7 @@ func TestReplaceCredentialCommitsTheSecretOnly(t *testing.T) {
 	for _, raw := range head {
 		require.NotContains(t, string(raw), "rotated-value")
 	}
-	require.Equal(t, []string{result.CredentialOperation}, fixture.credentials.acked)
+	require.Equal(t, []string{pendingElicitation(t, result).ElicitationID}, fixture.credentials.acked)
 	require.Zero(t, consumerWrites(fixture))
 }
 
@@ -363,7 +363,7 @@ func TestReplaceCredentialCommitRefusesALiveConsumer(t *testing.T) {
 	require.True(t, failed, text)
 	require.True(t, strings.HasPrefix(text, "conflict:"), text)
 	require.Contains(t, text, "EgressPolicy "+orgNS+"/github was written live")
-	require.NotContains(t, text, "credentialOperation")
+	require.NotContains(t, text, `"elicitation":`)
 	require.Empty(t, fixture.credentials.opened)
 	require.Empty(t, forge.PullRequests())
 }

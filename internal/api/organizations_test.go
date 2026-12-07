@@ -749,8 +749,9 @@ func TestCredentialsAreReferencesOnly(t *testing.T) {
 	require.False(t, isErr, text)
 	cred := decode(t, text)["credentials"].([]any)[0].(map[string]any)
 	assert.Equal(t, organizations.CredentialMissing, cred["state"])
-	assert.Equal(t, f.credentials.pending(t).status.URL, cred["formUrl"])
-	assert.Contains(t, cred["next"], cred["formUrl"])
+	elicitation := cred["elicitation"].(map[string]any)
+	assert.Equal(t, f.credentials.pending(t).status.URL, elicitation["url"])
+	assert.Contains(t, cred["next"], elicitation["url"])
 
 	seedSecret(t, f, "tenant-credential-gh", "token")
 	text, isErr = f.call(t, ToolSetOrganizationConnector, map[string]any{"organization": "payments", "name": "gh", "url": "https://mcp.github.example/mcp", "credentialHeader": "Authorization", "credentialSecret": "tenant-credential-gh"}) // #nosec G101 -- a Secret's name, not a credential
