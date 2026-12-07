@@ -646,8 +646,10 @@ func (s *Service) receiveFile(ctx context.Context, w *contentWriter, status clie
 	return nil
 }
 
-// credentialFields asks for every key the uses read, key at least: a Google
-// service account key file for a Vertex AI model, a text value otherwise.
+// credentialFields asks for every key the uses read, key at least: for a
+// Vertex AI model a Google service account key, a JSON document the person
+// uploads (a string with contentMediaType, JSON Schema 2020-12), a text value
+// otherwise.
 // credential-api checks only that the key file is JSON; the model's provider
 // checks the key when it is used.
 func credentialFields(key string, uses []credentialUse) client.Fields {
@@ -656,7 +658,7 @@ func credentialFields(key string, uses []credentialUse) client.Fields {
 		field := fields.Properties[name]
 		field.WriteOnly = true
 		if keyFile {
-			field.Type, field.Title, field.MaxLength = "file", "Google service account key", 64*1024
+			field.Type, field.Title, field.MaxLength = "string", "Google service account key", 64*1024
 			field.ContentMediaType = client.MediaTypeJSON
 		} else if field.Type == "" {
 			field.Type, field.Title = "string", name

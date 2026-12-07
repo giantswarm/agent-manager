@@ -105,7 +105,7 @@ func requireGoogleKeyFileField(t *testing.T, request client.Request, key string)
 	t.Helper()
 	field, ok := request.Fields.Properties[key]
 	require.True(t, ok, "field %s of %v", key, request.Fields)
-	require.Equal(t, "file", field.Type)
+	require.Equal(t, "string", field.Type)
 	require.Equal(t, client.MediaTypeJSON, field.ContentMediaType)
 	require.True(t, field.WriteOnly)
 	require.Contains(t, request.Fields.Required, key)
