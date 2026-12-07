@@ -72,6 +72,8 @@ func TestANewCredentialIsEnteredOnCredentialAPIsPageThenTheObjectIsWritten(t *te
 	_, saved := saveAndRepeat(t, fixture, "synthetic-value", ToolSetOrganizationModel, modelArguments(nil))
 	require.Equal(t, newModelCredential, saved.Credentials[0].Secret)
 	require.Equal(t, organizations.CredentialPresent, saved.Credentials[0].State)
+	require.Empty(t, saved.Credentials[0].Next, "a saved credential asks nothing of the person")
+	require.Nil(t, saved.Credentials[0].Elicitation)
 	require.Equal(t, newModelCredential, liveAPIKeySecret(t, fixture, orgNS))
 	require.Equal(t, []string{"provider:Anthropic"}, listEntry(t, fixture, orgNS, newModelCredential))
 }
@@ -176,6 +178,7 @@ func TestANewCredentialReusesAListedCredentialThatAllowsItsDestinations(t *testi
 	require.False(t, result.Pending, text)
 	require.Equal(t, "tenant-credential-shared", result.Credentials[0].Secret)
 	require.Equal(t, organizations.CredentialPresent, result.Credentials[0].State)
+	require.Empty(t, result.Credentials[0].Next, "a reused credential asks nothing of the person")
 	require.Empty(t, fixture.credentials.opened)
 	require.Equal(t, "tenant-credential-shared", liveAPIKeySecret(t, fixture, orgNS))
 }
