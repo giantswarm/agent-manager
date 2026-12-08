@@ -12,7 +12,7 @@ import (
 	"strings"
 
 	apov1alpha1 "github.com/giantswarm/agent-platform-operator/api/v1alpha1"
-	"github.com/giantswarm/gitops-commit/commit"
+	"github.com/giantswarm/gitops-commit/forge"
 	"github.com/giantswarm/gitops-commit/layout"
 	"github.com/giantswarm/gitops-commit/provenance"
 	orgv1alpha1 "github.com/giantswarm/organization-operator/api/v1alpha1"
@@ -191,7 +191,7 @@ func (s *Service) newCommit(ctx context.Context) (*orgCommit, error) {
 // secret file the repository cannot encrypt with what it lacks, and an
 // object other than a Secret at a secret file's path with how to avoid it.
 func commitError(gh *agents.GitHubUserAccessToken, err error) error {
-	var auth *commit.AuthError
+	var auth *forge.AuthError
 	if errors.As(err, &auth) {
 		return agents.GitHubRefusal(gh, auth)
 	}
@@ -299,7 +299,7 @@ func segment(what, name string) error {
 // carry it.
 func (c *orgCommit) read(ctx context.Context, p string) (*unstructured.Unstructured, error) {
 	raw, err := c.remote.ReadFile(ctx, c.cfg.Objects.Repository, c.cfg.Objects.Branch, p)
-	if errors.Is(err, commit.ErrFileNotFound) {
+	if errors.Is(err, forge.ErrFileNotFound) {
 		return nil, nil
 	}
 	if err != nil {
@@ -320,7 +320,7 @@ func (c *orgCommit) exists(ctx context.Context, p string) (bool, error) {
 // existsAt reports whether ref, a branch or a commit, carries p.
 func (c *orgCommit) existsAt(ctx context.Context, ref, p string) (bool, error) {
 	_, err := c.remote.ReadFile(ctx, c.cfg.Objects.Repository, ref, p)
-	if errors.Is(err, commit.ErrFileNotFound) {
+	if errors.Is(err, forge.ErrFileNotFound) {
 		return false, nil
 	}
 	if err != nil {
@@ -389,7 +389,7 @@ type fileChange struct {
 func (c *orgCommit) open(ctx context.Context, changes []fileChange, object, title, body string, dryRun bool) (*CommitResult, error) {
 	branch := head(object)
 	out := &CommitResult{Repository: c.cfg.Objects.Repository.String(), Base: c.cfg.Objects.Branch, Branch: branch, Author: c.gh.Login, Files: []agents.CommitFile{}, Review: reviewNote}
-	var landed []commit.Change
+	var landed []forge.Change
 	for _, ch := range changes {
 		var opts []layout.Option
 		if replace := slices.Concat(ch.replace, ch.encrypted); len(replace) > 0 {
@@ -398,7 +398,7 @@ func (c *orgCommit) open(ctx context.Context, changes []fileChange, object, titl
 		if len(ch.encrypted) > 0 {
 			opts = append(opts, layout.Encrypted(ch.encrypted...))
 		}
-		change := commit.Change{Location: ch.dir.Location, Files: map[string][]byte{}}
+		change := forge.Change{Location: ch.dir.Location, Files: map[string][]byte{}}
 		// A change of added files alone takes no plan: layout.Build of a
 		// directory without object files would remove its kustomization.yaml.
 		if len(ch.write) > 0 || len(ch.remove) > 0 {
@@ -439,7 +439,7 @@ func (c *orgCommit) open(ctx context.Context, changes []fileChange, object, titl
 				// unchanged file.
 				out.Files = append(out.Files, agents.CommitFile{Path: p, Action: string(layout.Unchanged)})
 				continue
-			case err != nil && !errors.Is(err, commit.ErrFileNotFound):
+			case err != nil && !errors.Is(err, forge.ErrFileNotFound):
 				return nil, commitError(c.gh, err)
 			}
 			change.Files[p] = content
@@ -512,7 +512,7 @@ func (c *orgCommit) open(ctx context.Context, changes []fileChange, object, titl
 // Build's parent step lists dir in, or takes it out of: the objects path
 // and an organization's public path are each applied by a Kustomization of
 // their own, and the kustomization above them never changes.
-func keepAbove(dir layout.Directory, change *commit.Change, files []layout.File) []layout.File {
+func keepAbove(dir layout.Directory, change *forge.Change, files []layout.File) []layout.File {
 	above := path.Join(dir.Directory, layout.KustomizationFile)
 	delete(change.Files, above)
 	return slices.DeleteFunc(slices.Clone(files), func(f layout.File) bool { return f.Path == above })
@@ -524,7 +524,7 @@ func keepAbove(dir layout.Directory, change *commit.Change, files []layout.File)
 // directory (the installation's the objects path, the organization's its
 // content path), and the merge would otherwise leave it a path that does
 // not exist.
-func (c *orgCommit) keepKustomization(ctx context.Context, dir layout.Directory, change *commit.Change, out *CommitResult, dryRun bool) error {
+func (c *orgCommit) keepKustomization(ctx context.Context, dir layout.Directory, change *forge.Change, out *CommitResult, dryRun bool) error {
 	own := path.Join(dir.Path(), layout.KustomizationFile)
 	if content, present := change.Files[own]; !present || content != nil {
 		return nil
@@ -569,7 +569,7 @@ func (c *orgCommit) keepKustomization(ctx context.Context, dir layout.Directory,
 // would fail on a path that does not exist and prune nothing. Flux's
 // generator lists YAML files only, so the marker changes nothing of what it
 // builds.
-func (c *orgCommit) leaveToFlux(ctx context.Context, dir layout.Directory, change *commit.Change, files []layout.File) ([]layout.File, error) {
+func (c *orgCommit) leaveToFlux(ctx context.Context, dir layout.Directory, change *forge.Change, files []layout.File) ([]layout.File, error) {
 	own := path.Join(dir.Path(), layout.KustomizationFile)
 	if i := slices.IndexFunc(files, func(f layout.File) bool { return f.Path == own }); i >= 0 && files[i].Action != layout.Add {
 		return files, nil
@@ -590,7 +590,7 @@ func (c *orgCommit) leaveToFlux(ctx context.Context, dir layout.Directory, chang
 	return append(files, layout.File{Path: marker, Action: layout.Add, Content: content}), nil
 }
 
-// land is commit.Open for the one repository and base of c, with the file
+// land is forge.Open for the one repository and base of c, with the file
 // checks of the write run again on the cut branch before the commit: checks,
 // the checks of the changes (fileChange.check), that the files creates are
 // still absent, and that the files updates are still there (present). Head
@@ -602,44 +602,44 @@ func (c *orgCommit) leaveToFlux(ctx context.Context, dir layout.Directory, chang
 // of an earlier pull request of the object rides along. A refused branch
 // stays as cut, without a commit: the remote deletes no branch, and no later
 // write uses it.
-func (c *orgCommit) land(ctx context.Context, changes []commit.Change, creates []string, updates map[string]string, checks []func(context.Context, string) error, branch, title, body string) (commit.PullRequest, error) {
+func (c *orgCommit) land(ctx context.Context, changes []forge.Change, creates []string, updates map[string]string, checks []func(context.Context, string) error, branch, title, body string) (forge.PullRequest, error) {
 	repo, base := c.cfg.Objects.Repository, c.cfg.Objects.Branch
 	files := map[string][]byte{}
 	for _, ch := range changes {
 		if ch.Location.Repository != repo || ch.Location.Branch != base {
-			return commit.PullRequest{}, commitError(c.gh, fmt.Errorf("%w: %s", commit.ErrConflictingBase, ch.Location.Repository))
+			return forge.PullRequest{}, commitError(c.gh, fmt.Errorf("%w: %s", forge.ErrConflictingBase, ch.Location.Repository))
 		}
 		for p, content := range ch.Files {
 			if _, dup := files[p]; dup {
-				return commit.PullRequest{}, commitError(c.gh, fmt.Errorf("%w: %s %s", commit.ErrDuplicatePath, repo, p))
+				return forge.PullRequest{}, commitError(c.gh, fmt.Errorf("%w: %s %s", forge.ErrDuplicatePath, repo, p))
 			}
 			files[p] = content
 		}
 	}
 	if err := c.remote.CreateBranch(ctx, repo, branch, base); err != nil {
-		return commit.PullRequest{}, commitError(c.gh, err)
+		return forge.PullRequest{}, commitError(c.gh, err)
 	}
 	sha, err := c.remote.Head(ctx, repo, branch)
 	if err != nil {
-		return commit.PullRequest{}, commitError(c.gh, err)
+		return forge.PullRequest{}, commitError(c.gh, err)
 	}
 	for _, check := range checks {
 		if err := check(ctx, sha); err != nil {
-			return commit.PullRequest{}, err
+			return forge.PullRequest{}, err
 		}
 	}
 	if err := c.absent(ctx, sha, creates); err != nil {
-		return commit.PullRequest{}, err
+		return forge.PullRequest{}, err
 	}
 	if err := c.present(ctx, sha, updates); err != nil {
-		return commit.PullRequest{}, err
+		return forge.PullRequest{}, err
 	}
 	if err := c.remote.Commit(ctx, repo, branch, title, files); err != nil {
-		return commit.PullRequest{}, commitError(c.gh, err)
+		return forge.PullRequest{}, commitError(c.gh, err)
 	}
 	pr, err := c.remote.OpenPullRequest(ctx, repo, branch, base, title, body)
 	if err != nil {
-		return commit.PullRequest{}, commitError(c.gh, err)
+		return forge.PullRequest{}, commitError(c.gh, err)
 	}
 	return pr, nil
 }
@@ -702,13 +702,13 @@ func head(object string) string { return agents.Head(object) }
 // openPullRequest finds the open pull request of the object's branch name
 // with the lowest number (agents.PullRequestsOf): on a head of a write, or
 // on the name itself, the head an older agent-manager opened.
-func (c *orgCommit) openPullRequest(ctx context.Context, object string) (commit.PullRequest, bool, error) {
+func (c *orgCommit) openPullRequest(ctx context.Context, object string) (forge.PullRequest, bool, error) {
 	prs, err := agents.PullRequestsOf(ctx, c.remote, c.cfg.Objects.Repository, object)
 	if err != nil {
-		return commit.PullRequest{}, false, commitError(c.gh, err)
+		return forge.PullRequest{}, false, commitError(c.gh, err)
 	}
 	if len(prs) == 0 {
-		return commit.PullRequest{}, false, nil
+		return forge.PullRequest{}, false, nil
 	}
 	return prs[0], true, nil
 }

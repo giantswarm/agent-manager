@@ -7,6 +7,8 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/giantswarm/gitops-commit/target/flux"
+
 	"github.com/giantswarm/gitops-commit/provenance"
 	"github.com/giantswarm/gitops-commit/target"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -21,7 +23,7 @@ import (
 // on the installation (site.flux), each Kustomization and GitRepository once
 // in the request.
 func fluxResolver(st *site) target.Resolver {
-	return target.NewFlux(st.flux)
+	return flux.NewResolver(st.flux)
 }
 
 // notApplied reports whether err is the resolver's answer that Flux does not
@@ -169,7 +171,7 @@ func (s *Service) noNamedTarget(ctx context.Context, st *site, org OrganizationN
 
 // targetLocation is the commit location of t, a target the resolver found.
 func targetLocation(t target.Target) commitLocation {
-	return commitLocation{Location: t.Location, kustomization: t.Kustomization.Namespace + "/" + t.Kustomization.Name, prune: t.Kustomization.Prune}
+	return commitLocation{Location: t.Location, kustomization: t.Controller.Object.GetNamespace() + "/" + t.Controller.Object.GetName(), prune: t.Controller.Prunes}
 }
 
 // sourceRefusalError refuses an object that a Kustomization lists and applies
@@ -196,21 +198,21 @@ func sourceRefusal(ctx context.Context, reader dynamic.Interface, obj *unstructu
 // nonGitSource describes where Flux applies obj from, when err, the
 // resolver's answer for obj, says that the Kustomization its labels name,
 // which lists it, builds from a source that is no GitRepository
-// (provenance.ErrNotGit), such as an OCIRepository or a Bucket: that
+// (flux.ErrNotGit), such as an OCIRepository or a Bucket: that
 // Kustomization and the source's kind, namespace and name, read again with
 // reader, the client that read it for the resolver. ok is false for another
 // err, and where the Kustomization cannot be read again.
 func nonGitSource(ctx context.Context, reader dynamic.Interface, obj *unstructured.Unstructured, err error) (string, bool) {
-	if reader == nil || !errors.Is(err, provenance.ErrNotGit) {
+	if reader == nil || !errors.Is(err, flux.ErrNotGit) {
 		return "", false
 	}
 	labels := obj.GetLabels()
 	namespace, name := labels[KustomizationNamespaceLabel], labels[KustomizationNameLabel]
-	ks, getErr := reader.Resource(target.KustomizationGVR).Namespace(namespace).Get(ctx, name, metav1.GetOptions{})
+	ks, getErr := reader.Resource(flux.KustomizationGVR).Namespace(namespace).Get(ctx, name, metav1.GetOptions{})
 	if getErr != nil {
 		return "", false
 	}
-	var flux provenance.Flux
+	var flux flux.Objects
 	if flux.Add(ks.Object) != nil {
 		return "", false
 	}
@@ -261,12 +263,12 @@ type ownKustomizationRead struct {
 // commit target, still lists obj. Where the ServiceAccount resolves the
 // Kustomization's target, GitRepository included, loc is that target, as for
 // a caller who reads it. A Kustomization that builds from a source that is no
-// GitRepository is the resolver's provenance.ErrNotGit: Flux applies obj from
+// GitRepository is the resolver's flux.ErrNotGit: Flux applies obj from
 // that source. Where the fallback does not hold, the error is the one of
 // reading the organization namespace, if any.
 func (s *Service) ownKustomization(ctx context.Context, st *site, obj *unstructured.Unstructured, err error) (ownKustomizationRead, bool, error) {
 	var own ownKustomizationRead
-	if !refusedRead(err, target.KustomizationGVR) || !(OwnKustomization{Name: st.fluxNS, Namespace: s.cfg.OrganizationsFluxNamespace}).names(obj) {
+	if !refusedRead(err, flux.KustomizationGVR) || !(OwnKustomization{Name: st.fluxNS, Namespace: s.cfg.OrganizationsFluxNamespace}).names(obj) {
 		return own, false, nil
 	}
 	loc, ok, orgErr := s.organizationContent(ctx, st)
@@ -277,7 +279,7 @@ func (s *Service) ownKustomization(ctx context.Context, st *site, obj *unstructu
 	if st.kustomizationReader == nil {
 		return own, true, nil
 	}
-	read, readErr := classifyFlux(target.NewFlux(st.kustomizationReader).ForObject(ctx, obj))
+	read, readErr := classifyFlux(flux.NewResolver(st.kustomizationReader).ForObject(ctx, obj))
 	switch {
 	case read.Unread:
 		return own, true, nil
@@ -298,16 +300,15 @@ func (s *Service) ownKustomization(ctx context.Context, st *site, obj *unstructu
 // a Kustomization: a target the caller names, and an organization's content
 // path found when the caller may not read the organization's Kustomization,
 // stay as they are, and so does a target whose Kustomization the caller may
-// not read. The resolver (gitops-commit v0.13.0) reads the Kustomization but
-// returns neither field, so this reads it again, from the request's first
-// read (fluxReads) and with no second GET. Another failed read is
-// targetError's.
+// not read. commitLocation keeps only the Kustomization's name, so this
+// reads it again, from the request's first read (fluxReads) and with no
+// second GET. Another failed read is targetError's.
 func (s *Service) withKustomization(ctx context.Context, st *site, loc commitLocation) (commitLocation, error) {
 	namespace, name, ok := strings.Cut(loc.kustomization, "/")
 	if !ok {
 		return loc, nil
 	}
-	ks, err := st.flux.Resource(target.KustomizationGVR).Namespace(namespace).Get(ctx, name, metav1.GetOptions{})
+	ks, err := st.flux.Resource(flux.KustomizationGVR).Namespace(namespace).Get(ctx, name, metav1.GetOptions{})
 	switch {
 	case apierrors.IsForbidden(err):
 		return loc, nil
@@ -327,7 +328,7 @@ func (s *Service) withKustomization(ctx context.Context, st *site, loc commitLoc
 
 // refusedRead reports whether err is the API server refusing a read of a gvr
 // object: a Flux Kustomization, not the Namespace or the Kustomization's
-// GitRepository, for target.KustomizationGVR.
+// GitRepository, for flux.KustomizationGVR.
 func refusedRead(err error, gvr schema.GroupVersionResource) bool {
 	var status apierrors.APIStatus
 	if !apierrors.IsForbidden(err) || !errors.As(err, &status) {
@@ -394,7 +395,7 @@ func targetError(err error, way func() targetWay) error {
 // sourceErrors are provenance's answers for a Kustomization whose source gives
 // no commit target: its GitRepository is gone, it is not a GitRepository, it
 // follows no branch, it is not on GitHub, or the path leaves the repository.
-var sourceErrors = []error{provenance.ErrNotFound, provenance.ErrNotGit, provenance.ErrNoBranch, provenance.ErrNotGitHub, provenance.ErrInvalidPath, provenance.ErrUnknownObject}
+var sourceErrors = []error{flux.ErrNotFound, flux.ErrNotGit, provenance.ErrNoBranch, provenance.ErrNotGitHub, provenance.ErrInvalidPath, flux.ErrUnknownObject}
 
 // noCommitSource reports whether err is one of sourceErrors.
 func noCommitSource(err error) bool {
@@ -416,7 +417,7 @@ type fluxOwner struct {
 }
 
 // fluxOwnerOf finds the Kustomization that applies hr: gitops-commit's
-// target.Flux read as the caller, then, where the caller may not read the
+// flux.Resolver read as the caller, then, where the caller may not read the
 // organization's own Kustomization, agent-manager's ServiceAccount
 // (ownKustomization), so that the rule is the same as for a caller who reads
 // it.

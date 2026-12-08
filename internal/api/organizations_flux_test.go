@@ -7,8 +7,9 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/giantswarm/gitops-commit/target/flux"
+
 	"github.com/giantswarm/credential-api/client"
-	"github.com/giantswarm/gitops-commit/target"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -43,8 +44,8 @@ func (f *orgFixture) withKustomizationReader(t *testing.T, reader dynamic.Interf
 // refuseKustomizations makes the API server refuse every read of a Flux
 // Kustomization through dyn, as RBAC refuses an organization's members.
 func refuseKustomizations(dyn *dynamicfake.FakeDynamicClient) {
-	dyn.PrependReactor("get", target.KustomizationGVR.Resource, func(a k8stesting.Action) (bool, runtime.Object, error) {
-		return true, nil, apierrors.NewForbidden(schema.GroupResource{Group: target.KustomizationGVR.Group, Resource: target.KustomizationGVR.Resource}, a.(k8stesting.GetAction).GetName(), errors.New("RBAC: access denied"))
+	dyn.PrependReactor("get", flux.KustomizationGVR.Resource, func(a k8stesting.Action) (bool, runtime.Object, error) {
+		return true, nil, apierrors.NewForbidden(schema.GroupResource{Group: flux.KustomizationGVR.Group, Resource: flux.KustomizationGVR.Resource}, a.(k8stesting.GetAction).GetName(), errors.New("RBAC: access denied"))
 	})
 }
 
@@ -52,7 +53,7 @@ func refuseKustomizations(dyn *dynamicfake.FakeDynamicClient) {
 func kustomizationReads(dyn *dynamicfake.FakeDynamicClient) int {
 	reads := 0
 	for _, action := range dyn.Actions() {
-		if action.GetResource() == target.KustomizationGVR && action.GetVerb() == "get" {
+		if action.GetResource() == flux.KustomizationGVR && action.GetVerb() == "get" {
 			reads++
 		}
 	}
@@ -113,7 +114,7 @@ func TestAnOrganizationObjectsFluxLabelsCountOnlyWhenItsKustomizationListsIt(t *
 			commit: fluxOutcome{"conflict:", "does not list it in its inventory"}},
 		{name: "its Kustomization is gone", claude: labelled(orgNS),
 			setup: func(t *testing.T, f *orgFixture) {
-				require.NoError(t, f.dyn.Tracker().Delete(target.KustomizationGVR, fluxNS, orgNS))
+				require.NoError(t, f.dyn.Tracker().Delete(flux.KustomizationGVR, fluxNS, orgNS))
 			},
 			apply: fluxOutcome{"gitops_owned:", "which does not exist"}, commit: fluxOutcome{"conflict:", "which does not exist"}},
 		{name: "applied from a source that is not git", claude: labelled(orgNS), more: []runtime.Object{notGit},
@@ -219,7 +220,7 @@ func TestAnOrganizationsFluxLabelsCountOnlyWhenItsKustomizationListsIt(t *testin
 			commit: fluxOutcome{"conflict:", "does not list it in its inventory"}},
 		{name: "its Kustomization is gone", unconfirmed: true,
 			setup: func(t *testing.T, f *orgFixture) {
-				require.NoError(t, f.dyn.Tracker().Delete(target.KustomizationGVR, fluxNS, "flux"))
+				require.NoError(t, f.dyn.Tracker().Delete(flux.KustomizationGVR, fluxNS, "flux"))
 			},
 			apply: fluxOutcome{"gitops_owned:", "which does not exist"}, commit: fluxOutcome{"conflict:", "which does not exist"}},
 		{name: "the caller may not read it, the ServiceAccount finds it listed", gitops: "flux",

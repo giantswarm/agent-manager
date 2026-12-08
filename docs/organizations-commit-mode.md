@@ -199,13 +199,12 @@ Secret. Commits, over MCP and REST, use the configured RFC 8693 manager App gran
   before the commit: a kustomization file that reaches the base after the first check
   and before the cut is refused the same way, and the cut branch stays without a commit.
   A dry run reads the base alone.
-- The agent tools hold the path above `agent-manager/` to a similar rule (see "Write
-  modes" in the README): where the content path's kustomization file is a
-  `kustomization.yml` or a `Kustomization`, an agent write in mode commit goes on only
-  when that file lists `agent-manager` in its resources, and it never changes that
-  file. There `delete_agent` of the last agent adds no `.gitkeep`: it keeps
-  `agent-manager/kustomization.yaml` with an empty list, so the directory that the file
-  lists stays, and Flux prunes the HelmRelease.
+- The agent tools edit whichever kustomization file the path above `agent-manager/`
+  has (see "Write modes" in the README): where the content path's kustomization file
+  is a `kustomization.yml` or a `Kustomization`, an agent write in mode commit lists
+  `agent-manager` there, and `delete_agent` of the last agent takes the entry out with
+  the directory, so Flux prunes the HelmRelease. That path keeps its kustomization
+  file, so the delete adds no `.gitkeep`.
 - The admins are not a file of the content path: they are `spec.admins` of the
   organization's file, and agent-platform-operator binds them to `agent-platform:admin`
   in the organization namespace.
@@ -336,8 +335,8 @@ and an organization namespace's object of the same name do not wait for each oth
 - The public path's own kustomization file is held to the rules of the content path's:
   an organization write into a public path whose kustomization file is a
   `kustomization.yml` or a `Kustomization`, or that has more than one kustomization
-  file, is refused (`conflict`), and an agent write is refused unless that file lists
-  `agent-manager`.
+  file, is refused (`conflict`); an agent write lists `agent-manager` in that file, and
+  is refused only where the path has more than one kustomization file.
 - An organization created in mode commit before the public path has no public path
   in git. The first public write creates it with its own file, and the Kustomization
   `public-agents-<name>` builds it from then on; Flux generates its kustomization from

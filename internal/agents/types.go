@@ -17,7 +17,7 @@ import (
 	"errors"
 	"fmt"
 
-	"github.com/giantswarm/gitops-commit/target"
+	"github.com/giantswarm/gitops-commit/target/flux"
 )
 
 // Sentinel errors the API layers map to HTTP statuses and MCP error codes.
@@ -108,7 +108,7 @@ const (
 	// object may set it, so the writes count it only when that Kustomization
 	// lists the object in its inventory (gitOpsRefusal, ownerLocation), and
 	// the views report a release as the writes decide it (ownership).
-	KustomizationNameLabel = target.LabelKustomizeName
+	KustomizationNameLabel = flux.LabelName
 	// PlatformManagedByLabel / PlatformManagedByValue mark a HelmRelease or
 	// an Agent the Agent Platform ships: no write of agent-manager reaches it.
 	PlatformManagedByLabel = "agent-platform.giantswarm.io/managed-by"

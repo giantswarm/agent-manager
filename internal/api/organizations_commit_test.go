@@ -11,9 +11,11 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/giantswarm/gitops-commit/forge/forgetest"
+
 	"filippo.io/age"
 	apov1alpha1 "github.com/giantswarm/agent-platform-operator/api/v1alpha1"
-	"github.com/giantswarm/gitops-commit/commit"
+	"github.com/giantswarm/gitops-commit/forge"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -29,7 +31,7 @@ import (
 	"github.com/giantswarm/agent-manager/internal/tags/tagstest"
 )
 
-var mcRepo = commit.Repository{Owner: "giantswarm", Name: "gazelle-config"}
+var mcRepo = forge.Repository{Owner: "giantswarm", Name: "gazelle-config"}
 
 // The layout the commit-mode tests write against: the installation's
 // Kustomization applies objectsPath, whose kustomization.yaml lists the
@@ -51,7 +53,7 @@ const aboveObjectsContent = "resources:\n  - apps\n"
 // for a fresh age key; no private key is kept and nothing is decrypted.
 func sopsCovering(t *testing.T, pathRegex string) []byte {
 	t.Helper()
-	id, err := age.GenerateX25519Identity()
+	id, err := age.GenerateHybridIdentity()
 	require.NoError(t, err)
 	return []byte("creation_rules:\n  - age: " + id.Recipient().String() + "\n    path_regex: " + pathRegex + "\n    encrypted_regex: ^(data|stringData)$\n")
 }
@@ -59,16 +61,16 @@ func sopsCovering(t *testing.T, pathRegex string) []byte {
 // commitFixture is newOrgFixture with mode commit configured over
 // gitops-commit's fake forge, and a caller who holds a GitHub grant. base
 // seeds the repository's main branch.
-func commitFixture(t *testing.T, base map[string][]byte, objs ...runtime.Object) (*orgFixture, *commit.Fake) {
+func commitFixture(t *testing.T, base map[string][]byte, objs ...runtime.Object) (*orgFixture, *forgetest.Remote) {
 	t.Helper()
 	return commitFixtureWith(t, base, nil, objs...)
 }
 
 // commitFixtureWith is commitFixture whose remote is wrap of the fake forge,
 // when wrap is given: a test steps in between the remote's calls.
-func commitFixtureWith(t *testing.T, base map[string][]byte, wrap func(*commit.Fake) organizations.GitHubRemote, objs ...runtime.Object) (*orgFixture, *commit.Fake) {
+func commitFixtureWith(t *testing.T, base map[string][]byte, wrap func(*forgetest.Remote) organizations.GitHubRemote, objs ...runtime.Object) (*orgFixture, *forgetest.Remote) {
 	t.Helper()
-	fake := commit.NewFake()
+	fake := forgetest.NewRemote()
 	var remoteOf organizations.GitHubRemote = fake
 	if wrap != nil {
 		remoteOf = wrap(fake)
@@ -270,14 +272,14 @@ func TestDeleteOrganizationInCommitModeRemovesThePublicPath(t *testing.T) {
 // Flux's labels, its file is in the objects path, and its content path holds
 // its editors, a model with its credential and a nested directory. Its
 // admins are the operator's binding organization-admins, not a file.
-func gitOrganization(t *testing.T) (*orgFixture, *commit.Fake) {
+func gitOrganization(t *testing.T) (*orgFixture, *forgetest.Remote) {
 	t.Helper()
 	return gitOrganizationWith(t, nil)
 }
 
 // gitOrganizationWith is gitOrganization whose remote is wrap of the fake
 // forge, as commitFixtureWith.
-func gitOrganizationWith(t *testing.T, wrap func(*commit.Fake) organizations.GitHubRemote) (*orgFixture, *commit.Fake) {
+func gitOrganizationWith(t *testing.T, wrap func(*forgetest.Remote) organizations.GitHubRemote) (*orgFixture, *forgetest.Remote) {
 	t.Helper()
 	live := organization("payments", fromGitLabels("flux"))
 	live.SetAnnotations(map[string]string{organizations.PruneAnnotation: organizations.PruneDisabled})
@@ -389,7 +391,7 @@ func TestDeleteOrganizationInCommitModeTakesTwoSteps(t *testing.T) {
 // sign-in.
 func TestTheDeleteInCommitModeReadsNoStatusesOrChecks(t *testing.T) {
 	f, fake := gitOrganization(t)
-	fake.Fail[commit.OpStatus] = &commit.AuthError{Op: commit.OpStatus, Status: http.StatusForbidden}
+	fake.Fail[forge.OpStatus] = &forge.AuthError{Op: forge.OpStatus, Status: http.StatusForbidden}
 	del := func(confirm string) (string, bool) {
 		args := map[string]any{"name": "payments", "mode": "commit"}
 		if confirm != "" {
@@ -418,18 +420,18 @@ func TestTheDeleteInCommitModeReadsNoStatusesOrChecks(t *testing.T) {
 
 	// A refused read of the merged files names the step and the App's
 	// permissions, erases nothing and asks for no new sign-in.
-	fake.Fail[commit.OpMergedFiles] = &commit.AuthError{Op: commit.OpMergedFiles, Status: http.StatusForbidden}
+	fake.Fail[forge.OpMergedFiles] = &forge.AuthError{Op: forge.OpMergedFiles, Status: http.StatusForbidden}
 	text, isErr = del("payments")
 	require.True(t, isErr)
 	assert.True(t, strings.HasPrefix(text, "forbidden:"), text)
-	assert.Contains(t, text, commit.OpMergedFiles)
+	assert.Contains(t, text, forge.OpMergedFiles)
 	assert.Contains(t, text, "permissions")
 	assert.Contains(t, text, "nothing was erased")
 	assert.NotContains(t, text, "core_auth_login")
 	assert.NotContains(t, text, "push")
 	assert.NotNil(t, f.get(t, orgGVR, "", "payments"))
 
-	delete(fake.Fail, commit.OpMergedFiles)
+	delete(fake.Fail, forge.OpMergedFiles)
 	text, isErr = del("payments")
 	require.False(t, isErr, text)
 	assert.Equal(t, true, decode(t, text)["deleted"])
@@ -454,7 +456,7 @@ func TestARestoredFileOpensANewDeleteWhenTheListingKeepsFailing(t *testing.T) {
 	require.Len(t, fake.PullRequests(), 1)
 	first := fake.PullRequests()[0]
 	require.NoError(t, fake.Merge(ctx, first.PullRequest))
-	fake.Fail[commit.OpMergedFiles] = errors.New("list merged files giantswarm/gazelle-config#1: GitHub listed 3000 of 3001 changed files (it lists at most 3000)")
+	fake.Fail[forge.OpMergedFiles] = errors.New("list merged files giantswarm/gazelle-config#1: GitHub listed 3000 of 3001 changed files (it lists at most 3000)")
 
 	erase := map[string]any{"name": "payments", "mode": "commit", "confirm": "payments"}
 	text, isErr = f.call(t, ToolDeleteOrganization, erase)
@@ -481,7 +483,7 @@ func TestARestoredFileOpensANewDeleteWhenTheListingKeepsFailing(t *testing.T) {
 	assert.Equal(t, second.URL, f.get(t, orgGVR, "", "payments").GetAnnotations()[organizations.DeletePullRequestAnnotation])
 
 	// Its files list, and it erases.
-	delete(fake.Fail, commit.OpMergedFiles)
+	delete(fake.Fail, forge.OpMergedFiles)
 	require.NoError(t, fake.Merge(ctx, second.PullRequest))
 	text, isErr = f.call(t, ToolDeleteOrganization, erase)
 	require.False(t, isErr, text)
@@ -567,8 +569,8 @@ type refusedErase struct {
 	name string
 	// edit changes the delete pull request's branch before the merge, and
 	// receives the main branch's file content.
-	edit  func(t *testing.T, fake *commit.Fake, head string, file []byte)
-	after func(t *testing.T, fake *commit.Fake)
+	edit  func(t *testing.T, fake *forgetest.Remote, head string, file []byte)
+	after func(t *testing.T, fake *forgetest.Remote)
 	want  []string
 	// notWant must not be in the answer.
 	notWant []string
@@ -584,7 +586,7 @@ type refusedErase struct {
 func siblingOverlay(title, name string, overlay map[string]string, why string) refusedErase {
 	return refusedErase{
 		name: title,
-		edit: func(t *testing.T, fake *commit.Fake, head string, _ []byte) {
+		edit: func(t *testing.T, fake *forgetest.Remote, head string, _ []byte) {
 			doc := orgDocument(t)
 			require.NoError(t, unstructured.SetNestedField(doc, name, "metadata", "name"))
 			org, err := yaml.Marshal(doc)
@@ -611,7 +613,7 @@ func siblingOverlay(title, name string, overlay map[string]string, why string) r
 func leavingOverlay(title string, overlay map[string]string, entry string) refusedErase {
 	return refusedErase{
 		name: title,
-		edit: func(t *testing.T, fake *commit.Fake, head string, file []byte) {
+		edit: func(t *testing.T, fake *forgetest.Remote, head string, file []byte) {
 			files := map[string][]byte{
 				// Changed, so that the move is not a rename.
 				"shared/orgs/payments.yaml":      append([]byte("# shared\n"), file...),
@@ -723,10 +725,10 @@ func TestAMergedDeleteThatDidNotRemoveTheFileErasesNothing(t *testing.T) {
 	for _, tc := range []refusedErase{
 		{
 			name: "the removal was reverted and another merge removed the file",
-			edit: func(t *testing.T, fake *commit.Fake, head string, file []byte) {
+			edit: func(t *testing.T, fake *forgetest.Remote, head string, file []byte) {
 				require.NoError(t, fake.Commit(ctx, mcRepo, head, "keep it", map[string][]byte{paymentsFile: file}))
 			},
-			after: func(t *testing.T, fake *commit.Fake) {
+			after: func(t *testing.T, fake *forgetest.Remote) {
 				require.NoError(t, fake.Commit(ctx, mcRepo, "main", "oops", map[string][]byte{paymentsFile: nil}))
 			},
 			want:      []string{"conflict:", "did not remove it", "restore its file"},
@@ -734,7 +736,7 @@ func TestAMergedDeleteThatDidNotRemoveTheFileErasesNothing(t *testing.T) {
 		},
 		{
 			name: "the file was moved",
-			edit: func(t *testing.T, fake *commit.Fake, head string, file []byte) {
+			edit: func(t *testing.T, fake *forgetest.Remote, head string, file []byte) {
 				require.NoError(t, fake.Commit(ctx, mcRepo, head, "move it", map[string][]byte{objectsPath + "/archive/payments.yaml": file}))
 			},
 			want: []string{"conflict:", "moved its file to " + objectsPath + "/archive/payments.yaml", "move the file back"},
@@ -743,7 +745,7 @@ func TestAMergedDeleteThatDidNotRemoveTheFileErasesNothing(t *testing.T) {
 			// GitHub reports a move whose content changed much as one removed
 			// file and one added file.
 			name: "the file was moved and changed",
-			edit: func(t *testing.T, fake *commit.Fake, head string, file []byte) {
+			edit: func(t *testing.T, fake *forgetest.Remote, head string, file []byte) {
 				moved := append([]byte("# archived\n"), file...)
 				require.NoError(t, fake.Commit(ctx, mcRepo, head, "move it", map[string][]byte{objectsPath + "/archive/payments.yaml": moved}))
 			},
@@ -752,11 +754,11 @@ func TestAMergedDeleteThatDidNotRemoveTheFileErasesNothing(t *testing.T) {
 		},
 		{
 			name: "the moved file was moved again after the merge",
-			edit: func(t *testing.T, fake *commit.Fake, head string, file []byte) {
+			edit: func(t *testing.T, fake *forgetest.Remote, head string, file []byte) {
 				moved := append([]byte("# archived\n"), file...)
 				require.NoError(t, fake.Commit(ctx, mcRepo, head, "move it", map[string][]byte{objectsPath + "/archive/payments.yaml": moved}))
 			},
-			after: func(t *testing.T, fake *commit.Fake) {
+			after: func(t *testing.T, fake *forgetest.Remote) {
 				moved := fake.Files(mcRepo, "main")[objectsPath+"/archive/payments.yaml"]
 				require.NoError(t, fake.Commit(ctx, mcRepo, "main", "move it again", map[string][]byte{objectsPath + "/archive/payments.yaml": nil, objectsPath + "/old/current": moved}))
 			},
@@ -765,7 +767,7 @@ func TestAMergedDeleteThatDidNotRemoveTheFileErasesNothing(t *testing.T) {
 		},
 		{
 			name: "the file was moved into a list",
-			edit: func(t *testing.T, fake *commit.Fake, head string, _ []byte) {
+			edit: func(t *testing.T, fake *forgetest.Remote, head string, _ []byte) {
 				list, err := yaml.Marshal(map[string]any{"apiVersion": "v1", "kind": "List", "items": []any{orgDocument(t)}})
 				require.NoError(t, err)
 				require.NoError(t, fake.Commit(ctx, mcRepo, head, "move it", map[string][]byte{objectsPath + "/archive/bundle.yaml": list}))
@@ -777,7 +779,7 @@ func TestAMergedDeleteThatDidNotRemoveTheFileErasesNothing(t *testing.T) {
 			// A namespace does not change an Organization's identity: the
 			// moved file still defines it.
 			name: "the file was moved under a kustomization that sets a namespace",
-			edit: func(t *testing.T, fake *commit.Fake, head string, _ []byte) {
+			edit: func(t *testing.T, fake *forgetest.Remote, head string, _ []byte) {
 				org, err := yaml.Marshal(orgDocument(t))
 				require.NoError(t, err)
 				require.NoError(t, fake.Commit(ctx, mcRepo, head, "move it", map[string][]byte{
@@ -792,7 +794,7 @@ func TestAMergedDeleteThatDidNotRemoveTheFileErasesNothing(t *testing.T) {
 			// Another kustomization may list a file of a kustomization's name
 			// as a resource file.
 			name: "the file was moved into a resource file named kustomization.yaml",
-			edit: func(t *testing.T, fake *commit.Fake, head string, _ []byte) {
+			edit: func(t *testing.T, fake *forgetest.Remote, head string, _ []byte) {
 				org, err := yaml.Marshal(orgDocument(t))
 				require.NoError(t, err)
 				require.NoError(t, fake.Commit(ctx, mcRepo, head, "move it", map[string][]byte{objectsPath + "/archive/kustomization.yaml": org}))
@@ -802,7 +804,7 @@ func TestAMergedDeleteThatDidNotRemoveTheFileErasesNothing(t *testing.T) {
 		},
 		{
 			name: "a sibling overlay sets a name suffix of the moved file",
-			edit: func(t *testing.T, fake *commit.Fake, head string, _ []byte) {
+			edit: func(t *testing.T, fake *forgetest.Remote, head string, _ []byte) {
 				doc := orgDocument(t)
 				require.NoError(t, unstructured.SetNestedField(doc, "pay", "metadata", "name"))
 				org, err := yaml.Marshal(doc)
@@ -857,7 +859,7 @@ func TestAMergedDeleteThatDidNotRemoveTheFileErasesNothing(t *testing.T) {
 		}, "vars with configurations"),
 		{
 			name: "the file was moved to a document named by a Kustomize var",
-			edit: func(t *testing.T, fake *commit.Fake, head string, _ []byte) {
+			edit: func(t *testing.T, fake *forgetest.Remote, head string, _ []byte) {
 				doc := orgDocument(t)
 				require.NoError(t, unstructured.SetNestedField(doc, "$(ORG)", "metadata", "name"))
 				org, err := yaml.Marshal(doc)
@@ -906,24 +908,24 @@ func TestAMergedDeleteThatDidNotRemoveTheFileErasesNothing(t *testing.T) {
 		}, "resources of a form the scan does not know"),
 		{
 			name: "the head of the branch cannot be read",
-			after: func(t *testing.T, fake *commit.Fake) {
-				fake.Fail[commit.OpHead] = errors.New("get ref heads/main: 404 Not Found")
+			after: func(t *testing.T, fake *forgetest.Remote) {
+				fake.Fail[forge.OpHead] = errors.New("get ref heads/main: 404 Not Found")
 			},
 			want:      []string{"nothing was erased", "the head of main", "whether the organization is still defined in git is unknown"},
 			noConfirm: true,
 		},
 		{
 			name: "the objects path cannot be read",
-			after: func(t *testing.T, fake *commit.Fake) {
-				fake.Fail[commit.OpListFiles] = errors.New("the repository's tree is too large for one read")
+			after: func(t *testing.T, fake *forgetest.Remote) {
+				fake.Fail[forge.OpListFiles] = errors.New("the repository's tree is too large for one read")
 			},
 			want:      []string{"nothing was erased", "too large", "whether the organization is still defined in git is unknown"},
 			noConfirm: true,
 		},
 		{
 			name: "the files cannot be listed",
-			after: func(t *testing.T, fake *commit.Fake) {
-				fake.Fail[commit.OpMergedFiles] = errors.New("boom")
+			after: func(t *testing.T, fake *forgetest.Remote) {
+				fake.Fail[forge.OpMergedFiles] = errors.New("boom")
 			},
 			want: []string{"nothing was erased"},
 		},
@@ -972,12 +974,12 @@ func TestAMergedDeleteThatDidNotRemoveTheFileErasesNothing(t *testing.T) {
 // a move on the base branch right after the objects path is listed: between
 // the scan's list and its reads.
 type movingRemote struct {
-	*commit.Fake
+	*forgetest.Remote
 	move map[string][]byte
 }
 
-func (r *movingRemote) ListFiles(ctx context.Context, repo commit.Repository, ref, dir string) ([]string, error) {
-	files, err := r.Fake.ListFiles(ctx, repo, ref, dir)
+func (r *movingRemote) ListFiles(ctx context.Context, repo forge.Repository, ref, dir string) ([]string, error) {
+	files, err := r.Remote.ListFiles(ctx, repo, ref, dir)
 	if err == nil && dir == objectsPath && r.move != nil {
 		move := r.move
 		r.move = nil
@@ -997,8 +999,8 @@ func TestACommitDuringTheScanDoesNotHideTheDefinition(t *testing.T) {
 	for _, confirm := range []string{"", "payments"} {
 		t.Run("confirm "+confirm, func(t *testing.T) {
 			remote := &movingRemote{}
-			f, fake := gitOrganizationWith(t, func(fake *commit.Fake) organizations.GitHubRemote {
-				remote.Fake = fake
+			f, fake := gitOrganizationWith(t, func(fake *forgetest.Remote) organizations.GitHubRemote {
+				remote.Remote = fake
 				return remote
 			})
 			file := fake.Files(mcRepo, "main")[paymentsFile]
@@ -1265,7 +1267,7 @@ func orgChartSource() *unstructured.Unstructured {
 // withCommittingAgentTools serves the agent tools beside the organization
 // tools, with mode commit over fake and the organizations commit mode's
 // content paths.
-func withCommittingAgentTools(t *testing.T, f *orgFixture, fake *commit.Fake) {
+func withCommittingAgentTools(t *testing.T, f *orgFixture, fake *forgetest.Remote) {
 	t.Helper()
 	svc := agents.New(f.provider, embeddedChart{}, nil, agents.InProcessPinner(pinner{}), agents.Config{
 		DefaultNamespace: "kagent", Version: "test", Tags: tagstest.Rule(), Tenants: f.cfg.Namespaces,
@@ -1331,7 +1333,7 @@ func TestANamespaceWithAnEmptyOrganizationLabelIsRefusedNamingTheLabel(t *testin
 // the labels leaves the first agent to the content path, and a read of the
 // Namespace that fails otherwise is an error (giantswarm/agent-manager#498).
 func TestCommitFollowsTheFluxLabelsOfAnOrganizationNamespaceTheCallerCannotRead(t *testing.T) {
-	fleet := commit.Repository{Owner: "giantswarm", Name: "fleet"}
+	fleet := forge.Repository{Owner: "giantswarm", Name: "fleet"}
 	tenants := &unstructured.Unstructured{Object: map[string]any{
 		"apiVersion": "kustomize.toolkit.fluxcd.io/v1", "kind": "Kustomization",
 		"metadata": map[string]any{"name": "tenants", "namespace": "flux-giantswarm"},

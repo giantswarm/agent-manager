@@ -6,7 +6,7 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/giantswarm/gitops-commit/commit"
+	"github.com/giantswarm/gitops-commit/forge"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -56,7 +56,7 @@ func listIn(t *testing.T, f *fixture, namespace, name string, ids ...string) {
 	require.NoError(t, err)
 }
 
-var elsewhereRepo = commit.Repository{Owner: "giantswarm", Name: "elsewhere"}
+var elsewhereRepo = forge.Repository{Owner: "giantswarm", Name: "elsewhere"}
 
 // withOtherKustomization adds to gitOpsFixture the Kustomization
 // flux-system/other, which builds ./other of giantswarm/elsewhere on main and

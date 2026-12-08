@@ -117,7 +117,7 @@ func mustJSON(t *testing.T, value any) string {
 // operation's namespace, the keys asked for and the recipients sent. Any
 // other file is refused with conflict and no pull request opens.
 func TestCommitModeRefusesAnEncryptedFileThatIsNotTheOperations(t *testing.T) {
-	other, err := age.GenerateX25519Identity()
+	other, err := age.GenerateHybridIdentity()
 	require.NoError(t, err)
 	for name, tamper := range map[string]func(*sopsenc.Secret, *[]string){
 		"another name":      func(secret *sopsenc.Secret, _ *[]string) { secret.Name = "tenant-credential-other" },

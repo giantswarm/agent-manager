@@ -8,7 +8,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/giantswarm/gitops-commit/commit"
+	"github.com/giantswarm/gitops-commit/forge/forgetest"
+
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -33,7 +34,7 @@ const publicPath = paymentsPath + "/public"
 // in mode commit over the same fake forge. git holds the content path and
 // the public path as create_organization leaves them, with base's files; a
 // nil file of base is left out.
-func publicCommitFixture(t *testing.T, base map[string][]byte, objs ...runtime.Object) (*orgFixture, *commit.Fake) {
+func publicCommitFixture(t *testing.T, base map[string][]byte, objs ...runtime.Object) (*orgFixture, *forgetest.Remote) {
 	t.Helper()
 	files := map[string][]byte{contentKustomization: []byte("resources: []\n"), publicKustomization: []byte("resources: []\n")}
 	for p, content := range base {

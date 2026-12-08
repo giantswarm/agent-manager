@@ -4,7 +4,9 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/giantswarm/gitops-commit/commit"
+	"github.com/giantswarm/gitops-commit/forge/forgetest"
+
+	"github.com/giantswarm/gitops-commit/forge"
 	"github.com/giantswarm/gitops-commit/provenance"
 	"github.com/stretchr/testify/require"
 
@@ -30,7 +32,7 @@ func TestHeadIsTheObjectNameAndASuffixOfItsOwn(t *testing.T) {
 // The prefix of one object never matches a head of another whose name
 // starts with the same characters, and a closed pull request is not open.
 func TestOpenPullRequestOfAnObject(t *testing.T) {
-	repository := commit.Repository{Owner: "acme", Name: "config"}
+	repository := forge.Repository{Owner: "acme", Name: "config"}
 	for _, scenario := range []struct {
 		name, object string
 		heads        []string
@@ -46,7 +48,7 @@ func TestOpenPullRequestOfAnObject(t *testing.T) {
 		{name: "model-ab and model-a", object: "agent-manager/model-ab", heads: []string{"agent-manager/model-a_0123456789ab", "agent-manager/model-a"}},
 	} {
 		t.Run(scenario.name, func(t *testing.T) {
-			remote := commit.NewFake()
+			remote := forgetest.NewRemote()
 			remote.AddBranch(repository, "main", map[string][]byte{})
 			for _, h := range scenario.heads {
 				require.NoError(t, remote.CreateBranch(t.Context(), repository, h, "main"))

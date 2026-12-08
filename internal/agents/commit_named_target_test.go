@@ -6,7 +6,8 @@ import (
 	"sync/atomic"
 	"testing"
 
-	"github.com/giantswarm/gitops-commit/commit"
+	"github.com/giantswarm/gitops-commit/forge/forgetest"
+
 	"github.com/giantswarm/gitops-commit/provenance"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -25,7 +26,7 @@ import (
 // with its file there. giantswarm/elsewhere carries the files of
 // alert-review and of the live release verifier under other/, a target that
 // a caller could name.
-func listedAgentFixture(t *testing.T) (*approvalFixture, *commit.Fake) {
+func listedAgentFixture(t *testing.T) (*approvalFixture, *forgetest.Remote) {
 	t.Helper()
 	a := newApprovalFixture(t, nil)
 	fake := fromGit(t, a.fixture, true)
@@ -192,7 +193,7 @@ func TestAReleaseFromANonGitSourceIsRefusedNamingTheSource(t *testing.T) {
 // not read Kustomizations, as an organization's members may not;
 // agent-manager's ServiceAccount reads own, the organization's Kustomization,
 // and objs, and is refused the resources of refused.
-func editorFixture(t *testing.T, own *unstructured.Unstructured, more map[string][]byte, refused []schema.GroupVersionResource, objs ...runtime.Object) (*fixture, *commit.Fake, context.Context) {
+func editorFixture(t *testing.T, own *unstructured.Unstructured, more map[string][]byte, refused []schema.GroupVersionResource, objs ...runtime.Object) (*fixture, *forgetest.Remote, context.Context) {
 	t.Helper()
 	f, fake, ctx := organizationFixture(t)
 	values := map[string]any{"agent": map[string]any{"name": "first"}, "modelConfig": map[string]any{"name": "own"}, ToolsetValuesKey: []any{"preset:read-only"}}
@@ -369,7 +370,7 @@ func TestAServiceAccountThatResolvesTheOrganizationsKustomizationGivesItsTarget(
 // chart source in orgNS and the release first there, labelled with labels,
 // whose file is in the content path and in other/ of giantswarm/elsewhere, a
 // target that a caller could name.
-func unfoundReleaseFixture(t *testing.T, labels map[string]any) (*fixture, *commit.Fake, context.Context) {
+func unfoundReleaseFixture(t *testing.T, labels map[string]any) (*fixture, *forgetest.Remote, context.Context) {
 	t.Helper()
 	f, fake, ctx := organizationFixture(t)
 	values := map[string]any{"agent": map[string]any{"name": "first"}, "modelConfig": map[string]any{"name": "own"}, ToolsetValuesKey: []any{"preset:read-only"}}
