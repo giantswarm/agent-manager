@@ -34,30 +34,6 @@ var errNoCredentialAPI = fmt.Errorf("%w: no credential-api is configured, so no 
 // connectors to MCPServer.
 var errConnectorCredential = fmt.Errorf("%w: a connector's credential cannot be entered yet; nothing was written", agents.ErrUnsupported)
 
-// credentialStep is what a person does on credential-api's page before the
-// objects that send a credential are written, named after credential-api's
-// verbs.
-type credentialStep int
-
-const (
-	stepNone credentialStep = iota
-	// stepCreate: enter a new credential, which credential-api names
-	// (client.VerbCreate).
-	stepCreate
-	// stepUpdate: enter a new value of an existing credential
-	// (client.VerbUpdate with fields).
-	stepUpdate
-)
-
-// verb is the Kubernetes verb credential-api reviews for step on the Secret;
-// both verbs carry the value the person enters.
-func (step credentialStep) verb() string {
-	if step == stepCreate {
-		return client.VerbCreate
-	}
-	return client.VerbUpdate
-}
-
 // newCredentialStem is the name a new credential of an object of kind starts
 // with; credential-api appends a dash and five random characters.
 func newCredentialStem(kind, name string) string {
@@ -206,21 +182,6 @@ func usesOf(objects []*unstructured.Unstructured, secret string) []credentialUse
 	return uses
 }
 
-// credentialFiles are the encrypted Secrets credential-api made that a
-// commit-mode write adds beside its objects.
-type credentialFiles struct {
-	contents  map[string][]byte
-	encrypted []string
-}
-
-func (f *credentialFiles) add(path string, content []byte) {
-	if f.contents == nil {
-		f.contents = map[string][]byte{}
-	}
-	f.contents[path] = content
-	f.encrypted = append(f.encrypted, path)
-}
-
 // landResource lands writes, the objects of result, once every credential
 // they name holds a value. A credential that needs a person first opens a
 // credential-api operation for that person and returns result pending with
@@ -253,11 +214,13 @@ func (s *Service) landResource(ctx context.Context, w *contentWriter, writes []w
 	if err != nil {
 		return err
 	}
-	var files credentialFiles
+	// encrypted are the SOPS-encrypted Secret files credential-api made, by
+	// path, that a commit-mode write adds beside its objects.
+	var encrypted map[string][]byte
 	for index := range result.Credentials {
 		credential := &result.Credentials[index]
-		step := credentialStepOf(*credential)
-		if step == stepNone {
+		operationVerb := credentialVerb(*credential)
+		if operationVerb == "" {
 			continue
 		}
 		if kinds[result.Kind].kubeKind == kubeKindRemoteMCPServer {
@@ -271,12 +234,15 @@ func (s *Service) landResource(ctx context.Context, w *contentWriter, writes []w
 			continue
 		}
 		uses := append(usesOf(admitted, credential.Secret), usesOf(others, credential.Secret)...)
-		request, status, err := s.openCredential(ctx, w, *credential, step, uses, title)
+		request, status, err := s.openCredential(ctx, w, *credential, operationVerb, uses, title)
 		if err != nil {
 			return err
 		}
 		if pending, err := credentialPending(status, result, credential); pending || err != nil {
 			result.Pending = pending
+			return err
+		}
+		if err := checkOperationSecret(request, status, credential.Secret); err != nil {
 			return err
 		}
 		if status.Name != credential.Secret {
@@ -296,10 +262,13 @@ func (s *Service) landResource(ctx context.Context, w *contentWriter, writes []w
 		if err != nil {
 			return err
 		}
-		files.add(contentFile(w.dir, kindSecret, status.Name), file)
+		if encrypted == nil {
+			encrypted = map[string][]byte{}
+		}
+		encrypted[contentFile(w.dir, kindSecret, status.Name)] = file
 		credential.State = CredentialCommitted
 	}
-	result.Commit, err = w.land(ctx, s, writes, result.DryRun, verb, title, files.contents, files.encrypted)
+	result.Commit, err = w.land(ctx, s, writes, result.DryRun, verb, title, encrypted, slices.Sorted(maps.Keys(encrypted)))
 	return err
 }
 
@@ -408,23 +377,24 @@ func (w *contentWriter) refuseLiveSenders(ctx context.Context, live []*unstructu
 	return nil
 }
 
-// credentialStepOf is what credential needs before the objects naming it
-// land: a value for a Secret that does not exist, a new value for one to
-// replace or whose model reports the key missing, nothing for an existing
-// one.
-func credentialStepOf(credential Credential) credentialStep {
+// credentialVerb is the Kubernetes verb of the credential-api operation that
+// credential needs before the objects naming it land: create for a Secret
+// that does not exist, update for one to replace or whose model reports the
+// key missing, none ("") for an existing one. Both verbs ask the person for
+// every key's value.
+func credentialVerb(credential Credential) string {
 	switch {
 	case credential.State == CredentialReplace || (credential.State == CredentialMissing && credential.exists):
-		return stepUpdate
+		return client.VerbUpdate
 	case credential.State == CredentialMissing:
-		return stepCreate
+		return client.VerbCreate
 	}
-	return stepNone
+	return ""
 }
 
 // openCredential opens, or finds again, the credential-api operation of the
 // call in ctx for credential.
-func (s *Service) openCredential(ctx context.Context, w *contentWriter, credential Credential, step credentialStep, uses []credentialUse, title string) (client.Request, client.Status, error) {
+func (s *Service) openCredential(ctx context.Context, w *contentWriter, credential Credential, verb string, uses []credentialUse, title string) (client.Request, client.Status, error) {
 	if s.cfg.CredentialAPI == nil {
 		return client.Request{}, client.Status{}, errNoCredentialAPI
 	}
@@ -441,11 +411,11 @@ func (s *Service) openCredential(ctx context.Context, w *contentWriter, credenti
 		Person:      client.Person{Issuer: person.Issuer, Subject: person.ID},
 		Namespace:   w.org.Name,
 		Mode:        w.mode,
-		Verb:        step.verb(),
+		Verb:        verb,
 		Fields:      credentialFields(credential.Key, uses),
 		Description: title,
 	}
-	if request.Verb == client.VerbCreate {
+	if verb == client.VerbCreate {
 		request.GenerateName = credential.Secret + "-"
 	} else {
 		request.Name = credential.Secret
@@ -526,24 +496,32 @@ func generatedPrefix(generateName string) string {
 	return generateName
 }
 
+// checkOperationSecret refuses a complete operation whose Secret is not the
+// one request asked for: the existing Secret request names (update), or a
+// name generated from request's generateName (create). The objects are
+// written naming status.Name, so no other Secret may slip in.
+func checkOperationSecret(request client.Request, status client.Status, secret string) error {
+	named := status.Name != "" && status.Name == request.Name
+	if request.Verb == client.VerbCreate {
+		named = len(status.Name) > len(generatedPrefix(request.GenerateName)) && strings.HasPrefix(status.Name, generatedPrefix(request.GenerateName))
+	}
+	if !named {
+		return fmt.Errorf("%w: credential-api saved credential %s as Secret %q, not the one asked for; nothing was written. Call again with another requestId to enter it again", agents.ErrConflict, secret, status.Name)
+	}
+	return nil
+}
+
 // committedFile is the encrypted Secret of request's complete commit
 // operation, from its status, once its plaintext metadata matches request:
-// secret, the Secret credential-api named, in the request's namespace, the
-// keys asked for and the recipients sent. The file is committed as given, so
-// any other file is refused.
+// status.Name, the Secret checkOperationSecret accepted, in the request's
+// namespace, the keys asked for and the recipients sent. The file is
+// committed as given, so any other file is refused.
 func committedFile(request client.Request, status client.Status, secret string) ([]byte, error) {
 	refuse := func(reason string) error {
 		return fmt.Errorf("%w: credential-api's encrypted file of credential %s %s; nothing was written. Call again with another requestId to enter it again", agents.ErrConflict, secret, reason)
 	}
 	if operationOutcome(status) != outcomeComplete || status.File == "" {
 		return nil, refuse("is missing")
-	}
-	named := status.Name == secret && status.Name == request.Name
-	if request.Verb == client.VerbCreate {
-		named = status.Name == secret && strings.HasPrefix(status.Name, generatedPrefix(request.GenerateName))
-	}
-	if !named {
-		return nil, refuse("names another Secret than the one asked for")
 	}
 	found, err := sopsenc.InspectSecret([]byte(status.File))
 	if err != nil {

@@ -16,7 +16,7 @@ credential the objects name:
 | Credential | `credentials[].state` | What the person does on credential-api's page |
 |---|---|---|
 | Exists | `present` | Nothing: the objects name it |
-| Does not exist | `missing` | Enters a new one (verb `create`, `generateName` `tenant-credential-<kind>-<name>-`); credential-api names it `tenant-credential-<kind>-<name>-<suffix>` |
+| Does not exist | `missing` | Enters a new one (verb `create`); its `generateName` is the named Secret and a dash, `tenant-credential-<kind>-<name>-` when the call names none, and credential-api appends five random characters, as the Kubernetes API server does |
 | `replace_organization_credential`, or its model reports the key missing | `replace` or `missing` | Enters the whole value again (verb `update`) |
 
 Where a credential may be sent is decided by Kubernetes RBAC on the objects
@@ -50,7 +50,10 @@ answers pending, writing nothing:
   distinguishes intentional repeats; an operation that was cancelled (its
   `Denied` condition) or whose save is uncertain (`Complete` `Unknown`) needs a
   new one. Once the person saved, the repeated call writes the objects, naming
-  the credential credential-api wrote.
+  the credential credential-api wrote. An operation that reports another
+  Secret than the one asked for (the `name` sent for `update`, a name
+  generated from the `generateName` sent for `create`) is refused with
+  `conflict`, writing nothing.
 
 credential-api takes operations only in namespaces where agent-manager's
 ServiceAccount is bound to `credential-api:manager`; elsewhere a write that

@@ -148,6 +148,39 @@ func TestCommitModeRefusesAnEncryptedFileThatIsNotTheOperations(t *testing.T) {
 	}
 }
 
+// The objects are written naming the Secret the operation reports, so in
+// either mode an operation that saved another Secret than the one asked for
+// is refused with conflict and nothing is written: for a create the name
+// must be generated from the generateName sent, for an update it is the name
+// sent.
+func TestAnOperationThatSavedAnotherSecretIsRefused(t *testing.T) {
+	for name, savedAs := range map[string]string{ // #nosec G101 -- Secret names, no values
+		"another Secret":  "tenant-credential-other",
+		"no random part":  "tenant-credential-modelconfig-claude-",
+		"no name at all":  "",
+		"a longer prefix": "tenant-credential-modelconfig-claudex-x7k2q",
+	} {
+		t.Run(name, func(t *testing.T) {
+			fixture := newOrgFixture(t)
+			prepareModelOperation(t, fixture, nil)
+			operation := fixture.credentials.pending(t)
+			operation.status.Name = savedAs
+			if savedAs == "" {
+				operation.status.Name = "tenant-credential-unnamed"
+			}
+			fixture.credentials.save(t, fixture.dyn, "synthetic-value")
+			if savedAs == "" {
+				operation.status.Name = ""
+			}
+			text, failed := fixture.call(t, ToolSetOrganizationModel, modelArguments(nil))
+			require.True(t, failed, text)
+			require.True(t, strings.HasPrefix(text, "conflict:"), text)
+			require.Contains(t, text, "not the one asked for")
+			require.Nil(t, fixture.get(t, mcGVR, orgNS, "claude"), "no model names the other Secret")
+		})
+	}
+}
+
 // An object may name any existing credential of its namespace: the caller's
 // RBAC on the object decides where it is sent. A second object on an
 // existing credential, sending it to another provider or origin, opens no
