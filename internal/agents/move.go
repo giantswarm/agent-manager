@@ -473,7 +473,7 @@ func (b branchRead) targetFree(ctx context.Context, file, ns string) error {
 		return commitError(b.gh, err)
 	case !b.reused:
 		return targetTaken(file, b.loc.Repository.String(), b.branchName(), ns)
-	case bytes.Equal(content, b.does[file]):
+	case bytes.Equal(content, b.intended[file]):
 		return nil
 	}
 	return conflictf("%s in %s on %s, the head of the open pull request that this move adds to, holds another file than the one the move writes in %s, and the move would overwrite it. Make that file the agent's release as the move writes it, or close the pull request, then call again; nothing was written", file, b.loc.Repository, b.branchName(), ns)
