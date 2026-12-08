@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"log/slog"
 	"strconv"
-	"sync"
 
 	tooldescmcpgo "github.com/giantswarm/mcp-toolkit/tooldesc/mcpgo"
 	orgv1alpha1 "github.com/giantswarm/organization-operator/api/v1alpha1"
@@ -124,12 +123,7 @@ func WithOrganizations(orgs *organizations.Service) Option {
 }
 
 type orgTools struct {
-	svc       *organizations.Service
-	server    *mcpserver.MCPServer
-	lifecycle context.Context
-	// credentialWatches are the elicitation IDs whose completion a goroutine
-	// awaits, one per ID.
-	credentialWatches sync.Map
+	svc *organizations.Service
 }
 
 func (t *orgTools) addTool(server *mcpserver.MCPServer, tool mcp.Tool, handler mcpserver.ToolHandlerFunc) {
@@ -172,11 +166,8 @@ func bindArgs(req mcp.CallToolRequest, into any) error {
 	return nil
 }
 
-func addOrganizationTools(s *mcpserver.MCPServer, orgs *organizations.Service, lifecycle context.Context) {
-	if lifecycle == nil {
-		lifecycle = context.Background()
-	}
-	t := &orgTools{svc: orgs, server: s, lifecycle: lifecycle}
+func addOrganizationTools(s *mcpserver.MCPServer, orgs *organizations.Service) {
+	t := &orgTools{svc: orgs}
 	orgNameProp := mcp.WithString(argName, mcp.Required(), mcp.Description("The organization's name: the name of its Organization (at most 56 characters, no dot)"))
 	orgProp := mcp.WithString(argOrganization, mcp.Required(), mcp.Description(organizationArgDescription))
 	modelOrgProp := mcp.WithString(argOrganization, mcp.Description(organizationArgDescription+"; omit for the installation's models (cluster admins)"))
