@@ -582,10 +582,10 @@ type branchRead struct {
 	base string
 	// files are the files that the commit writes, by path; nil removes one.
 	files map[string][]byte
-	// does is what the write does, by path, also where the branch holds it
+	// intended is what the write leaves, by path, also where the branch holds it
 	// so already: the content of a file that it writes, nil for one that it
 	// removes.
-	does map[string][]byte
+	intended map[string][]byte
 	// reused: the branch is the head of the object's open pull request,
 	// which carries the earlier commits of the same verb on the object.
 	// Otherwise the write cut it from the base.
@@ -889,7 +889,7 @@ func (c *agentCommit) recheckRelease(p string, hr *unstructured.Unstructured, wh
 		content, err := b.remote.ReadFile(ctx, b.loc.Repository, b.loc.Branch, p)
 		switch {
 		case errors.Is(err, forge.ErrFileNotFound):
-			if removed, planned := b.does[p]; b.reused && planned && removed == nil {
+			if removed, planned := b.intended[p]; b.reused && planned && removed == nil {
 				return nil
 			}
 			return b.releaseFileMissing(hr, p)
@@ -1281,7 +1281,7 @@ func (p *planner) unchanged(plan *layout.Plan) {
 func planAll(ctx context.Context, planners []*planner, rev string) ([]forge.Change, []layout.File, map[string][]byte, error) {
 	var changes []forge.Change
 	var files []layout.File
-	does := map[string][]byte{}
+	intended := map[string][]byte{}
 	for _, p := range planners {
 		plan, write, err := p.planWrite(ctx, rev)
 		if err != nil {
@@ -1291,13 +1291,13 @@ func planAll(ctx context.Context, planners []*planner, rev string) ([]forge.Chan
 			changes = append(changes, plan.Change())
 		}
 		files = append(files, plan.Files...)
-		maps.Copy(does, write)
+		maps.Copy(intended, write)
 		for _, r := range p.remove {
-			does[r] = nil
+			intended[r] = nil
 		}
 	}
 	slices.SortFunc(files, func(a, b layout.File) int { return strings.Compare(a.Path, b.Path) })
-	return changes, files, does, nil
+	return changes, files, intended, nil
 }
 
 // land plans the write at the head of the base branch and lands it as one
@@ -1400,7 +1400,7 @@ func (c *agentCommit) commitOn(ctx context.Context, branch string, reused bool, 
 	if err != nil {
 		return forge.PullRequest{}, nil, commitError(c.gh, err)
 	}
-	changes, planned, does, err := planAll(ctx, planners, sha)
+	changes, planned, intended, err := planAll(ctx, planners, sha)
 	if err != nil {
 		return forge.PullRequest{}, nil, err
 	}
@@ -1422,7 +1422,7 @@ func (c *agentCommit) commitOn(ctx context.Context, branch string, reused bool, 
 		named = branch
 	}
 	for _, own := range append([]*agentCommit{c}, others...) {
-		b := branchRead{agentCommit: own.at(sha, named), base: base, files: files, does: does, reused: reused}
+		b := branchRead{agentCommit: own.at(sha, named), base: base, files: files, intended: intended, reused: reused}
 		for _, check := range own.rechecks {
 			if err := check(ctx, b); err != nil {
 				return forge.PullRequest{}, nil, err
