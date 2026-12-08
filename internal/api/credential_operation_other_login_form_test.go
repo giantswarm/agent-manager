@@ -43,7 +43,7 @@ func TestCredentialOperationsAcrossAuthenticationPaths(t *testing.T) {
 					preparer, reader = reader, preparer
 				}
 				fixture.ctx = idtoken.ContextWith(handler.ContextWithUserInfo(fixture.ctx, preparer), token)
-				result := prepareModelOperation(t, fixture, nil)
+				result := prepareModelOperationForm(t, fixture, nil)
 				confirmation := confirmOperation(t, fixture, result.CredentialOperation)
 				verified, ok := handler.UserInfoFromContext(fixture.ctx)
 				require.True(t, ok)
@@ -65,16 +65,16 @@ func owner() *providers.UserInfo {
 	return &providers.UserInfo{Issuer: ownerIssuer, ClientID: "platform", ID: "a", Email: "alice@example.com", EmailVerified: true}
 }
 
-// otherLogin is the owner signed in through another connector: same issuer
+// otherLogin is the owner signed in through another connectorForm: same issuer
 // and verified email address, written with other case, another subject.
 func otherLogin() *providers.UserInfo {
-	return &providers.UserInfo{Issuer: ownerIssuer, ClientID: "platform", ID: "a-other-connector", Email: "Alice@Example.com", EmailVerified: true}
+	return &providers.UserInfo{Issuer: ownerIssuer, ClientID: "platform", ID: "a-other-connectorForm", Email: "Alice@Example.com", EmailVerified: true}
 }
 
 func otherLoginFixture(t *testing.T) (*orgFixture, typedcore.ConfigMapInterface) {
 	t.Helper()
 	maps := operationMaps(t)
-	fixture := newOrgFixtureWith(t, func(cfg *organizations.Config) {
+	fixture := newFormOrgFixtureWith(t, func(cfg *organizations.Config) {
 		cfg.CredentialOperations = organizations.NewCredentialOperations(maps)
 	})
 	fixture.ctx = handler.ContextWithUserInfo(fixture.ctx, owner())
@@ -120,15 +120,15 @@ func TestCredentialOperationCallers(t *testing.T) {
 		{"the owner", nil, http.StatusOK, ""},
 		{"the same person with another login", otherLogin(), http.StatusForbidden, "credential_operation_other_login"},
 		{"another person", &providers.UserInfo{Issuer: ownerIssuer, ClientID: "platform", ID: "b", Email: "bob@example.com", EmailVerified: true}, http.StatusNotFound, "not_found"},
-		{"an unverified email address", &providers.UserInfo{Issuer: ownerIssuer, ClientID: "platform", ID: "a-other-connector", Email: "alice@example.com"}, http.StatusNotFound, "not_found"},
-		{"another issuer", &providers.UserInfo{Issuer: "https://other.example.com", ClientID: "platform", ID: "a-other-connector", Email: "alice@example.com", EmailVerified: true}, http.StatusNotFound, "not_found"},
-		{"a delegated token", &providers.UserInfo{Issuer: ownerIssuer, ClientID: "platform", ID: "a-other-connector", Email: "alice@example.com", EmailVerified: true, ActorChain: []oidc.ActorClaim{{Subject: "agent"}}}, http.StatusNotFound, "not_found"},
+		{"an unverified email address", &providers.UserInfo{Issuer: ownerIssuer, ClientID: "platform", ID: "a-other-connectorForm", Email: "alice@example.com"}, http.StatusNotFound, "not_found"},
+		{"another issuer", &providers.UserInfo{Issuer: "https://other.example.com", ClientID: "platform", ID: "a-other-connectorForm", Email: "alice@example.com", EmailVerified: true}, http.StatusNotFound, "not_found"},
+		{"a delegated token", &providers.UserInfo{Issuer: ownerIssuer, ClientID: "platform", ID: "a-other-connectorForm", Email: "alice@example.com", EmailVerified: true, ActorChain: []oidc.ActorClaim{{Subject: "agent"}}}, http.StatusNotFound, "not_found"},
 		{"a flattened actor", &providers.UserInfo{Issuer: ownerIssuer, ClientID: "platform", ID: "a", Email: "alice@example.com", EmailVerified: true, ActorSubject: "agent"}, http.StatusNotFound, "not_found"},
 	}
 	for _, caller := range callers {
 		t.Run(caller.name, func(t *testing.T) {
 			fixture, _ := otherLoginFixture(t)
-			result := prepareModelOperation(t, fixture, nil)
+			result := prepareModelOperationForm(t, fixture, nil)
 			confirmation := confirmOperation(t, fixture, result.CredentialOperation)
 
 			status, answer, _ := operationHTTP(t, fixture, http.MethodGet, result.CredentialOperation, "", "", caller.person)
@@ -185,7 +185,7 @@ func TestCredentialOperationOtherLoginKeepsTheEarlierAnswers(t *testing.T) {
 	for _, scenario := range scenarios {
 		t.Run(scenario.name, func(t *testing.T) {
 			fixture, maps := otherLoginFixture(t)
-			result := prepareModelOperation(t, fixture, nil)
+			result := prepareModelOperationForm(t, fixture, nil)
 			confirmation := confirmOperation(t, fixture, result.CredentialOperation)
 			scenario.change(t, fixture, maps, result.CredentialOperation, confirmation.Version)
 
@@ -205,7 +205,7 @@ func TestCredentialOperationOfAnUnverifiedOwnerAnswersNotFound(t *testing.T) {
 	unverified := owner()
 	unverified.EmailVerified = false
 	fixture.ctx = handler.ContextWithUserInfo(fixture.ctx, unverified)
-	result := prepareModelOperation(t, fixture, nil)
+	result := prepareModelOperationForm(t, fixture, nil)
 
 	status, answer, _ := operationHTTP(t, fixture, http.MethodGet, result.CredentialOperation, "", "", otherLogin())
 	require.Equal(t, http.StatusNotFound, status, answer)
@@ -216,7 +216,7 @@ func TestCredentialOperationOfAnUnverifiedOwnerAnswersNotFound(t *testing.T) {
 // does: the answer does not tell the state.
 func TestCredentialOperationOtherLoginOfACompletedOperation(t *testing.T) {
 	fixture, _ := otherLoginFixture(t)
-	result := prepareModelOperation(t, fixture, nil)
+	result := prepareModelOperationForm(t, fixture, nil)
 	confirmation := confirmOperation(t, fixture, result.CredentialOperation)
 	status, answer, _ := operationHTTP(t, fixture, http.MethodPost, result.CredentialOperation, confirmation.Version, valuesBody(t, result, "sensitive-fixture"), nil)
 	require.Equal(t, http.StatusOK, status, answer)

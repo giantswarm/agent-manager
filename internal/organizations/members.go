@@ -278,7 +278,7 @@ func (s *Service) AddMember(ctx context.Context, req MemberRequest) (*MemberResu
 		}
 		w = write{gvr: rbacGVR, kind: kindRoleBinding, op: opUpdate, obj: obj.Object, ns: ns, name: name, what: what, reason: way}
 	}
-	if res.Commit, err = cw.land(ctx, s, []write{w}, req.DryRun, "member-add-"+req.Role+"-"+slug(sub.Kind+"-"+sub.Name), "chore(organizations): add "+req.Role+" "+sub.Name); err != nil {
+	if res.Commit, err = cw.land(ctx, s, []write{w}, req.DryRun, "member-add-"+req.Role+"-"+slug(sub.Kind+"-"+sub.Name), "chore(organizations): add "+req.Role+" "+sub.Name, nil, nil); err != nil {
 		return nil, err
 	}
 	res.Changed, res.Bindings = true, []string{name}
@@ -382,7 +382,7 @@ func (s *Service) RemoveMember(ctx context.Context, req MemberRequest) (*MemberR
 	if len(writes) == 0 {
 		return res, nil
 	}
-	if res.Commit, err = cw.land(ctx, s, writes, req.DryRun, "member-remove-"+slug(sub.Kind+"-"+sub.Name), "chore(organizations): remove member "+sub.Name); err != nil {
+	if res.Commit, err = cw.land(ctx, s, writes, req.DryRun, "member-remove-"+slug(sub.Kind+"-"+sub.Name), "chore(organizations): remove member "+sub.Name, nil, nil); err != nil {
 		return nil, err
 	}
 	res.Changed = true

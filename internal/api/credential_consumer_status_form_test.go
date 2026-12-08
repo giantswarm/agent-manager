@@ -24,12 +24,12 @@ import (
 
 func prepareConnectorStatusOperation(t *testing.T, configure func(*organizations.Config)) (*orgFixture, organizations.ResourceResult) {
 	t.Helper()
-	consumer := connector("gh", "tenant-credential-gh", "token")
+	consumer := connectorForm("gh", "tenant-credential-gh", "token")
 	consumer.SetUID(types.UID("confirmed-consumer"))
 	consumer.SetResourceVersion("1")
 	consumer.SetAnnotations(map[string]string{credentialOperationAnnotation: "previous-operation"})
 	require.NoError(t, unstructured.SetNestedField(consumer.Object, "https://mcp.example.com/mcp", "spec", "url"))
-	fixture := newOrgFixtureWith(t, configure, consumer)
+	fixture := newFormOrgFixtureWith(t, configure, consumer)
 	answer, failed := fixture.call(t, ToolSetOrganizationConnector, map[string]any{
 		"organization": "payments", "name": "gh", "url": "https://updated.example.com/mcp",
 	})
@@ -129,7 +129,7 @@ func TestCredentialSaveRefusesConsumerConfigurationChanges(t *testing.T) {
 				consumer := fixture.get(t, connGVR, orgNS, "gh")
 				require.Equal(t, "previous-operation", consumer.GetAnnotations()[credentialOperationAnnotation])
 				if timing == "before-save" {
-					require.Nil(t, fixture.get(t, secretGVR, orgNS, "tenant-credential-gh"))
+					require.Nil(t, fixture.get(t, secretGVRForm, orgNS, "tenant-credential-gh"))
 				}
 			})
 		}
@@ -156,7 +156,7 @@ func TestCredentialStatusRetryPreservesPartialSecretWrite(t *testing.T) {
 	require.Equal(t, "uncertain", confirmation.State)
 	status, answer, _ := operationHTTP(t, fixture, http.MethodPost, result.CredentialOperation, confirmation.Version, valuesBody(t, result, "second-synthetic-value"), nil)
 	require.Equal(t, http.StatusOK, status, answer)
-	secret := fixture.get(t, secretGVR, orgNS, "tenant-credential-gh")
+	secret := fixture.get(t, secretGVRForm, orgNS, "tenant-credential-gh")
 	value, _, err := unstructured.NestedString(secret.Object, "data", "token")
 	require.NoError(t, err)
 	require.Equal(t, base64.StdEncoding.EncodeToString([]byte("first-synthetic-value")), value)
@@ -232,7 +232,7 @@ func TestCredentialStatusChangeRetainsConfirmationAndPermissionChecks(t *testing
 	}
 	status, answer, _ = operationHTTP(t, fixture, http.MethodPost, result.CredentialOperation, confirmation.Version, body, nil)
 	require.Equal(t, http.StatusForbidden, status, answer)
-	require.Nil(t, fixture.get(t, secretGVR, orgNS, "tenant-credential-gh"))
+	require.Nil(t, fixture.get(t, secretGVRForm, orgNS, "tenant-credential-gh"))
 }
 
 func TestCredentialOperationsWithoutConsumerHashKeepVersionGuard(t *testing.T) {
@@ -263,7 +263,7 @@ func TestCredentialOperationsWithoutConsumerHashKeepVersionGuard(t *testing.T) {
 			status, answer, _ := operationHTTP(t, fixture, http.MethodPost, result.CredentialOperation, confirmation.Version, valuesBody(t, result, "synthetic-value"), nil)
 			if changed {
 				require.Equal(t, http.StatusConflict, status, answer)
-				require.Nil(t, fixture.get(t, secretGVR, orgNS, "tenant-credential-gh"))
+				require.Nil(t, fixture.get(t, secretGVRForm, orgNS, "tenant-credential-gh"))
 			} else {
 				require.Equal(t, http.StatusOK, status, answer)
 			}

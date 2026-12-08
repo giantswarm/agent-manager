@@ -57,7 +57,7 @@ func (r *routeFixture) do(t *testing.T, ctx context.Context, method, path string
 	return rec.Code, rec.Body.String()
 }
 
-func connector(name, secret, key string) *unstructured.Unstructured {
+func connectorForm(name, secret, key string) *unstructured.Unstructured {
 	return &unstructured.Unstructured{Object: map[string]any{
 		"apiVersion": "api.kagent.dev/v1alpha3", "kind": "RemoteMCPServer",
 		"metadata": map[string]any{"name": name, "namespace": orgNS},
@@ -67,7 +67,7 @@ func connector(name, secret, key string) *unstructured.Unstructured {
 	}}
 }
 
-func egressPolicy(name string, destinations ...any) *unstructured.Unstructured {
+func egressPolicyForm(name string, destinations ...any) *unstructured.Unstructured {
 	return &unstructured.Unstructured{Object: map[string]any{
 		"apiVersion": "api.kagent.dev/v1alpha3", "kind": "EgressPolicy",
 		"metadata": map[string]any{"name": name, "namespace": orgNS},
@@ -76,12 +76,12 @@ func egressPolicy(name string, destinations ...any) *unstructured.Unstructured {
 }
 
 // The read lists every object that names the Secret, with the key it reads,
-// a connector's URL and the origins an egress policy sends the value to.
+// a connectorForm's URL and the origins an egress policy sends the value to.
 func TestTheCredentialRouteReadsWhoNamesASecret(t *testing.T) {
-	r := newRoute(t, newOrgFixture(t,
+	r := newRoute(t, newFormOrgFixture(t,
 		model("claude", true),
-		connector("gh", "tenant-credential-gh", "token"),
-		egressPolicy("github",
+		connectorForm("gh", "tenant-credential-gh", "token"),
+		egressPolicyForm("github",
 			map[string]any{"origin": "https://api.github.com", "authentication": map[string]any{"header": "Authorization", "secretKeyRef": map[string]any{"name": "tenant-credential-gh", "key": "token"}}},
 			map[string]any{"origin": "https://uploads.github.com", "authentication": map[string]any{"header": "Authorization", "secretKeyRef": map[string]any{"name": "tenant-credential-gh", "key": "token"}}},
 			map[string]any{"origin": "https://example.com"},

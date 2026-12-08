@@ -68,6 +68,12 @@ func commitFixture(t *testing.T, base map[string][]byte, objs ...runtime.Object)
 // when wrap is given: a test steps in between the remote's calls.
 func commitFixtureWith(t *testing.T, base map[string][]byte, wrap func(*commit.Fake) organizations.GitHubRemote, objs ...runtime.Object) (*orgFixture, *commit.Fake) {
 	t.Helper()
+	return commitFixtureOn(t, newOrgFixtureWith, base, wrap, objs...)
+}
+
+// commitFixtureOn is commitFixtureWith on the fixture newFixture builds.
+func commitFixtureOn(t *testing.T, newFixture func(*testing.T, func(*organizations.Config), ...runtime.Object) *orgFixture, base map[string][]byte, wrap func(*commit.Fake) organizations.GitHubRemote, objs ...runtime.Object) (*orgFixture, *commit.Fake) {
+	t.Helper()
 	fake := commit.NewFake()
 	var remoteOf organizations.GitHubRemote = fake
 	if wrap != nil {
@@ -82,7 +88,7 @@ func commitFixtureWith(t *testing.T, base map[string][]byte, wrap func(*commit.F
 		files[p] = c
 	}
 	fake.AddBranch(mcRepo, "main", files)
-	f := newOrgFixtureWith(t, func(cfg *organizations.Config) {
+	f := newFixture(t, func(cfg *organizations.Config) {
 		remote := func(token string) (organizations.GitHubRemote, error) {
 			require.Equal(t, "ghu_person", token)
 			return remoteOf, nil
@@ -1040,7 +1046,7 @@ func TestACommitDuringTheScanDoesNotHideTheDefinition(t *testing.T) {
 // object's file; apply mode refuses what git owns.
 func TestContentToolsCommitIntoTheContentPath(t *testing.T) {
 	f, fake := gitOrganization(t)
-	seedSecret(t, f, "tenant-credential-haiku", "apiKey")
+	seedSecret(t, f, "tenant-credential-modelconfig-haiku", "apiKey")
 	text, isErr := f.call(t, ToolSetOrganizationModel, map[string]any{"organization": "payments", "name": "haiku", "provider": "Anthropic", "model": "claude-haiku", "default": true})
 	require.True(t, isErr)
 	assert.True(t, strings.HasPrefix(text, "gitops_owned:"), text)
@@ -1103,7 +1109,7 @@ func TestEveryContentToolCommits(t *testing.T) {
 		file   string
 		action string
 	}{
-		{ToolSetOrganizationConnector, map[string]any{"name": "gh", "url": "https://mcp.example.com/mcp", "credentialHeader": "Authorization"}, "remotemcpserver-gh.yaml", "add"},
+		{ToolSetOrganizationConnector, map[string]any{"name": "gh", "url": "https://mcp.example.com/mcp", "credentialHeader": "Authorization", "credentialSecret": "tenant-credential-gh"}, "remotemcpserver-gh.yaml", "add"}, // #nosec G101 -- a Secret's name
 		{ToolSetOrganizationEgress, map[string]any{"name": "github", "destinations": []any{map[string]any{"origin": "https://api.github.com"}}}, "egresspolicy-github.yaml", "add"},
 		{ToolDeleteOrganizationObject, map[string]any{"kind": "model", "name": "claude"}, "modelconfig-claude.yaml", "remove"},
 		{ToolRemoveOrganizationMember, map[string]any{"group": "payments-team"}, "rolebinding-organization-editors.yaml", "remove"},

@@ -122,13 +122,13 @@ func TestEnvtestOrganizationWritesAreStrict(t *testing.T) {
 	}
 	connector := newObject(envtestKagentAPI, "RemoteMCPServer", ns, "github")
 	connector.Object["spec"] = map[string]any{"headersFrom": []any{map[string]any{"name": "X-Team", "value": "payments"}}}
-	require.NoError(t, setConnectorSpec(connector, ConnectorRequest{Name: "github", URL: "https://mcp.example.com/mcp", CredentialHeader: "Authorization"}))
+	require.NoError(t, setConnectorSpec(connector, ConnectorRequest{Name: "github", URL: "https://mcp.example.com/mcp", CredentialHeader: "Authorization"}, newCredentialStem(kubeKindRemoteMCPServer, "github")))
 	writes["RemoteMCPServer github"] = write{gvr: envtestConnectorGVR, kind: "RemoteMCPServer", obj: connector.Object, ns: ns, name: "github"}
 	egress := newObject(envtestKagentAPI, "EgressPolicy", ns, "apis")
 	require.NoError(t, setEgressDestinations(egress, EgressRequest{Name: "apis", Destinations: []EgressDestination{
 		{Origin: "https://api.example.com"},
 		{Origin: "https://api.github.com", CredentialHeader: "Authorization", CredentialPrefix: "Bearer "},
-	}}))
+	}}, newCredentialStem(kubeKindEgressPolicy, "apis")))
 	writes["EgressPolicy apis"] = write{gvr: envtestEgressGVR, kind: "EgressPolicy", obj: egress.Object, ns: ns, name: "apis"}
 	secret := credentialSecretWrite(ns, CredentialPrefix+"claude", "", map[string]any{defaultModelKey: base64.StdEncoding.EncodeToString([]byte("not-a-key"))})
 	writes["Secret "+secret.name] = secret

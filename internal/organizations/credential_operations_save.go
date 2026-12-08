@@ -17,7 +17,6 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
-	"k8s.io/apimachinery/pkg/runtime/schema"
 
 	"github.com/giantswarm/agent-manager/internal/agents"
 	"github.com/giantswarm/agent-manager/internal/kube"
@@ -35,8 +34,6 @@ type CredentialValue struct {
 // tell its own write from someone else's. Commit mode never sets it: Git
 // carries only the desired state, and recovery there checks the branch.
 const credentialOperationAnnotation = "agent-manager.giantswarm.io/credential-operation"
-
-var secretGVR = schema.GroupVersionResource{Version: "v1", Resource: "secrets"}
 
 func credentialSaveError(err error) error {
 	if errors.Is(err, ErrCredentialOperationChanged) {

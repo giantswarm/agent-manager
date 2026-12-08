@@ -1,8 +1,6 @@
 package api
 
 import (
-	"encoding/json"
-	"net/http"
 	"strings"
 	"testing"
 
@@ -12,15 +10,13 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
 	k8stesting "k8s.io/client-go/testing"
-
-	"github.com/giantswarm/agent-manager/internal/organizations"
 )
 
 // createModel calls set_organization_model for a new model claude with
 // extra arguments.
 func createModel(t *testing.T, fixture *orgFixture, extra map[string]any) (string, bool) {
 	t.Helper()
-	arguments := map[string]any{"organization": "payments", "name": "claude", "provider": "OpenAI", "model": "gpt-5", "create": true}
+	arguments := map[string]any{"organization": "payments", "name": "claude", "provider": "OpenAI", "model": "gpt-5", "create": true, "credentialSecret": "tenant-credential-claude"} // #nosec G101 -- a Secret's name
 	for key, value := range extra {
 		arguments[key] = value
 	}
@@ -113,20 +109,20 @@ func TestSetModelCreateInCommitModeRefusesAnExistingModel(t *testing.T) {
 	}
 }
 
-// A new model that waits for its key is refused at the save when a model of
-// that name exists by then: the race does not move to the save.
-func TestSetModelCreateSaveRefusesAModelMadeSincePreparation(t *testing.T) {
+// A new model that waits for its key is refused with already_exists when the
+// call is repeated after the save and a model of that name exists by then:
+// the race does not move to the save.
+func TestSetModelCreateRefusesAModelMadeWhileTheCredentialWasEntered(t *testing.T) {
 	fixture := newOrgFixture(t)
-	result := prepareModelOperation(t, fixture, map[string]any{"create": true})
-	confirmation := confirmOperation(t, fixture, result.CredentialOperation)
+	prepareModelOperation(t, fixture, map[string]any{"create": true})
 	_, err := fixture.dyn.Resource(mcGVR).Namespace(orgNS).Create(t.Context(), model("claude", false), metav1.CreateOptions{})
 	require.NoError(t, err)
-	status, answer, _ := operationHTTP(t, fixture, http.MethodPost, result.CredentialOperation, confirmation.Version, valuesBody(t, result, "first-value"), nil)
-	require.Equal(t, http.StatusConflict, status, answer)
-	require.Equal(t, "already_exists", errorCode(t, answer))
-	require.NotContains(t, answer, "first-value")
+	fixture.credentials.save(t, fixture.dyn, "first-value")
+	text, failed := fixture.call(t, ToolSetOrganizationModel, modelArguments(map[string]any{"create": true}))
+	require.True(t, failed, text)
+	require.True(t, strings.HasPrefix(text, "already_exists:"), text)
+	require.NotContains(t, text, "first-value")
 	require.Equal(t, "m", liveModelSpec(t, fixture))
-	requireNoSecret(t, fixture, "tenant-credential-claude")
 }
 
 // requireNoSecret says the credential Secret name was not written.
@@ -146,46 +142,33 @@ func TestSetModelCreateDryRunInCommitModeSeesTheGitFile(t *testing.T) {
 	require.Empty(t, forge.PullRequests())
 }
 
-// A save of an operation that creates an object answers already_exists when
-// the object exists by then: a model as its file in git (commit mode), a
-// model made between the save's check and its create, and a connector (any
-// kind, with or without create). Nothing is written.
-func TestCredentialSaveAnswersAlreadyExists(t *testing.T) {
+// The call repeated after the save answers already_exists when the object
+// exists by then: a model as its file in git (commit mode), or a model made
+// between the check and its create. No object is written.
+func TestCredentialSaveThenRepeatAnswersAlreadyExists(t *testing.T) {
 	t.Run("commit mode, the model's file appears in git", func(t *testing.T) {
 		fixture, forge := commitFixture(t, nil)
-		result := prepareModelOperation(t, fixture, map[string]any{"create": true, "mode": "commit"})
-		confirmation := confirmOperation(t, fixture, result.CredentialOperation)
+		prepareModelOperation(t, fixture, map[string]any{"create": true, "mode": "commit"})
 		require.NoError(t, forge.Commit(t.Context(), mcRepo, "main", "add the model", map[string][]byte{paymentsPath + "/modelconfig-claude.yaml": gitManifest(t, model("claude", false))}))
-		status, answer, _ := operationHTTP(t, fixture, http.MethodPost, result.CredentialOperation, confirmation.Version, valuesBody(t, result, "first-value"), nil)
-		require.Equal(t, http.StatusConflict, status, answer)
-		require.Equal(t, "already_exists", errorCode(t, answer))
+		fixture.credentials.save(t, fixture.dyn, "first-value")
+		text, failed := fixture.call(t, ToolSetOrganizationModel, modelArguments(map[string]any{"create": true, "mode": "commit"}))
+		require.True(t, failed, text)
+		require.True(t, strings.HasPrefix(text, "already_exists:"), text)
 		require.Empty(t, forge.PullRequests())
 	})
-	t.Run("apply mode, the model is made after the save's check", func(t *testing.T) {
+	t.Run("apply mode, the model is made after the check", func(t *testing.T) {
 		fixture := newOrgFixture(t)
-		result := prepareModelOperation(t, fixture, map[string]any{"create": true})
-		confirmation := confirmOperation(t, fixture, result.CredentialOperation)
-		fixture.dyn.PrependReactor("create", "modelconfigs", func(k8stesting.Action) (bool, runtime.Object, error) {
+		prepareModelOperation(t, fixture, map[string]any{"create": true})
+		fixture.credentials.save(t, fixture.dyn, "first-value")
+		fixture.dyn.PrependReactor("create", "modelconfigs", func(action k8stesting.Action) (bool, runtime.Object, error) {
+			if len(action.(k8stesting.CreateActionImpl).CreateOptions.DryRun) > 0 {
+				return false, nil, nil
+			}
 			return true, nil, apierrors.NewAlreadyExists(mcGVR.GroupResource(), "claude")
 		})
-		status, answer, _ := operationHTTP(t, fixture, http.MethodPost, result.CredentialOperation, confirmation.Version, valuesBody(t, result, "first-value"), nil)
-		require.Equal(t, http.StatusConflict, status, answer)
-		require.Equal(t, "already_exists", errorCode(t, answer))
-		requireNoSecret(t, fixture, "tenant-credential-claude")
-	})
-	t.Run("a connector made since the preparation", func(t *testing.T) {
-		fixture := newOrgFixture(t)
-		text, failed := fixture.call(t, ToolSetOrganizationConnector, map[string]any{"organization": "payments", "name": "gh", "url": "https://mcp.github.example/mcp", "credentialHeader": "Authorization"})
-		require.False(t, failed, text)
-		var result organizations.ResourceResult
-		require.NoError(t, json.Unmarshal([]byte(text), &result))
-		require.NotEmpty(t, result.CredentialOperation, text)
-		confirmation := confirmOperation(t, fixture, result.CredentialOperation)
-		_, err := fixture.dyn.Resource(serverGVR).Namespace(orgNS).Create(t.Context(), connector("gh", "tenant-credential-gh", "token"), metav1.CreateOptions{})
-		require.NoError(t, err)
-		status, answer, _ := operationHTTP(t, fixture, http.MethodPost, result.CredentialOperation, confirmation.Version, valuesBody(t, result, "first-value"), nil)
-		require.Equal(t, http.StatusConflict, status, answer)
-		require.Equal(t, "already_exists", errorCode(t, answer))
-		requireNoSecret(t, fixture, "tenant-credential-gh")
+		text, failed := fixture.call(t, ToolSetOrganizationModel, modelArguments(map[string]any{"create": true}))
+		require.True(t, failed, text)
+		require.True(t, strings.HasPrefix(text, "already_exists:"), text)
+		require.Nil(t, fixture.get(t, mcGVR, orgNS, "claude"))
 	})
 }

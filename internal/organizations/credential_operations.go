@@ -21,8 +21,6 @@ import (
 	"github.com/giantswarm/agent-manager/internal/agents"
 )
 
-type credentialRequestKey struct{}
-
 const (
 	operationPending   = "pending"
 	operationSaving    = "saving"
@@ -32,14 +30,6 @@ const (
 )
 
 var ErrCredentialOperationChanged = errors.New("credential operation changed; refresh the confirmation")
-
-type credentialRequest struct{ Tool, Intent, Client string }
-
-// ContextWithCredentialRequest binds preparation and retries to the original
-// nonsecret tool arguments and authenticated client context.
-func ContextWithCredentialRequest(ctx context.Context, tool, intent, client string) context.Context {
-	return context.WithValue(ctx, credentialRequestKey{}, credentialRequest{tool, intent, client})
-}
 
 // credentialUIVars are the variables a credential UI URL template may use.
 var credentialUIVars = []string{templateOperation, "organization", fieldNamespace}
@@ -175,10 +165,10 @@ type CredentialOperation struct {
 func credentialOperationID(ctx context.Context) (string, error) {
 	person := credentialOwner(ctx)
 	request, bound := ctx.Value(credentialRequestKey{}).(credentialRequest)
-	if person == nil || person.IsOBO() || person.Issuer == "" || person.ID == "" || !bound || request.Client == "" {
+	if person == nil || person.IsOBO() || person.Issuer == "" || person.ID == "" || !bound || request.clientID == "" {
 		return "", fmt.Errorf("%w: credential preparation needs a verified identity and client", agents.ErrUnauthenticated)
 	}
-	raw, err := json.Marshal([]string{person.Issuer, person.ID, request.Client, request.Tool, request.Intent})
+	raw, err := json.Marshal([]string{person.Issuer, person.ID, request.clientID, request.tool, request.arguments})
 	if err != nil {
 		return "", invalidf("credential preparation arguments are invalid")
 	}
@@ -282,13 +272,13 @@ func (s *Service) CredentialReceipt(ctx context.Context) (*ResourceResult, error
 	return &operation.Result, nil
 }
 
-func (s *Service) landResource(ctx context.Context, writer *contentWriter, writes []write, result *ResourceResult, verb, title string) error {
+func (s *Service) landResourceForm(ctx context.Context, writer *contentWriter, writes []write, result *ResourceResult, verb, title string) error {
 	needsCredential := slices.ContainsFunc(result.Credentials, func(credential Credential) bool {
 		return credential.State == CredentialMissing || credential.State == CredentialReplace
 	})
 	if !needsCredential {
 		var err error
-		result.Commit, err = writer.land(ctx, s, writes, result.DryRun, verb, title)
+		result.Commit, err = writer.land(ctx, s, writes, result.DryRun, verb, title, nil, nil)
 		return err
 	}
 	caller, err := s.caller(ctx)

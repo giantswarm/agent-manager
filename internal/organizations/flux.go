@@ -114,7 +114,7 @@ func kustomizationOf(obj *unstructured.Unstructured) string {
 }
 
 // mayApply reports whether Flux applies obj, or may: no answer says that it
-// does not (agents.NotApplied). A credential write for such a consumer
+// does not (agents.NotApplied). A credential form write for such a consumer
 // defaults to mode commit (writeMode).
 func (g fluxGate) mayApply(ctx context.Context, obj *unstructured.Unstructured) bool {
 	_, err := g.resolve(ctx, obj)

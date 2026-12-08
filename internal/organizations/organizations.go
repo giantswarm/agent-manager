@@ -17,8 +17,8 @@
 //
 // No tool takes or returns a secret value: models, connectors and egress
 // policies name their credential Secret by reference, and a missing or
-// replaced credential is answered with the credential UI link.
-// The authenticated HTTPS save is the only credential-value input.
+// replaced credential is answered with the link of a credential-api
+// operation, where the person enters it.
 package organizations
 
 import (
@@ -26,8 +26,8 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"slices"
 
+	"github.com/giantswarm/credential-api/client"
 	orgv1alpha1 "github.com/giantswarm/organization-operator/api/v1alpha1"
 	authorizationv1 "k8s.io/api/authorization/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -65,7 +65,7 @@ const (
 	PruneAnnotation = "kustomize.toolkit.fluxcd.io/prune"
 	PruneEnabled    = "enabled"
 	// CredentialPrefix starts the name of every credential Secret of an
-	// organization: what the credential UI writes.
+	// organization: what credential-api writes for agent-manager.
 	CredentialPrefix = "tenant-credential-" // #nosec G101 -- a name prefix, not a credential
 )
 
@@ -74,9 +74,21 @@ var GVR = orgv1alpha1.GroupVersion.WithResource("organizations")
 
 var rbacGVR = schema.GroupVersionResource{Group: "rbac.authorization.k8s.io", Version: "v1", Resource: "rolebindings"}
 
+// UsesCredentialAPI reports whether a person enters credentials on
+// credential-api's page; false: on the credential form.
+func (s *Service) UsesCredentialAPI() bool {
+	return s != nil && s.cfg.CredentialAPI != nil
+}
+
 // Config is what the tools need besides the caller's client.
 type Config struct {
-	PlatformNamespace    string
+	PlatformNamespace string
+	// CredentialAPI opens the operations in which a person enters a
+	// credential; nil: the credential form takes the value instead
+	// (CredentialUIURL, CredentialOperations).
+	CredentialAPI *client.Client
+	// CredentialUIURL and CredentialOperations are the credential form's,
+	// used while CredentialAPI is nil.
 	CredentialUIURL      string
 	CredentialOperations *CredentialOperations
 	// Namespaces finds the organization namespaces with the ServiceAccount.
@@ -315,7 +327,7 @@ func do(ctx context.Context, dyn dynamic.Interface, w write, dryRun []string) (*
 	if dryRun != nil {
 		what = "dry run of " + what
 	}
-	if w.op == opCreate && apierrors.IsAlreadyExists(err) && slices.Contains(credentialKinds, w.kind) {
+	if w.op == opCreate && apierrors.IsAlreadyExists(err) && isResourceKind(w.kind) {
 		// A model, connector or egress policy made since the read: the
 		// create refuses it, marked so a create-only call and a save say so.
 		return object, nameTaken{kubeErr(err, what, w.reason)}

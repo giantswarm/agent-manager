@@ -54,6 +54,17 @@ var kinds = map[string]kindInfo{
 	KindEgressPolicy: {"egresspolicies", kubeKindEgressPolicy},
 }
 
+// isResourceKind reports whether kubeKind is the kind of a model, a
+// connector or an egress policy.
+func isResourceKind(kubeKind string) bool {
+	for _, info := range kinds {
+		if info.kubeKind == kubeKind {
+			return true
+		}
+	}
+	return false
+}
+
 // ResourceResult is the answer of a model, connector or egress policy write.
 type ResourceResult struct {
 	// Organization names the organization the object is in; empty for an
@@ -75,13 +86,17 @@ type ResourceResult struct {
 	Unmarked []string `json:"unmarked,omitempty"`
 	// Credentials are the credential Secrets the object names, by
 	// reference, with what to do about a missing one.
-	Credentials         []Credential `json:"credentials,omitempty"`
-	CredentialOperation string       `json:"credentialOperation,omitempty"`
-	ElicitationID       string       `json:"elicitationId,omitempty"`
-	Pending             bool         `json:"pending,omitempty"`
-	Note                string       `json:"note,omitempty"`
-	DryRun              bool         `json:"dryRun,omitempty"`
-	RequestedBy         string       `json:"requestedBy,omitempty"`
+	Credentials []Credential `json:"credentials,omitempty"`
+	// CredentialOperation and ElicitationID name the credential form's
+	// operation (without credential-api).
+	CredentialOperation string `json:"credentialOperation,omitempty"`
+	ElicitationID       string `json:"elicitationId,omitempty"`
+	// Pending: the write waits for a person on the elicitation of one of
+	// Credentials; nothing was written.
+	Pending     bool   `json:"pending,omitempty"`
+	Note        string `json:"note,omitempty"`
+	DryRun      bool   `json:"dryRun,omitempty"`
+	RequestedBy string `json:"requestedBy,omitempty"`
 	// Commit is the pull request of a write in mode commit.
 	Commit *CommitResult `json:"commit,omitempty"`
 }
@@ -134,7 +149,7 @@ type ModelRequest struct {
 	InsecureSkipTLSVerify *bool
 	NoCredential          bool
 	// CredentialSecret and CredentialKey name the Secret that holds the API
-	// key; default tenant-credential-<name> and apiKey.
+	// key; default the model's, else a new credential, and apiKey.
 	CredentialSecret string
 	CredentialKey    string
 	// Default moves the organization's default mark to this model.
@@ -245,15 +260,15 @@ func (s *Service) SetModel(ctx context.Context, req ModelRequest) (*ResourceResu
 	// A keyless edit stays keyless only for an installation model: an
 	// organization model, and any Vertex model, without a Secret would fall
 	// back to the runtime's ambient credentials (Google ADC: the node's
-	// identity), so it gets a credential form instead.
+	// identity), so a person enters a credential instead.
 	if !res.Created && !providerChanged && secret == "" && req.CredentialSecret == "" && org.Scope == scopePlatform && !isVertexModel(obj) {
 		req.NoCredential = true
 	}
-	// A Vertex key is checked only when it is saved through the form, so a
-	// new Vertex model, a change to Vertex and a new project need a key the
-	// form writes.
-	vertexKeyUnchecked := isVertexModel(obj) && (res.Created || providerChanged)
-	if previous := find(items, req.Name); previous != nil && isVertexModel(previous) && isVertexModel(obj) {
+	// Without credential-api the credential form checks a Vertex key only
+	// when it saves it, so a new Vertex model, a change to Vertex and a new
+	// project need a key the form writes.
+	vertexKeyUnchecked := s.cfg.CredentialAPI == nil && isVertexModel(obj) && (res.Created || providerChanged)
+	if previous := find(items, req.Name); s.cfg.CredentialAPI == nil && previous != nil && isVertexModel(previous) && isVertexModel(obj) {
 		previousProject, _, _ := unstructured.NestedString(previous.Object, "spec", vertexBlock(previous), "projectID")
 		project, _, _ := unstructured.NestedString(obj.Object, "spec", vertexBlock(obj), "projectID")
 		if previousProject != project {
@@ -263,7 +278,7 @@ func (s *Service) SetModel(ctx context.Context, req ModelRequest) (*ResourceResu
 			vertexKeyUnchecked = true
 		}
 	}
-	secret = firstOf(req.CredentialSecret, secret, CredentialPrefix+req.Name)
+	secret = firstOf(req.CredentialSecret, secret, s.newCredentialName(kubeKindModelConfig, req.Name))
 	key = firstOf(req.CredentialKey, key, modelCredentialKey(obj))
 	if err := modelCredentialRef(org, secret, key); err != nil {
 		return nil, err
@@ -340,7 +355,7 @@ func (s *Service) SetModel(ctx context.Context, req ModelRequest) (*ResourceResu
 	}
 	if cred.State == CredentialPresent && modelKeyNotFound(find(items, req.Name), secret, key) {
 		cred.State = CredentialMissing
-		cred.Next = s.next(cred, "ModelConfig "+req.Name)
+		s.formNext(&cred, "ModelConfig "+req.Name)
 	}
 	if vertexKeyUnchecked && cred.State == CredentialPresent {
 		switch {
@@ -351,7 +366,7 @@ func (s *Service) SetModel(ctx context.Context, req ModelRequest) (*ResourceResu
 			// replaces it with a key it checks. An installation Secret
 			// managed elsewhere is referenced as it is.
 			cred.State = CredentialReplace
-			cred.Next = s.next(cred, "ModelConfig "+req.Name)
+			s.formNext(&cred, "ModelConfig "+req.Name)
 		}
 	}
 	if cred.State == CredentialMissing || cred.State == CredentialReplace {
@@ -360,7 +375,7 @@ func (s *Service) SetModel(ctx context.Context, req ModelRequest) (*ResourceResu
 		}
 	}
 	res.Credentials = []Credential{cred}
-	if isVertexModel(obj) {
+	if s.cfg.CredentialAPI == nil && isVertexModel(obj) {
 		res.Credentials[0].InputFormat = "google-service-account-json"
 	}
 	if err = s.landResource(ctx, w, writes, res, "model-"+req.Name, "chore(organizations): set model "+req.Name); err != nil {
@@ -410,7 +425,7 @@ func (s *Service) doubleMarkNote(ctx context.Context, c kube.Client, gvr schema.
 }
 
 func (s *Service) logModelWritten(ctx context.Context, req ModelRequest, res *ResourceResult, obj *unstructured.Unstructured) {
-	if req.DryRun || res.Commit != nil || res.CredentialOperation != "" {
+	if req.DryRun || res.Commit != nil || res.Pending || res.CredentialOperation != "" {
 		return
 	}
 	s.log.Info("organization model written", agents.UserAttr(ctx), fieldNamespace, res.Namespace, "name", req.Name, "created", res.Created, "default", agents.IsMarkedDefault(obj), "credential", !req.NoCredential)
@@ -618,7 +633,7 @@ type ConnectorRequest struct {
 	// CredentialHeader, CredentialSecret and CredentialKey name the request
 	// header the egress gateway adds and the Secret its whole value comes
 	// from; any of them sets the credential (defaults Authorization,
-	// tenant-credential-<name>, token).
+	// the connector's, else a new credential, token).
 	CredentialHeader string
 	CredentialSecret string
 	CredentialKey    string
@@ -838,7 +853,7 @@ func (s *Service) SetConnector(ctx context.Context, req ConnectorRequest) (*Reso
 		obj = newObject(s.apiVersion(), "RemoteMCPServer", ns, req.Name)
 		res.Created = true
 	}
-	if err := setConnectorSpec(obj, req); err != nil {
+	if err := setConnectorSpec(obj, req, s.newCredentialName(kubeKindRemoteMCPServer, req.Name)); err != nil {
 		return nil, err
 	}
 	op := opUpdate
@@ -862,16 +877,17 @@ func (s *Service) SetConnector(ctx context.Context, req ConnectorRequest) (*Reso
 	if err = s.landResource(ctx, w, []write{wr}, res, "connector-"+req.Name, "chore(organizations): set connector "+req.Name); err != nil {
 		return nil, createOnly(err, req.Create, "RemoteMCPServer", ns, req.Name)
 	}
-	if !req.DryRun && res.Commit == nil && res.CredentialOperation == "" {
+	if !req.DryRun && res.Commit == nil && !res.Pending && res.CredentialOperation == "" {
 		s.log.Info("organization connector written", agents.UserAttr(ctx), fieldNamespace, ns, "name", req.Name, "created", res.Created)
 	}
 	return res, nil
 }
 
 // setConnectorSpec writes the URL, the description and the credential
-// header of req into the connector obj. withCredential and NoCredential are
-// checked by the caller not to be both set.
-func setConnectorSpec(obj *unstructured.Unstructured, req ConnectorRequest) error {
+// header of req into the connector obj, a new credential named newSecret.
+// withCredential and NoCredential are checked by the caller not to be both
+// set.
+func setConnectorSpec(obj *unstructured.Unstructured, req ConnectorRequest, newSecret string) error {
 	withCredential := req.CredentialHeader != "" || req.CredentialSecret != "" || req.CredentialKey != ""
 	if req.URL != "" {
 		if err := refuseCredentialInURL(req.URL); err != nil {
@@ -910,7 +926,7 @@ func setConnectorSpec(obj *unstructured.Unstructured, req ConnectorRequest) erro
 		if withCredential {
 			cred := ConnectorCredential{
 				Header: header,
-				Secret: firstOf(req.CredentialSecret, prev.Secret, CredentialPrefix+req.Name),
+				Secret: firstOf(req.CredentialSecret, prev.Secret, newSecret),
 				Key:    firstOf(req.CredentialKey, prev.Key, defaultTokenKey),
 			}
 			if err := credentialRef(cred.Secret, cred.Key); err != nil {
@@ -939,7 +955,8 @@ type EgressDestination struct {
 	// CredentialPrefix goes before the value (e.g. "Bearer ").
 	CredentialPrefix string `json:"credentialPrefix,omitempty"`
 	// CredentialSecret and CredentialKey name the Secret the value comes
-	// from; default tenant-credential-<policy> and token.
+	// from; default the Secret the origin names already, else a new
+	// credential, and token.
 	CredentialSecret string `json:"credentialSecret,omitempty"`
 	CredentialKey    string `json:"credentialKey,omitempty"`
 }
@@ -983,8 +1000,12 @@ type EgressRequest struct {
 }
 
 // setEgressDestinations writes the destination list of req into the egress
-// policy obj, each credential by reference.
-func setEgressDestinations(obj *unstructured.Unstructured, req EgressRequest) error {
+// policy obj, each credential by reference, a new one named newSecret.
+func setEgressDestinations(obj *unstructured.Unstructured, req EgressRequest, newSecret string) error {
+	previous := map[string]string{}
+	for _, d := range egressDestinations(obj) {
+		previous[d.Origin] = d.CredentialSecret
+	}
 	dests := make([]any, 0, len(req.Destinations))
 	for _, d := range req.Destinations {
 		if d.Origin == "" {
@@ -992,7 +1013,7 @@ func setEgressDestinations(obj *unstructured.Unstructured, req EgressRequest) er
 		}
 		entry := map[string]any{"origin": d.Origin}
 		if d.CredentialHeader != "" {
-			secret := firstOf(d.CredentialSecret, CredentialPrefix+req.Name)
+			secret := firstOf(d.CredentialSecret, previous[d.Origin], newSecret)
 			key := firstOf(d.CredentialKey, defaultTokenKey)
 			if err := credentialRef(secret, key); err != nil {
 				return err
@@ -1051,7 +1072,7 @@ func (s *Service) SetEgressPolicy(ctx context.Context, req EgressRequest) (*Reso
 		obj = newObject(s.apiVersion(), "EgressPolicy", ns, req.Name)
 		res.Created = true
 	}
-	if err := setEgressDestinations(obj, req); err != nil {
+	if err := setEgressDestinations(obj, req, s.newCredentialName(kubeKindEgressPolicy, req.Name)); err != nil {
 		return nil, err
 	}
 	op := opUpdate
@@ -1074,7 +1095,7 @@ func (s *Service) SetEgressPolicy(ctx context.Context, req EgressRequest) (*Reso
 	if err = s.landResource(ctx, w, []write{wr}, res, "egress-"+req.Name, "chore(organizations): set egress policy "+req.Name); err != nil {
 		return nil, createOnly(err, req.Create, "EgressPolicy", ns, req.Name)
 	}
-	if !req.DryRun && res.Commit == nil && res.CredentialOperation == "" {
+	if !req.DryRun && res.Commit == nil && !res.Pending && res.CredentialOperation == "" {
 		s.log.Info("organization egress policy written", agents.UserAttr(ctx), fieldNamespace, ns, "name", req.Name, "created", res.Created)
 	}
 	return res, nil
@@ -1124,7 +1145,7 @@ func (s *Service) DeleteResource(ctx context.Context, organization string, space
 		return nil, err
 	}
 	wr := write{gvr: gvr, kind: info.kubeKind, op: opDelete, ns: ns, name: name, what: what, reason: wayOrganizationAdmin(ns)}
-	committed, err := w.land(ctx, s, []write{wr}, dryRun, "delete-"+strings.ToLower(info.kubeKind)+"-"+name, "chore(organizations): remove "+kind+" "+name)
+	committed, err := w.land(ctx, s, []write{wr}, dryRun, "delete-"+strings.ToLower(info.kubeKind)+"-"+name, "chore(organizations): remove "+kind+" "+name, nil, nil)
 	if err != nil {
 		return nil, err
 	}

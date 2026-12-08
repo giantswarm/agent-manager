@@ -28,7 +28,6 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/util/validation/field"
-	dynamicfake "k8s.io/client-go/dynamic/fake"
 	kubefake "k8s.io/client-go/kubernetes/fake"
 	typedcore "k8s.io/client-go/kubernetes/typed/core/v1"
 	k8stesting "k8s.io/client-go/testing"
@@ -40,56 +39,6 @@ import (
 )
 
 const credentialOperationAnnotation = "agent-manager.giantswarm.io/credential-operation"
-
-func answerCredentialResourceVersions(t *testing.T, client *dynamicfake.FakeDynamicClient) {
-	t.Helper()
-	var lock sync.Mutex
-	for _, verb := range []string{"create", "update"} {
-		client.PrependReactor(verb, "*", func(action k8stesting.Action) (bool, runtime.Object, error) {
-			resource := action.GetResource().Resource
-			if resource != "secrets" && resource != "modelconfigs" && resource != "remotemcpservers" && resource != "egresspolicies" {
-				return false, nil, nil
-			}
-			var object *unstructured.Unstructured
-			if action.GetVerb() == "create" {
-				creation := action.(k8stesting.CreateActionImpl)
-				if len(creation.CreateOptions.DryRun) > 0 {
-					return false, nil, nil
-				}
-				object = creation.GetObject().(*unstructured.Unstructured).DeepCopy()
-			} else {
-				update := action.(k8stesting.UpdateActionImpl)
-				if len(update.UpdateOptions.DryRun) > 0 {
-					return false, nil, nil
-				}
-				object = update.GetObject().(*unstructured.Unstructured).DeepCopy()
-			}
-			lock.Lock()
-			defer lock.Unlock()
-			if action.GetVerb() == "create" {
-				object.SetResourceVersion("1")
-				return true, object, client.Tracker().Create(action.GetResource(), object, action.GetNamespace())
-			}
-			stored, err := client.Tracker().Get(action.GetResource(), action.GetNamespace(), object.GetName())
-			if err != nil {
-				return true, nil, err
-			}
-			// An update without a resourceVersion is unconditional, as the API
-			// server allows for these kinds; one with a stale version conflicts.
-			current := stored.(*unstructured.Unstructured).GetResourceVersion()
-			if object.GetResourceVersion() != "" && object.GetResourceVersion() != current {
-				return true, nil, apierrors.NewConflict(action.GetResource().GroupResource(), object.GetName(), errors.New("stale version"))
-			}
-			version := 0
-			if current != "" {
-				version, err = strconv.Atoi(current)
-				require.NoError(t, err)
-			}
-			object.SetResourceVersion(strconv.Itoa(version + 1))
-			return true, object, client.Tracker().Update(action.GetResource(), object, action.GetNamespace())
-		})
-	}
-}
 
 func operationMaps(t *testing.T) typedcore.ConfigMapInterface {
 	t.Helper()
@@ -148,7 +97,7 @@ func (m contextMaps) Update(ctx context.Context, item *corev1.ConfigMap, options
 	return m.ConfigMapInterface.Update(ctx, item, options)
 }
 
-func prepareModelOperation(t *testing.T, fixture *orgFixture, extra map[string]any) organizations.ResourceResult {
+func prepareModelOperationForm(t *testing.T, fixture *orgFixture, extra map[string]any) organizations.ResourceResult {
 	t.Helper()
 	arguments := map[string]any{"organization": "payments", "name": "claude", "provider": "Anthropic", "model": "claude-sonnet-4-6"}
 	for key, value := range extra {
@@ -206,7 +155,7 @@ func valuesBody(t *testing.T, result organizations.ResourceResult, value string)
 }
 
 func TestCredentialOperationSavesEscapedValuesOverHTTP(t *testing.T) {
-	consumer := connector("gh", "tenant-credential-0", "token")
+	consumer := connectorForm("gh", "tenant-credential-0", "token")
 	require.NoError(t, unstructured.SetNestedField(consumer.Object, "https://mcp.example.com/mcp", "spec", "url"))
 	headers := make([]any, 16)
 	for index := range headers {
@@ -216,7 +165,7 @@ func TestCredentialOperationSavesEscapedValuesOverHTTP(t *testing.T) {
 		}
 	}
 	require.NoError(t, unstructured.SetNestedSlice(consumer.Object, headers, "spec", "headersFrom"))
-	fixture := newOrgFixture(t, consumer)
+	fixture := newFormOrgFixture(t, consumer)
 	answer, failed := fixture.call(t, ToolSetOrganizationConnector, map[string]any{"organization": "payments", "name": "gh"})
 	require.False(t, failed, answer)
 	var operation organizations.ResourceResult
@@ -247,7 +196,7 @@ func TestCredentialOperationSavesEscapedValuesOverHTTP(t *testing.T) {
 	require.NoError(t, json.NewDecoder(response.Body).Decode(&result))
 	require.False(t, result.Pending)
 	for _, credential := range operation.Credentials {
-		secret := fixture.get(t, secretGVR, orgNS, credential.Secret)
+		secret := fixture.get(t, secretGVRForm, orgNS, credential.Secret)
 		require.NotNil(t, secret)
 		stored, found, err := unstructured.NestedString(secret.Object, "data", credential.Key)
 		require.NoError(t, err)
@@ -259,8 +208,8 @@ func TestCredentialOperationSavesEscapedValuesOverHTTP(t *testing.T) {
 func TestCredentialOperationBodyLimit(t *testing.T) {
 	for _, size := range []int{maxCredentialBodyBytes, maxCredentialBodyBytes + 1} {
 		t.Run(strconv.Itoa(size), func(t *testing.T) {
-			fixture := newOrgFixture(t)
-			operation := prepareModelOperation(t, fixture, nil)
+			fixture := newFormOrgFixture(t)
+			operation := prepareModelOperationForm(t, fixture, nil)
 			confirmation := confirmOperation(t, fixture, operation.CredentialOperation)
 			body := valuesBody(t, operation, "synthetic-value")
 			body += strings.Repeat(" ", size-len(body))
@@ -270,17 +219,17 @@ func TestCredentialOperationBodyLimit(t *testing.T) {
 				require.Equal(t, http.StatusOK, status, answer)
 			} else {
 				require.Equal(t, http.StatusBadRequest, status)
-				require.Nil(t, fixture.get(t, secretGVR, orgNS, "tenant-credential-claude"))
+				require.Nil(t, fixture.get(t, secretGVRForm, orgNS, "tenant-credential-claude"))
 			}
 		})
 	}
 }
 
 func TestCredentialOperationCreatesAndRetriesWithoutAnotherWrite(t *testing.T) {
-	fixture := newOrgFixture(t)
-	result := prepareModelOperation(t, fixture, nil)
+	fixture := newFormOrgFixture(t)
+	result := prepareModelOperationForm(t, fixture, nil)
 	require.Nil(t, fixture.get(t, mcGVR, orgNS, "claude"))
-	require.Nil(t, fixture.get(t, secretGVR, orgNS, "tenant-credential-claude"))
+	require.Nil(t, fixture.get(t, secretGVRForm, orgNS, "tenant-credential-claude"))
 	confirmation := confirmOperation(t, fixture, result.CredentialOperation)
 	require.Equal(t, "pending", confirmation.State)
 	require.Len(t, confirmation.References, 1)
@@ -290,7 +239,7 @@ func TestCredentialOperationCreatesAndRetriesWithoutAnotherWrite(t *testing.T) {
 	require.NotContains(t, answer, "synthetic-credential")
 	consumer := fixture.get(t, mcGVR, orgNS, "claude")
 	require.NotNil(t, consumer)
-	secret := fixture.get(t, secretGVR, orgNS, "tenant-credential-claude")
+	secret := fixture.get(t, secretGVRForm, orgNS, "tenant-credential-claude")
 	require.NotNil(t, secret)
 	require.Equal(t, result.ElicitationID, consumer.GetAnnotations()[credentialOperationAnnotation])
 	require.Equal(t, result.ElicitationID, secret.GetAnnotations()[credentialOperationAnnotation])
@@ -300,7 +249,7 @@ func TestCredentialOperationCreatesAndRetriesWithoutAnotherWrite(t *testing.T) {
 	for _, action := range fixture.dyn.Actions()[before:] {
 		require.NotContains(t, []string{"create", "update", "patch", "delete"}, action.GetVerb())
 	}
-	retry := prepareModelOperation(t, fixture, nil)
+	retry := prepareModelOperationForm(t, fixture, nil)
 	require.Equal(t, result.CredentialOperation, retry.CredentialOperation)
 	require.Equal(t, organizations.CredentialPresent, retry.Credentials[0].State)
 }
@@ -311,8 +260,8 @@ func TestCredentialOperationCreatesAndRetriesWithoutAnotherWrite(t *testing.T) {
 func TestCredentialSaveNamesADoubleDefaultMark(t *testing.T) {
 	for _, race := range []bool{false, true} {
 		t.Run(fmt.Sprintf("race=%v", race), func(t *testing.T) {
-			fixture := newOrgFixture(t)
-			result := prepareModelOperation(t, fixture, nil)
+			fixture := newFormOrgFixture(t)
+			result := prepareModelOperationForm(t, fixture, nil)
 			if race {
 				rivalCreate(t, fixture, "gpt")
 			}
@@ -335,8 +284,8 @@ func TestCredentialSaveNamesADoubleDefaultMark(t *testing.T) {
 func TestCredentialOperationOwnershipAndConfirmation(t *testing.T) {
 	for _, scenario := range []string{"other subject", "other issuer", "delegated actor", "wrong version", "missing confirmation", "different Secret", "empty credential", "extra body", "trailing JSON", "cancelled", "stale consumer", "write denied", "multi-key Secret", "admission leaks value"} {
 		t.Run(scenario, func(t *testing.T) {
-			fixture := newOrgFixture(t)
-			result := prepareModelOperation(t, fixture, nil)
+			fixture := newFormOrgFixture(t)
+			result := prepareModelOperationForm(t, fixture, nil)
 			confirmation := confirmOperation(t, fixture, result.CredentialOperation)
 			body := valuesBody(t, result, "sensitive-fixture")
 			version := confirmation.Version
@@ -369,7 +318,7 @@ func TestCredentialOperationOwnershipAndConfirmation(t *testing.T) {
 			case "write denied":
 				fixture.deny = func(_, _, resource, _ string) bool { return resource == "secrets" }
 			case "multi-key Secret":
-				_, err := fixture.dyn.Resource(secretGVR).Namespace(orgNS).Create(t.Context(), secretObject("tenant-credential-claude", map[string]any{"other": "b3RoZXI="}), metav1.CreateOptions{})
+				_, err := fixture.dyn.Resource(secretGVRForm).Namespace(orgNS).Create(t.Context(), secretObject("tenant-credential-claude", map[string]any{"other": "b3RoZXI="}), metav1.CreateOptions{})
 				require.NoError(t, err)
 			case "admission leaks value":
 				fixture.dryRuns.Refuse = func(object *unstructured.Unstructured) error {
@@ -392,8 +341,8 @@ func secretObject(name string, data map[string]any) *unstructured.Unstructured {
 }
 
 func TestCredentialOperationCommitsConsumerAndEncryptedSecretTogether(t *testing.T) {
-	fixture, forge := commitFixture(t, nil)
-	result := prepareModelOperation(t, fixture, map[string]any{"mode": "commit"})
+	fixture, forge := commitFormFixture(t, nil)
+	result := prepareModelOperationForm(t, fixture, map[string]any{"mode": "commit"})
 	require.Empty(t, forge.PullRequests())
 	confirmation := confirmOperation(t, fixture, result.CredentialOperation)
 	status, answer, _ := operationHTTP(t, fixture, http.MethodPost, result.CredentialOperation, confirmation.Version, valuesBody(t, result, "synthetic-credential"), nil)
@@ -412,7 +361,7 @@ func TestCredentialOperationCommitsConsumerAndEncryptedSecretTogether(t *testing
 		require.NotContains(t, string(raw), result.ElicitationID)
 	}
 	require.Nil(t, fixture.get(t, mcGVR, orgNS, "claude"))
-	require.Nil(t, fixture.get(t, secretGVR, orgNS, "tenant-credential-claude"))
+	require.Nil(t, fixture.get(t, secretGVRForm, orgNS, "tenant-credential-claude"))
 	status, answer, _ = operationHTTP(t, fixture, http.MethodPost, result.CredentialOperation, confirmation.Version, valuesBody(t, result, "another-value"), nil)
 	require.Equal(t, http.StatusOK, status, answer)
 	require.Len(t, forge.PullRequests(), 1)
@@ -425,7 +374,7 @@ func TestCredentialPreparationRefusesAnUnappliedGitConsumer(t *testing.T) {
 	manifest, err := yaml.Marshal(consumer.Object)
 	require.NoError(t, err)
 	file := paymentsPath + "/modelconfig-claude.yaml"
-	fixture, forge := commitFixture(t, map[string][]byte{
+	fixture, forge := commitFormFixture(t, map[string][]byte{
 		file:                                 manifest,
 		paymentsPath + "/kustomization.yaml": []byte("resources:\n  - modelconfig-claude.yaml\n"),
 	})
@@ -440,8 +389,8 @@ func TestCredentialPreparationRefusesAnUnappliedGitConsumer(t *testing.T) {
 }
 
 func TestCredentialCommitRefusesAConsumerAddedAfterConfirmation(t *testing.T) {
-	fixture, forge := commitFixture(t, nil)
-	result := prepareModelOperation(t, fixture, map[string]any{"mode": "commit"})
+	fixture, forge := commitFormFixture(t, nil)
+	result := prepareModelOperationForm(t, fixture, map[string]any{"mode": "commit"})
 	confirmation := confirmOperation(t, fixture, result.CredentialOperation)
 	consumer := model("claude", true)
 	require.NoError(t, unstructured.SetNestedField(consumer.Object, "intervening-git-model", "spec", "model"))
@@ -460,7 +409,7 @@ func TestConnectorCredentialOperationDeduplicatesSharedHeaderReferences(t *testi
 	for _, mode := range []string{"apply", "commit"} {
 		for _, replace := range []bool{false, true} {
 			t.Run(fmt.Sprintf("mode=%s/replace=%v", mode, replace), func(t *testing.T) {
-				consumer := connector("gh", "tenant-credential-gh", "token")
+				consumer := connectorForm("gh", "tenant-credential-gh", "token")
 				require.NoError(t, unstructured.SetNestedField(consumer.Object, "https://mcp.example.com/mcp", "spec", "url"))
 				headers, _, err := unstructured.NestedSlice(consumer.Object, "spec", "headersFrom")
 				require.NoError(t, err)
@@ -474,16 +423,16 @@ func TestConnectorCredentialOperationDeduplicatesSharedHeaderReferences(t *testi
 					manifest, err := yaml.Marshal(file.Object)
 					require.NoError(t, err)
 					consumer.SetLabels(fromGitLabels("payments"))
-					fixture, forge = commitFixture(t, map[string][]byte{paymentsPath + "/remotemcpserver-gh.yaml": manifest}, consumer)
+					fixture, forge = commitFormFixture(t, map[string][]byte{paymentsPath + "/remotemcpserver-gh.yaml": manifest}, consumer)
 				} else {
-					fixture = newOrgFixture(t, consumer)
+					fixture = newFormOrgFixture(t, consumer)
 				}
 				if replace {
-					seedSecret(t, fixture, "tenant-credential-gh", "token")
+					seedSecretForm(t, fixture, "tenant-credential-gh", "token")
 				}
 				tool, arguments := ToolSetOrganizationConnector, map[string]any{"organization": "payments", "name": "gh", "mode": mode}
 				if replace {
-					tool, arguments = ToolReplaceOrganizationCredential, map[string]any{"organization": "payments", "secret": ghSecret, "key": "token", "mode": mode}
+					tool, arguments = ToolReplaceOrganizationCredential, map[string]any{"organization": "payments", "secret": ghSecretForm, "key": "token", "mode": mode}
 				}
 				answer, failed := fixture.call(t, tool, arguments)
 				require.False(t, failed, answer)
@@ -510,22 +459,22 @@ func TestConnectorCredentialOperationDeduplicatesSharedHeaderReferences(t *testi
 }
 
 func TestConnectorCredentialOperationRefusesDifferentKeysInOneSecret(t *testing.T) {
-	consumer := connector("gh", "tenant-credential-gh", "token")
+	consumer := connectorForm("gh", "tenant-credential-gh", "token")
 	require.NoError(t, unstructured.SetNestedField(consumer.Object, "https://mcp.example.com/mcp", "spec", "url"))
 	headers, _, err := unstructured.NestedSlice(consumer.Object, "spec", "headersFrom")
 	require.NoError(t, err)
 	headers = append(headers, map[string]any{"name": "X-API-Key", "valueFrom": map[string]any{"type": "Secret", "name": "tenant-credential-gh", "key": "apiKey"}})
 	require.NoError(t, unstructured.SetNestedSlice(consumer.Object, headers, "spec", "headersFrom"))
-	fixture := newOrgFixture(t, consumer)
+	fixture := newFormOrgFixture(t, consumer)
 	answer, failed := fixture.call(t, ToolSetOrganizationConnector, map[string]any{"organization": "payments", "name": "gh"})
 	require.True(t, failed, answer)
 	require.Contains(t, answer, "each credential Secret must contain one credential key")
-	require.Nil(t, fixture.get(t, secretGVR, orgNS, "tenant-credential-gh"))
+	require.Nil(t, fixture.get(t, secretGVRForm, orgNS, "tenant-credential-gh"))
 }
 
 func TestCredentialOperationConcurrentSavesShareOneWrite(t *testing.T) {
-	fixture := newOrgFixture(t)
-	result := prepareModelOperation(t, fixture, nil)
+	fixture := newFormOrgFixture(t)
+	result := prepareModelOperationForm(t, fixture, nil)
 	confirmation := confirmOperation(t, fixture, result.CredentialOperation)
 	body := valuesBody(t, result, "synthetic-value")
 	var writers sync.WaitGroup
@@ -564,8 +513,8 @@ func TestCredentialCommitRefusesChangedInputsAndUnsafeEncryption(t *testing.T) {
 			if scenario == "encrypted identity" {
 				base[".sops.yaml"] = bytes.ReplaceAll(sopsCovering(t, `^agent-platform/organizations/.*\.enc\.yaml$`), []byte("    encrypted_regex: ^(data|stringData)$\n"), nil)
 			}
-			fixture, forge := commitFixture(t, base)
-			result := prepareModelOperation(t, fixture, map[string]any{"mode": "commit"})
+			fixture, forge := commitFormFixture(t, base)
+			result := prepareModelOperationForm(t, fixture, map[string]any{"mode": "commit"})
 			confirmation := confirmOperation(t, fixture, result.CredentialOperation)
 			if scenario == "changed policy" {
 				require.NoError(t, forge.Commit(t.Context(), mcRepo, "main", "change policy", map[string][]byte{".sops.yaml": sopsCovering(t, `^changed/.*`)}))
@@ -599,17 +548,17 @@ func TestCredentialCommitRefusesChangedInputsAndUnsafeEncryption(t *testing.T) {
 }
 
 func TestCredentialCommitReplacesAnEncryptedSecret(t *testing.T) {
-	fixture, forge := commitFixture(t, nil)
-	first := prepareModelOperation(t, fixture, map[string]any{"mode": "commit"})
+	fixture, forge := commitFormFixture(t, nil)
+	first := prepareModelOperationForm(t, fixture, map[string]any{"mode": "commit"})
 	confirmation := confirmOperation(t, fixture, first.CredentialOperation)
 	status, answer, _ := operationHTTP(t, fixture, http.MethodPost, first.CredentialOperation, confirmation.Version, valuesBody(t, first, "first-synthetic-value"), nil)
 	require.Equal(t, http.StatusOK, status, answer)
 	base := forge.Files(mcRepo, forge.PullRequests()[0].Head)
 	consumer := model("claude", true)
 	consumer.SetLabels(fromGitLabels("payments"))
-	fixture, forge = commitFixture(t, base, consumer)
-	seedSecret(t, fixture, "tenant-credential-claude", "apiKey")
-	replacement := replaceCredential(t, fixture, map[string]any{"secret": claudeSecret, "key": "apiKey", "mode": "commit"})
+	fixture, forge = commitFormFixture(t, base, consumer)
+	seedSecretForm(t, fixture, "tenant-credential-claude", "apiKey")
+	replacement := replaceCredentialForm(t, fixture, map[string]any{"secret": claudeSecretForm, "key": "apiKey", "mode": "commit"})
 	confirmation = confirmOperation(t, fixture, replacement.CredentialOperation)
 	status, answer, _ = operationHTTP(t, fixture, http.MethodPost, replacement.CredentialOperation, confirmation.Version, valuesBody(t, replacement, "replacement-synthetic-value"), nil)
 	require.Equal(t, http.StatusOK, status, answer)
@@ -623,8 +572,8 @@ func TestCredentialCommitReplacesAnEncryptedSecret(t *testing.T) {
 
 func testCredentialPartialApply(t *testing.T, interveningEdit bool) {
 	t.Helper()
-	fixture := newOrgFixture(t)
-	result := prepareModelOperation(t, fixture, nil)
+	fixture := newFormOrgFixture(t)
+	result := prepareModelOperationForm(t, fixture, nil)
 	confirmation := confirmOperation(t, fixture, result.CredentialOperation)
 	fail := true
 	fixture.dyn.PrependReactor("create", "modelconfigs", func(action k8stesting.Action) (bool, runtime.Object, error) {
@@ -638,15 +587,15 @@ func testCredentialPartialApply(t *testing.T, interveningEdit bool) {
 	require.GreaterOrEqual(t, status, 400)
 	confirmation = confirmOperation(t, fixture, result.CredentialOperation)
 	require.Equal(t, "uncertain", confirmation.State)
-	secret := fixture.get(t, secretGVR, orgNS, "tenant-credential-claude")
+	secret := fixture.get(t, secretGVRForm, orgNS, "tenant-credential-claude")
 	if interveningEdit {
 		secret.SetAnnotations(map[string]string{credentialOperationAnnotation: result.ElicitationID, "other-writer": "changed"})
-		err := fixture.dyn.Tracker().Update(secretGVR, secret, orgNS)
+		err := fixture.dyn.Tracker().Update(secretGVRForm, secret, orgNS)
 		require.NoError(t, err)
 	}
 	status, answer, _ := operationHTTP(t, fixture, http.MethodPost, result.CredentialOperation, confirmation.Version, valuesBody(t, result, "replacement-synthetic-value"), nil)
 	require.Equal(t, http.StatusOK, status, answer)
-	secret = fixture.get(t, secretGVR, orgNS, "tenant-credential-claude")
+	secret = fixture.get(t, secretGVRForm, orgNS, "tenant-credential-claude")
 	value, _, err := unstructured.NestedString(secret.Object, "data", "apiKey")
 	require.NoError(t, err)
 	require.Equal(t, base64.StdEncoding.EncodeToString([]byte("first-synthetic-value")), value)
@@ -667,8 +616,8 @@ func TestCredentialApplyRetryPreservesTheFirstSecretValue(t *testing.T) {
 }
 
 func TestCredentialCommitRecoversAnUncertainPullRequest(t *testing.T) {
-	fixture, forge := commitFixture(t, nil)
-	result := prepareModelOperation(t, fixture, map[string]any{"mode": "commit"})
+	fixture, forge := commitFormFixture(t, nil)
+	result := prepareModelOperationForm(t, fixture, map[string]any{"mode": "commit"})
 	confirmation := confirmOperation(t, fixture, result.CredentialOperation)
 	forge.Fail[commit.OpOpenPullRequest] = errors.New("the provider did not answer")
 	status, _, _ := operationHTTP(t, fixture, http.MethodPost, result.CredentialOperation, confirmation.Version, valuesBody(t, result, "synthetic-value"), nil)
@@ -715,11 +664,11 @@ func (r *leavingRemote) OpenPullRequest(ctx context.Context, repo commit.Reposit
 // (giantswarm/agent-manager#396).
 func TestCredentialCommitOpensThePullRequestWhenTheCallerLeavesAfterTheCommit(t *testing.T) {
 	remote := &leavingRemote{}
-	fixture, forge := commitFixtureWith(t, nil, func(fake *commit.Fake) organizations.GitHubRemote {
+	fixture, forge := commitFormFixtureWith(t, nil, func(fake *commit.Fake) organizations.GitHubRemote {
 		remote.Fake = fake
 		return remote
 	})
-	result := prepareModelOperation(t, fixture, map[string]any{"mode": "commit"})
+	result := prepareModelOperationForm(t, fixture, map[string]any{"mode": "commit"})
 	confirmation := confirmOperation(t, fixture, result.CredentialOperation)
 	waiting := fixture.ctx
 	request, leave := context.WithCancel(waiting)
@@ -747,8 +696,8 @@ func TestCredentialCommitOpensThePullRequestWhenTheCallerLeavesAfterTheCommit(t 
 // the person typed, even when the cause repeats it, quoted or encoded.
 func TestAFailedCredentialSaveLogsItsStepAndCause(t *testing.T) {
 	value := "synthetic \"line\"\nvalue"
-	fixture, forge := commitFixture(t, nil)
-	result := prepareModelOperation(t, fixture, map[string]any{"mode": "commit"})
+	fixture, forge := commitFormFixture(t, nil)
+	result := prepareModelOperationForm(t, fixture, map[string]any{"mode": "commit"})
 	confirmation := confirmOperation(t, fixture, result.CredentialOperation)
 	encoded := base64.StdEncoding.EncodeToString([]byte(value))
 	forge.Fail[commit.OpOpenPullRequest] = fmt.Errorf("the provider did not answer about %q, %s or %s", value, encoded, strings.TrimRight(encoded, "="))
@@ -768,8 +717,8 @@ func TestAFailedCredentialSaveLogsItsStepAndCause(t *testing.T) {
 // reason and code, never its message.
 func TestACredentialSaveRefusedByTheAPIServerLogsNoMessage(t *testing.T) {
 	value := "synthetic \"line\"\nvalue"
-	fixture, _ := commitFixture(t, nil)
-	result := prepareModelOperation(t, fixture, map[string]any{"mode": "commit"})
+	fixture, _ := commitFormFixture(t, nil)
+	result := prepareModelOperationForm(t, fixture, map[string]any{"mode": "commit"})
 	confirmation := confirmOperation(t, fixture, result.CredentialOperation)
 	fixture.dyn.PrependReactor("create", "secrets", func(k8stesting.Action) (bool, runtime.Object, error) {
 		return true, nil, apierrors.NewBadRequest(fmt.Sprintf("admission webhook refused credential %q", value))
@@ -787,7 +736,7 @@ func TestACredentialSaveRefusedByTheAPIServerLogsNoMessage(t *testing.T) {
 // operation stays pending, and a second save gets the same refusal instead of
 // an uncertain outcome.
 func TestCredentialCommitRefusalBeforeTheBranchLeavesTheOperationPending(t *testing.T) {
-	elsewhere := connector("gh", sharedSecret, "token")
+	elsewhere := connectorForm("gh", sharedSecretForm, "token")
 	require.NoError(t, unstructured.SetNestedField(elsewhere.Object, "https://elsewhere.example.com/mcp", "spec", "url"))
 	created := model("claude", true)
 	created.SetNamespace("")
@@ -799,31 +748,31 @@ func TestCredentialCommitRefusalBeforeTheBranchLeavesTheOperationPending(t *test
 		"the encryption policy changed": {
 			code: "conflict",
 			prepare: func(t *testing.T) (*orgFixture, *commit.Fake, organizations.ResourceResult) {
-				fixture, forge := commitFixture(t, nil)
-				return fixture, forge, prepareModelOperation(t, fixture, map[string]any{"mode": "commit"})
+				fixture, forge := commitFormFixture(t, nil)
+				return fixture, forge, prepareModelOperationForm(t, fixture, map[string]any{"mode": "commit"})
 			},
 			change: map[string][]byte{".sops.yaml": sopsCovering(t, `^changed/.*`)},
 		},
 		"a consumer manifest changed": {
 			code: "credential_consumers_changed",
 			prepare: func(t *testing.T) (*orgFixture, *commit.Fake, organizations.ResourceResult) {
-				live := connector("gh", sharedSecret, "token")
+				live := connectorForm("gh", sharedSecretForm, "token")
 				live.SetLabels(fromGitLabels("payments"))
-				fixture, forge := commitFixture(t, map[string][]byte{
-					paymentsPath + "/remotemcpserver-gh.yaml": gitManifest(t, connector("gh", sharedSecret, "token")),
+				fixture, forge := commitFormFixture(t, map[string][]byte{
+					paymentsPath + "/remotemcpserver-gh.yaml": gitManifestForm(t, connectorForm("gh", sharedSecretForm, "token")),
 					paymentsPath + "/kustomization.yaml":      []byte("resources:\n  - remotemcpserver-gh.yaml\n"),
 				}, live)
-				return fixture, forge, replaceCredential(t, fixture, map[string]any{"mode": "commit"})
+				return fixture, forge, replaceCredentialForm(t, fixture, map[string]any{"mode": "commit"})
 			},
-			change: map[string][]byte{paymentsPath + "/remotemcpserver-gh.yaml": gitManifest(t, elsewhere)},
+			change: map[string][]byte{paymentsPath + "/remotemcpserver-gh.yaml": gitManifestForm(t, elsewhere)},
 		},
 		"the name is taken in Git": {
 			code: "already_exists",
 			prepare: func(t *testing.T) (*orgFixture, *commit.Fake, organizations.ResourceResult) {
-				fixture, forge := commitFixture(t, nil)
-				return fixture, forge, prepareModelOperation(t, fixture, map[string]any{"mode": "commit"})
+				fixture, forge := commitFormFixture(t, nil)
+				return fixture, forge, prepareModelOperationForm(t, fixture, map[string]any{"mode": "commit"})
 			},
-			change: map[string][]byte{paymentsPath + "/modelconfig-claude.yaml": gitManifest(t, created)},
+			change: map[string][]byte{paymentsPath + "/modelconfig-claude.yaml": gitManifestForm(t, created)},
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -850,8 +799,8 @@ func TestCredentialCommitRefusalBeforeTheBranchLeavesTheOperationPending(t *test
 }
 
 func TestCredentialReplacementKeepsOrdinaryEditsSeparate(t *testing.T) {
-	fixture := newOrgFixture(t, model("claude", true))
-	seedSecret(t, fixture, "tenant-credential-claude", "apiKey")
+	fixture := newFormOrgFixture(t, model("claude", true))
+	seedSecretForm(t, fixture, "tenant-credential-claude", "apiKey")
 	before := len(fixture.dyn.Actions())
 	text, failed := fixture.call(t, ToolSetOrganizationModel, map[string]any{"organization": "payments", "name": "claude", "model": "edited"})
 	require.False(t, failed, text)
@@ -866,11 +815,11 @@ func TestCredentialReplacementKeepsOrdinaryEditsSeparate(t *testing.T) {
 		}
 		require.NotContains(t, []string{"create", "update", "patch", "delete"}, action.GetVerb())
 	}
-	result := replaceCredential(t, fixture, map[string]any{"secret": claudeSecret, "key": "apiKey", "requestId": "rotation"})
+	result := replaceCredentialForm(t, fixture, map[string]any{"secret": claudeSecretForm, "key": "apiKey", "requestId": "rotation"})
 	confirmation := confirmOperation(t, fixture, result.CredentialOperation)
 	status, answer, _ := operationHTTP(t, fixture, http.MethodPost, result.CredentialOperation, confirmation.Version, valuesBody(t, result, "replacement-value"), nil)
 	require.Equal(t, http.StatusOK, status, answer)
-	secret := fixture.get(t, secretGVR, orgNS, "tenant-credential-claude")
+	secret := fixture.get(t, secretGVRForm, orgNS, "tenant-credential-claude")
 	data, _, err := unstructured.NestedString(secret.Object, "data", "apiKey")
 	require.NoError(t, err)
 	require.Equal(t, base64.StdEncoding.EncodeToString([]byte("replacement-value")), data)
@@ -879,15 +828,15 @@ func TestCredentialReplacementKeepsOrdinaryEditsSeparate(t *testing.T) {
 func TestCredentialOperationRequiresIfMatch(t *testing.T) {
 	for _, method := range []string{http.MethodPost, http.MethodDelete} {
 		t.Run(method, func(t *testing.T) {
-			fixture := newOrgFixture(t)
-			result := prepareModelOperation(t, fixture, nil)
+			fixture := newFormOrgFixture(t)
+			result := prepareModelOperationForm(t, fixture, nil)
 			confirmOperation(t, fixture, result.CredentialOperation)
 			status, answer, headers := operationHTTP(t, fixture, method, result.CredentialOperation, "", valuesBody(t, result, "sensitive-fixture"), nil)
 			require.Equal(t, http.StatusPreconditionRequired, status, answer)
 			require.Contains(t, answer, `"precondition_required"`)
 			require.Equal(t, "no-store", headers.Get("Cache-Control"))
 			require.NotContains(t, answer, "sensitive-fixture")
-			require.Nil(t, fixture.get(t, secretGVR, orgNS, "tenant-credential-claude"))
+			require.Nil(t, fixture.get(t, secretGVRForm, orgNS, "tenant-credential-claude"))
 		})
 	}
 }
@@ -895,17 +844,17 @@ func TestCredentialOperationRequiresIfMatch(t *testing.T) {
 // A Secret that appears between the preparation and the save is refused at
 // the save's dry-run create: nothing overwrites it and no consumer is written.
 func TestCredentialSaveRefusesASecretCreatedSinceThePreparation(t *testing.T) {
-	fixture := newOrgFixture(t)
-	result := prepareModelOperation(t, fixture, nil)
+	fixture := newFormOrgFixture(t)
+	result := prepareModelOperationForm(t, fixture, nil)
 	confirmation := confirmOperation(t, fixture, result.CredentialOperation)
-	seedSecret(t, fixture, "tenant-credential-claude", "apiKey")
+	seedSecretForm(t, fixture, "tenant-credential-claude", "apiKey")
 
 	status, answer, _ := operationHTTP(t, fixture, http.MethodPost, result.CredentialOperation, confirmation.Version, valuesBody(t, result, "synthetic-value"), nil)
 	require.Equal(t, http.StatusConflict, status, answer)
-	secret := fixture.get(t, secretGVR, orgNS, "tenant-credential-claude")
+	secret := fixture.get(t, secretGVRForm, orgNS, "tenant-credential-claude")
 	value, _, err := unstructured.NestedString(secret.Object, "data", "apiKey")
 	require.NoError(t, err)
-	require.Equal(t, base64.StdEncoding.EncodeToString([]byte(liveValue)), value)
+	require.Equal(t, base64.StdEncoding.EncodeToString([]byte(liveValueForm)), value)
 	require.Nil(t, fixture.get(t, mcGVR, orgNS, "claude"))
 }
 
@@ -924,15 +873,15 @@ func labelOrganizationUID(t *testing.T, fixture *orgFixture, uid string) {
 // preparation has a namespace of the same name and another organization UID:
 // the save is refused and writes nothing into the new organization.
 func TestCredentialSaveRefusesAnOrganizationCreatedAgain(t *testing.T) {
-	fixture := newOrgFixture(t)
+	fixture := newFormOrgFixture(t)
 	labelOrganizationUID(t, fixture, "uid-payments")
-	result := prepareModelOperation(t, fixture, nil)
+	result := prepareModelOperationForm(t, fixture, nil)
 	confirmation := confirmOperation(t, fixture, result.CredentialOperation)
 	labelOrganizationUID(t, fixture, "uid-payments-again")
 
 	status, answer, _ := operationHTTP(t, fixture, http.MethodPost, result.CredentialOperation, confirmation.Version, valuesBody(t, result, "synthetic-value"), nil)
 	require.Equal(t, http.StatusConflict, status, answer)
-	require.Nil(t, fixture.get(t, secretGVR, orgNS, "tenant-credential-claude"))
+	require.Nil(t, fixture.get(t, secretGVRForm, orgNS, "tenant-credential-claude"))
 	require.Nil(t, fixture.get(t, mcGVR, orgNS, "claude"))
 }
 
@@ -941,9 +890,9 @@ func TestCredentialSaveRefusesAnOrganizationCreatedAgain(t *testing.T) {
 // it writes: the Organization of that name has another UID now, and the
 // replacement receives no credential.
 func TestCredentialSaveRefusesAReplacementOrganizationAtTheWrite(t *testing.T) {
-	fixture := newOrgFixture(t, organization("payments", nil))
+	fixture := newFormOrgFixture(t, organization("payments", nil))
 	labelOrganizationUID(t, fixture, "uid-payments")
-	result := prepareModelOperation(t, fixture, nil)
+	result := prepareModelOperationForm(t, fixture, nil)
 	confirmation := confirmOperation(t, fixture, result.CredentialOperation)
 
 	// The namespace's label still names the first organization; its
@@ -954,7 +903,7 @@ func TestCredentialSaveRefusesAReplacementOrganizationAtTheWrite(t *testing.T) {
 
 	status, answer, _ := operationHTTP(t, fixture, http.MethodPost, result.CredentialOperation, confirmation.Version, valuesBody(t, result, "synthetic-value"), nil)
 	require.Equal(t, http.StatusConflict, status, answer)
-	require.Nil(t, fixture.get(t, secretGVR, orgNS, "tenant-credential-claude"))
+	require.Nil(t, fixture.get(t, secretGVRForm, orgNS, "tenant-credential-claude"))
 	require.Nil(t, fixture.get(t, mcGVR, orgNS, "claude"))
 }
 
@@ -962,15 +911,15 @@ func TestCredentialSaveRefusesAReplacementOrganizationAtTheWrite(t *testing.T) {
 // namespace still carries the recorded UID, is refused as not found: the
 // organization is gone. Nothing is written.
 func TestCredentialSaveRefusesADeletedOrganizationAtTheWrite(t *testing.T) {
-	fixture := newOrgFixture(t, organization("payments", nil))
+	fixture := newFormOrgFixture(t, organization("payments", nil))
 	labelOrganizationUID(t, fixture, "uid-payments")
-	result := prepareModelOperation(t, fixture, nil)
+	result := prepareModelOperationForm(t, fixture, nil)
 	confirmation := confirmOperation(t, fixture, result.CredentialOperation)
 	require.NoError(t, fixture.dyn.Tracker().Delete(orgGVR, "", "payments"))
 
 	status, answer, _ := operationHTTP(t, fixture, http.MethodPost, result.CredentialOperation, confirmation.Version, valuesBody(t, result, "synthetic-value"), nil)
 	require.Equal(t, http.StatusNotFound, status, answer)
-	require.Nil(t, fixture.get(t, secretGVR, orgNS, "tenant-credential-claude"))
+	require.Nil(t, fixture.get(t, secretGVRForm, orgNS, "tenant-credential-claude"))
 	require.Nil(t, fixture.get(t, mcGVR, orgNS, "claude"))
 }
 
@@ -991,8 +940,8 @@ func TestCredentialKeyMissingFromAnExistingSecret(t *testing.T) {
 				"type": "ResolvedRefs", "status": "False", "reason": "APIKeySecretKeyNotFound", "message": "secret tenant-credential-claude does not contain key apiKey",
 				"observedGeneration": observed, "lastTransitionTime": "2026-11-10T00:00:00Z",
 			}}, "status", "conditions"))
-			fixture := newOrgFixture(t, live)
-			seedSecret(t, fixture, "tenant-credential-claude", "other")
+			fixture := newFormOrgFixture(t, live)
+			seedSecretForm(t, fixture, "tenant-credential-claude", "other")
 
 			text, failed := fixture.call(t, ToolSetOrganizationModel, map[string]any{"organization": "payments", "name": "claude", "provider": "Anthropic", "model": "claude-sonnet-4-6"})
 			require.False(t, failed, text)
@@ -1009,7 +958,7 @@ func TestCredentialKeyMissingFromAnExistingSecret(t *testing.T) {
 			confirmation := confirmOperation(t, fixture, result.CredentialOperation)
 			status, answer, _ := operationHTTP(t, fixture, http.MethodPost, result.CredentialOperation, confirmation.Version, valuesBody(t, result, "entered-value"), nil)
 			require.Equal(t, http.StatusOK, status, answer)
-			data, _, err := unstructured.NestedMap(fixture.get(t, secretGVR, orgNS, "tenant-credential-claude").Object, "data")
+			data, _, err := unstructured.NestedMap(fixture.get(t, secretGVRForm, orgNS, "tenant-credential-claude").Object, "data")
 			require.NoError(t, err)
 			require.Equal(t, map[string]any{"apiKey": base64.StdEncoding.EncodeToString([]byte("entered-value"))}, data)
 		})
@@ -1020,8 +969,8 @@ func TestCredentialKeyMissingFromAnExistingSecret(t *testing.T) {
 // Flux ServiceAccount changes) is refused when it is prepared, by a dry-run
 // update, before a person enters a value: no operation, nothing written.
 func TestCredentialReplacementAdmissionRefusesBeforeAValueIsEntered(t *testing.T) {
-	fixture := newOrgFixture(t, model("claude", true))
-	seedSecret(t, fixture, "tenant-credential-claude", "apiKey")
+	fixture := newFormOrgFixture(t, model("claude", true))
+	seedSecretForm(t, fixture, "tenant-credential-claude", "apiKey")
 	fixture.dryRuns.Refuse = func(object *unstructured.Unstructured) error {
 		if object.GetKind() == "Secret" {
 			return apierrors.NewForbidden(schema.GroupResource{Resource: "secrets"}, object.GetName(), errors.New("a Secret applied from an organization path in git is changed in git"))
@@ -1029,30 +978,30 @@ func TestCredentialReplacementAdmissionRefusesBeforeAValueIsEntered(t *testing.T
 		return nil
 	}
 
-	text, failed := fixture.call(t, ToolReplaceOrganizationCredential, map[string]any{"organization": "payments", "secret": claudeSecret, "key": "apiKey"})
+	text, failed := fixture.call(t, ToolReplaceOrganizationCredential, map[string]any{"organization": "payments", "secret": claudeSecretForm, "key": "apiKey"})
 	require.True(t, failed, text)
 	require.Contains(t, text, "changed in git")
 	require.NotContains(t, text, "credentialOperation")
-	data, _, err := unstructured.NestedMap(fixture.get(t, secretGVR, orgNS, "tenant-credential-claude").Object, "data")
+	data, _, err := unstructured.NestedMap(fixture.get(t, secretGVRForm, orgNS, "tenant-credential-claude").Object, "data")
 	require.NoError(t, err)
-	require.Equal(t, map[string]any{"apiKey": base64.StdEncoding.EncodeToString([]byte(liveValue))}, data)
+	require.Equal(t, map[string]any{"apiKey": base64.StdEncoding.EncodeToString([]byte(liveValueForm))}, data)
 }
 
 // A replacement writes the credential Secret whole, as the caller, without
 // reading it first: the one key the operation names, nothing else.
 func TestCredentialReplacementWritesTheSecretWhole(t *testing.T) {
-	fixture := newOrgFixture(t, model("claude", true))
-	seedSecret(t, fixture, "tenant-credential-claude", "apiKey")
-	stored := fixture.get(t, secretGVR, orgNS, "tenant-credential-claude")
-	require.NoError(t, unstructured.SetNestedField(stored.Object, base64.StdEncoding.EncodeToString([]byte(liveValue)), "data", "other"))
-	require.NoError(t, fixture.dyn.Tracker().Update(secretGVR, stored, orgNS))
+	fixture := newFormOrgFixture(t, model("claude", true))
+	seedSecretForm(t, fixture, "tenant-credential-claude", "apiKey")
+	stored := fixture.get(t, secretGVRForm, orgNS, "tenant-credential-claude")
+	require.NoError(t, unstructured.SetNestedField(stored.Object, base64.StdEncoding.EncodeToString([]byte(liveValueForm)), "data", "other"))
+	require.NoError(t, fixture.dyn.Tracker().Update(secretGVRForm, stored, orgNS))
 
-	result := replaceCredential(t, fixture, map[string]any{"secret": claudeSecret, "key": "apiKey"})
+	result := replaceCredentialForm(t, fixture, map[string]any{"secret": claudeSecretForm, "key": "apiKey"})
 	confirmation := confirmOperation(t, fixture, result.CredentialOperation)
 	status, answer, _ := operationHTTP(t, fixture, http.MethodPost, result.CredentialOperation, confirmation.Version, valuesBody(t, result, "replacement-value"), nil)
 	require.Equal(t, http.StatusOK, status, answer)
 
-	data, _, err := unstructured.NestedMap(fixture.get(t, secretGVR, orgNS, "tenant-credential-claude").Object, "data")
+	data, _, err := unstructured.NestedMap(fixture.get(t, secretGVRForm, orgNS, "tenant-credential-claude").Object, "data")
 	require.NoError(t, err)
 	require.Equal(t, map[string]any{"apiKey": base64.StdEncoding.EncodeToString([]byte("replacement-value"))}, data)
 }

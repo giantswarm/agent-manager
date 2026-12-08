@@ -344,6 +344,9 @@ type fileChange struct {
 	write   map[string][]byte
 	remove  []string
 	replace []string
+	// encrypted are Secret files of write that arrive encrypted and replace
+	// the base's (layout.Encrypted).
+	encrypted []string
 	// drop are files removed beside layout.Build: the kustomization.yaml
 	// files of the directory's subdirectories, which Build does not take.
 	drop []string
@@ -389,8 +392,11 @@ func (c *orgCommit) open(ctx context.Context, changes []fileChange, object, titl
 	var landed []commit.Change
 	for _, ch := range changes {
 		var opts []layout.Option
-		if len(ch.replace) > 0 {
-			opts = append(opts, layout.ReplaceSecrets(ch.replace...))
+		if replace := slices.Concat(ch.replace, ch.encrypted); len(replace) > 0 {
+			opts = append(opts, layout.ReplaceSecrets(replace...))
+		}
+		if len(ch.encrypted) > 0 {
+			opts = append(opts, layout.Encrypted(ch.encrypted...))
 		}
 		change := commit.Change{Location: ch.dir.Location, Files: map[string][]byte{}}
 		// A change of added files alone takes no plan: layout.Build of a
@@ -768,7 +774,7 @@ func setAnnotation(obj *unstructured.Unstructured, key, value string) {
 // Organization reads it: the delete's Erase now follows the merge that takes
 // the Organization out of the installation Kustomization's inventory, so the
 // inventory no longer says that git applied it. A write, and what an answer
-// reports of an object (CredentialReference.FromGit, Organization.GitOps),
+// reports of an object (Organization.GitOps),
 // decide with fluxGate.
 func fromGit(obj *unstructured.Unstructured) bool {
 	return obj.GetLabels()[agents.KustomizationNameLabel] != ""
@@ -1036,9 +1042,11 @@ func withLive(file, live *unstructured.Unstructured) {
 }
 
 // land dry-runs every write as the caller, then applies them in apply mode,
-// or commits them as files of the content path in commit mode. Nothing lands
+// or commits them as files of the content path in commit mode, with files,
+// more files of the content path, beside them: those of encrypted are Secret
+// files encrypted by credential-api, which replace the base's. Nothing lands
 // when any dry run is refused.
-func (w *contentWriter) land(ctx context.Context, s *Service, writes []write, dryRun bool, verb, title string) (*CommitResult, error) {
+func (w *contentWriter) land(ctx context.Context, s *Service, writes []write, dryRun bool, verb, title string, files map[string][]byte, encrypted []string) (*CommitResult, error) {
 	c, err := s.caller(ctx)
 	if err != nil {
 		return nil, err
@@ -1074,6 +1082,8 @@ func (w *contentWriter) land(ctx context.Context, s *Service, writes []write, dr
 			ch.update[p] = objectName(wr.kind, wr.ns, wr.name)
 		}
 	}
+	maps.Copy(ch.write, files)
+	ch.encrypted = encrypted
 	body := fmt.Sprintf("%s in organization %s (namespace %s), in its content path %s.", title, w.org.Organization, w.org.Name, w.dir.Path())
 	if w.org.Public {
 		// A public object is another object than the organization
