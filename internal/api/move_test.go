@@ -558,3 +558,25 @@ func TestAMoveInModeCommitNeedsAKustomizationInTheContentPath(t *testing.T) {
 	assert.True(t, strings.HasPrefix(text, "conflict: the content path "+paymentsPath+" in "+mcRepo.String()+" has no kustomization file"), text)
 	assert.Empty(t, fake.PullRequests())
 }
+
+// Flux applies a move's merge with its own identity, so a move in mode
+// commit asks the target's cluster first whether the caller may write the
+// release there (giantswarm/giantswarm#39756): a caller whose RBAC refuses
+// HelmReleases in the target namespace gets forbidden, naming the release,
+// and no pull request, in a dry run or not.
+func TestAMoveInModeCommitChecksTheCallerInTheTarget(t *testing.T) {
+	for _, dryRun := range []bool{true, false} {
+		f, fake := publicCommitFixture(t, privateAgentInGit(), orgChartSource())
+		applyAgent(t, f, false)
+		clearActions(f)
+		f.deny = func(ns, verb, resource, _ string) bool {
+			return ns == pubNS && verb == "patch" && resource == "helmreleases"
+		}
+
+		text, isErr := f.call(t, ToolMoveAgent, map[string]any{"organization": "payments", "name": "sre", "to": "public", "mode": "commit", "dryRun": dryRun})
+		require.True(t, isErr, text)
+		assert.Contains(t, text, "apply HelmRelease "+pubNS+"/sre")
+		assert.Contains(t, text, "commit mode opens the pull request only for a change the cluster accepts from you")
+		assert.Empty(t, fake.PullRequests())
+	}
+}

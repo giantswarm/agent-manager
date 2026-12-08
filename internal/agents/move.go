@@ -5,12 +5,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"slices"
 	"strings"
 
 	apov1alpha1 "github.com/giantswarm/agent-platform-operator/api/v1alpha1"
-	"github.com/giantswarm/gitops-commit/commit"
-	"github.com/giantswarm/gitops-commit/layout"
+	"github.com/giantswarm/gitops-commit/forge"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -469,13 +467,13 @@ func targetTaken(file, repository, branch, ns string) error {
 func (b branchRead) targetFree(ctx context.Context, file, ns string) error {
 	content, err := b.remote.ReadFile(ctx, b.loc.Repository, b.loc.Branch, file)
 	switch {
-	case errors.Is(err, commit.ErrFileNotFound):
+	case errors.Is(err, forge.ErrFileNotFound):
 		return nil
 	case err != nil:
 		return commitError(b.gh, err)
 	case !b.reused:
 		return targetTaken(file, b.loc.Repository.String(), b.branchName(), ns)
-	case bytes.Equal(content, b.files[file]):
+	case bytes.Equal(content, b.does[file]):
 		return nil
 	}
 	return conflictf("%s in %s on %s, the head of the open pull request that this move adds to, holds another file than the one the move writes in %s, and the move would overwrite it. Make that file the agent's release as the move writes it, or close the pull request, then call again; nothing was written", file, b.loc.Repository, b.branchName(), ns)
@@ -492,6 +490,7 @@ func (b branchRead) targetFree(ctx context.Context, file, ns string) error {
 func (s *Service) moveCommit(ctx context.Context, m Move, from, to *site, hr *unstructured.Unstructured, git *moveInGit, res *MoveResult) (*MoveResult, error) {
 	add, drop := git.add, git.drop
 	remove := []string{git.sourceFile}
+	leaving := []*unstructured.Unstructured{hr}
 	if name, _ := s.sourceToRemove(ctx, from.flux, hr); name != "" {
 		file, kept, err := s.chartSourceFile(ctx, drop, hr, name, git.sourceFile)
 		if err != nil {
@@ -499,32 +498,51 @@ func (s *Service) moveCommit(ctx context.Context, m Move, from, to *site, hr *un
 		}
 		if file != "" {
 			remove = append(remove, file)
+			ref := chartRefOf(hr)
+			source := &unstructured.Unstructured{}
+			source.SetGroupVersionKind(s.ociRepositoryGVR().GroupVersion().WithKind(kindOCIRepository))
+			source.SetNamespace(orDefault(ref.Namespace, hr.GetNamespace()))
+			source.SetName(name)
+			leaving = append(leaving, source)
 		} else {
 			res.Notes = append(res.Notes, kept)
 		}
 	}
-	added, addedFiles, err := add.plan(ctx, map[string][]byte{git.target: []byte(res.Manifests.HelmRelease)}, nil)
+	moved, err := committedObjects(res.Manifests.HelmRelease)
 	if err != nil {
 		return nil, err
 	}
-	removed, removedFiles, err := drop.plan(ctx, nil, remove)
+	if err := checkAsCaller(ctx, to, add.loc, moved, nil); err != nil {
+		return nil, err
+	}
+	if err := checkAsCaller(ctx, from, drop.loc, nil, leaving); err != nil {
+		return nil, err
+	}
+	planners := []*planner{add.planner(map[string][]byte{git.target: []byte(res.Manifests.HelmRelease)}, nil), drop.planner(nil, remove)}
+	base, err := add.remote.Head(ctx, add.loc.Repository, add.loc.Branch)
+	if err != nil {
+		return nil, commitError(add.gh, err)
+	}
+	added, err := planners[0].plan(ctx, base)
 	if err != nil {
 		return nil, err
 	}
-	for p := range added.Files {
-		if _, both := removed.Files[p]; both {
+	removed, err := planners[1].plan(ctx, base)
+	if err != nil {
+		return nil, err
+	}
+	for p := range added.Change().Files {
+		if _, both := removed.Change().Files[p]; both {
 			return nil, conflictf("the move would both write and remove %s in %s: use mode apply; nothing was written", p, drop.loc.Repository)
 		}
 	}
-	files := append(addedFiles, removedFiles...)
-	slices.SortFunc(files, func(a, b layout.File) int { return strings.Compare(a.Path, b.Path) })
 	title := fmt.Sprintf("feat(agents): move agent %s from %s to %s", m.Name, from.ns(), to.ns())
 	body := fmt.Sprintf("Moves the agent `%s` of organization `%s` from namespace `%s` to `%s`: its HelmRelease, with the values of its file, from `%s` to `%s`. After the merge Flux installs it in `%s` and uninstalls it from `%s`, and kagent deletes the Sessions of the agent there.",
 		m.Name, m.Organization, from.ns(), to.ns(), drop.loc.directory().Path(), add.loc.directory().Path(), to.ns(), from.ns())
 	if change := res.ModelChange; change != nil {
 		body += fmt.Sprintf("\n\nNamespace `%s` has no ModelConfig `%s`, the agent's model: the moved release names `%s`, the default model of `%s`.", to.ns(), change.From, change.To, to.ns())
 	}
-	if res.Commit, err = add.land(ctx, []commit.Change{added, removed}, files, commitBranch("move", from.ns(), m.Name), title, body, m.DryRun, drop); err != nil {
+	if res.Commit, err = add.land(ctx, planners, commitBranch("move", from.ns(), m.Name), title, body, m.DryRun, drop); err != nil {
 		return nil, err
 	}
 	if source := drop.loc; !source.prune && source.kustomization != "" {

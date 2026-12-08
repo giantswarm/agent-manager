@@ -7,7 +7,9 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/giantswarm/gitops-commit/commit"
+	"github.com/giantswarm/gitops-commit/forge/forgetest"
+
+	"github.com/giantswarm/gitops-commit/forge"
 	"github.com/stretchr/testify/require"
 
 	"github.com/giantswarm/agent-manager/internal/organizations"
@@ -18,26 +20,26 @@ import (
 // the repository: after every existence check of the write, before its
 // change is decided.
 type planRacingRemote struct {
-	*commit.Fake
+	*forgetest.Remote
 	files map[string][]byte
 	done  bool
 	// cut are the branches the write cut.
 	cut []string
 }
 
-func (r *planRacingRemote) CreateBranch(ctx context.Context, repo commit.Repository, branch, base string) error {
+func (r *planRacingRemote) CreateBranch(ctx context.Context, repo forge.Repository, branch, base string) error {
 	r.cut = append(r.cut, branch)
-	return r.Fake.CreateBranch(ctx, repo, branch, base)
+	return r.Remote.CreateBranch(ctx, repo, branch, base)
 }
 
-func (r *planRacingRemote) ReadFile(ctx context.Context, repo commit.Repository, ref, path string) ([]byte, error) {
+func (r *planRacingRemote) ReadFile(ctx context.Context, repo forge.Repository, ref, path string) ([]byte, error) {
 	if !r.done && r.files != nil && calledFromLayout() {
 		r.done = true
 		if err := r.Commit(ctx, repo, "main", "another writer adds the object", r.files); err != nil {
 			return nil, err
 		}
 	}
-	return r.Fake.ReadFile(ctx, repo, ref, path)
+	return r.Remote.ReadFile(ctx, repo, ref, path)
 }
 
 // calledFromLayout reports whether gitops-commit's layout package is on the
@@ -91,7 +93,7 @@ func planRaceSubjects() []planRaceSubject {
 
 // changed is what branch changes against main: every file it adds or
 // changes, and nil for every file it removes.
-func changed(forge *commit.Fake, branch string) map[string][]byte {
+func changed(forge *forgetest.Remote, branch string) map[string][]byte {
 	base, head := forge.Files(mcRepo, "main"), forge.Files(mcRepo, branch)
 	out := map[string][]byte{}
 	for p, content := range head {
@@ -136,8 +138,8 @@ func TestCommitModeCreateRefusesIdenticalFilesAddedBeforeThePlan(t *testing.T) {
 			require.Len(t, cleanForge.PullRequests(), 1)
 
 			remote := &planRacingRemote{files: files}
-			fixture, forge := commitFixtureWith(t, nil, func(fake *commit.Fake) organizations.GitHubRemote {
-				remote.Fake = fake
+			fixture, forge := commitFixtureWith(t, nil, func(fake *forgetest.Remote) organizations.GitHubRemote {
+				remote.Remote = fake
 				return remote
 			})
 			subject.seed(t, fixture)

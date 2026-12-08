@@ -4,7 +4,8 @@ import (
 	"context"
 	"sync"
 
-	"github.com/giantswarm/gitops-commit/target"
+	"github.com/giantswarm/gitops-commit/target/flux"
+
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
@@ -48,7 +49,7 @@ func NewFluxReads(client dynamic.Interface) dynamic.Interface {
 // Resource implements dynamic.Interface.
 func (r *fluxReads) Resource(gvr schema.GroupVersionResource) dynamic.NamespaceableResourceInterface {
 	resource := r.Interface.Resource(gvr)
-	if gvr != target.KustomizationGVR && gvr != target.GitRepositoryGVR {
+	if gvr != flux.KustomizationGVR && gvr != flux.GitRepositoryGVR {
 		return resource
 	}
 	return fluxReadsResource{NamespaceableResourceInterface: resource, reads: r, gvr: gvr}
@@ -85,7 +86,7 @@ func (r fluxReadsNamespace) Get(ctx context.Context, name string, opts metav1.Ge
 		return read.obj, read.err
 	}
 	obj, err := r.ResourceInterface.Get(ctx, name, opts)
-	if err != nil && key.gvr == target.GitRepositoryGVR {
+	if err != nil && key.gvr == flux.GitRepositoryGVR {
 		err = sourceReadError{err}
 	}
 	r.reads.gets[key] = fluxRead{obj: obj, err: err}

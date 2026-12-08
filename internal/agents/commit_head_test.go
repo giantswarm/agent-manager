@@ -3,10 +3,15 @@ package agents
 import (
 	"context"
 	"errors"
+	"maps"
+	"slices"
 	"strings"
 	"testing"
 
-	"github.com/giantswarm/gitops-commit/commit"
+	"github.com/giantswarm/gitops-commit/forge/forgetest"
+	"github.com/giantswarm/gitops-commit/layout"
+
+	"github.com/giantswarm/gitops-commit/forge"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -15,7 +20,7 @@ import (
 const gitopsUpdate = "agent-manager/update-kagent-gitops"
 
 // changedFiles are the paths whose content on branch differs from main.
-func changedFiles(fake *commit.Fake, branch string) []string {
+func changedFiles(fake *forgetest.Remote, branch string) []string {
 	base, head := fake.Files(fleetRepo, "main"), fake.Files(fleetRepo, branch)
 	var out []string
 	for p, content := range head {
@@ -33,14 +38,14 @@ func changedFiles(fake *commit.Fake, branch string) []string {
 
 // earlierPullRequest opens a pull request of the gitops agent's update on
 // branch, with a file the next write does not touch.
-func earlierPullRequest(t *testing.T, fake *commit.Fake, branch string) commit.PullRequest {
+func earlierPullRequest(t *testing.T, fake *forgetest.Remote, branch string) forge.PullRequest {
 	t.Helper()
 	return pullRequestWith(t, fake, branch, map[string][]byte{"agents/stray.yaml": []byte("stray")})
 }
 
 // pullRequestWith opens a pull request on branch, cut from main, whose one
 // commit changes files: a path and its content, nil to remove it.
-func pullRequestWith(t *testing.T, fake *commit.Fake, branch string, files map[string][]byte) commit.PullRequest {
+func pullRequestWith(t *testing.T, fake *forgetest.Remote, branch string, files map[string][]byte) forge.PullRequest {
 	t.Helper()
 	require.NoError(t, fake.CreateBranch(t.Context(), fleetRepo, branch, "main"))
 	require.NoError(t, fake.Commit(t.Context(), fleetRepo, branch, "earlier", files))
@@ -107,26 +112,11 @@ var staleChartSource = map[string][]byte{"agents/agent-manager/agent.yaml": []by
 // (giantswarm/agent-manager#541): a head that fails one is refused with the
 // conflict that the base would get, and nothing is committed. A chart source
 // file that holds the chart source alone on the base is removed by a delete
-// planned there; where it holds more on the head, the delete is refused. So
-// is a head whose target path lists agent-manager's directory in a
-// kustomization file of another name where the base has a
-// kustomization.yaml that the write changes: the write's change of that
-// kustomization.yaml, planned against the base, would add a second
-// kustomization file there. The other way round, a head whose
-// kustomization.yaml does not list the directory, where the write does not
-// change that file, is refused too, whatever the base has there: a
-// kustomization.yml that lists the directory (giantswarm/agent-manager#563),
-// a kustomization.yaml that lists it, or no kustomization file
-// (giantswarm/agent-manager#573). Flux would not apply the directory.
+// planned there; where it holds more on the head, the delete is refused, and
+// so is a create that rewrites it.
 func TestAgentWriteChecksTheHeadOfItsOpenPullRequest(t *testing.T) {
 	twoDocuments := func(head string) string {
 		return "conflict: agents/agent-manager/gitops.yaml in giantswarm/fleet on " + head + " holds 2 YAML documents, and agent-manager keeps HelmRelease kagent/gitops alone in its file: a write in mode commit rewrites that file as the release alone, and a delete or a move removes it, so the other objects would leave git and Flux would prune them. Move them into a file of their own, then call again; nothing was written"
-	}
-	notListed := func(head string) string {
-		return "conflict: the target path agents in giantswarm/fleet has a kustomization.yaml that does not list agent-manager's directory agents/agent-manager on " + head + ", the head of the open pull request that this write adds to, and the write, planned against the base branch main, leaves that kustomization.yaml as it is, so Flux would not apply the directory. Add agent-manager to its resources, or make the two branches agree, then call again; nothing was written"
-	}
-	listsNothing := func(map[string][]byte) map[string][]byte {
-		return map[string][]byte{"agents/kustomization.yaml": []byte("resources: []\n")}
 	}
 	for _, tc := range []struct {
 		name   string
@@ -139,16 +129,6 @@ func TestAgentWriteChecksTheHeadOfItsOpenPullRequest(t *testing.T) {
 		head    func(main map[string][]byte) map[string][]byte
 		refused func(head string) string
 	}{
-		{"a kustomization.yml that does not list agent-manager", gitopsUpdate, updateGitopsWrite, nil, func(map[string][]byte) map[string][]byte {
-			return map[string][]byte{"agents/kustomization.yaml": nil, "agents/kustomization.yml": []byte("resources:\n  - apps.yaml\n")}
-		}, func(string) string {
-			return "conflict: the target path agents in giantswarm/fleet has agents/kustomization.yml and no kustomization.yaml, and kustomization.yml does not list agent-manager's directory agents/agent-manager: Flux builds only what it lists, so it would not apply that directory, and agent-manager lists the directory only in a kustomization.yaml. Rename agents/kustomization.yml to kustomization.yaml, or add agent-manager to its resources, then call again; nothing was written"
-		}},
-		{"agent-manager's directory with a kustomization.yml", gitopsUpdate, updateGitopsWrite, nil, func(map[string][]byte) map[string][]byte {
-			return map[string][]byte{"agents/agent-manager/kustomization.yaml": nil, "agents/agent-manager/kustomization.yml": []byte("resources:\n  - agent.yaml\n  - gitops.yaml\n")}
-		}, func(string) string {
-			return "conflict: agent-manager's directory agents/agent-manager in giantswarm/fleet has agents/agent-manager/kustomization.yml and no kustomization.yaml: agent-manager lists its files only in a kustomization.yaml, and would add one beside kustomization.yml, which Kustomize refuses. Rename agents/agent-manager/kustomization.yml to kustomization.yaml, then call again; nothing was written"
-		}},
 		{"a release file of two documents for an update", gitopsUpdate, updateGitopsWrite, nil, releaseOfTwoDocuments, twoDocuments},
 		{"a release file of two documents for a delete", commitBranch("delete", "kagent", "gitops"), deleteGitops, nil, releaseOfTwoDocuments, twoDocuments},
 		{"a chart source file of two documents", commitBranch("delete", "kagent", "gitops"), deleteLastGitops, nil, chartSourceOfTwoDocuments, func(head string) string {
@@ -157,18 +137,6 @@ func TestAgentWriteChecksTheHeadOfItsOpenPullRequest(t *testing.T) {
 		{"a chart source file of two documents that a create rewrites", commitBranch("create", "kagent", "sre"), createSre, staleChartSource, chartSourceOfTwoDocuments, func(head string) string {
 			return "conflict: agents/agent-manager/agent.yaml in giantswarm/fleet on " + head + ", the head of the open pull request that this write adds to, does not hold the chart source OCIRepository kagent/agent alone (it holds 2 YAML documents), and the write, planned against the base branch main, rewrites it: the other objects would leave git, and Flux would prune them. Move them into a file of their own, then call again; nothing was written"
 		}},
-		{"a kustomization.yml that lists agent-manager in place of the kustomization.yaml that the write changes", commitBranch("create", "kagent", "sre"), createSre, map[string][]byte{"agents/kustomization.yaml": []byte("resources: []\n")}, func(map[string][]byte) map[string][]byte {
-			return map[string][]byte{"agents/kustomization.yaml": nil, "agents/kustomization.yml": listsAgentManager}
-		}, func(head string) string {
-			return "conflict: the target path agents in giantswarm/fleet has a kustomization file of another name that lists agent-manager's directory on " + head + ", the head of the open pull request that this write adds to, and none on the base branch main, which agent-manager plans the write against: on that head the write would add a kustomization.yaml beside it, which Kustomize refuses. Make the two branches agree, then call again; nothing was written"
-		}},
-		{"a kustomization.yaml that does not list agent-manager in place of the kustomization.yml that lists it", commitBranch("create", "kagent", "sre"), createSre, map[string][]byte{"agents/kustomization.yaml": nil, "agents/kustomization.yml": listsAgentManager}, func(map[string][]byte) map[string][]byte {
-			return map[string][]byte{"agents/kustomization.yml": nil, "agents/kustomization.yaml": []byte("resources: []\n")}
-		}, func(head string) string {
-			return "conflict: the target path agents in giantswarm/fleet has a kustomization.yaml that does not list agent-manager's directory agents/agent-manager on " + head + ", the head of the open pull request that this write adds to, and lists the directory in a kustomization file of another name on the base branch main, which agent-manager plans the write against: the write leaves that kustomization.yaml as it is, so Flux would not apply the directory. Add agent-manager to its resources, or make the two branches agree, then call again; nothing was written"
-		}},
-		{"a kustomization.yaml that does not list agent-manager in place of the base's that lists it", gitopsUpdate, updateGitopsWrite, nil, listsNothing, notListed},
-		{"a kustomization.yaml that does not list agent-manager where the base has no kustomization file", gitopsUpdate, updateGitopsWrite, map[string][]byte{"agents/kustomization.yaml": nil}, listsNothing, notListed},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f, fake, ctx := gitOpsFixture(t, true)
@@ -186,6 +154,47 @@ func TestAgentWriteChecksTheHeadOfItsOpenPullRequest(t *testing.T) {
 			require.NoError(t, err)
 			assert.Equal(t, before, after, "nothing is committed on the head")
 			assert.Len(t, fake.PullRequests(), 1)
+		})
+	}
+}
+
+// A write on the head of its open pull request is planned at that head
+// (giantswarm/agent-manager#563, giantswarm/agent-manager#573): wherever the
+// head's target path has a kustomization file of another name, a
+// kustomization.yaml in place of the base's kustomization.yml, or a
+// kustomization file that does not list agent-manager's directory, and
+// wherever agent-manager's directory has a kustomization.yml, the write lists
+// the directory in the file that the head has, and Flux builds the agent
+// after the merge.
+func TestAgentWriteOnTheHeadOfItsOpenPullRequestListsTheDirectoryThere(t *testing.T) {
+	listsNothing := map[string][]byte{"agents/kustomization.yaml": []byte("resources: []\n")}
+	for _, tc := range []struct {
+		name, object, agent string
+		write               agentWrite
+		// base changes main first; head is the open pull request's change of
+		// main: a path and its content, nil to remove it.
+		base, head map[string][]byte
+	}{
+		{"a kustomization.yml that does not list agent-manager", gitopsUpdate, "gitops", updateGitopsWrite, nil, map[string][]byte{"agents/kustomization.yaml": nil, "agents/kustomization.yml": []byte("resources: []\n")}},
+		{"agent-manager's directory with a kustomization.yml", gitopsUpdate, "gitops", updateGitopsWrite, nil, map[string][]byte{"agents/agent-manager/kustomization.yaml": nil, "agents/agent-manager/kustomization.yml": []byte("resources:\n  - agent.yaml\n  - gitops.yaml\n")}},
+		{"a kustomization.yml that lists agent-manager in place of the kustomization.yaml that the write changes", commitBranch("create", "kagent", "sre"), "sre", createSre, map[string][]byte{"agents/kustomization.yaml": []byte("resources: []\n")}, map[string][]byte{"agents/kustomization.yaml": nil, "agents/kustomization.yml": listsAgentManager}},
+		{"a kustomization.yaml that does not list agent-manager in place of the kustomization.yml that lists it", commitBranch("create", "kagent", "sre"), "sre", createSre, map[string][]byte{"agents/kustomization.yaml": nil, "agents/kustomization.yml": listsAgentManager}, map[string][]byte{"agents/kustomization.yml": nil, "agents/kustomization.yaml": []byte("resources: []\n")}},
+		{"a kustomization.yaml that does not list agent-manager in place of the base's that lists it", gitopsUpdate, "gitops", updateGitopsWrite, nil, listsNothing},
+		{"a kustomization.yaml that does not list agent-manager where the base has no kustomization file", gitopsUpdate, "gitops", updateGitopsWrite, map[string][]byte{"agents/kustomization.yaml": nil}, listsNothing},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f, fake, ctx := gitOpsFixture(t, true)
+			if tc.base != nil {
+				require.NoError(t, fake.Commit(ctx, fleetRepo, "main", "base", tc.base))
+			}
+			pr := pullRequestWith(t, fake, Head(tc.object), tc.head)
+
+			require.NoError(t, tc.write(t, ctx, f))
+			assert.Len(t, fake.PullRequests(), 1)
+			head := fake.Files(fleetRepo, pr.Head)
+			out, err := kustomizeBuild(t, head, "agents")
+			require.NoError(t, err, out)
+			assert.Contains(t, out, "name: "+tc.agent, "Flux builds the agent's release")
 		})
 	}
 }
@@ -234,21 +243,12 @@ func TestAgentWriteGoesOnWhereTheHeadRenamesTheTargetPathsKustomization(t *testi
 	}
 }
 
-// A delete of the directory's last agent goes on where the head of its open
-// pull request has a kustomization.yaml in the target path that does not
-// list agent-manager's directory, and the delete leaves that file as it is:
-// the delete empties the directory, so nothing is left there for Flux to
-// apply (giantswarm/agent-manager#573). So it does where the base lists the
-// directory in a kustomization.yml, and the delete keeps agent-manager's
-// kustomization.yaml with an empty list (keepDirectory), and where
-// agent-manager's directory has no kustomization.yaml for the delete to
-// remove. A head whose kustomization.yaml lists the directory takes the
-// delete too where agent-manager's directory stays after it, with an empty
-// kustomization.yaml (giantswarm/agent-manager#582): one that keepDirectory
-// keeps, or one that the head has and the delete, planned against a base
-// without it, leaves as it is, while that one lists no file that the delete
-// removes (giantswarm/agent-manager#584 item 2). Flux builds the target path
-// after each.
+// A delete of the directory's last agent goes on whatever the head of its
+// open pull request has in the target path (giantswarm/agent-manager#573,
+// giantswarm/agent-manager#582, giantswarm/agent-manager#584 item 2): it is
+// planned at that head, so the directory goes with its last file there, and
+// a kustomization file of the target path lists it exactly while it keeps a
+// file. Flux builds the target path after each.
 func TestAgentDeleteThatEmptiesTheDirectoryGoesOnWhereTheHeadDoesNotListIt(t *testing.T) {
 	for _, tc := range []struct {
 		name string
@@ -274,7 +274,14 @@ func TestAgentDeleteThatEmptiesTheDirectoryGoesOnWhereTheHeadDoesNotListIt(t *te
 			require.NoError(t, deleteLastGitops(t, ctx, f))
 			head := fake.Files(fleetRepo, pr.Head)
 			assert.NotContains(t, head, "agents/agent-manager/gitops.yaml", "the release's file goes")
-			assert.Equal(t, string(tc.head["agents/kustomization.yaml"]), string(head["agents/kustomization.yaml"]), "the target path's kustomization.yaml stays as it is")
+			kept := slices.ContainsFunc(slices.Collect(maps.Keys(head)), func(p string) bool { return strings.HasPrefix(p, "agents/agent-manager/") })
+			for _, name := range KustomizationFiles {
+				if content, ok := head["agents/"+name]; ok {
+					listed, err := layout.Resources(content)
+					require.NoError(t, err)
+					assert.Equal(t, kept, slices.Contains(listed, "agent-manager"), "agents/%s lists the directory exactly while it keeps a file", name)
+				}
+			}
 			assert.Len(t, fake.PullRequests(), 1, "the delete adds its commit to the open pull request")
 			t.Run("Flux's build of the target path", func(t *testing.T) {
 				out, err := kustomizeBuild(t, head, "agents")
@@ -303,32 +310,28 @@ func TestAgentCreateGoesOnWhereItsCommitLeavesTheChartSourceFile(t *testing.T) {
 // when a write cuts a head of object: after the write's checks read the
 // base, before the cut.
 type baseMovingForge struct {
-	*commit.Fake
+	*forgetest.Remote
 	object string
 	change func(base map[string][]byte) map[string][]byte
 	// cut is the head the write cut.
 	cut string
 }
 
-func (r *baseMovingForge) CreateBranch(ctx context.Context, repo commit.Repository, branch, base string) error {
+func (r *baseMovingForge) CreateBranch(ctx context.Context, repo forge.Repository, branch, base string) error {
 	if r.cut == "" && strings.HasPrefix(branch, r.object+HeadSeparator) {
 		r.cut = branch
 		if err := r.Commit(ctx, repo, base, "another writer", r.change(r.Files(repo, base))); err != nil {
 			return err
 		}
 	}
-	return r.Fake.CreateBranch(ctx, repo, branch, base)
+	return r.Remote.CreateBranch(ctx, repo, branch, base)
 }
 
 // A file that reaches the base after a write checked the base and before
 // the write cuts its head is checked on that head
-// (giantswarm/agent-manager#541, giantswarm/agent-manager#563,
-// giantswarm/agent-manager#573): the write is refused with the conflict that
-// the base now gets, or, where the base now fails the plan, a conflict that
-// asks to call again, and the head stays without a commit. The merge of the
-// delete of the directory's last agent takes agent-manager out of the
-// target path's kustomization.yaml, which a create planned before leaves as
-// it is.
+// (giantswarm/agent-manager#541): a chart source file that now holds more
+// than the chart source refuses a write that removes or rewrites it, with a
+// conflict that asks to call again, and the head stays without a commit.
 func TestAgentWriteChecksTheBaseAsItIsAtTheCut(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
@@ -340,18 +343,6 @@ func TestAgentWriteChecksTheBaseAsItIsAtTheCut(t *testing.T) {
 		change  func(main map[string][]byte) map[string][]byte
 		refused string
 	}{
-		{"a Kustomization that does not list agent-manager", commitBranch("create", "kagent", "sre"), createSre, nil, func(map[string][]byte) map[string][]byte {
-			return map[string][]byte{"agents/kustomization.yaml": nil, "agents/Kustomization": []byte("resources:\n  - apps.yaml\n")}
-		}, "conflict: the target path agents in giantswarm/fleet has agents/Kustomization and no kustomization.yaml, and Kustomization does not list agent-manager's directory agents/agent-manager: Flux builds only what it lists, so it would not apply that directory, and agent-manager lists the directory only in a kustomization.yaml. Rename agents/Kustomization to kustomization.yaml, or add agent-manager to its resources, then call again; nothing was written"},
-		{"a kustomization.yml that lists agent-manager in place of the kustomization.yaml that the write changes", commitBranch("create", "kagent", "sre"), createSre, map[string][]byte{"agents/kustomization.yaml": []byte("resources: []\n")}, func(map[string][]byte) map[string][]byte {
-			return map[string][]byte{"agents/kustomization.yaml": nil, "agents/kustomization.yml": listsAgentManager}
-		}, "conflict: the target path agents in giantswarm/fleet has a kustomization file of another name that lists agent-manager's directory on main now, and had none when agent-manager planned this write: the write would add a kustomization.yaml beside it, which Kustomize refuses. Call again; nothing was written"},
-		{"a kustomization.yaml that does not list agent-manager in place of the kustomization.yml that lists it", commitBranch("create", "kagent", "sre"), createSre, map[string][]byte{"agents/kustomization.yaml": nil, "agents/kustomization.yml": listsAgentManager}, func(map[string][]byte) map[string][]byte {
-			return map[string][]byte{"agents/kustomization.yml": nil, "agents/kustomization.yaml": []byte("resources: []\n")}
-		}, "conflict: the target path agents in giantswarm/fleet has a kustomization.yaml that does not list agent-manager's directory agents/agent-manager on main now, and listed the directory in a kustomization file of another name when agent-manager planned this write: the write would leave that kustomization.yaml as it is, so Flux would not apply the directory. Call again; nothing was written"},
-		{"a kustomization.yaml that no longer lists agent-manager, as the delete of the directory's last agent leaves it", commitBranch("create", "kagent", "sre"), createSre, nil, func(map[string][]byte) map[string][]byte {
-			return map[string][]byte{"agents/kustomization.yaml": []byte("resources: []\n"), "agents/agent-manager/kustomization.yaml": nil, "agents/agent-manager/agent.yaml": nil, "agents/agent-manager/gitops.yaml": nil}
-		}, "conflict: the target path agents in giantswarm/fleet has a kustomization.yaml that does not list agent-manager's directory agents/agent-manager on main now, and this write, planned before that, would leave that kustomization.yaml as it is, so Flux would not apply the directory. Call again; nothing was written"},
 		{"a chart source file of two documents", commitBranch("delete", "kagent", "gitops"), deleteLastGitops, nil, chartSourceOfTwoDocuments,
 			"conflict: agents/agent-manager/agent.yaml in giantswarm/fleet on main does not hold the chart source OCIRepository kagent/agent alone now (it holds 2 YAML documents), and this write, planned before that, removes it: the other objects would leave git, and Flux would prune them. Call again: agent-manager then plans the write against the file as it is now; nothing was written"},
 		{"a chart source file of two documents that a create rewrites", commitBranch("create", "kagent", "sre"), createSre, staleChartSource, chartSourceOfTwoDocuments,
@@ -362,7 +353,7 @@ func TestAgentWriteChecksTheBaseAsItIsAtTheCut(t *testing.T) {
 			if tc.base != nil {
 				require.NoError(t, fake.Commit(ctx, fleetRepo, "main", "base", tc.base))
 			}
-			forge := &baseMovingForge{Fake: fake, object: tc.object, change: tc.change}
+			forge := &baseMovingForge{Remote: fake, object: tc.object, change: tc.change}
 			f.svc.cfg.GitHub = func(string) (GitHubRemote, error) { return forge, nil }
 
 			err := tc.write(t, ctx, f)
@@ -375,6 +366,45 @@ func TestAgentWriteChecksTheBaseAsItIsAtTheCut(t *testing.T) {
 			require.NoError(t, err)
 			assert.Equal(t, main, cut, "the cut head carries no commit")
 			assert.Empty(t, fake.PullRequests())
+		})
+	}
+}
+
+// A create is planned again at the head that it cuts, so a change that
+// reaches the base's target path after the answer's plan and before the cut
+// is taken into account (giantswarm/agent-manager#563,
+// giantswarm/agent-manager#573): a Kustomization or a kustomization.yaml
+// that does not list agent-manager's directory gains the entry, a
+// kustomization.yml in place of the kustomization.yaml keeps listing it, and
+// the merge of the delete of the directory's last agent gets the directory
+// back. Flux builds the new agent after the merge.
+func TestAgentWritePlansAtTheBaseAsItIsAtTheCut(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		// base changes main before the write; change is the other writer's
+		// change of main before the cut, given main's files.
+		base   map[string][]byte
+		change map[string][]byte
+	}{
+		{"a Kustomization that does not list agent-manager", nil, map[string][]byte{"agents/kustomization.yaml": nil, "agents/Kustomization": []byte("resources: []\n")}},
+		{"a kustomization.yml that lists agent-manager in place of the kustomization.yaml that the write changes", map[string][]byte{"agents/kustomization.yaml": []byte("resources: []\n")}, map[string][]byte{"agents/kustomization.yaml": nil, "agents/kustomization.yml": listsAgentManager}},
+		{"a kustomization.yaml that does not list agent-manager in place of the kustomization.yml that lists it", map[string][]byte{"agents/kustomization.yaml": nil, "agents/kustomization.yml": listsAgentManager}, map[string][]byte{"agents/kustomization.yml": nil, "agents/kustomization.yaml": []byte("resources: []\n")}},
+		{"a kustomization.yaml that no longer lists agent-manager, as the delete of the directory's last agent leaves it", nil, map[string][]byte{"agents/kustomization.yaml": []byte("resources: []\n"), "agents/agent-manager/kustomization.yaml": nil, "agents/agent-manager/agent.yaml": nil, "agents/agent-manager/gitops.yaml": nil}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f, fake, ctx := gitOpsFixture(t, true)
+			if tc.base != nil {
+				require.NoError(t, fake.Commit(ctx, fleetRepo, "main", "base", tc.base))
+			}
+			forge := &baseMovingForge{Remote: fake, object: commitBranch("create", "kagent", "sre"), change: func(map[string][]byte) map[string][]byte { return tc.change }}
+			f.svc.cfg.GitHub = func(string) (GitHubRemote, error) { return forge, nil }
+
+			require.NoError(t, createSre(t, ctx, f))
+			require.NotEmpty(t, forge.cut)
+			require.Len(t, fake.PullRequests(), 1)
+			out, err := kustomizeBuild(t, fake.Files(fleetRepo, forge.cut), "agents")
+			require.NoError(t, err, out)
+			assert.Contains(t, out, "name: sre", "Flux builds the new agent's release")
 		})
 	}
 }
@@ -456,15 +486,15 @@ func TestAgentPullRequestOfASimilarNameIsNotItsOwn(t *testing.T) {
 // racingForge opens another pull request of the agent once, when this
 // write cuts its own head: after its lookup found none open.
 type racingForge struct {
-	*commit.Fake
+	*forgetest.Remote
 	object string
-	other  commit.PullRequest
+	other  forge.PullRequest
 }
 
-func (r *racingForge) CreateBranch(ctx context.Context, repo commit.Repository, branch, base string) error {
+func (r *racingForge) CreateBranch(ctx context.Context, repo forge.Repository, branch, base string) error {
 	if r.other.Number == 0 && strings.HasPrefix(branch, r.object+HeadSeparator) {
 		h := Head(r.object)
-		if err := r.Fake.CreateBranch(ctx, repo, h, base); err != nil {
+		if err := r.Remote.CreateBranch(ctx, repo, h, base); err != nil {
 			return err
 		}
 		if err := r.Commit(ctx, repo, h, "other", map[string][]byte{"agents/other.yaml": []byte("other")}); err != nil {
@@ -476,14 +506,14 @@ func (r *racingForge) CreateBranch(ctx context.Context, repo commit.Repository, 
 		}
 		r.other = pr
 	}
-	return r.Fake.CreateBranch(ctx, repo, branch, base)
+	return r.Remote.CreateBranch(ctx, repo, branch, base)
 }
 
 // Two writes of the agent at almost the same time leave one open pull
 // request: the write that opened the higher number closes its own.
 func TestTwoAgentWritesAtTheSameTimeLeaveOnePullRequest(t *testing.T) {
 	f, fake, ctx := gitOpsFixture(t, true)
-	forge := &racingForge{Fake: fake, object: gitopsUpdate}
+	forge := &racingForge{Remote: fake, object: gitopsUpdate}
 	f.svc.cfg.GitHub = func(string) (GitHubRemote, error) { return forge, nil }
 	_, err := updateGitops(t, f, ctx, "reviews")
 	require.ErrorIs(t, err, ErrConflict)
@@ -498,17 +528,17 @@ func TestTwoAgentWritesAtTheSameTimeLeaveOnePullRequest(t *testing.T) {
 // closingForge closes the open pull request of a branch when this write
 // brings that branch up to date: a reviewer closed it after the lookup.
 type closingForge struct {
-	*commit.Fake
-	closing commit.PullRequest
+	*forgetest.Remote
+	closing forge.PullRequest
 }
 
-func (r *closingForge) CreateBranch(ctx context.Context, repo commit.Repository, branch, base string) error {
+func (r *closingForge) CreateBranch(ctx context.Context, repo forge.Repository, branch, base string) error {
 	if branch == r.closing.Head {
 		if err := r.Close(ctx, r.closing, false); err != nil {
 			return err
 		}
 	}
-	return r.Fake.CreateBranch(ctx, repo, branch, base)
+	return r.Remote.CreateBranch(ctx, repo, branch, base)
 }
 
 // A pull request found open and closed before the write adds to it: the
@@ -519,7 +549,7 @@ func (r *closingForge) CreateBranch(ctx context.Context, repo commit.Repository,
 func TestAgentWriteToAPullRequestClosedMeanwhileIsNamed(t *testing.T) {
 	f, fake, ctx := gitOpsFixture(t, true)
 	pr := earlierPullRequest(t, fake, Head(gitopsUpdate))
-	forge := &closingForge{Fake: fake, closing: pr}
+	forge := &closingForge{Remote: fake, closing: pr}
 	f.svc.cfg.GitHub = func(string) (GitHubRemote, error) { return forge, nil }
 	_, err := updateGitops(t, f, ctx, "reviews")
 	require.ErrorIs(t, err, ErrConflict)
@@ -538,11 +568,11 @@ func TestAgentWriteToAPullRequestClosedMeanwhileIsNamed(t *testing.T) {
 
 // failingLookupForge fails every prefix lookup after the write opened its
 // pull request.
-type failingLookupForge struct{ *commit.Fake }
+type failingLookupForge struct{ *forgetest.Remote }
 
-func (r *failingLookupForge) OpenPullRequest(ctx context.Context, repo commit.Repository, head, base, title, body string) (commit.PullRequest, error) {
-	pr, err := r.Fake.OpenPullRequest(ctx, repo, head, base, title, body)
-	r.Fail[commit.OpFindByPrefix] = errors.New("GitHub is down")
+func (r *failingLookupForge) OpenPullRequest(ctx context.Context, repo forge.Repository, head, base, title, body string) (forge.PullRequest, error) {
+	pr, err := r.Remote.OpenPullRequest(ctx, repo, head, base, title, body)
+	r.Fail[forge.OpFindByPrefix] = errors.New("GitHub is down")
 	return pr, err
 }
 

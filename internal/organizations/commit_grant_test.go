@@ -4,7 +4,9 @@ import (
 	"net/http"
 	"testing"
 
-	"github.com/giantswarm/gitops-commit/commit"
+	"github.com/giantswarm/gitops-commit/forge/forgetest"
+
+	"github.com/giantswarm/gitops-commit/forge"
 	"github.com/giantswarm/gitops-commit/provenance"
 	"github.com/stretchr/testify/require"
 
@@ -12,20 +14,20 @@ import (
 )
 
 func TestOrganizationCommitGitHubRefusals(t *testing.T) {
-	for _, operation := range []string{commit.OpCreateBranch, commit.OpReadFile, commit.OpCommit, commit.OpOpenPullRequest} {
+	for _, operation := range []string{forge.OpCreateBranch, forge.OpReadFile, forge.OpCommit, forge.OpOpenPullRequest} {
 		for _, status := range []int{http.StatusUnauthorized, http.StatusForbidden} {
 			t.Run(operation+"/"+http.StatusText(status), func(t *testing.T) {
-				repository := commit.Repository{Owner: "acme", Name: "config"}
-				remote := commit.NewFake()
+				repository := forge.Repository{Owner: "acme", Name: "config"}
+				remote := forgetest.NewRemote()
 				remote.AddBranch(repository, "main", map[string][]byte{})
-				remote.Fail = map[string]error{operation: &commit.AuthError{Op: operation, Status: status}}
+				remote.Fail = map[string]error{operation: &forge.AuthError{Op: operation, Status: status}}
 				location := provenance.Location{Repository: repository, Branch: "main"}
 				writer := &orgCommit{
 					cfg:    &CommitConfig{Objects: location},
 					remote: remote,
 					gh:     &agents.GitHubUserAccessToken{App: "agent-manager"},
 				}
-				_, err := writer.land(t.Context(), []commit.Change{{Location: location, Files: map[string][]byte{"organization.yaml": []byte("kind: Organization\n")}}}, []string{"organization.yaml"}, nil, nil, "change", "Change organization", "Change organization")
+				_, err := writer.land(t.Context(), []forge.Change{{Location: location, Files: map[string][]byte{"organization.yaml": []byte("kind: Organization\n")}}}, []string{"organization.yaml"}, nil, nil, "change", "Change organization", "Change organization")
 				if status == http.StatusUnauthorized {
 					var required *agents.GrantRequiredError
 					require.ErrorAs(t, err, &required)

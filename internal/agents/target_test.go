@@ -19,6 +19,7 @@ import (
 	k8stesting "k8s.io/client-go/testing"
 
 	"github.com/giantswarm/agent-manager/internal/kube"
+	"github.com/giantswarm/agent-manager/internal/kube/kubetest"
 )
 
 const (
@@ -76,6 +77,8 @@ func newTargetFixture(t *testing.T, targetMusterURL string) *targetFixture {
 	mcTyped := kubefake.NewClientset(secret)
 	allowCreate(mcTyped, func(ns string) bool { return ns == acmeClusters })
 	wcTyped := kubefake.NewClientset()
+	kubetest.ServeFluxAPIs(mcTyped)
+	kubetest.ServeFluxAPIs(wcTyped)
 	mc := kube.FromInterfaces(f.mc, mcTyped, mcTyped.Discovery())
 	wc := kube.FromInterfaces(f.wc, wcTyped, wcTyped.Discovery())
 	provider := kube.NewServiceAccountProvider(mc).WithRemote(func(_ context.Context, kubeconfig []byte) (kube.Client, error) {

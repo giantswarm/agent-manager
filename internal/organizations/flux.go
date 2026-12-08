@@ -5,7 +5,8 @@ import (
 	"errors"
 	"fmt"
 
-	"github.com/giantswarm/gitops-commit/provenance"
+	"github.com/giantswarm/gitops-commit/target/flux"
+
 	"github.com/giantswarm/gitops-commit/target"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -156,7 +157,7 @@ func (g fluxGate) commitRefusal(ctx context.Context, obj *unstructured.Unstructu
 		return invalidf("%s: Flux applies it from there, so a file in a GitHub repository would not be applied. Change it in that source; nothing was written", read.Source)
 	case errors.Is(err, target.ErrUnconfirmed):
 		return fmt.Errorf("%w: %v: whether Flux applies %s from git is unknown; call again once Flux applied the Kustomization", agents.ErrConflict, err, what)
-	case errors.Is(err, provenance.ErrNotGit):
+	case errors.Is(err, flux.ErrNotGit):
 		return invalidf("%s: the Flux Kustomization %s applies it from a source that is no git source (%v), so a file in a GitHub repository would not be applied; nothing was written", what, kustomizationOf(obj), err)
 	case apierrors.IsUnauthorized(err):
 		return fmt.Errorf("%w: %w", agents.ErrUnauthenticated, err)

@@ -4,7 +4,9 @@ import (
 	"context"
 	"testing"
 
-	"github.com/giantswarm/gitops-commit/commit"
+	"github.com/giantswarm/gitops-commit/forge/forgetest"
+
+	"github.com/giantswarm/gitops-commit/forge"
 	"github.com/giantswarm/gitops-commit/layout"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -130,7 +132,7 @@ func TestCommitCreateKeepsAChartSourceFileThatHoldsMore(t *testing.T) {
 // keptChartSource is gitOpsFixture with a chart source's file that holds a
 // ConfigMap after the chart source, which a create keeps; held is its
 // content.
-func keptChartSource(t *testing.T) (f *fixture, fake *commit.Fake, ctx context.Context, held []byte) {
+func keptChartSource(t *testing.T) (f *fixture, fake *forgetest.Remote, ctx context.Context, held []byte) {
 	t.Helper()
 	f, fake, ctx = gitOpsFixture(t, true)
 	held = chartSourceOfTwoDocuments(fake.Files(fleetRepo, "main"))["agents/agent-manager/agent.yaml"]
@@ -162,7 +164,7 @@ func TestCommitCreateListsTheChartSourceFileThatItKeeps(t *testing.T) {
 				require.NoError(t, fake.Commit(ctx, fleetRepo, "main", "hand-made", tc.before))
 			}
 			if tc.meanwhile != nil {
-				forge := &fileChangingForge{Fake: fake, path: "agents/agent-manager/kustomization.yaml", change: tc.meanwhile}
+				forge := &fileChangingForge{Remote: fake, path: "agents/agent-manager/kustomization.yaml", change: tc.meanwhile}
 				f.svc.cfg.GitHub = func(string) (GitHubRemote, error) { return forge, nil }
 			}
 
@@ -183,14 +185,14 @@ func TestCommitCreateListsTheChartSourceFileThatItKeeps(t *testing.T) {
 // fileChangingForge commits change to main once, right after the first read
 // of path there: another writer between two reads of one write.
 type fileChangingForge struct {
-	*commit.Fake
+	*forgetest.Remote
 	path   string
 	change map[string][]byte
 	done   bool
 }
 
-func (r *fileChangingForge) ReadFile(ctx context.Context, repo commit.Repository, ref, p string) ([]byte, error) {
-	content, err := r.Fake.ReadFile(ctx, repo, ref, p)
+func (r *fileChangingForge) ReadFile(ctx context.Context, repo forge.Repository, ref, p string) ([]byte, error) {
+	content, err := r.Remote.ReadFile(ctx, repo, ref, p)
 	if !r.done && ref == "main" && p == r.path {
 		r.done = true
 		if err := r.Commit(ctx, repo, ref, "another writer", r.change); err != nil {
@@ -207,7 +209,7 @@ func (r *fileChangingForge) ReadFile(ctx context.Context, repo commit.Repository
 func TestCommitCreateRefusesAKeptChartSourceFileThatChangesMeanwhile(t *testing.T) {
 	const source = "agents/agent-manager/agent.yaml"
 	f, fake, ctx, _ := keptChartSource(t)
-	forge := &fileChangingForge{Fake: fake, path: source, change: map[string][]byte{source: []byte(ToYAML(BuildOCIRepository("kagent", f.svc.cfg.Compose)))}}
+	forge := &fileChangingForge{Remote: fake, path: source, change: map[string][]byte{source: []byte(ToYAML(BuildOCIRepository("kagent", f.svc.cfg.Compose)))}}
 	f.svc.cfg.GitHub = func(string) (GitHubRemote, error) { return forge, nil }
 
 	err := createSre(t, ctx, f)

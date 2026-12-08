@@ -178,7 +178,7 @@ func newOrgFixtureOf(t *testing.T, configure func(*organizations.Config), seed b
 	f.dryRuns = kubetest.AnswerDryRuns(f.dyn)
 	answerCredentialResourceVersions(t, f.dyn)
 	// What the caller's RBAC refuses, dry run or not, the API server refuses.
-	for _, verb := range []string{"create", "update", "delete"} {
+	for _, verb := range []string{"create", "update", "patch", "delete"} {
 		f.dyn.PrependReactor(verb, "*", func(a k8stesting.Action) (bool, runtime.Object, error) {
 			name := ""
 			if n, ok := a.(interface{ GetName() string }); ok {
@@ -205,6 +205,7 @@ func newOrgFixtureOf(t *testing.T, configure func(*organizations.Config), seed b
 		return false, nil, nil
 	})
 	f.typed = kubefake.NewClientset()
+	kubetest.ServeFluxAPIs(f.typed)
 	// Credentials are write-only: no read of a Secret, typed or dynamic, is
 	// answered, as for an organization admin, who holds no get, list, watch
 	// or patch on Secrets.

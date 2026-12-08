@@ -14,9 +14,10 @@ import (
 	"syscall"
 	"time"
 
+	forgegithub "github.com/giantswarm/gitops-commit/forge/github"
+
 	apov1alpha1 "github.com/giantswarm/agent-platform-operator/api/v1alpha1"
 	credentialclient "github.com/giantswarm/credential-api/client"
-	"github.com/giantswarm/gitops-commit/commit"
 	"github.com/giantswarm/mcp-oauth/oauthconfig"
 	"github.com/giantswarm/mcp-oauth/requeststate"
 	"github.com/giantswarm/mcp-toolkit/telemetry/metrics"
@@ -785,9 +786,9 @@ func gitHubRemote(enabled bool, apiURL string) agents.RemoteFor {
 	}
 	return func(token string) (agents.GitHubRemote, error) {
 		if apiURL == server.DefaultGitHubAPIURL {
-			return commit.NewGitHub(token)
+			return forgegithub.New(token)
 		}
-		return commit.NewGitHub(token, commit.WithBaseURL(apiURL))
+		return forgegithub.New(token, forgegithub.WithBaseURL(apiURL))
 	}
 }
 

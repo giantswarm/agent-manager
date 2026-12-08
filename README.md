@@ -690,94 +690,52 @@ standard manifests a kubectl or GitOps user would apply, returns them on
   value that holds one is checked as it is written.
   `validate_agent` for an update checks the change against the live values
   and needs no GitHub grant; `dryRun: true` on the write shows the file that
-  it commits. A delete that removes the last file of `agent-manager/` also adds
-  `.gitkeep` to the path above it when that path is not the repository's root
-  and has no `kustomization.yaml` and no `.gitkeep` in git: git keeps no empty
-  directory, and the Kustomization
-  would fail on a path that does not exist before it prunes the release; Flux
-  builds a path with no YAML file as an empty kustomization. The path above
-  `agent-manager/` must have a `kustomization.yaml`, or no kustomization file
-  (Flux then generates one), or a `kustomization.yml` or `Kustomization` that
-  lists `agent-manager` in its resources: agent-manager lists its directory
-  only in a `kustomization.yaml`, and Flux builds only what a kustomization
-  file lists. Any other `kustomization.yml` or `Kustomization` there, and a
-  path with more than one kustomization file, which Kustomize refuses, is
-  answered `conflict`, also on a dry run, with the files and the way out:
-  rename the file to `kustomization.yaml`, or list `agent-manager` in it.
-  agent-manager never changes that file. A `kustomization.yaml` there that
-  Kustomize reads otherwise than agent-manager's plan, as the write leaves it
-  or as the write changes it, is answered `conflict` too, also on a dry run:
-  agent-manager reads and edits the first of two `resources` keys and an entry
-  `agent-manager` or `./agent-manager/`, and Kustomize reads the last key,
-  the `bases` and other forms of the entry. Where the write keeps files in
-  `agent-manager/` and Kustomize does not read the entry, keep one
-  `resources` key that lists `agent-manager` (where the write changes the
-  file, one `resources` key: agent-manager then lists its directory there);
-  where the write removes the
-  directory and Kustomize reads an entry that agent-manager does not take
-  out, take `agent-manager` out of the file. Where the write keeps files in
-  `agent-manager/` and that `kustomization.yaml`, as the write leaves it or
-  changes it, lists the directory more than once as Kustomize reads it (a
-  `bases` entry beside the `resources` entry that agent-manager adds, or a
-  second entry), the write is answered `conflict` too, also on a dry run,
-  since Kustomize refuses to add the directory's objects twice: list
-  `agent-manager` once, under `resources`. Where a `kustomization.yml` or
-  `Kustomization` lists the directory, a
-  delete of the last agent keeps `agent-manager/kustomization.yaml` with an
-  empty list, so Flux builds the directory and prunes the release. Where
-  `agent-manager/` has no `kustomization.yaml` there, a write that removes
-  its files is answered `conflict`, also on a dry run: Kustomize builds a
-  listed directory only from its own kustomization file, so Flux cannot
-  build the path now either, and agent-manager writes none that you did
-  not. Add an `agent-manager/kustomization.yaml` that lists the directory's
-  files, then call again. A
-  `kustomization.yml` or `Kustomization` in `agent-manager/` itself is refused
-  the same way: agent-manager would add a `kustomization.yaml` beside it. A
-  Kustomization that does not prune leaves a removed release in
-  place, which the answer's `liveSteps` names. Each pull request has a head
-  branch of its own, cut from the base: the agent's branch name
-  (`agent-manager/<verb>-<namespace>-<name>`, verb `create`, `update` or
+  it commits. Before the pull request, and on a dry run, a write in mode
+  commit asks the cluster whether it accepts the change from you: a
+  server-side dry run (`dryRun=All`) with your Kubernetes identity, through
+  gitops-commit's `dryrun.Checker`. `create_agent` and `update_agent` apply
+  the release, with the chart source where the write adds it; `delete_agent`
+  deletes them where the Kustomization prunes; `move_agent` applies the
+  release in the target namespace and deletes it from the source. Flux
+  applies the merge with its own identity, so the check keeps it from doing
+  for you what Kubernetes would refuse you. A refusal is `forbidden`, names
+  each refused object, and opens no pull request.
+  agent-manager plans the files with gitops-commit's `layout`, which reads
+  every kustomization file as Kustomize does: `kustomization.yaml`,
+  `kustomization.yml` or `Kustomization`, the last of two `resources` keys,
+  and the `bases`. `agent-manager/`'s own kustomization file lists every file
+  it keeps and goes with the last one. The path above it lists `agent-manager`
+  while the directory has a file, in whichever kustomization file it has
+  (the entry goes into the last `resources` key), and loses the entry, in the
+  `resources` and the `bases`, with the directory's last file. A path above
+  that then has no kustomization file, and is not the repository's root, gets
+  a `.gitkeep`: git keeps no empty directory, and the Kustomization would fail
+  on a path that does not exist before it prunes the release. A directory
+  with more than one kustomization file, which Kustomize refuses, is answered
+  `conflict`, also on a dry run. A Kustomization that does not prune leaves a
+  removed release in place, which the answer's `liveSteps` names. Each pull
+  request has a head branch of its own, cut from the base: the agent's branch
+  name (`agent-manager/<verb>-<namespace>-<name>`, verb `create`, `update` or
   `delete`), an underscore and a random suffix, so no file of an earlier,
   closed or merged, pull request of the agent rides along. While a pull
-  request of the same verb on the agent is open, also one on the name
-  without a suffix that an older agent-manager opened, a write adds its
-  commit to that pull request. The file checks above (the kustomization
-  files, the release's file, the chart source's file that a delete or a move
-  removes or that a create writes, the target of a move, and the content
-  path of a public write)
-  read the base first, and then again the branch that the
-  write commits to, the open pull request's head or the head cut from the
-  base, at one commit of it, before the commit: a branch that fails one is
-  answered with the same `conflict`, and nothing of the write is committed
-  (a head that was cut stays without a commit; an open pull request's head
-  that is behind the base has the base merged into it first, also when a
-  check then refuses the write). On an open pull request's head, a file
-  that the write removes may be missing, and the target of a move may hold
-  the file that the move writes: an earlier commit of that pull request did
-  that. A target path that lists `agent-manager` in a `kustomization.yml` or
-  `Kustomization` on that branch and not on the base is answered `conflict`
-  too where the write would add a `kustomization.yaml` beside that file, or
-  remove the `agent-manager/` directory that it lists: the write's change of
-  the directory's kustomization is planned against the base. The other way
-  round, for a write that keeps a file in `agent-manager/`, a target path
-  that has a `kustomization.yaml` on that branch that does not list
-  `agent-manager`, where the write does not change that file, is answered
-  `conflict`, whatever kustomization file the base has there: the write,
-  planned against the base, leaves that file as it is, so Flux would not
-  apply the directory. A write that removes the `agent-manager/` directory
-  with its last file is answered `conflict` where that `kustomization.yaml`
-  lists `agent-manager`: Flux would fail on a path that does not exist and
-  prune nothing, the agent's release included. On a head that was cut, call
-  again: the write is then planned against that file, and adds
-  `agent-manager` to it or takes it out. Where `agent-manager/` stays with a
-  `kustomization.yaml` after a delete of its last file (one that the delete
-  keeps with an empty list, or one that only that branch has), either file
-  fits. One that only that branch has and that lists a file the delete
-  removes is answered `conflict`: Kustomize would fail on that file. On a
-  head that was cut, call again.
-  So is a chart source's file that holds more than the chart source on that
-  branch, where the write planned against the base removes or rewrites it. A
-  dry run reads the base alone.
+  request of the same verb on the agent is open, also one on the name without
+  a suffix that an older agent-manager opened, a write adds its commit to
+  that pull request. A dry run plans against the base. A write plans again at
+  the commit that it goes on, the open pull request's head or the head cut
+  from the base, so the kustomization files that it edits are the ones that
+  commit has; a file that the write leaves unchanged on the base keeps the
+  content that commit has. The file checks (the release's file, the chart
+  source's file that a delete or a move removes or that a create writes, the
+  target of a move, and the content path of a public write) read the base
+  first, and then that commit, before the commit: a branch that fails one is
+  answered with the same `conflict`, and nothing of the write is committed (a
+  head that was cut stays without a commit; an open pull request's head that
+  is behind the base has the base merged into it first, also when a check
+  then refuses the write). On an open pull request's head, a file that the
+  write removes may be missing, and the target of a move may hold the file
+  that the move writes: an earlier commit of that pull request did that. A
+  chart source's file that holds more than the chart source on that branch,
+  where the write removes or rewrites it, is answered `conflict`.
   When two writes arrive at almost the same
   time and each opens one, the lower number stays and the other write closes
   its own and answers `conflict`: call again to add the change. agent-manager

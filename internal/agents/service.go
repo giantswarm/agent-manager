@@ -1767,6 +1767,18 @@ func (s *Service) createCommit(ctx context.Context, st *site, spec Spec, values 
 	}
 	res.Created.OCIRepository = source == nil
 	res.Created.HelmRelease = true
+	apply, err := committedObjects(res.Manifests.HelmRelease)
+	if err != nil {
+		return nil, err
+	}
+	if !loc.liveChartSource && res.OCIRepositoryKept == "" {
+		if apply, err = committedObjects(res.Manifests.HelmRelease, res.Manifests.OCIRepository); err != nil {
+			return nil, err
+		}
+	}
+	if err := checkAsCaller(ctx, st, c.loc, apply, nil); err != nil {
+		return nil, err
+	}
 	title := fmt.Sprintf("feat(agents): add agent %s in %s", spec.Name, ns)
 	body := fmt.Sprintf("Adds the agent `%s` to namespace `%s`: a HelmRelease of the agent chart (`%s`, range `%s`) with model config `%s` and toolset `%s`. Flux applies it after the merge, and the agent's Harness compiles it.",
 		spec.Name, ns, s.cfg.Compose.ChartOCIURL, s.cfg.Compose.ChartSemver, spec.ModelConfig, strings.Join(spec.Toolset, ", "))
@@ -2178,7 +2190,13 @@ func (s *Service) updateCommit(ctx context.Context, st *site, upd Update, hr *un
 	ns := st.ns()
 	title := fmt.Sprintf("chore(agents): update agent %s in %s", upd.Name, ns)
 	body := fmt.Sprintf("Updates the agent `%s` in namespace `%s`: %s.", upd.Name, ns, strings.Join(res.Changed, ", "))
-	var err error
+	apply, err := committedObjects(res.Manifests.HelmRelease)
+	if err != nil {
+		return nil, err
+	}
+	if err := checkAsCaller(ctx, st, c.loc, apply, nil); err != nil {
+		return nil, err
+	}
 	if res.Commit, err = c.open(ctx, map[string][]byte{p: []byte(res.Manifests.HelmRelease)}, nil, commitBranch("update", ns, upd.Name), title, body, upd.DryRun); err != nil {
 		return nil, err
 	}
@@ -2392,10 +2410,20 @@ func (s *Service) deleteCommit(ctx context.Context, st *site, hr *unstructured.U
 			return nil, err
 		}
 	}
+	removed := []*unstructured.Unstructured{hr}
 	if file != "" {
 		remove = append(remove, file)
+		ref := chartRefOf(hr)
+		obj := &unstructured.Unstructured{}
+		obj.SetGroupVersionKind(s.ociRepositoryGVR().GroupVersion().WithKind(kindOCIRepository))
+		obj.SetNamespace(orDefault(ref.Namespace, hr.GetNamespace()))
+		obj.SetName(source)
+		removed = append(removed, obj)
 	} else {
 		res.OCIRepositoryKept = kept
+	}
+	if err := checkAsCaller(ctx, st, c.loc, nil, removed); err != nil {
+		return nil, err
 	}
 	ns, name := hr.GetNamespace(), hr.GetName()
 	title := fmt.Sprintf("feat(agents): remove agent %s in %s", name, ns)
@@ -2729,4 +2757,18 @@ func applyHelmRelease(a *Agent, hr *unstructured.Unstructured, own releaseOwners
 	a.Plugins = pluginsFromValues(values)
 	a.Egress = egressFromValues(values)
 	a.EgressPolicyRefs = egressPolicyRefsFromValues(values)
+}
+
+// committedObjects are the objects of manifests, the files that a write in
+// mode commit lands as its answer composes them.
+func committedObjects(manifests ...string) ([]*unstructured.Unstructured, error) {
+	objs := make([]*unstructured.Unstructured, 0, len(manifests))
+	for _, m := range manifests {
+		obj, err := manifestObject(m)
+		if err != nil {
+			return nil, err
+		}
+		objs = append(objs, obj)
+	}
+	return objs, nil
 }
