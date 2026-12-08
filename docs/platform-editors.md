@@ -34,3 +34,11 @@ set:
 Reads, sessions and organization namespaces (`agents-<name>`,
 `public-agents-<name>`) are untouched, and so are agents on a workload
 cluster. Without editors the API server alone decides, as before.
+
+## Scope
+
+The gate is enforced by agent-manager, so it covers the Dev Portal and
+agent-manager's MCP and REST tools. A cluster-admin's direct Kubernetes
+writes (kubectl, Flux, Teleport) are not stopped. RBAC cannot take that
+right away; an admission policy on the platform namespaces would be the place
+if that is ever wanted.
