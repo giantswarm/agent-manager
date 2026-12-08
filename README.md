@@ -859,7 +859,10 @@ client id *is* the apiserver's `--oidc-client-id` (`requiredAudiences: []`).
 
 RBAC cannot take a right away, so `--platform-editors` names the only callers
 who may write agents in the platform namespaces, whatever the API server
-allows others: [platform editors](docs/platform-editors.md).
+allows others: [platform editors](docs/platform-editors.md). agent-manager
+enforces this, so it covers the Dev Portal and agent-manager's MCP and REST
+tools; a cluster-admin's direct Kubernetes writes (kubectl, Flux, Teleport)
+are not stopped.
 
 `github.tokenExchange` (chart `github.enabled` with
 `github.tokenExchange.tokenEndpoint`) configures a confidential RFC 8693
