@@ -33,7 +33,7 @@ import (
 // the Kubernetes API is called as the user.
 type OAuthConfig struct {
 	// Settings is mcp-oauth's configuration, read from the OAUTH_* variables
-	// by oauthconfig.SettingsFromEnv.
+	// by mcp-oauth's oauthconfig.
 	Settings oauthconfig.Settings
 	// DownstreamOAuth makes Kubernetes API calls as the user, with their ID
 	// token, instead of the ServiceAccount (the apiserver must trust the
