@@ -25,10 +25,12 @@ var credentialInputOutcome = map[mcp.ElicitationResponseAction]string{
 // runWrite answers a write that may need a person to enter a
 // credential: fn opens, or finds again, the credential-api operation of the
 // call, and the client repeats the call once the person saved it there. A
-// client that declared URL elicitation gets the operation's page as one,
-// before protocol 2026-07-28 followed by notifications/elicitation/complete
-// once the person saved it; any other gets the result, with the page as a
-// resource link for the person.
+// client that declared URL elicitation gets the operation's page as one: from
+// protocol 2026-07-28 an input request whose URL mode params carry no
+// elicitationId, before -32042 URLElicitationRequiredError, whose
+// elicitations carry one. No notifications/elicitation/complete is sent (a
+// MAY in 2025-11-25, removed in 2026-07-28). Any other client gets the
+// result, with the page as a resource link for the person.
 func (t *orgTools) runWrite(fn func(context.Context, mcp.CallToolRequest) (*organizations.ResourceResult, error)) mcpserver.ToolHandlerFunc {
 	return func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 		if t.svc == nil {
@@ -81,15 +83,14 @@ func (t *orgTools) runWrite(fn func(context.Context, mcp.CallToolRequest) (*orga
 			return credentialResult(ctx, res)
 		}
 		elicitation := mcp.ElicitationParams{
-			Mode:          mcp.ElicitationModeURL,
-			Message:       pending.Message,
-			URL:           pending.URL,
-			ElicitationID: pending.ElicitationID,
+			Mode:    mcp.ElicitationModeURL,
+			Message: pending.Message,
+			URL:     pending.URL,
 		}
 		if mcp.IsModernProtocol(mcpserver.RequestProtocolVersion(ctx)) {
 			return mcpserver.NewInputRequestBuilder("").Elicit(credentialInputPrefix+pending.ElicitationID, elicitation).ToolResult(), nil
 		}
-		t.notifyCredentialComplete(ctx, pending.ElicitationID)
+		elicitation.ElicitationID = pending.ElicitationID
 		return nil, mcp.URLElicitationRequiredError{Elicitations: []mcp.ElicitationParams{elicitation}}
 	}
 }

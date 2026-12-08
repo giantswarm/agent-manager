@@ -35,9 +35,11 @@ answers pending, writing nothing:
 
 - A client that declared URL elicitation gets the operation's page as one
   ([MCP 2025-11-25](https://modelcontextprotocol.io/specification/2025-11-25/client/elicitation):
-  `-32042`, then `notifications/elicitation/complete` once the person saved;
+  `-32042` with an `elicitationId`;
   [2026-07-28](https://modelcontextprotocol.io/specification/2026-07-28/client/elicitation):
-  `input_required`). Any other gets the result, in which
+  `input_required`, whose URL mode params carry no `elicitationId`). No
+  `notifications/elicitation/complete` is sent (a MAY in 2025-11-25, removed in
+  2026-07-28): the client repeats the call once the person is done. Any other gets the result, in which
   `credentials[].elicitation` is the same URL mode elicitation
   (`mode`, `elicitationId`, `url`, `message`), with the page as a
   `resource_link` for the person and in `credentials[].next`.

@@ -12,7 +12,6 @@ import (
 	"path"
 	"slices"
 	"strings"
-	"time"
 
 	"github.com/giantswarm/credential-api/client"
 	"github.com/giantswarm/gitops-commit/layout"
@@ -597,39 +596,6 @@ func (w *contentWriter) recipients(ctx context.Context, path string) ([]string, 
 func installationNamespaceRefused(org Namespace) error {
 	return fmt.Errorf("%w: credential-api does not take credentials in namespace %s, where this installation keeps its models; nothing was written. A platform engineer adds the key as an encrypted Secret in the installation's git, and the model names it with credentialSecret", agents.ErrUnsupported, org.Name)
 }
-
-// AwaitCredentialOperation polls the credential-api operation id until it
-// ends: true once the person saved it, false when it was cancelled or ended
-// uncertain, expired, could not be read, or ctx ended.
-func (s *Service) AwaitCredentialOperation(ctx context.Context, id string) bool {
-	if s.cfg.CredentialAPI == nil {
-		return false
-	}
-	ticker := time.NewTicker(credentialStatusInterval)
-	defer ticker.Stop()
-	for {
-		status, err := s.cfg.CredentialAPI.Status(ctx, id)
-		if err != nil {
-			return false
-		}
-		switch operationOutcome(status) {
-		case outcomeComplete:
-			return true
-		case outcomeOpen:
-		default:
-			return false
-		}
-		select {
-		case <-ctx.Done():
-			return false
-		case <-ticker.C:
-		}
-	}
-}
-
-// credentialStatusInterval is how often AwaitCredentialOperation reads an
-// operation's status.
-const credentialStatusInterval = time.Second
 
 // credentialAPIError is credential-api's refusal as the tools answer it.
 func credentialAPIError(err error) error {

@@ -8,7 +8,6 @@ import (
 	"maps"
 	"sync"
 	"testing"
-	"time"
 
 	"github.com/mark3labs/mcp-go/mcp"
 	mcpserver "github.com/mark3labs/mcp-go/server"
@@ -205,27 +204,19 @@ func TestAMissingCredentialIsAURLElicitation(t *testing.T) {
 			require.Equal(t, "url", elicitation["mode"])
 			operation := fixture.credentials.pending(t)
 			require.Equal(t, operation.status.URL, elicitation["url"])
-			require.Equal(t, operation.status.ID, elicitation["elicitationId"])
+			if modern {
+				require.NotContains(t, elicitation, "elicitationId", "2026-07-28 removed elicitationId from URL mode params")
+			} else {
+				require.Equal(t, operation.status.ID, elicitation["elicitationId"])
+			}
 			require.Nil(t, fixture.get(t, mcGVR, orgNS, "claude"))
 			if modern {
 				accepted := modernMeta(true)
-				accepted["inputResponses"] = map[string]any{credentialInputPrefix + elicitation["elicitationId"].(string): map[string]any{"action": "accept"}}
+				accepted["inputResponses"] = map[string]any{credentialInputPrefix + operation.status.ID: map[string]any{"action": "accept"}}
 				retry := rawCall(t, ctx, fixture.srv, toolCall(ToolSetOrganizationModel, arguments, accepted))
 				require.Equal(t, "input_required", retry["result"].(map[string]any)["resultType"], "accepting navigation does not save a credential")
 			}
 			fixture.credentials.save(t, fixture.dyn, "synthetic-value")
-			if !modern {
-				session := mcpserver.ClientSessionFromContext(ctx).(*legacySession)
-				select {
-				case notification := <-session.ch:
-					raw, err := json.Marshal(notification)
-					require.NoError(t, err)
-					require.Contains(t, string(raw), "notifications/elicitation/complete")
-					require.Contains(t, string(raw), elicitation["elicitationId"])
-				case <-time.After(5 * time.Second):
-					t.Fatal("no elicitation completion notification")
-				}
-			}
 			retry := rawCall(t, ctx, fixture.srv, toolCall(ToolSetOrganizationModel, arguments, extra))
 			require.Nil(t, retry["error"], retry)
 			require.Contains(t, resultText(t, retry), `"state":"present"`)
