@@ -7,6 +7,44 @@ A section is headed with the version that ships it (`## 4.1.0 — <title>`).
 A pull request that adds notes heads them `## Next — <title>`; the release
 renames each `Next` to its version.
 
+## Next — credentials entered on credential-api (opt-in)
+
+Nothing changes without `credentials.apiURL`: the credential form, its routes
+(`/api/v1/credential-operations/{operation}`,
+`/api/v1/organizations/{organization}/credentials/{secret}`) and the tool
+answers (`credentials[].formUrl`, `credentialOperation`, `elicitationId`,
+`credentials[].inputFormat`, `credential_operation_other_login`) stay as they
+are ([organization-credentials-form.md](docs/organization-credentials-form.md)).
+
+Setting `credentials.apiURL` to credential-api's manager API moves credential
+entry to credential-api's page
+([organization-credentials.md](docs/organization-credentials.md)). Set it
+only once the developer portal opens credential-api's page, and bind
+agent-manager's ServiceAccount to `credential-api:manager` with a RoleBinding
+in each namespace it writes credentials in. It needs credential-api 0.8.0 or
+later. With it:
+
+- **Pending credentials are MCP URL elicitations.** A pending credential
+  carries `credentials[].elicitation` (`mode`, `elicitationId`, `url`,
+  `message`) instead of `formUrl`, `credentialOperation`, `elicitationId` and
+  `inputFormat`. credential-api's page refuses another person, so
+  `credential_operation_other_login` is not answered.
+- **RBAC alone decides where a credential is sent.** An object may name any
+  existing credential Secret of its namespace; a new model or egress
+  credential without `credentialSecret` is a new Secret named by
+  credential-api (`generateName`).
+- **A Vertex AI model's project changes like any setting.** No key is checked
+  against a project; the provider checks it when the model calls it.
+- **A rotation re-enters the value.** `replace_organization_credential` asks
+  for every key of the Secret again.
+- **Commit mode checks the encrypted file** from credential-api's operation
+  status against the operation before committing it.
+- **A connector's credential is not entered here.** `set_organization_connector`
+  names an existing Secret; until connector-manager takes connector
+  credentials, a missing one is created outside agent-manager.
+- Operations prepared on the credential form are not carried over: the person
+  repeats the call.
+
 ## 4.1.0 — tool approval per agent
 
 - **Initial messages can pause.** `start_session` with `message` requests
@@ -47,7 +85,7 @@ giantswarm/agent-platform#1489, not through a version range.
   `{organization}` and `{namespace}`. A template with `{parent}` is refused.
 - **Pending credential operations.** Operations prepared before the upgrade get
   new IDs. Finish or cancel them before upgrading; see
-  [Upgrading with unfinished operations](docs/organization-credentials.md#upgrading-with-unfinished-operations).
+  [Upgrading with unfinished operations](docs/organization-credentials-form.md#upgrading-with-unfinished-operations).
 - **Renamed values.** The chart takes mcp-oauth's layout
   (`oauth.resourceServer`, `oauth.authorizationServer`). The old names keep
   working, deprecated, and the install notes name each one that is set. Move

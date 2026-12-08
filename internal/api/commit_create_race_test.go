@@ -49,6 +49,7 @@ func (r *racingRemote) CreateBranch(ctx context.Context, repo commit.Repository,
 // object's branch name, which starts each pull request's head branch.
 type commitRaceSubject struct {
 	tool, secret, key, file, branch string
+	sent                            []string
 	arguments                       map[string]any
 	other                           *unstructured.Unstructured
 }
@@ -56,12 +57,13 @@ type commitRaceSubject struct {
 func commitRaceSubjects() []commitRaceSubject {
 	subjects := []commitRaceSubject{{ // #nosec G101 -- a Secret's name, no credential
 		tool: ToolSetOrganizationModel, secret: "tenant-credential-claude", key: "apiKey", file: paymentsPath + "/modelconfig-claude.yaml", branch: "agent-manager/model-claude-payments",
-		arguments: map[string]any{"organization": "payments", "name": "claude", "provider": "OpenAI", "model": "gpt-5"},
+		arguments: map[string]any{"organization": "payments", "name": "claude", "provider": "OpenAI", "model": "gpt-5", "credentialSecret": claudeSecret},
+		sent:      []string{"provider:OpenAI"},
 		other:     model("claude", true),
 	}}
 	branches := map[string]string{ToolSetOrganizationConnector: "agent-manager/connector-gh-payments", ToolSetOrganizationEgress: "agent-manager/egress-github-payments"}
 	for _, s := range createOnlySubjects() {
-		subjects = append(subjects, commitRaceSubject{tool: s.tool, secret: s.secret, key: "token", file: s.file, branch: branches[s.tool], arguments: s.arguments, other: s.existing()})
+		subjects = append(subjects, commitRaceSubject{tool: s.tool, secret: s.secret, key: "token", file: s.file, branch: branches[s.tool], sent: s.sent, arguments: s.arguments, other: s.existing()})
 	}
 	return subjects
 }

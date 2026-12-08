@@ -82,7 +82,7 @@ spec:
             {{- with .Values.tenants.fluxNamespace }}
             - {{ printf "--organizations-flux-namespace=%s" . | quote }}
             {{- end }}
-            {{- if or .Values.tenants.enabled .Values.credentials.uiURL }}
+            {{- if or .Values.tenants.enabled .Values.credentials.apiURL .Values.credentials.uiURL }}
             {{- with .Values.tenants.commit.repository }}
             - {{ printf "--organizations-repository=%s" . | quote }}
             - {{ printf "--organizations-branch=%s" $.Values.tenants.commit.branch | quote }}
@@ -90,11 +90,17 @@ spec:
             - {{ printf "--organizations-content-prefix=%s" $.Values.tenants.commit.contentPrefix | quote }}
             {{- end }}
             {{- end }}
+            {{- with .Values.credentials.apiURL }}
+            {{- if not (and $.Values.oauth.enabled $.Values.oauth.downstream.enabled) }}
+            {{- fail "credentials.apiURL requires oauth.enabled and oauth.downstream.enabled: the person who enters a credential is the caller" }}
+            {{- end }}
+            - {{ printf "--credential-api-url=%s" . | quote }}
+            - --credential-api-token-file=/var/run/secrets/agent-manager/credential-api/token
+            {{- else }}
             {{- with .Values.credentials.uiURL }}
             - {{ printf "--credential-ui-url=%s" . | quote }}
-            {{- end }}
-            {{- if .Values.credentials.uiURL }}
             - --credential-operations-namespace={{ include "agent-manager.credentialOperationsNamespace" $ }}
+            {{- end }}
             {{- end }}
             {{- with .Values.tenants.commit.platformModelsPath }}
             - {{ printf "--platform-models-path=%s" . | quote }}
@@ -218,7 +224,7 @@ spec:
           */}}
           env:
             {{- if .Values.oauth.enabled }}
-            {{- /* mcp-oauth's settings (oauthconfig.SettingsFromEnv). */}}
+            {{- /* mcp-oauth's settings (read by mcp-oauth's oauthconfig). */}}
             {{- $oauth := include "agent-manager.oauth" . | fromJson }}
             {{- $rs := .Values.oauth.resourceServer }}
             {{- $as := .Values.oauth.authorizationServer }}
@@ -464,6 +470,11 @@ spec:
               mountPath: /etc/agent-manager/muster-bindings-ca
               readOnly: true
             {{- end }}
+            {{- if .Values.credentials.apiURL }}
+            - name: credential-api-token
+              mountPath: /var/run/secrets/agent-manager/credential-api
+              readOnly: true
+            {{- end }}
             {{- if include "agent-manager.toolApproval" . }}
             - name: muster-approval-sender
               mountPath: /var/run/secrets/agent-manager/muster-approval
@@ -550,6 +561,15 @@ spec:
         - name: muster-bindings-ca
           configMap:
             name: {{ . }}
+        {{- end }}
+        {{- if .Values.credentials.apiURL }}
+        - name: credential-api-token
+          projected:
+            sources:
+              - serviceAccountToken:
+                  audience: {{ .Values.credentials.audience | quote }}
+                  expirationSeconds: {{ .Values.credentials.expirationSeconds }}
+                  path: token
         {{- end }}
         {{- if include "agent-manager.toolApproval" . }}
         - name: muster-approval-sender

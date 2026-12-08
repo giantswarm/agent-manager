@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"errors"
 	"maps"
-	"net/http"
 	"slices"
 	"strings"
 	"testing"
@@ -146,30 +145,35 @@ func requireOnlyThePublicPath(t *testing.T, base, head map[string][]byte) {
 // organization tool's as its counterpart goes in the content path. Nothing
 // outside the public path changes in git, the content path's
 // kustomization.yaml least of all, and nothing is written live. A write with
-// save has its pull request opened by the save of the credential form; the
-// validation of an agent, of a create or of an update, opens none.
+// save has its pull request opened by the call repeated after the
+// credential's save on credential-api's page; the validation of an agent, of
+// a create or of an update, opens none.
 func TestEveryPublicWriteInCommitModeLandsInThePublicPath(t *testing.T) {
 	base := publicAgentInGit()
-	base[publicKustomization] = []byte("resources:\n  - agent-manager\n  - remotemcpserver-jira.yaml\n  - remotemcpserver-wiki.yaml\n")
-	// wiki, a connector without a credential, and jira, one with its
+	base[publicKustomization] = []byte("resources:\n  - agent-manager\n  - modelconfig-assist.yaml\n  - remotemcpserver-wiki.yaml\n")
+	// wiki, a connector without a credential, and assist, a model with its
 	// credential Secret, are in the public path and applied from it.
+	assist := model("assist", false)
+	require.NoError(t, unstructured.SetNestedField(assist.Object, "OpenAI", "spec", "provider"))
+	require.NoError(t, unstructured.SetNestedField(assist.Object, "token", "spec", "apiKeySecretKey"))
 	var live []runtime.Object
-	for _, server := range []*unstructured.Unstructured{
+	for _, object := range []*unstructured.Unstructured{
 		{Object: map[string]any{"apiVersion": "api.kagent.dev/v1alpha3", "kind": "RemoteMCPServer", "metadata": map[string]any{"name": "wiki"}, "spec": map[string]any{"url": "https://wiki.example.com/mcp"}}},
-		connector("jira", "tenant-credential-jira", "token"),
+		assist,
 	} {
-		server.SetNamespace("")
-		require.NoError(t, unstructured.SetNestedField(server.Object, "https://"+server.GetName()+".example.com/mcp", "spec", "url"))
-		file, err := json.Marshal(server.Object)
+		object.SetNamespace("")
+		file, err := json.Marshal(object.Object)
 		require.NoError(t, err)
-		base[publicPath+"/remotemcpserver-"+server.GetName()+".yaml"] = file
-		applied := in(server, pubNS)
+		base[publicPath+"/"+strings.ToLower(object.GetKind())+"-"+object.GetName()+".yaml"] = file
+		applied := in(object, pubNS)
 		applied.SetLabels(fromGitLabels(pubNS))
 		live = append(live, applied)
 	}
-	jiraSecret := secretObject("tenant-credential-jira", map[string]any{"token": "c2VjcmV0"}) // #nosec G101 -- a test Secret's base64 value
-	jiraSecret.SetNamespace(pubNS)
-	live = append(live, jiraSecret)
+	live = append(live, &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": "v1", "kind": "Secret", "type": "Opaque",
+		"metadata": map[string]any{"name": "tenant-credential-assist", "namespace": pubNS},
+		"data":     map[string]any{"token": "c2VjcmV0"}, // #nosec G101 -- a test Secret's base64 value
+	}})
 	fresh := map[string]any{"name": "fresh", "modelConfig": "own", "toolset": []string{"preset:read-only"}}
 
 	for _, tc := range []struct {
@@ -194,7 +198,7 @@ func TestEveryPublicWriteInCommitModeLandsInThePublicPath(t *testing.T) {
 		{tool: ToolSetOrganizationConnector, args: map[string]any{"name": "gh", "url": "https://mcp.example.com/mcp", "noCredential": true}, file: "remotemcpserver-gh.yaml"},
 		{tool: ToolSetOrganizationEgress, args: map[string]any{"name": "apis", "destinations": []any{map[string]any{"origin": "https://api.example.com"}}}, file: "egresspolicy-apis.yaml"},
 		{tool: ToolDeleteOrganizationObject, args: map[string]any{"kind": "connector", "name": "wiki"}, file: "remotemcpserver-wiki.yaml", removed: true},
-		{tool: ToolReplaceOrganizationCredential, args: map[string]any{"secret": "tenant-credential-jira", "key": "token"}, save: true, file: "tenant-credential-jira-secret.enc.yaml"}, // #nosec G101 -- a Secret's name and key, no value
+		{tool: ToolReplaceOrganizationCredential, args: map[string]any{"secret": "tenant-credential-assist", "key": "token"}, save: true, file: "tenant-credential-assist-secret.enc.yaml"}, // #nosec G101 -- a Secret's name and key, no value
 	} {
 		t.Run(tc.tool+tc.variant, func(t *testing.T) {
 			objs := make([]runtime.Object, 0, len(live))
@@ -216,14 +220,14 @@ func TestEveryPublicWriteInCommitModeLandsInThePublicPath(t *testing.T) {
 			if tc.save {
 				var prepared organizations.ResourceResult
 				require.NoError(t, json.Unmarshal([]byte(text), &prepared))
-				require.NotEmpty(t, prepared.CredentialOperation, text)
-				confirmation := confirmOperation(t, f, prepared.CredentialOperation)
-				status, answer, _ := operationHTTP(t, f, http.MethodPost, prepared.CredentialOperation, confirmation.Version, valuesBody(t, prepared, "synthetic-credential"), nil)
-				require.Equal(t, http.StatusOK, status, answer)
-			} else {
-				for _, p := range commitFiles(t, text) {
-					assert.True(t, strings.HasPrefix(p, publicPath+"/"), "commit.files names %s, outside the public path", p)
-				}
+				require.True(t, prepared.Pending, text)
+				f.credentials.save(t, f.dyn, "synthetic-credential")
+				text, isErr = f.call(t, tc.tool, args)
+				require.False(t, isErr, text)
+				assert.NotContains(t, commitFiles(t, text), publicPath+"/destinations.yaml")
+			}
+			for _, p := range commitFiles(t, text) {
+				assert.True(t, strings.HasPrefix(p, publicPath+"/"), "commit.files names %s, outside the public path", p)
 			}
 			require.Len(t, fake.PullRequests(), 1)
 			head := fake.Files(mcRepo, fake.PullRequests()[0].Head)
@@ -357,21 +361,10 @@ func TestAPublicConsumerDoesNotStopAPrivateCredentialSave(t *testing.T) {
 		publicPath + "/remotemcpserver-gh.yaml": ghFile,
 	})
 
-	prepared := prepareModelOperation(t, f, map[string]any{"mode": "commit"})
-	confirmation := confirmOperation(t, f, prepared.CredentialOperation)
-	status, answer, _ := operationHTTP(t, f, http.MethodPost, prepared.CredentialOperation, confirmation.Version, valuesBody(t, prepared, "synthetic-credential"), nil)
-	require.Equal(t, http.StatusOK, status, answer)
+	prepareModelOperation(t, f, map[string]any{"mode": "commit"})
+	f.credentials.save(t, f.dyn, "synthetic-credential")
+	text, failed := f.call(t, ToolSetOrganizationModel, modelArguments(map[string]any{"mode": "commit"}))
+	require.False(t, failed, text)
 	require.Len(t, fake.PullRequests(), 1)
 	assert.Contains(t, fake.Files(mcRepo, fake.PullRequests()[0].Head), paymentsPath+"/modelconfig-claude.yaml")
-}
-
-// The credential form asks the credential route how a write for an object
-// lands: in a public namespace, as in the organization namespace, mode commit
-// where commit mode is configured and the object is not live yet.
-func TestTheCredentialRouteAnswersModeCommitForAPublicObject(t *testing.T) {
-	f, _ := publicCommitFixture(t, nil)
-	code, body := restOf(t, f)(http.MethodGet, Prefix+"/organizations/payments/credentials/tenant-credential-gh?public=true&kind=RemoteMCPServer&name=gh")
-	require.Equal(t, http.StatusOK, code, body)
-	assert.Equal(t, pubNS, body["namespace"])
-	assert.Equal(t, agents.ModeCommit, body["mode"])
 }

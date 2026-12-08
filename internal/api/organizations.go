@@ -118,17 +118,29 @@ func WithLifecycle(ctx context.Context) Option {
 	return func(options *serverOptions) { options.lifecycle = ctx }
 }
 
-// WithOrganizations serves the organization tools and the credential route
-// from orgs; without it they answer unsupported.
+// WithOrganizations serves the organization tools from orgs, and the
+// credential form's routes while orgs uses no credential-api; without it
+// they answer unsupported.
 func WithOrganizations(orgs *organizations.Service) Option {
 	return func(o *serverOptions) { o.orgs = orgs }
 }
 
 type orgTools struct {
-	svc               *organizations.Service
+	svc *organizations.Service
+	// server, credentialWatches and lifecycle send the credential form's
+	// notifications/elicitation/complete (watchCredentialCompletion).
 	server            *mcpserver.MCPServer
 	credentialWatches sync.Map
 	lifecycle         context.Context
+}
+
+// text is form, the credential form's wording, while the service uses no
+// credential-api, else api.
+func (t *orgTools) text(form, api string) string {
+	if t.svc.UsesCredentialAPI() {
+		return api
+	}
+	return form
 }
 
 func (t *orgTools) addTool(server *mcpserver.MCPServer, tool mcp.Tool, handler mcpserver.ToolHandlerFunc) {
@@ -190,7 +202,7 @@ func addOrganizationTools(s *mcpserver.MCPServer, orgs *organizations.Service, l
 	memberPublicProp := mcp.WithBoolean(argPublic, mcp.Description("Refused when true: members are of the organization namespace; the public one binds the admins and every person."))
 	dryRun := mcp.WithBoolean(argDryRun, mcp.Description("Check every write with the API server as you and write nothing (default false)"))
 	modeProp := mcp.WithString(argMode, mcp.Enum(agents.ModeApply, agents.ModeCommit), mcp.Description("apply (default): write live as you; refused with gitops_owned for what git applies. commit: dry-run as you, then open a pull request as you"))
-	credentialRequestID := mcp.WithString(argRequestID, mcp.Description("Idempotency key, at most 128 characters. Reuse on retries; use a fresh key for another save or a refreshed confirmation."))
+	credentialRequestID := mcp.WithString(argRequestID, mcp.Description(t.text("Idempotency key, at most 128 characters. Reuse on retries; use a fresh key for another save or a refreshed confirmation.", "Idempotency key (max 128 chars): the same key and arguments find the same credential operation; use a new key after a cancelled or uncertain one.")))
 	stringList := map[string]any{"type": schemaString}
 	credSecretDesc := "Secret in the target namespace, by name; organizations need tenant-credential-...; never a value"
 
@@ -376,7 +388,7 @@ func addOrganizationTools(s *mcpserver.MCPServer, orgs *organizations.Service, l
 
 	t.addTool(s, mcp.NewTool(ToolSetOrganizationModel,
 		tooldescmcpgo.Describe("Create or change an organization or installation model as you; credentials are Secret references.",
-			"A new model becomes the default when none is set; default true moves the mark. New Anthropic models cache prompts ("+agents.DefaultCacheTTL+") unless promptCaching is false; omitted settings stay. Never pass a key: missing credentials open the form (credentials[].next); another login: 403 credential_operation_other_login. Vertex AI calls bypass the LLM gateway's metering, rate limits and spend reporting. list_model_configs lists them. Needs agent-platform:admin (organization) or cluster-admin (installation models)."),
+			t.text("A new model becomes the default when none is set; default true moves the mark. New Anthropic models cache prompts ("+agents.DefaultCacheTTL+") unless promptCaching is false; omitted settings stay. Never pass a key: missing credentials open the form (credentials[].next); another login: 403 credential_operation_other_login. Vertex AI calls bypass the LLM gateway's metering, rate limits and spend reporting. list_model_configs lists them. Needs agent-platform:admin (organization) or cluster-admin (installation models).", "A new model becomes the default when none is set; default true moves the mark. New Anthropic models cache prompts ("+agents.DefaultCacheTTL+") unless promptCaching is false; omitted settings stay. Never pass a key: a credential to enter is a URL elicitation of credential-api's page (credentials[].next). Vertex AI calls bypass the LLM gateway's metering, rate limits and spend reporting. list_model_configs lists them. Needs agent-platform:admin (organization) or cluster-admin (installation models).")),
 		modelOrgProp,
 		modelPublicProp,
 		mcp.WithString(argName, mcp.Required(), mcp.Description("ModelConfig name")),
@@ -387,7 +399,7 @@ func addOrganizationTools(s *mcpserver.MCPServer, orgs *organizations.Service, l
 		mcp.WithString("endpoint", mcp.Description("Installation models only: OpenAI/Anthropic base URL or Ollama host, without userinfo, fragment or credential query; empty removes it")),
 		mcp.WithBoolean("insecureSkipTLSVerify", mcp.Description("Installation models only: disable model endpoint certificate verification; default false")),
 		mcp.WithBoolean("noCredential", mcp.Description("Installation models only: the endpoint requires no credential; never valid for Vertex AI")),
-		mcp.WithString(argCredentialSecret, mcp.Description(credSecretDesc+"; default and only written: tenant-credential-<name>")),
+		mcp.WithString(argCredentialSecret, mcp.Description(t.text(credSecretDesc+"; default and only written: tenant-credential-<name>", credSecretDesc+"; default: the model's current one, else a new one"))),
 		mcp.WithString(argCredentialKey, mcp.Description("Key of that Secret; default GOOGLE_APPLICATION_CREDENTIALS for Vertex AI, apiKey otherwise")),
 		mcp.WithBoolean(argDefault, mcp.Description("Make this the namespace's default model, moving the mark (default false)")),
 		mcp.WithBoolean(argCreate, mcp.Description("Only create: a model of that name, live or in git, is refused with already_exists, not changed (default false: create or change)")),
@@ -463,7 +475,7 @@ func addOrganizationTools(s *mcpserver.MCPServer, orgs *organizations.Service, l
 
 	t.addTool(s, mcp.NewTool(ToolSetOrganizationConnector,
 		tooldescmcpgo.Describe("Create or change an organization's connector (a RemoteMCPServer) as you; its credential is a Secret named by reference.",
-			"A credential field sets the Secret-backed header it names (default: the only one, else Authorization; Secret tenant-credential-<name>, key token, the whole value); other headers stay; noCredential removes them. A URL with userinfo, a fragment, a credential-like or unparsable query is refused. Never pass a value: a missing one is a URL elicitation of the credential UI (credentials[].next); another login: 403 credential_operation_other_login. Needs agent-platform:admin."),
+			t.text("A credential field sets the Secret-backed header it names (default: the only one, else Authorization; Secret tenant-credential-<name>, key token, the whole value); other headers stay; noCredential removes them. A URL with userinfo, a fragment, a credential-like or unparsable query is refused. Never pass a value: a missing one is a URL elicitation of the credential UI (credentials[].next); another login: 403 credential_operation_other_login. Needs agent-platform:admin.", "A credential field sets the Secret-backed header it names (default: the only one, else Authorization; key token, the whole value); other headers stay; noCredential removes them. A URL with userinfo, a fragment, a credential-like or unparsable query is refused. Name an existing Secret: entering a connector's credential is not supported yet. Never pass a value. Needs agent-platform:admin.")),
 		orgProp,
 		orgPublicProp,
 		mcp.WithString(argName, mcp.Required(), mcp.Description("RemoteMCPServer name")),
@@ -506,7 +518,7 @@ func addOrganizationTools(s *mcpserver.MCPServer, orgs *organizations.Service, l
 
 	t.addTool(s, mcp.NewTool(ToolSetOrganizationEgress,
 		tooldescmcpgo.Describe("Create or replace an organization's egress policy as you: origins its agents may reach, credentials by Secret name.",
-			"destinations replaces the whole list. A credentialHeader makes the egress gateway add that header from the Secret (default tenant-credential-<policy>, key token). Never pass a value: a missing credential is a URL elicitation of the credential UI (credentials[].next); another login: 403 credential_operation_other_login. list_egress_policies lists them. Needs agent-platform:admin."),
+			t.text("destinations replaces the whole list. A credentialHeader makes the egress gateway add that header from the Secret (default tenant-credential-<policy>, key token). Never pass a value: a missing credential is a URL elicitation of the credential UI (credentials[].next); another login: 403 credential_operation_other_login. list_egress_policies lists them. Needs agent-platform:admin.", "destinations replaces the whole list. A credentialHeader makes the egress gateway add that header from the Secret (default: the origin's current one, else a new one credential-api names tenant-credential-egresspolicy-<policy>-<suffix>; key token). Never pass a value: a credential to enter is a URL elicitation of credential-api's page (credentials[].next). list_egress_policies lists them. Needs agent-platform:admin.")),
 		orgProp,
 		orgPublicProp,
 		mcp.WithString(argName, mcp.Required(), mcp.Description("EgressPolicy name")),
@@ -549,7 +561,7 @@ func addOrganizationTools(s *mcpserver.MCPServer, orgs *organizations.Service, l
 
 	t.addTool(s, mcp.NewTool(ToolReplaceOrganizationCredential,
 		tooldescmcpgo.Describe("Replace an organization credential or installation model credential by its Secret and key, as you.",
-			"Only the Secret is written. The form (credentials[].next) lists its consumers and destinations; another login: 403 credential_operation_other_login. Refused if unused or another key is referenced: the one-key Secret is replaced whole. Use mode commit for consumers applied from git. Never pass a value. Needs agent-platform:admin in an organization, cluster-admin for installation models."),
+			t.text("Only the Secret is written. The form (credentials[].next) lists its consumers and destinations; another login: 403 credential_operation_other_login. Refused if unused or another key is referenced: the one-key Secret is replaced whole. Use mode commit for consumers applied from git. Never pass a value. Needs agent-platform:admin in an organization, cluster-admin for installation models.", "Only the Secret is written, by credential-api; its page (credentials[].next) lists the consumers and asks for the whole value again. Refused if unused, if a connector reads it, or if another key is referenced: the one-key Secret is replaced whole. Use mode commit for consumers applied from git. Never pass a value. Needs agent-platform:admin in an organization, cluster-admin for installation models.")),
 		modelOrgProp,
 		optionalOrgPublicProp,
 		mcp.WithString(argSecret, mcp.Required(), mcp.Description(credSecretDesc)),

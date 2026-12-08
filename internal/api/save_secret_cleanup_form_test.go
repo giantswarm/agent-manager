@@ -33,11 +33,11 @@ func newConsumerSubjects() []newConsumerSubject {
 			func() *unstructured.Unstructured { return model("claude", false) }},
 		{ToolSetOrganizationConnector, "gh", "tenant-credential-gh", serverGVR,
 			map[string]any{"organization": "payments", "name": "gh", "url": "https://mcp.example.com/mcp", "credentialHeader": "Authorization", "create": true},
-			func() *unstructured.Unstructured { return connector("gh", "tenant-credential-gh", "token") }},
+			func() *unstructured.Unstructured { return connectorForm("gh", "tenant-credential-gh", "token") }},
 		{ToolSetOrganizationEgress, "github", "tenant-credential-github", egressGVR,
 			map[string]any{"organization": "payments", "name": "github", "destinations": []any{map[string]any{"origin": "https://api.github.com", "credentialHeader": "Authorization"}}, "create": true},
 			func() *unstructured.Unstructured {
-				return egressPolicy("github", map[string]any{"origin": "https://api.github.com"})
+				return egressPolicyForm("github", map[string]any{"origin": "https://api.github.com"})
 			}},
 	}
 }
@@ -72,7 +72,7 @@ func prepareNewConsumer(t *testing.T, fixture *orgFixture, subject newConsumerSu
 func TestCredentialSaveDeletesTheSecretItCreatedWhenTheConsumerCreateFails(t *testing.T) {
 	for _, subject := range newConsumerSubjects() {
 		t.Run(subject.tool, func(t *testing.T) {
-			fixture := newOrgFixture(t)
+			fixture := newFormOrgFixture(t)
 			result := prepareNewConsumer(t, fixture, subject)
 			confirmation := confirmOperation(t, fixture, result.CredentialOperation)
 			deletes := 0
@@ -81,7 +81,7 @@ func TestCredentialSaveDeletesTheSecretItCreatedWhenTheConsumerCreateFails(t *te
 				options := action.(k8stesting.DeleteActionImpl).DeleteOptions
 				assert.Nil(t, options.PropagationPolicy, "a delete without a propagation policy is answered with a Status")
 				assert.Empty(t, options.DryRun)
-				stored, err := fixture.dyn.Tracker().Get(secretGVR, orgNS, subject.secret)
+				stored, err := fixture.dyn.Tracker().Get(secretGVRForm, orgNS, subject.secret)
 				require.NoError(t, err)
 				written := stored.(*unstructured.Unstructured).GetResourceVersion()
 				require.NotNil(t, options.Preconditions)
@@ -108,15 +108,15 @@ func TestCredentialSaveDeletesTheSecretItCreatedWhenTheConsumerCreateFails(t *te
 // save's write leaves the Secret as it is.
 func TestCredentialSaveLeavesASecretChangedSinceItsWrite(t *testing.T) {
 	subject := newConsumerSubjects()[0]
-	fixture := newOrgFixture(t)
+	fixture := newFormOrgFixture(t)
 	result := prepareNewConsumer(t, fixture, subject)
 	confirmation := confirmOperation(t, fixture, result.CredentialOperation)
 	fixture.dyn.PrependReactor("delete", "secrets", func(action k8stesting.Action) (bool, runtime.Object, error) {
-		return true, nil, apierrors.NewConflict(secretGVR.GroupResource(), subject.secret, assert.AnError)
+		return true, nil, apierrors.NewConflict(secretGVRForm.GroupResource(), subject.secret, assert.AnError)
 	})
 	status, answer, _ := operationHTTP(t, fixture, http.MethodPost, result.CredentialOperation, confirmation.Version, valuesBody(t, result, "first-value"), nil)
 	require.Equal(t, http.StatusConflict, status, answer)
 	require.Equal(t, "already_exists", errorCode(t, answer))
-	_, err := fixture.dyn.Tracker().Get(secretGVR, orgNS, subject.secret)
+	_, err := fixture.dyn.Tracker().Get(secretGVRForm, orgNS, subject.secret)
 	require.NoError(t, err, "a Secret changed since the write stays")
 }

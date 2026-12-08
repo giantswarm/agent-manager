@@ -212,9 +212,14 @@ func TestPublicReachesThePublicNamespaceOnEveryTool(t *testing.T) {
 	require.Len(t, names, 23, "the tools that take organization: %v", names)
 
 	gh := connector("gh", "tenant-credential-gh", "token")
+	claudeSecret := &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": "v1", "kind": "Secret", "type": "Opaque",
+		"metadata": map[string]any{"name": "tenant-credential-claude", "namespace": pubNS},
+		"data":     map[string]any{"apiKey": "c2VjcmV0"}, // #nosec G101 -- a test Secret's base64 value
+	}}
 	for _, tool := range names {
 		t.Run(tool, func(t *testing.T) {
-			f := newPublicFixture(t, model("claude", false), in(model("claude", false), pubNS), gh, in(gh, pubNS))
+			f := newPublicFixture(t, model("claude", false), in(model("claude", false), pubNS), gh, in(gh, pubNS), claudeSecret.DeepCopy())
 			ctrl := withSessionTools(t, f)
 			createSRE(t, f)
 			clearActions(f)
@@ -492,23 +497,25 @@ func TestOrganizationsAnswerThePublicNamespace(t *testing.T) {
 }
 
 // set_organization_model with public writes the public namespace's own
-// ModelConfig, and the credential form saves its key there: the operation
-// keeps the namespace it was prepared for.
+// ModelConfig, and opens its credential's operation there: the Secret and
+// the model land in the public namespace.
 func TestThePublicNamespacesModelKeyIsSavedThere(t *testing.T) {
 	f := newPublicFixture(t)
 	result := prepareModelOperation(t, f, map[string]any{"public": true})
 	assert.Equal(t, pubNS, result.Namespace)
 	assert.True(t, result.Public)
-	confirmation := confirmOperation(t, f, result.CredentialOperation)
-	assert.Equal(t, pubNS, confirmation.Organization.Name)
-	assert.True(t, confirmation.Organization.Public)
+	require.Len(t, f.credentials.opened, 1)
+	assert.Equal(t, pubNS, f.credentials.opened[0].Namespace)
 
-	status, answer, _ := operationHTTP(t, f, "POST", result.CredentialOperation, confirmation.Version, valuesBody(t, result, "synthetic-credential"), nil)
-	require.Equal(t, 200, status, answer)
-	assert.NotNil(t, f.get(t, mcGVR, pubNS, "claude"))
-	assert.NotNil(t, f.get(t, secretGVR, pubNS, "tenant-credential-claude"))
+	operation := f.credentials.save(t, f.dyn, "synthetic-credential")
+	text, failed := f.call(t, ToolSetOrganizationModel, modelArguments(map[string]any{"public": true}))
+	require.False(t, failed, text)
+	written := f.get(t, mcGVR, pubNS, "claude")
+	require.NotNil(t, written)
+	assert.Equal(t, operation.status.Name, written.Object["spec"].(map[string]any)["apiKeySecret"])
+	assert.NotNil(t, f.get(t, secretGVR, pubNS, operation.status.Name))
 	assert.Nil(t, f.get(t, mcGVR, orgNS, "claude"), "nothing is written in the organization namespace")
-	assert.Nil(t, f.get(t, secretGVR, orgNS, "tenant-credential-claude"))
+	assert.Nil(t, f.get(t, secretGVR, orgNS, operation.status.Name))
 }
 
 // An organization in Pending erase takes no writes. agent-manager's
@@ -620,13 +627,4 @@ func TestTheRESTRoutesTakePublicWhereItNamesTheNamespace(t *testing.T) {
 	assert.Equal(t, pubNS, listed[0].(map[string]any)["namespace"])
 	assert.Equal(t, "payments", listed[0].(map[string]any)["organization"])
 	assert.Equal(t, []any{map[string]any{"namespace": pubNS, "organization": "payments"}}, body["publicNamespaces"])
-
-	code, body = do(http.MethodGet, Prefix+"/organizations/payments/credentials/tenant-credential-claude?public=true")
-	require.Equal(t, http.StatusOK, code, body)
-	assert.Equal(t, pubNS, body["namespace"])
-	assert.Equal(t, true, body["public"])
-	code, body = do(http.MethodGet, Prefix+"/organizations/payments/credentials/tenant-credential-claude")
-	require.Equal(t, http.StatusOK, code, body)
-	assert.Equal(t, orgNS, body["namespace"])
-	assert.NotContains(t, body, "public")
 }

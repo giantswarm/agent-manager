@@ -141,7 +141,35 @@ tests:
     asserts:
       - failedTemplate: {}
 
-  - it: passes the credential UI template and a dedicated metadata namespace
+  - it: passes credential-api's URL and a projected token for its audience
+    template: templates/deployment.yaml
+    set:
+      credentials.apiURL: http://credential-api.agent-platform-credential-api.svc:8080
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].args
+          content: --credential-api-url=http://credential-api.agent-platform-credential-api.svc:8080
+      - contains:
+          path: spec.template.spec.containers[0].args
+          content: --credential-api-token-file=/var/run/secrets/agent-manager/credential-api/token
+      - contains:
+          path: spec.template.spec.volumes
+          content:
+            name: credential-api-token
+            projected:
+              sources:
+                - serviceAccountToken:
+                    audience: credential-api
+                    expirationSeconds: 3600
+                    path: token
+      - contains:
+          path: spec.template.spec.containers[0].volumeMounts
+          content:
+            name: credential-api-token
+            mountPath: /var/run/secrets/agent-manager/credential-api
+            readOnly: true
+
+  - it: passes the credential form's UI template and metadata namespace without credential-api
     template: templates/deployment.yaml
     set:
       credentials:
@@ -154,8 +182,25 @@ tests:
       - contains:
           path: spec.template.spec.containers[0].args
           content: --credential-operations-namespace=credential-operations-test
+      - notMatchRegex:
+          path: spec.template.spec.containers[0].args[*]
+          pattern: ^--credential-api-url=
 
-  - it: passes no credential UI by default
+  - it: passes credential-api and no credential form when both are set
+    template: templates/deployment.yaml
+    set:
+      credentials:
+        apiURL: http://credential-api.agent-platform-credential-api.svc:8080
+        uiURL: https://portal.example.com/credentials?operation={operation}
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].args
+          content: --credential-api-url=http://credential-api.agent-platform-credential-api.svc:8080
+      - notMatchRegex:
+          path: spec.template.spec.containers[0].args[*]
+          pattern: ^--credential-(ui-url|operations-namespace)=
+
+  - it: passes no credential-api by default
     template: templates/deployment.yaml
     asserts:
       - notMatchRegex:

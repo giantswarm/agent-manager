@@ -115,6 +115,9 @@ func TestLoadOAuthSettingsFromDeprecatedOptions(t *testing.T) {
 	assert.True(t, settings.Server.EnableClientIDMetadataDocuments)
 	assert.Contains(t, output.String(), "--dex-issuer-url (DEX_ISSUER_URL) is deprecated and will be removed in the next minor release: set OAUTH_DEX_ISSUER_URL")
 	assert.NotContains(t, output.String(), "dex-secret-value", "no secret value is logged")
+	for _, name := range []string{"OAUTH_ISSUER", "OAUTH_PROVIDER", "OAUTH_DEX_CLIENT_SECRET", "OAUTH_ENABLE_CLIENT_ID_METADATA_DOCUMENTS"} {
+		assert.Empty(t, os.Getenv(name), "%s is not written to the environment", name)
+	}
 }
 
 func TestLoadOAuthSettingsRefusesGitHub(t *testing.T) {

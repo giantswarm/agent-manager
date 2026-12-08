@@ -32,8 +32,9 @@ type REST struct {
 	log  *slog.Logger
 }
 
-// NewREST builds the REST handler set; WithOrganizations serves the
-// credential route from orgs, which answers unsupported without it.
+// NewREST builds the REST handler set; WithOrganizations adds the
+// organizations' public agents to the public listing and serves the
+// credential form's routes, which answer unsupported without it.
 func NewREST(svc *agents.Service, log *slog.Logger, opts ...Option) *REST {
 	if log == nil {
 		log = slog.Default()
