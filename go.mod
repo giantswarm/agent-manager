@@ -13,7 +13,7 @@ require (
 	github.com/giantswarm/mcp-oauth v1.27.0
 	github.com/giantswarm/mcp-toolkit v0.18.0
 	github.com/giantswarm/mcp-toolkit/k8s v0.1.1
-	github.com/giantswarm/mcp-toolkit/telemetry v0.1.1
+	github.com/giantswarm/mcp-toolkit/telemetry v0.2.0
 	// The commit of organization-operator's v2.3.0 tag: its module path has no /v2 (giantswarm/giantswarm#39492).
 	github.com/giantswarm/organization-operator v1.6.5-0.20261204084741-0bc8135f9b8d
 	github.com/go-jose/go-jose/v4 v4.1.9
@@ -214,7 +214,7 @@ require (
 	go.opentelemetry.io/otel/exporters/stdout/stdoutmetric v1.48.0 // indirect
 	go.opentelemetry.io/otel/exporters/stdout/stdouttrace v1.48.0 // indirect
 	go.opentelemetry.io/otel/log v1.48.0 // indirect
-	go.opentelemetry.io/otel/sdk/log v1.47.0 // indirect
+	go.opentelemetry.io/otel/sdk/log v1.48.0 // indirect
 	go.opentelemetry.io/proto/otlp v1.11.1 // indirect
 	go.yaml.in/yaml/v3 v3.0.6 // indirect
 	golang.org/x/crypto v0.59.0 // indirect
