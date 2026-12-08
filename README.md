@@ -805,7 +805,7 @@ in front of **both** the MCP endpoint and the REST API; providers `dex`
 (`OAUTH_PROVIDER=dex`, the default, with `OAUTH_DEX_CA_FILE` for a Dex with a
 private certificate; the Dex client follows `HTTP_PROXY`, `HTTPS_PROXY` and
 `NO_PROXY`) and `google` (`OAUTH_PROVIDER=google`). mcp-oauth's `OAUTH_*`
-variables configure it (`oauthconfig.SettingsFromEnv`: `OAUTH_ISSUER`,
+variables configure it (`OAUTH_ISSUER`,
 `OAUTH_DEX_ISSUER_URL`, `OAUTH_DEX_CLIENT_ID`, `OAUTH_DEX_CLIENT_SECRET_FILE`,
 `OAUTH_DEX_CA_FILE`, `OAUTH_TRUSTED_ISSUERS`, …); agent-manager turns on
 client ID metadata documents unless `OAUTH_ENABLE_CLIENT_ID_METADATA_DOCUMENTS`
