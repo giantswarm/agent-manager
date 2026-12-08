@@ -21,8 +21,8 @@ entry to credential-api's page
 ([organization-credentials.md](docs/organization-credentials.md)). Set it
 only once the developer portal opens credential-api's page, and bind
 agent-manager's ServiceAccount to `credential-api:manager` with a RoleBinding
-in each namespace it writes credentials in. Take it with the credential-api
-release of its client `client/v0.6.0`. With it:
+in each namespace it writes credentials in. It needs credential-api 0.8.0 or
+later. With it:
 
 - **Pending credentials are MCP URL elicitations.** A pending credential
   carries `credentials[].elicitation` (`mode`, `elicitationId`, `url`,
@@ -40,7 +40,8 @@ release of its client `client/v0.6.0`. With it:
 - **Commit mode checks the encrypted file** from credential-api's operation
   status against the operation before committing it.
 - **A connector's credential is not entered here.** `set_organization_connector`
-  names an existing Secret.
+  names an existing Secret; until connector-manager takes connector
+  credentials, a missing one is created outside agent-manager.
 - Operations prepared on the credential form are not carried over: the person
   repeats the call.
 
