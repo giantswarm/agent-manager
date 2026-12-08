@@ -29,8 +29,7 @@ type CredentialRequest struct {
 // ReplaceCredential opens, as the caller, the credential-api operation in
 // which a person enters a new value of the credential Secret that objects of
 // a namespace read: credential-api writes the Secret, every key its objects
-// read, and none of the objects. The page lists every object that uses it
-// and where each sends it.
+// read, and none of the objects. The page lists every object that uses it.
 func (s *Service) ReplaceCredential(ctx context.Context, req CredentialRequest) (*ResourceResult, error) {
 	org, err := s.modelNamespace(ctx, req.Organization, SpaceOf(req.Public))
 	if err != nil {

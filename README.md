@@ -986,17 +986,16 @@ of them, so RBAC, schemas and admission refuse before anything changes; a
 refusal names the role that is missing and who can grant it. No tool takes or
 returns a secret value: a model's key, a connector's and an egress policy's
 credential are Secrets named by reference (`tenant-credential-…`). When a
-person must enter one, or allow one to be sent somewhere new,
-`set_organization_model` and `set_organization_egress_policy` open an
-operation in [credential-api](https://github.com/giantswarm/credential-api)
-and answer with an MCP URL elicitation of its page;
+person must enter one, `set_organization_model` and
+`set_organization_egress_policy` open an operation in
+[credential-api](https://github.com/giantswarm/credential-api) and answer with an MCP URL elicitation of its page;
 `replace_organization_credential`, which takes the Secret and key and changes
 no object, does the same for a new value. A client without `elicitation.url`
 receives the result as `structuredContent` with a `resource_link` to the page
 and the link in `credentials[].next`. The person signs in there; the repeated
-call writes the objects, or in commit mode opens one pull request with them,
-the encrypted Secret and the destination list. A dry run opens no operation;
-without `credentials.apiURL` such a write is refused. Values enter no MCP
+call writes the objects, or in commit mode opens one pull request with them
+and the encrypted Secret. A dry run opens no operation; without
+`credentials.apiURL` such a write is refused. Values enter no MCP
 argument, result, log or trace. See
 [organization credentials](docs/organization-credentials.md).
 

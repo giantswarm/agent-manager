@@ -41,14 +41,6 @@ func seedSecret(t *testing.T, f *orgFixture, name, key string) {
 	require.NoError(t, err)
 }
 
-// seedUsableSecret is seedSecret with the Secret's entry in the namespace's
-// credential-destinations list allowing sent.
-func seedUsableSecret(t *testing.T, f *orgFixture, name, key string, sent ...string) {
-	t.Helper()
-	seedSecret(t, f, name, key)
-	allowSecret(t, f.dyn, orgNS, name, sent...)
-}
-
 // Every organization tool, called with arguments that reach its answer:
 // none of them carries a credential Secret's value, whether the Secret is
 // present or replaced.
@@ -76,9 +68,6 @@ func TestNoOrganizationToolAnswerCarriesASecretValue(t *testing.T) {
 	for _, tool := range OrganizationToolNames() {
 		in, ok := args[tool]
 		require.True(t, ok, "no call of %s: every organization tool is checked", tool)
-		if tool == ToolReplaceOrganizationCredential {
-			ensureDestinationLists(t, f)
-		}
 		text, isErr := f.call(t, tool, in)
 		require.False(t, isErr, "%s: %s", tool, text)
 		assert.NotContains(t, text, liveValue, tool)
@@ -188,7 +177,6 @@ func TestAMissingCredentialIsAURLElicitation(t *testing.T) {
 	for _, modern := range []bool{false, true} {
 		t.Run(fmt.Sprintf("modern=%v", modern), func(t *testing.T) {
 			fixture := newOrgFixture(t)
-			ensureDestinationLists(t, fixture)
 			ctx := fixture.ctx
 			var extra map[string]any
 			if modern {
@@ -250,7 +238,6 @@ func TestCredentialInputCanBeCancelledWithoutWriting(t *testing.T) {
 	for action, outcome := range map[string]string{"decline": "declined", "cancel": "cancelled"} {
 		t.Run(action, func(t *testing.T) {
 			fixture := newOrgFixture(t)
-			ensureDestinationLists(t, fixture)
 			arguments := map[string]any{"organization": "payments", "name": "claude", "provider": "Anthropic", "model": "claude-sonnet-4-6"}
 			response := rawCall(t, fixture.ctx, fixture.srv, toolCall(ToolSetOrganizationModel, arguments, modernMeta(true)))
 			requests := response["result"].(map[string]any)["inputRequests"].(map[string]any)
@@ -287,7 +274,6 @@ func TestCredentialWithoutURLElicitationIsAStructuredResultWithAResourceLink(t *
 
 	t.Run("apply", func(t *testing.T) {
 		fixture := newOrgFixture(t)
-		ensureDestinationLists(t, fixture)
 		structured, content := structuredCredentialResult(t, fixture, arguments)
 		credential := structured["credentials"].([]any)[0].(map[string]any)
 		elicitation := credential["elicitation"].(map[string]any)
@@ -305,7 +291,6 @@ func TestCredentialWithoutURLElicitationIsAStructuredResultWithAResourceLink(t *
 
 	t.Run("before resource_link", func(t *testing.T) {
 		fixture := newOrgFixture(t)
-		ensureDestinationLists(t, fixture)
 		ctx := legacyContext(t, fixture, mcp.ProtocolVersion20250326, false)
 		response := rawCall(t, ctx, fixture.srv, toolCall(ToolSetOrganizationModel, arguments, nil))
 		result := response["result"].(map[string]any)
@@ -374,7 +359,6 @@ func outputSchema(t *testing.T, fixture *orgFixture, name string) *jsonschema.Sc
 // payments, with extra arguments, and returns its pending answer.
 func prepareModelOperation(t *testing.T, fixture *orgFixture, extra map[string]any) organizations.ResourceResult {
 	t.Helper()
-	ensureDestinationLists(t, fixture)
 	text, failed := fixture.call(t, ToolSetOrganizationModel, modelArguments(extra))
 	require.False(t, failed, text)
 	var result organizations.ResourceResult
@@ -412,7 +396,6 @@ func TestCredentialWriteToolsDeclareTheirOutputSchema(t *testing.T) {
 // reconnect, finds the same operation instead of opening a second one.
 func TestACredentialOperationOutlivesTheSession(t *testing.T) {
 	fixture := newOrgFixture(t)
-	ensureDestinationLists(t, fixture)
 	arguments := map[string]any{"organization": "payments", "name": "claude", "provider": "Anthropic", "model": "claude-sonnet-4-6"}
 	first, failed := fixture.call(t, ToolSetOrganizationModel, arguments)
 	require.False(t, failed, first)

@@ -67,7 +67,7 @@
             "properties": {
                 "apiURL": {
                     "type": "string",
-                    "description": "Base URL of credential-api's manager API, normally its in-cluster Service: where a person enters or allows the credential of a model or an egress policy, on credential-api's own page. Empty: such a write is refused. Needs `oauth.enabled` and `oauth.downstream.enabled`, and agent-manager's ServiceAccount bound to credential-api's `credential-api:manager` ClusterRole."
+                    "description": "Base URL of credential-api's manager API, normally its in-cluster Service: where a person enters the credential of a model or an egress policy, on credential-api's own page. Empty: such a write is refused. Needs `oauth.enabled` and `oauth.downstream.enabled`, and agent-manager's ServiceAccount bound to credential-api's `credential-api:manager` ClusterRole by a RoleBinding in each namespace it writes credentials in."
                 },
                 "audience": {
                     "type": "string",

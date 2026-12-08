@@ -15,62 +15,24 @@ import (
 	"time"
 
 	"github.com/giantswarm/credential-api/client"
-	"github.com/giantswarm/credential-api/destinations"
 	"github.com/giantswarm/gitops-commit/layout"
 	"github.com/giantswarm/gitops-commit/sopsenc"
 	"github.com/giantswarm/mcp-oauth/providers"
-	apierrors "k8s.io/apimachinery/pkg/api/errors"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
-	"k8s.io/apimachinery/pkg/runtime/schema"
 
 	"github.com/giantswarm/agent-manager/internal/agents"
 	"github.com/giantswarm/agent-manager/internal/idtoken"
 	"github.com/giantswarm/agent-manager/internal/kube"
 )
 
-// destinationListFile is the destination list's file in a content path. Its
-// name holds neither "secret" nor "credential", which would make it a secret
-// file (sopsenc.IsSecretFile) that is encrypted.
-const destinationListFile = "destinations.yaml"
-
-var configMapGVR = schema.GroupVersionResource{Version: "v1", Resource: "configmaps"}
-
-// errNoCredentialAPI refuses a write that needs a person to enter or allow a
+// errNoCredentialAPI refuses a write that needs a person to enter a
 // credential on an installation without credential-api.
-var errNoCredentialAPI = fmt.Errorf("%w: no credential-api is configured, so no credential can be entered or allowed here; nothing was written", agents.ErrUnsupported)
+var errNoCredentialAPI = fmt.Errorf("%w: no credential-api is configured, so no credential can be entered here; nothing was written", agents.ErrUnsupported)
 
-// errConnectorCredential refuses entering or allowing a connector's
-// credential: neither credential-api nor the destination admission policy
-// knows RemoteMCPServer. giantswarm/giantswarm#39284 moves connectors to
-// MCPServer, which both know.
-var errConnectorCredential = fmt.Errorf("%w: a connector's credential cannot be entered or allowed yet; nothing was written", agents.ErrUnsupported)
-
-// credentialStep is what a person does on credential-api's page before the
-// objects that send a credential are written, named after credential-api's
-// verbs.
-type credentialStep int
-
-const (
-	stepNone credentialStep = iota
-	// stepCreate: enter a new credential, which credential-api names
-	// (client.VerbCreate).
-	stepCreate
-	// stepUpdate: enter a new value of an existing credential
-	// (client.VerbUpdate with fields).
-	stepUpdate
-	// stepAddDestinations: add destinations to an existing credential's entry
-	// (client.VerbUpdate without fields).
-	stepAddDestinations
-)
-
-// verb is the Kubernetes verb credential-api reviews for step on the Secret.
-func (step credentialStep) verb() string {
-	if step == stepCreate {
-		return client.VerbCreate
-	}
-	return client.VerbUpdate
-}
+// errConnectorCredential refuses entering a connector's credential: a
+// connector names an existing Secret until giantswarm/giantswarm#39284 moves
+// connectors to MCPServer.
+var errConnectorCredential = fmt.Errorf("%w: a connector's credential cannot be entered yet; nothing was written", agents.ErrUnsupported)
 
 // newCredentialStem is the name a new credential of an object of kind starts
 // with; credential-api appends a dash and five random characters.
@@ -211,14 +173,8 @@ func usesOf(objects []*unstructured.Unstructured, secret string) []credentialUse
 		if len(keys) == 0 {
 			continue
 		}
-		var sent []string
-		for _, reference := range destinations.References(object.Object) {
-			if reference.Secret == secret {
-				sent = append(sent, reference.Destination)
-			}
-		}
 		uses = append(uses, credentialUse{
-			consumer: client.Consumer{Kind: object.GetKind(), Name: object.GetName(), Destinations: sent},
+			consumer: client.Consumer{Kind: object.GetKind(), Name: object.GetName()},
 			keys:     keys,
 			keyFile:  isVertexModel(object),
 		})
@@ -226,93 +182,16 @@ func usesOf(objects []*unstructured.Unstructured, secret string) []credentialUse
 	return uses
 }
 
-func destinationsOf(uses []credentialUse) []string {
-	var sent []string
-	for _, use := range uses {
-		sent = append(sent, use.consumer.Destinations...)
-	}
-	return sent
-}
-
-// destinationList reads ns's destination list as the caller: nil where ns
-// has none.
-func destinationList(ctx context.Context, c kube.Client, ns string) (destinations.List, error) {
-	object, err := c.Dynamic().Resource(configMapGVR).Namespace(ns).Get(ctx, destinations.ConfigMapName, metav1.GetOptions{})
-	if apierrors.IsNotFound(err) {
-		return nil, nil
-	}
-	if err != nil {
-		return nil, kubeErr(err, "read ConfigMap "+ns+"/"+destinations.ConfigMapName, wayOrganizationAdmin(ns))
-	}
-	data, _, _ := unstructured.NestedStringMap(object.Object, "data")
-	return listOf(data), nil
-}
-
-// committedList is the destination list a commit-mode write starts from: the
-// list file in the content path where git carries one, else the live list.
-func (w *contentWriter) committedList(ctx context.Context, live destinations.List) (destinations.List, error) {
-	file, err := w.commit.read(ctx, w.listFile())
-	if err != nil {
-		return nil, err
-	}
-	switch {
-	case file != nil:
-		data, _, _ := unstructured.NestedStringMap(file.Object, "data")
-		return listOf(data), nil
-	case live != nil:
-		return live, nil
-	}
-	return destinations.List{}, nil
-}
-
-func listOf(data map[string]string) destinations.List {
-	if data == nil {
-		return destinations.List{}
-	}
-	return destinations.List(data)
-}
-
-func (w *contentWriter) listFile() string { return w.dir.Path() + "/" + destinationListFile }
-
-// listManifest is the whole destination list as a file of the content path.
-func listManifest(list destinations.List) []byte {
-	data := make(map[string]any, len(list))
-	for secret, entry := range list {
-		data[secret] = entry
-	}
-	object := &unstructured.Unstructured{Object: map[string]any{"apiVersion": "v1", "kind": "ConfigMap", fieldMetadata: map[string]any{"name": destinations.ConfigMapName}, "data": data}}
-	return manifest(object, false)
-}
-
-// credentialFiles are the files a commit-mode write adds beside its objects:
-// the encrypted Secrets credential-api made, to acknowledge once the pull
-// request is open, and the whole destination list.
-type credentialFiles struct {
-	contents  map[string][]byte
-	encrypted []string
-	received  []receivedFile
-}
-
-type receivedFile struct {
-	operation, path string
-	file            *client.File
-}
-
-func (f *credentialFiles) add(path string, content []byte) {
-	if f.contents == nil {
-		f.contents = map[string][]byte{}
-	}
-	f.contents[path] = content
-}
-
 // landResource lands writes, the objects of result, once every credential
-// they name may be sent where they send it. A credential that needs a person
-// first opens a credential-api operation for that person and returns result
-// pending with the operation's page, writing nothing; the repeated call finds
-// the same operation by its request ID and, once the person saved it, writes
-// the objects naming the credential. In apply mode credential-api wrote the
-// Secret and its list entry by then; in commit mode the objects, the
-// encrypted Secret and the whole destination list land in one pull request.
+// they name holds a value. A credential that needs a person first opens a
+// credential-api operation for that person and returns result pending with
+// the operation's page, writing nothing; the repeated call finds the same
+// operation by its request ID and, once the person saved it, writes the
+// objects naming the credential. In apply mode credential-api wrote the
+// Secret by then; in commit mode the objects and the encrypted Secret land in
+// one pull request. An object may name any existing credential Secret of its
+// namespace: the caller's RBAC on the objects decides where a credential is
+// sent.
 func (s *Service) landResource(ctx context.Context, w *contentWriter, writes []write, result *ResourceResult, verb, title string) error {
 	if len(result.Credentials) == 0 {
 		var err error
@@ -335,21 +214,13 @@ func (s *Service) landResource(ctx context.Context, w *contentWriter, writes []w
 	if err != nil {
 		return err
 	}
-	list, err := destinationList(ctx, caller, w.org.Name)
-	if err != nil {
-		return err
-	}
-	if w.mode == agents.ModeCommit {
-		if list, err = w.committedList(ctx, list); err != nil {
-			return err
-		}
-	}
-	var files credentialFiles
-	listChanged := false
+	// encrypted are the SOPS-encrypted Secret files credential-api made, by
+	// path, that a commit-mode write adds beside its objects.
+	var encrypted map[string][]byte
 	for index := range result.Credentials {
 		credential := &result.Credentials[index]
-		step := s.credentialStep(ctx, caller, w.org.Name, list, others, admitted, writes, result, credential)
-		if step == stepNone {
+		operationVerb := credentialVerb(*credential)
+		if operationVerb == "" {
 			continue
 		}
 		if kinds[result.Kind].kubeKind == kubeKindRemoteMCPServer {
@@ -362,11 +233,8 @@ func (s *Service) landResource(ctx context.Context, w *contentWriter, writes []w
 			credential.Next = credentialNext(*credential, "")
 			continue
 		}
-		uses := usesOf(admitted, credential.Secret)
-		if step != stepAddDestinations {
-			uses = append(uses, usesOf(others, credential.Secret)...)
-		}
-		status, err := s.openCredential(ctx, w, *credential, step, uses, title)
+		uses := append(usesOf(admitted, credential.Secret), usesOf(others, credential.Secret)...)
+		request, status, err := s.openCredential(ctx, w, *credential, operationVerb, uses, title)
 		if err != nil {
 			return err
 		}
@@ -374,39 +242,34 @@ func (s *Service) landResource(ctx context.Context, w *contentWriter, writes []w
 			result.Pending = pending
 			return err
 		}
-		if status.Secret != credential.Secret {
-			renameSecret(writes, admitted, credential.Secret, status.Secret)
-			credential.Secret = status.Secret
+		if err := checkOperationSecret(request, status, credential.Secret); err != nil {
+			return err
+		}
+		if status.Name != credential.Secret {
+			renameSecret(writes, admitted, credential.Secret, status.Name)
+			credential.Secret = status.Name
 		}
 		credential.State, credential.exists = CredentialPresent, true
 		if w.mode != agents.ModeCommit {
 			continue
 		}
-		// Another pending pull request may add to the same entry, so the status's
-		// destinations are added to the one the repository holds.
-		if err := list.Set(status.Secret, append(list.Entry(status.Secret), status.Destinations...)); err != nil {
-			return destinationListFull(w.org.Name, status.Secret)
+		// Only the status read carries a complete commit operation's file; the
+		// open answer does not.
+		if status, err = s.cfg.CredentialAPI.Status(ctx, status.ID); err != nil {
+			return credentialAPIError(err)
 		}
-		listChanged = true
+		file, err := committedFile(request, status, credential.Secret)
+		if err != nil {
+			return err
+		}
+		if encrypted == nil {
+			encrypted = map[string][]byte{}
+		}
+		encrypted[contentFile(w.dir, kindSecret, status.Name)] = file
 		credential.State = CredentialCommitted
-		if step != stepAddDestinations {
-			if err := s.receiveFile(ctx, w, status, &files); err != nil {
-				return err
-			}
-		}
 	}
-	if listChanged {
-		files.add(w.listFile(), listManifest(list))
-	}
-	if result.Commit, err = w.land(ctx, s, writes, result.DryRun, verb, title, files.contents, files.encrypted); err != nil {
-		return err
-	}
-	for _, received := range files.received {
-		if err := s.cfg.CredentialAPI.AcknowledgeFile(ctx, received.operation, received.file.ETag); err != nil {
-			s.log.Warn("the encrypted credential file could not be acknowledged; credential-api deletes it when it expires", agents.UserAttr(ctx), "operation", received.operation, "file", received.path, "error", err)
-		}
-	}
-	return nil
+	result.Commit, err = w.land(ctx, s, writes, result.DryRun, verb, title, encrypted, slices.Sorted(maps.Keys(encrypted)))
+	return err
 }
 
 // unwrittenObjects are the live objects of ns that send credentials and that
@@ -514,136 +377,166 @@ func (w *contentWriter) refuseLiveSenders(ctx context.Context, live []*unstructu
 	return nil
 }
 
-// credentialStep is what credential needs before writes land, judged on
-// admitted, the objects as the API server admits them. A new credential of
-// the object's own name reuses one the list already allows for the objects'
-// destinations, renaming it in writes and admitted.
-func (s *Service) credentialStep(ctx context.Context, caller kube.Client, ns string, list destinations.List, others, admitted []*unstructured.Unstructured, writes []write, result *ResourceResult, credential *Credential) credentialStep {
+// credentialVerb is the Kubernetes verb of the credential-api operation that
+// credential needs before the objects naming it land: create for a Secret
+// that does not exist, update for one to replace or whose model reports the
+// key missing, none ("") for an existing one. Both verbs ask the person for
+// every key's value.
+func credentialVerb(credential Credential) string {
 	switch {
 	case credential.State == CredentialReplace || (credential.State == CredentialMissing && credential.exists):
-		return stepUpdate
+		return client.VerbUpdate
 	case credential.State == CredentialMissing:
-		info, named := kinds[result.Kind]
-		if named && credential.Secret == newCredentialStem(info.kubeKind, result.Name) {
-			if reused := reusableCredential(ctx, caller, ns, list, others, usesOf(admitted, credential.Secret), credential.Key); reused != "" {
-				renameSecret(writes, admitted, credential.Secret, reused)
-				credential.Secret, credential.State, credential.exists = reused, CredentialPresent, true
-				return stepNone
-			}
-		}
-		return stepCreate
-	case list != nil && !list.Allows(credential.Secret, destinationsOf(usesOf(admitted, credential.Secret))):
-		credential.State = CredentialDestinationsMissing
-		return stepAddDestinations
-	}
-	return stepNone
-}
-
-// reusableCredential is the first credential, by name, that the list allows
-// for every destination of uses, that exists, and that every other object
-// reads with key only; empty when none is.
-func reusableCredential(ctx context.Context, caller kube.Client, ns string, list destinations.List, others []*unstructured.Unstructured, uses []credentialUse, key string) string {
-	sent := destinationsOf(uses)
-	if len(sent) == 0 {
-		return ""
-	}
-	for _, secret := range slices.Sorted(maps.Keys(list)) {
-		if !strings.HasPrefix(secret, CredentialPrefix) || !list.Allows(secret, sent) {
-			continue
-		}
-		if slices.ContainsFunc(usesOf(others, secret), func(use credentialUse) bool {
-			return slices.ContainsFunc(use.keys, func(read string) bool { return read != key })
-		}) {
-			continue
-		}
-		if exists, err := secretExists(ctx, caller, ns, secret); err == nil && exists {
-			return secret
-		}
+		return client.VerbCreate
 	}
 	return ""
 }
 
 // openCredential opens, or finds again, the credential-api operation of the
 // call in ctx for credential.
-func (s *Service) openCredential(ctx context.Context, w *contentWriter, credential Credential, step credentialStep, uses []credentialUse, title string) (client.Status, error) {
+func (s *Service) openCredential(ctx context.Context, w *contentWriter, credential Credential, verb string, uses []credentialUse, title string) (client.Request, client.Status, error) {
 	if s.cfg.CredentialAPI == nil {
-		return client.Status{}, errNoCredentialAPI
+		return client.Request{}, client.Status{}, errNoCredentialAPI
 	}
 	person := credentialOwner(ctx)
 	if person == nil || person.Issuer == "" || person.ID == "" {
-		return client.Status{}, fmt.Errorf("%w: entering a credential needs the person's own sign-in; a delegated caller cannot start it", agents.ErrUnauthenticated)
+		return client.Request{}, client.Status{}, fmt.Errorf("%w: entering a credential needs the person's own sign-in; a delegated caller cannot start it", agents.ErrUnauthenticated)
 	}
 	requestID, err := credentialRequestID(ctx, person, credential.Secret)
 	if err != nil {
-		return client.Status{}, err
+		return client.Request{}, client.Status{}, err
 	}
 	request := client.Request{
 		RequestID:   requestID,
 		Person:      client.Person{Issuer: person.Issuer, Subject: person.ID},
 		Namespace:   w.org.Name,
-		Secret:      credential.Secret,
 		Mode:        w.mode,
-		Verb:        step.verb(),
+		Verb:        verb,
+		Fields:      credentialFields(credential.Key, uses),
 		Description: title,
+	}
+	if verb == client.VerbCreate {
+		request.GenerateName = credential.Secret + "-"
+	} else {
+		request.Name = credential.Secret
 	}
 	for _, use := range uses {
 		request.Consumers = append(request.Consumers, use.consumer)
 	}
-	if step != stepAddDestinations {
-		request.Fields = credentialFields(credential.Key, uses)
-		if w.mode == agents.ModeCommit {
-			if request.Recipients, err = w.recipients(ctx, contentFile(w.dir, kindSecret, credential.Secret)); err != nil {
-				return client.Status{}, err
-			}
+	if w.mode == agents.ModeCommit {
+		if request.Recipients, err = w.recipients(ctx, contentFile(w.dir, kindSecret, credential.Secret)); err != nil {
+			return client.Request{}, client.Status{}, err
 		}
 	}
 	status, err := s.cfg.CredentialAPI.Open(ctx, request)
-	if errors.Is(err, client.ErrNamespaceNotServed) {
-		return client.Status{}, namespaceNotServed(w.org)
-	}
-	if errors.Is(err, client.ErrDestinationListMissing) {
-		return client.Status{}, destinationListMissing(w.org)
-	}
-	if errors.Is(err, client.ErrDestinationListFull) {
-		return client.Status{}, destinationListFull(w.org.Name, credential.Secret)
+	var refusal *client.Error
+	if errors.As(err, &refusal) && refusal.Status == http.StatusForbidden && w.org.Scope == scopePlatform {
+		return client.Request{}, client.Status{}, installationNamespaceRefused(w.org)
 	}
 	if err != nil {
-		return client.Status{}, credentialAPIError(err)
+		return client.Request{}, client.Status{}, credentialAPIError(err)
 	}
-	return status, nil
+	return request, status, nil
 }
 
 // credentialPending reports whether the person has yet to save status's
 // operation, giving credential its elicitation; an operation that ended
 // without a save is the error.
 func credentialPending(status client.Status, result *ResourceResult, credential *Credential) (bool, error) {
-	switch status.State {
-	case client.StateComplete:
+	switch operationOutcome(status) {
+	case outcomeComplete:
 		return false, nil
-	case client.StatePending, client.StateSaving:
+	case outcomeOpen:
 		credential.Elicitation = &Elicitation{Mode: ElicitationModeURL, ElicitationID: status.ID, URL: status.URL, Message: elicitationMessage(result, *credential)}
 		credential.Next = credentialNext(*credential, status.URL)
 		return true, nil
-	case client.StateCancelled:
-		return false, fmt.Errorf("%w: the person cancelled entering credential %s; nothing was written. Call again with another requestId to start over", agents.ErrConflict, credential.Secret)
+	case outcomeDenied:
+		return false, fmt.Errorf("%w: entering credential %s was cancelled; nothing was written. Call again with another requestId to start over", agents.ErrConflict, credential.Secret)
 	}
 	return false, fmt.Errorf("%w: credential-api cannot tell whether credential %s was saved; nothing was written. Call again with another requestId to start over", agents.ErrConflict, credential.Secret)
 }
 
-// receiveFile fetches the encrypted Secret of status's operation into files.
-func (s *Service) receiveFile(ctx context.Context, w *contentWriter, status client.Status, files *credentialFiles) error {
-	file, err := s.cfg.CredentialAPI.FetchFile(ctx, status.ID)
-	if errors.Is(err, client.ErrNotFound) {
-		return fmt.Errorf("%w: the encrypted file of credential %s was committed already or expired; nothing was written. Call again with another requestId to enter it again", agents.ErrConflict, status.Secret)
+// outcome is where a credential-api operation stands.
+type outcome int
+
+const (
+	outcomeOpen outcome = iota
+	outcomeComplete
+	outcomeDenied
+	outcomeUncertain
+)
+
+// operationOutcome reads an operation's conditions: Denied True is denied,
+// Complete True is complete, Complete Unknown is uncertain, and an operation
+// with neither is still open (pending, or approved and saving).
+func operationOutcome(status client.Status) outcome {
+	if c := status.Condition(client.ConditionDenied); c != nil && c.Status == client.ConditionTrue {
+		return outcomeDenied
 	}
-	if err != nil {
-		return credentialAPIError(err)
+	if c := status.Condition(client.ConditionComplete); c != nil {
+		switch c.Status {
+		case client.ConditionTrue:
+			return outcomeComplete
+		case client.ConditionUnknown:
+			return outcomeUncertain
+		}
 	}
-	path := contentFile(w.dir, kindSecret, status.Secret)
-	files.add(path, file.Content)
-	files.encrypted = append(files.encrypted, path)
-	files.received = append(files.received, receivedFile{operation: status.ID, path: path, file: file})
+	return outcomeOpen
+}
+
+// maxGeneratedNameLength is the length a generateName is cut to before its
+// random suffix, as Kubernetes' names.MaxGeneratedNameLength.
+const maxGeneratedNameLength = 58
+
+// generatedPrefix is the start of every name generated from generateName.
+func generatedPrefix(generateName string) string {
+	if len(generateName) > maxGeneratedNameLength {
+		return generateName[:maxGeneratedNameLength]
+	}
+	return generateName
+}
+
+// checkOperationSecret refuses a complete operation whose Secret is not the
+// one request asked for: the existing Secret request names (update), or a
+// name generated from request's generateName (create). The objects are
+// written naming status.Name, so no other Secret may slip in.
+func checkOperationSecret(request client.Request, status client.Status, secret string) error {
+	named := status.Name != "" && status.Name == request.Name
+	if request.Verb == client.VerbCreate {
+		named = len(status.Name) > len(generatedPrefix(request.GenerateName)) && strings.HasPrefix(status.Name, generatedPrefix(request.GenerateName))
+	}
+	if !named {
+		return fmt.Errorf("%w: credential-api saved credential %s as Secret %q, not the one asked for; nothing was written. Call again with another requestId to enter it again", agents.ErrConflict, secret, status.Name)
+	}
 	return nil
+}
+
+// committedFile is the encrypted Secret of request's complete commit
+// operation, from its status, once its plaintext metadata matches request:
+// status.Name, the Secret checkOperationSecret accepted, in the request's
+// namespace, the keys asked for and the recipients sent. The file is
+// committed as given, so any other file is refused.
+func committedFile(request client.Request, status client.Status, secret string) ([]byte, error) {
+	refuse := func(reason string) error {
+		return fmt.Errorf("%w: credential-api's encrypted file of credential %s %s; nothing was written. Call again with another requestId to enter it again", agents.ErrConflict, secret, reason)
+	}
+	if operationOutcome(status) != outcomeComplete || status.File == "" {
+		return nil, refuse("is missing")
+	}
+	found, err := sopsenc.InspectSecret([]byte(status.File))
+	if err != nil {
+		return nil, refuse(fmt.Sprintf("is not an encrypted Secret: %v", err))
+	}
+	if found.Name != status.Name || found.Namespace != request.Namespace {
+		return nil, refuse(fmt.Sprintf("holds Secret %s/%s", found.Namespace, found.Name))
+	}
+	if !slices.Equal(found.Keys, slices.Sorted(maps.Keys(request.Fields.Properties))) {
+		return nil, refuse("holds other keys than the ones asked for")
+	}
+	if !slices.Equal(slices.Sorted(slices.Values(found.Recipients)), slices.Sorted(slices.Values(request.Recipients))) {
+		return nil, refuse("is encrypted for other recipients than the repository's")
+	}
+	return []byte(status.File), nil
 }
 
 // credentialFields asks for every key the uses read, key at least: for a
@@ -696,28 +589,13 @@ func (w *contentWriter) recipients(ctx context.Context, path string) ([]string, 
 	return recipients, nil
 }
 
-// namespaceNotServed answers a credential that credential-api does not take in org's namespace. An installation's
-// models are in such a namespace until the installation moves them to the Platform public namespace; their keys go
-// through the installation's git until then.
-func namespaceNotServed(org Namespace) error {
-	if org.Scope == scopePlatform {
-		return fmt.Errorf("%w: credential-api does not take credentials in namespace %s, where this installation keeps its models; nothing was written. A platform engineer adds the key as an encrypted Secret in the installation's git, and the model names it with credentialSecret", agents.ErrUnsupported, org.Name)
-	}
-	return fmt.Errorf("%w: credential-api does not take credentials in namespace %s; nothing was written", agents.ErrUnsupported, org.Name)
-}
-
-// destinationListMissing answers a credential in org's namespace, which has
-// no destination list yet: credential-api opens no operation there until the
-// platform creates the list.
-func destinationListMissing(org Namespace) error {
-	return fmt.Errorf("%w: the platform has not set namespace %s up for credentials yet: it has no ConfigMap %s; nothing was written. Ask a platform engineer to set the namespace up", agents.ErrConflict, org.Name, destinations.ConfigMapName)
-}
-
-// destinationListFull answers a credential whose entry in ns's destination
-// list, or the list, would exceed its size limit: no destination is ever
-// removed, so repeating the call cannot succeed.
-func destinationListFull(ns, secret string) error {
-	return fmt.Errorf("%w: the entry of credential %s in ConfigMap %s/%s, or the list, would exceed its size limit; nothing was written. Name a credential that already allows these destinations, or ask a platform engineer", agents.ErrConflict, secret, ns, destinations.ConfigMapName)
+// installationNamespaceRefused answers an installation model's credential in
+// a namespace where credential-api refuses agent-manager (403: no
+// credential-api:manager binding there). An installation's models are in
+// such a namespace until the installation moves them to the Platform public
+// namespace; their keys go through the installation's git until then.
+func installationNamespaceRefused(org Namespace) error {
+	return fmt.Errorf("%w: credential-api does not take credentials in namespace %s, where this installation keeps its models; nothing was written. A platform engineer adds the key as an encrypted Secret in the installation's git, and the model names it with credentialSecret", agents.ErrUnsupported, org.Name)
 }
 
 // AwaitCredentialOperation polls the credential-api operation id until it
@@ -734,10 +612,10 @@ func (s *Service) AwaitCredentialOperation(ctx context.Context, id string) bool 
 		if err != nil {
 			return false
 		}
-		switch status.State {
-		case client.StateComplete:
+		switch operationOutcome(status) {
+		case outcomeComplete:
 			return true
-		case client.StatePending, client.StateSaving:
+		case outcomeOpen:
 		default:
 			return false
 		}
@@ -779,10 +657,7 @@ func credentialAPIError(err error) error {
 // elicitationMessage is the message of credential's elicitation: what the
 // person does on credential-api's page for the write of result.
 func elicitationMessage(result *ResourceResult, credential Credential) string {
-	switch {
-	case credential.State == CredentialDestinationsMissing:
-		return fmt.Sprintf("Allow credential %s to be sent where %s %s sends it, on credential-api's page.", credential.Secret, result.Kind, result.Name)
-	case result.Kind == KindCredential:
+	if result.Kind == KindCredential {
 		return fmt.Sprintf("Enter a new value of credential %s on credential-api's page, which lists every object that uses it.", credential.Secret)
 	}
 	return fmt.Sprintf("Enter the credential that %s %s uses on credential-api's page.", result.Kind, result.Name)
@@ -792,9 +667,6 @@ func elicitationMessage(result *ResourceResult, credential Credential) string {
 // when an operation is open.
 func credentialNext(credential Credential, link string) string {
 	what := fmt.Sprintf("enter the value of key %s of credential %s", credential.Key, credential.Secret)
-	if credential.State == CredentialDestinationsMissing {
-		what = fmt.Sprintf("allow credential %s to be sent where this object sends it", credential.Secret)
-	}
 	if link == "" {
 		return "A person must " + what + " on credential-api's page; call again without dryRun for the link."
 	}

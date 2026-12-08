@@ -22,7 +22,7 @@ var credentialInputOutcome = map[mcp.ElicitationResponseAction]string{
 	mcp.ElicitationResponseActionCancel:  "cancelled",
 }
 
-// runWrite answers a write that may need a person to enter or allow a
+// runWrite answers a write that may need a person to enter a
 // credential: fn opens, or finds again, the credential-api operation of the
 // call, and the client repeats the call once the person saved it there. A
 // client that declared URL elicitation gets the operation's page as one,

@@ -8,7 +8,6 @@ import (
 	"testing"
 
 	"github.com/giantswarm/credential-api/client"
-	"github.com/giantswarm/credential-api/destinations"
 
 	"github.com/stretchr/testify/require"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -45,7 +44,6 @@ func sharedEgress() *unstructured.Unstructured {
 
 func replaceCredential(t *testing.T, fixture *orgFixture, extra map[string]any) organizations.ResourceResult {
 	t.Helper()
-	ensureDestinationLists(t, fixture)
 	text, failed := fixture.call(t, ToolReplaceOrganizationCredential, replaceArguments(extra))
 	require.False(t, failed, text)
 	var result organizations.ResourceResult
@@ -101,9 +99,10 @@ func secretData(t *testing.T, fixture *orgFixture, name string) map[string]any {
 
 func encoded(value string) string { return base64.StdEncoding.EncodeToString([]byte(value)) }
 
-// A Secret several objects read is replaced for all of them: the operation
-// lists each with where it sends the value, and once the person saved it, the
-// repeated call writes no object.
+// A rotation is an update with every key: a Secret several objects read is
+// replaced for all of them, the person enters the whole value again, the
+// operation lists each object, and once the person saved it, the repeated
+// call writes no object.
 func TestReplaceCredentialOpensAReplaceForEveryConsumerAndWritesNoObject(t *testing.T) {
 	egress := sharedEgress()
 	fixture := newOrgFixture(t, sharedModel("token"), egress)
@@ -119,14 +118,16 @@ func TestReplaceCredentialOpensAReplaceForEveryConsumerAndWritesNoObject(t *test
 	require.Len(t, fixture.credentials.opened, 1)
 	request := fixture.credentials.opened[0]
 	require.Equal(t, client.VerbUpdate, request.Verb)
-	require.Equal(t, sharedSecret, request.Secret)
+	require.Equal(t, sharedSecret, request.Name)
+	require.Empty(t, request.GenerateName)
 	require.Equal(t, orgNS, request.Namespace)
 	require.Equal(t, client.ModeApply, request.Mode)
 	require.ElementsMatch(t, []client.Consumer{
-		{Kind: "ModelConfig", Name: "claude", Destinations: []string{"provider:Anthropic"}},
-		{Kind: "EgressPolicy", Name: "github", Destinations: []string{"https://api.github.com", "https://uploads.github.com"}},
+		{Kind: "ModelConfig", Name: "claude"},
+		{Kind: "EgressPolicy", Name: "github"},
 	}, request.Consumers)
 	require.Equal(t, []string{"token"}, request.Fields.Required)
+	require.True(t, request.Fields.Properties["token"].WriteOnly)
 
 	fixture.credentials.save(t, fixture.dyn, "rotated-value")
 	text, failed := fixture.call(t, ToolReplaceOrganizationCredential, replaceArguments(nil))
@@ -197,7 +198,7 @@ func TestReplaceCredentialRefusals(t *testing.T) {
 			consumer.SetLabels(fromGitLabels("payments"))
 			return []*unstructured.Unstructured{consumer}
 		}},
-		{"read by a connector", "unsupported:", "a connector's credential cannot be entered or allowed yet", true, func() []*unstructured.Unstructured {
+		{"read by a connector", "unsupported:", "a connector's credential cannot be entered yet", true, func() []*unstructured.Unstructured {
 			return []*unstructured.Unstructured{sharedModel("token"), connector("gh", sharedSecret, "token")}
 		}},
 		{"a Secret that does not exist", "not_found:", "does not exist", false, func() []*unstructured.Unstructured {
@@ -249,8 +250,7 @@ func gitManifest(t *testing.T, object *unstructured.Unstructured) []byte {
 }
 
 // In commit mode the pull request carries the encrypted Secret credential-api
-// made and the destination list, and no consumer file; the file is
-// acknowledged once the pull request is open.
+// made, taken from the operation's status, and no consumer file.
 func TestReplaceCredentialCommitsTheSecretOnly(t *testing.T) {
 	modelFile, egressFile := paymentsPath+"/modelconfig-claude.yaml", paymentsPath+"/egresspolicy-github.yaml"
 	base := map[string][]byte{
@@ -264,14 +264,14 @@ func TestReplaceCredentialCommitsTheSecretOnly(t *testing.T) {
 	liveEgress.SetLabels(fromGitLabels("payments"))
 	fixture, forge := commitFixture(t, base, liveModel, liveEgress)
 	seedSecret(t, fixture, sharedSecret, "token")
-	seedList(t, fixture.dyn, orgNS, map[string]any{sharedSecret: "https://api.github.com,https://uploads.github.com,provider:Anthropic"}) // #nosec G101 -- destinations, no credential
 
-	result := replaceCredential(t, fixture, map[string]any{"mode": "commit"})
+	replaceCredential(t, fixture, map[string]any{"mode": "commit"})
 	require.Equal(t, 1, kustomizationReads(fixture.dyn), "the replace reads the consumers' Kustomization once")
 	request := fixture.credentials.opened[0]
 	require.Equal(t, client.ModeCommit, request.Mode)
 	require.Equal(t, client.VerbUpdate, request.Verb)
 	require.NotEmpty(t, request.Recipients)
+	require.Equal(t, []string{"token"}, request.Fields.Required)
 	require.Empty(t, forge.PullRequests())
 
 	operation := fixture.credentials.save(t, fixture.dyn, "rotated-value")
@@ -281,55 +281,18 @@ func TestReplaceCredentialCommitsTheSecretOnly(t *testing.T) {
 	head := forge.Files(mcRepo, forge.PullRequests()[0].Head)
 	require.Equal(t, base[modelFile], head[modelFile])
 	require.Equal(t, base[egressFile], head[egressFile])
-	require.Equal(t, string(operation.file), string(head[secretFile]))
+	require.Equal(t, operation.status.File, string(head[secretFile]))
 	require.Contains(t, string(head[secretFile]), "ENC[AES256_GCM,")
-	require.Contains(t, string(head[paymentsPath+"/destinations.yaml"]), sharedSecret)
+	require.NotContains(t, head, paymentsPath+"/destinations.yaml")
 	for _, raw := range head {
 		require.NotContains(t, string(raw), "rotated-value")
 	}
-	require.Equal(t, []string{pendingElicitation(t, result).ElicitationID}, fixture.credentials.acked)
 	require.Zero(t, consumerWrites(fixture))
 }
 
-// In commit mode the entry credential-api returns is added to the one the
-// repository's list holds, so a destination another pending pull request
-// added before this one merged is kept.
-func TestReplaceCredentialAddsToTheRepositorysEntry(t *testing.T) {
-	modelFile, egressFile := paymentsPath+"/modelconfig-claude.yaml", paymentsPath+"/egresspolicy-github.yaml"
-	listFile := paymentsPath + "/destinations.yaml"
-	committed := &unstructured.Unstructured{Object: map[string]any{
-		"apiVersion": "v1", "kind": "ConfigMap",
-		"metadata": map[string]any{"name": destinations.ConfigMapName},
-		"data":     map[string]any{sharedSecret: "https://git-only.example.com"}, // #nosec G101 -- a destination, no credential
-	}}
-	base := map[string][]byte{
-		modelFile:                            gitManifest(t, sharedModel("token")),
-		egressFile:                           gitManifest(t, sharedEgress()),
-		listFile:                             gitManifest(t, committed),
-		paymentsPath + "/kustomization.yaml": []byte("resources:\n  - modelconfig-claude.yaml\n  - egresspolicy-github.yaml\n  - destinations.yaml\n"),
-	}
-	liveModel, liveEgress := sharedModel("token"), sharedEgress()
-	liveModel.SetLabels(fromGitLabels("payments"))
-	liveEgress.SetLabels(fromGitLabels("payments"))
-	fixture, forge := commitFixture(t, base, liveModel, liveEgress)
-	seedSecret(t, fixture, sharedSecret, "token")
-	seedList(t, fixture.dyn, orgNS, map[string]any{sharedSecret: "https://api.github.com,https://uploads.github.com,provider:Anthropic"}) // #nosec G101 -- destinations, no credential
-
-	replaceCredential(t, fixture, map[string]any{"mode": "commit"})
-	operation := fixture.credentials.save(t, fixture.dyn, "rotated-value")
-	text, failed := fixture.call(t, ToolReplaceOrganizationCredential, replaceArguments(map[string]any{"mode": "commit"}))
-	require.False(t, failed, text)
-	require.Len(t, forge.PullRequests(), 1)
-	list := parseFile(t, forge.Files(mcRepo, forge.PullRequests()[0].Head)[listFile])
-	entry, _, _ := unstructured.NestedString(list.Object, "data", sharedSecret)
-	for _, destination := range append(operation.status.Destinations, "https://git-only.example.com") {
-		require.Contains(t, destinations.ParseEntry(entry), destination)
-	}
-}
-
 // In commit mode the person confirms what git applies after the merge: a
-// consumer file that git changed ahead of Flux sends the credential where the
-// file says, not where the live object does.
+// consumer file that git changed ahead of Flux is the consumer the page
+// lists, not the live object.
 func TestReplaceCredentialInCommitModeConfirmsTheConsumersInGit(t *testing.T) {
 	modelFile, egressFile := paymentsPath+"/modelconfig-claude.yaml", paymentsPath+"/egresspolicy-github.yaml"
 	auth := map[string]any{"header": "Authorization", "secretKeyRef": map[string]any{"name": sharedSecret, "key": "token"}}
@@ -347,8 +310,8 @@ func TestReplaceCredentialInCommitModeConfirmsTheConsumersInGit(t *testing.T) {
 
 	replaceCredential(t, fixture, map[string]any{"mode": "commit"})
 	require.Equal(t, []client.Consumer{
-		{Kind: "EgressPolicy", Name: "github", Destinations: []string{"https://api.github.example.com"}},
-		{Kind: "ModelConfig", Name: "claude", Destinations: []string{"provider:Anthropic"}},
+		{Kind: "EgressPolicy", Name: "github"},
+		{Kind: "ModelConfig", Name: "claude"},
 	}, fixture.credentials.opened[0].Consumers)
 }
 
@@ -374,15 +337,15 @@ func TestCredentialOperationListsLiveConsumers(t *testing.T) {
 	t.Run("planned write replaces its live object", func(t *testing.T) {
 		fixture := newOrgFixture(t, model("claude", true))
 		prepareModelOperation(t, fixture, map[string]any{"credentialKey": "token"})
-		require.Equal(t, []client.Consumer{{Kind: "ModelConfig", Name: "claude", Destinations: []string{"provider:Anthropic"}}}, fixture.credentials.opened[0].Consumers)
+		require.Equal(t, []client.Consumer{{Kind: "ModelConfig", Name: "claude"}}, fixture.credentials.opened[0].Consumers)
 	})
 	t.Run("another object that sends the Secret", func(t *testing.T) {
 		auth := map[string]any{"header": "x-api-key", "secretKeyRef": map[string]any{"name": claudeSecret, "key": "apiKey"}}
 		fixture := newOrgFixture(t, egressPolicy("anthropic", map[string]any{"origin": "https://api.anthropic.com", "authentication": auth}))
 		prepareModelOperation(t, fixture, map[string]any{"credentialSecret": claudeSecret})
 		require.Equal(t, []client.Consumer{
-			{Kind: "ModelConfig", Name: "claude", Destinations: []string{"provider:Anthropic"}},
-			{Kind: "EgressPolicy", Name: "anthropic", Destinations: []string{"https://api.anthropic.com"}},
+			{Kind: "ModelConfig", Name: "claude"},
+			{Kind: "EgressPolicy", Name: "anthropic"},
 		}, fixture.credentials.opened[0].Consumers)
 	})
 }

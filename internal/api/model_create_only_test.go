@@ -155,7 +155,6 @@ func TestCredentialSaveThenRepeatAnswersAlreadyExists(t *testing.T) {
 		require.True(t, failed, text)
 		require.True(t, strings.HasPrefix(text, "already_exists:"), text)
 		require.Empty(t, forge.PullRequests())
-		require.Empty(t, fixture.credentials.acked)
 	})
 	t.Run("apply mode, the model is made after the check", func(t *testing.T) {
 		fixture := newOrgFixture(t)

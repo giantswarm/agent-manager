@@ -77,7 +77,7 @@ func planRaceSubjects() []planRaceSubject {
 			if !create {
 				subject.name, subject.prefix = s.tool+"/no create", "conflict:"
 			}
-			subject.seed = func(t *testing.T, fixture *orgFixture) { seedUsableSecret(t, fixture, s.secret, s.key, s.sent...) }
+			subject.seed = func(t *testing.T, fixture *orgFixture) { seedSecret(t, fixture, s.secret, s.key) }
 			subjects = append(subjects, subject)
 		}
 	}
