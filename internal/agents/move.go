@@ -498,24 +498,19 @@ func (s *Service) moveCommit(ctx context.Context, m Move, from, to *site, hr *un
 		}
 		if file != "" {
 			remove = append(remove, file)
-			ref := chartRefOf(hr)
-			source := &unstructured.Unstructured{}
-			source.SetGroupVersionKind(s.ociRepositoryGVR().GroupVersion().WithKind(kindOCIRepository))
-			source.SetNamespace(orDefault(ref.Namespace, hr.GetNamespace()))
-			source.SetName(name)
-			leaving = append(leaving, source)
+			leaving = append(leaving, s.chartSourceObject(hr, name))
 		} else {
 			res.Notes = append(res.Notes, kept)
 		}
 	}
-	moved, err := committedObjects(res.Manifests.HelmRelease)
+	moved, err := manifestObjects(res.Manifests.HelmRelease)
 	if err != nil {
 		return nil, err
 	}
-	if err := checkAsCaller(ctx, to, add.loc, moved, nil); err != nil {
+	if err := dryRunAsCaller(ctx, to, add.loc, moved, nil); err != nil {
 		return nil, err
 	}
-	if err := checkAsCaller(ctx, from, drop.loc, nil, leaving); err != nil {
+	if err := dryRunAsCaller(ctx, from, drop.loc, nil, leaving); err != nil {
 		return nil, err
 	}
 	planners := []*planner{add.planner(map[string][]byte{git.target: []byte(res.Manifests.HelmRelease)}, nil), drop.planner(nil, remove)}

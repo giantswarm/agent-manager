@@ -3,6 +3,7 @@ package agents
 import (
 	"context"
 	"errors"
+	"fmt"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -60,7 +61,7 @@ func TestCommitWritesCheckTheCaller(t *testing.T) {
 		{"delete, where the Kustomization does not prune", false, remove, "helmreleases", ""},
 	} {
 		for _, dryRun := range []bool{true, false} {
-			t.Run(tc.name, func(t *testing.T) {
+			t.Run(fmt.Sprintf("%s, dry run %t", tc.name, dryRun), func(t *testing.T) {
 				f, fake, ctx := gitOpsFixture(t, tc.prune)
 				refuseDryRun(f, tc.refuse)
 
@@ -78,5 +79,46 @@ func TestCommitWritesCheckTheCaller(t *testing.T) {
 				assert.Empty(t, fake.PullRequests())
 			})
 		}
+	}
+}
+
+// A create in mode commit dry-runs the chart source as the caller only where
+// its pull request changes the chart source's file: a file that already
+// holds the composed chart source, or a chart source the namespace has live
+// and git does not carry, changes nothing the caller would be refused.
+func TestCommitCreateChecksTheChartSourceOnlyWhereItChangesIt(t *testing.T) {
+	const file = "agents/agent-manager/agent.yaml"
+	const older = "apiVersion: source.toolkit.fluxcd.io/v1\nkind: OCIRepository\nmetadata:\n  name: agent\n  namespace: kagent\n"
+	for _, tc := range []struct {
+		name string
+		// content replaces the chart source's file in git; nil removes it.
+		content []byte
+		keep    bool
+		refused bool
+	}{
+		{name: "the file holds the composed chart source", keep: true},
+		{name: "the file holds another chart source", content: []byte(older), refused: true},
+		{name: "the namespace has the chart source, git does not"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f, fake, ctx := gitOpsFixture(t, true)
+			if !tc.keep {
+				require.NoError(t, fake.Commit(ctx, fleetRepo, "main", "hand-made", map[string][]byte{file: tc.content}))
+			}
+			refuseDryRun(f, "OCIRepository")
+
+			_, err := f.svc.Create(ctx, Spec{Name: "sre", ModelConfig: "default-model-config", Toolset: []string{"preset:read-only"}, WriteOptions: WriteOptions{Mode: ModeCommit}})
+			if tc.refused {
+				require.ErrorIs(t, err, ErrForbidden)
+				assert.Contains(t, err.Error(), "apply OCIRepository kagent/agent")
+				assert.Empty(t, fake.PullRequests())
+				return
+			}
+			require.NoError(t, err)
+			assert.Len(t, fake.PullRequests(), 1)
+			for _, d := range f.dryRuns.Received() {
+				assert.NotEqual(t, "OCIRepository", d.Object.GetKind(), "the chart source is not dry-run")
+			}
+		})
 	}
 }

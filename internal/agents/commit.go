@@ -1010,7 +1010,8 @@ func decodeChartSource(content []byte, group, ns, name string) error {
 // writeChartSource adds to write, the files of a create in mode commit at
 // the target of c, the chart source's file of agent-manager's directory,
 // composed, where the create writes it, and returns why a file of the chart
-// source that the directory carries stays as it is, for the answer. ns is
+// source that the directory carries stays as it is, for the answer, and
+// whether the write changes the chart source's file. ns is
 // the namespace of the new release and of its chart source; live: the
 // namespace has that chart source.
 //
@@ -1038,17 +1039,17 @@ func decodeChartSource(content []byte, group, ns, name string) error {
 // The file is read on the base branch, as layout.Build reads the files it
 // plans; a read that fails otherwise is an error. A file to write is checked
 // again on the branch that the write commits to (chartSourceAlone).
-func (s *Service) writeChartSource(ctx context.Context, c *agentCommit, ns string, live bool, composed []byte, write map[string][]byte) (string, error) {
+func (s *Service) writeChartSource(ctx context.Context, c *agentCommit, ns string, live bool, composed []byte, write map[string][]byte) (kept string, changes bool, err error) {
 	name, group := s.cfg.Compose.ChartName, s.ociRepositoryGVR().Group
 	p := c.file(kindOCIRepository, name)
 	content, err := c.remote.ReadFile(ctx, c.loc.Repository, c.loc.Branch, p)
 	switch {
 	case errors.Is(err, forge.ErrFileNotFound):
 		if live {
-			return "", nil
+			return "", false, nil
 		}
 	case err != nil:
-		return "", commitError(c.gh, err)
+		return "", false, commitError(c.gh, err)
 	default:
 		refused := decodeChartSource(content, group, ns, name)
 		switch {
@@ -1056,16 +1057,16 @@ func (s *Service) writeChartSource(ctx context.Context, c *agentCommit, ns strin
 		case live:
 			write[p] = content
 			c.recheck(func(_ context.Context, b branchRead) error { return b.keptAsItIs(p) })
-			return fmt.Sprintf("the file of the chart source OCIRepository %s/%s, %s in %s on %s, stays as it is: %v, and agent-manager writes it only while it holds that chart source alone, so that no other object leaves git. The new release renders from the chart source that the namespace has", ns, name, p, c.loc.Repository, c.loc.Branch, refused), nil
+			return fmt.Sprintf("the file of the chart source OCIRepository %s/%s, %s in %s on %s, stays as it is: %v, and agent-manager writes it only while it holds that chart source alone, so that no other object leaves git. The new release renders from the chart source that the namespace has", ns, name, p, c.loc.Repository, c.loc.Branch, refused), false, nil
 		default:
-			return "", conflictf("namespace %s has no agent chart source (OCIRepository %s) yet, and its file in agent-manager's directory, %s in %s on %s, does not hold it alone: %v. The new release needs that chart source from git, and agent-manager writes it only into a file that holds it alone, so that no other object leaves git and Flux does not prune it. Move the other objects of the file into a file of their own, then call again; if the file holds the chart source and Flux has not applied it yet, call again once Flux has applied it. Nothing was written", ns, name, p, c.loc.Repository, c.loc.Branch, refused)
+			return "", false, conflictf("namespace %s has no agent chart source (OCIRepository %s) yet, and its file in agent-manager's directory, %s in %s on %s, does not hold it alone: %v. The new release needs that chart source from git, and agent-manager writes it only into a file that holds it alone, so that no other object leaves git and Flux does not prune it. Move the other objects of the file into a file of their own, then call again; if the file holds the chart source and Flux has not applied it yet, call again once Flux has applied it. Nothing was written", ns, name, p, c.loc.Repository, c.loc.Branch, refused)
 		}
 	}
 	write[p] = composed
 	c.recheck(func(ctx context.Context, b branchRead) error {
 		return b.chartSourceAlone(ctx, p, group, ns, name)
 	})
-	return "", nil
+	return "", !bytes.Equal(content, composed), nil
 }
 
 // keptAsItIs refuses a write whose commit changes p, a file of the chart

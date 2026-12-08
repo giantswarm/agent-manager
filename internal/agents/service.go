@@ -1760,23 +1760,23 @@ func (s *Service) createCommit(ctx context.Context, st *site, spec Spec, values 
 		return nil, err
 	}
 	write := map[string][]byte{c.file("HelmRelease", st.releaseName(spec.Name)): []byte(res.Manifests.HelmRelease)}
+	writesSource := false
 	if !loc.liveChartSource {
-		if res.OCIRepositoryKept, err = s.writeChartSource(ctx, c, ns, source != nil, []byte(res.Manifests.OCIRepository), write); err != nil {
+		if res.OCIRepositoryKept, writesSource, err = s.writeChartSource(ctx, c, ns, source != nil, []byte(res.Manifests.OCIRepository), write); err != nil {
 			return nil, err
 		}
 	}
 	res.Created.OCIRepository = source == nil
 	res.Created.HelmRelease = true
-	apply, err := committedObjects(res.Manifests.HelmRelease)
+	manifests := []string{res.Manifests.HelmRelease}
+	if writesSource {
+		manifests = append(manifests, res.Manifests.OCIRepository)
+	}
+	apply, err := manifestObjects(manifests...)
 	if err != nil {
 		return nil, err
 	}
-	if !loc.liveChartSource && res.OCIRepositoryKept == "" {
-		if apply, err = committedObjects(res.Manifests.HelmRelease, res.Manifests.OCIRepository); err != nil {
-			return nil, err
-		}
-	}
-	if err := checkAsCaller(ctx, st, c.loc, apply, nil); err != nil {
+	if err := dryRunAsCaller(ctx, st, c.loc, apply, nil); err != nil {
 		return nil, err
 	}
 	title := fmt.Sprintf("feat(agents): add agent %s in %s", spec.Name, ns)
@@ -2190,11 +2190,11 @@ func (s *Service) updateCommit(ctx context.Context, st *site, upd Update, hr *un
 	ns := st.ns()
 	title := fmt.Sprintf("chore(agents): update agent %s in %s", upd.Name, ns)
 	body := fmt.Sprintf("Updates the agent `%s` in namespace `%s`: %s.", upd.Name, ns, strings.Join(res.Changed, ", "))
-	apply, err := committedObjects(res.Manifests.HelmRelease)
+	apply, err := manifestObjects(res.Manifests.HelmRelease)
 	if err != nil {
 		return nil, err
 	}
-	if err := checkAsCaller(ctx, st, c.loc, apply, nil); err != nil {
+	if err := dryRunAsCaller(ctx, st, c.loc, apply, nil); err != nil {
 		return nil, err
 	}
 	if res.Commit, err = c.open(ctx, map[string][]byte{p: []byte(res.Manifests.HelmRelease)}, nil, commitBranch("update", ns, upd.Name), title, body, upd.DryRun); err != nil {
@@ -2413,16 +2413,11 @@ func (s *Service) deleteCommit(ctx context.Context, st *site, hr *unstructured.U
 	removed := []*unstructured.Unstructured{hr}
 	if file != "" {
 		remove = append(remove, file)
-		ref := chartRefOf(hr)
-		obj := &unstructured.Unstructured{}
-		obj.SetGroupVersionKind(s.ociRepositoryGVR().GroupVersion().WithKind(kindOCIRepository))
-		obj.SetNamespace(orDefault(ref.Namespace, hr.GetNamespace()))
-		obj.SetName(source)
-		removed = append(removed, obj)
+		removed = append(removed, s.chartSourceObject(hr, source))
 	} else {
 		res.OCIRepositoryKept = kept
 	}
-	if err := checkAsCaller(ctx, st, c.loc, nil, removed); err != nil {
+	if err := dryRunAsCaller(ctx, st, c.loc, nil, removed); err != nil {
 		return nil, err
 	}
 	ns, name := hr.GetNamespace(), hr.GetName()
@@ -2757,18 +2752,4 @@ func applyHelmRelease(a *Agent, hr *unstructured.Unstructured, own releaseOwners
 	a.Plugins = pluginsFromValues(values)
 	a.Egress = egressFromValues(values)
 	a.EgressPolicyRefs = egressPolicyRefsFromValues(values)
-}
-
-// committedObjects are the objects of manifests, the files that a write in
-// mode commit lands as its answer composes them.
-func committedObjects(manifests ...string) ([]*unstructured.Unstructured, error) {
-	objs := make([]*unstructured.Unstructured, 0, len(manifests))
-	for _, m := range manifests {
-		obj, err := manifestObject(m)
-		if err != nil {
-			return nil, err
-		}
-		objs = append(objs, obj)
-	}
-	return objs, nil
 }
