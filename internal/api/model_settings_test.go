@@ -120,7 +120,7 @@ func TestSetModelSettingsFollowTheProvider(t *testing.T) {
 // the display name; an update keeps what the file says.
 func TestSetModelSettingsInCommitMode(t *testing.T) {
 	fixture, forge := commitFixture(t, nil)
-	seedUsableSecret(t, fixture, "tenant-credential-modelconfig-haiku", "apiKey", "provider:Anthropic")
+	seedSecret(t, fixture, "tenant-credential-modelconfig-haiku", "apiKey")
 	text, failed := fixture.call(t, ToolSetOrganizationModel, map[string]any{"organization": "payments", "name": "haiku", "provider": "Anthropic", "model": "claude-haiku", "maxTokens": 8000, "displayName": "Claude Haiku", "mode": "commit"})
 	require.False(t, failed, text)
 	require.Len(t, forge.PullRequests(), 1)
@@ -180,7 +180,7 @@ func TestSetModelProviderChangeMovesTheSettings(t *testing.T) {
 	livePrevious := withoutSecret(withSettings())
 	livePrevious.SetLabels(fromGitLabels("payments"))
 	fixture, forge := commitFixture(t, map[string][]byte{path: gitManifest(t, inGit)}, livePrevious)
-	seedUsableSecret(t, fixture, "tenant-credential-modelconfig-claude", "apiKey", "provider:Mistral")
+	seedSecret(t, fixture, "tenant-credential-modelconfig-claude", "apiKey")
 	text, failed = fixture.call(t, ToolSetOrganizationModel, map[string]any{"organization": "payments", "name": "claude", "provider": "Mistral", "model": "mistral-large", "mode": "commit"})
 	require.False(t, failed, text)
 	require.Len(t, forge.PullRequests(), 1)

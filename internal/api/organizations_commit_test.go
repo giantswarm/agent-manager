@@ -13,7 +13,6 @@ import (
 
 	"filippo.io/age"
 	apov1alpha1 "github.com/giantswarm/agent-platform-operator/api/v1alpha1"
-	"github.com/giantswarm/credential-api/destinations"
 	"github.com/giantswarm/gitops-commit/commit"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -95,24 +94,7 @@ func commitFixtureWith(t *testing.T, base map[string][]byte, wrap func(*commit.F
 			return &agents.GitHubUserAccessToken{Login: "jane", Token: "ghu_person", App: "agent-manager"}, nil // #nosec G101 -- fixture grant
 		}
 	}, objs...)
-	seedList(t, f.dyn, orgNS, listOf(objs))
 	return f, fake
-}
-
-// listOf is the credential-destinations list credential-api keeps for the
-// objects of objs in orgNS.
-func listOf(objs []runtime.Object) map[string]any {
-	var objects []map[string]any
-	for _, o := range objs {
-		if u, ok := o.(*unstructured.Unstructured); ok && u.GetNamespace() == orgNS {
-			objects = append(objects, u.Object)
-		}
-	}
-	entries := map[string]any{}
-	for secret, entry := range destinations.ListOf(objects) {
-		entries[secret] = entry
-	}
-	return entries
 }
 
 func parseFile(t *testing.T, raw []byte) *unstructured.Unstructured {
@@ -1058,7 +1040,7 @@ func TestACommitDuringTheScanDoesNotHideTheDefinition(t *testing.T) {
 // object's file; apply mode refuses what git owns.
 func TestContentToolsCommitIntoTheContentPath(t *testing.T) {
 	f, fake := gitOrganization(t)
-	seedUsableSecret(t, f, "tenant-credential-modelconfig-haiku", "apiKey", "provider:Anthropic")
+	seedSecret(t, f, "tenant-credential-modelconfig-haiku", "apiKey")
 	text, isErr := f.call(t, ToolSetOrganizationModel, map[string]any{"organization": "payments", "name": "haiku", "provider": "Anthropic", "model": "claude-haiku", "default": true})
 	require.True(t, isErr)
 	assert.True(t, strings.HasPrefix(text, "gitops_owned:"), text)

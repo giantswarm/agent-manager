@@ -1263,7 +1263,7 @@ Another person's session is refused as not_found.
 ```text
 Replace an organization credential or installation model credential by its Secret and key, as you.
 
-Only the Secret is written, by credential-api; its page (credentials[].next) lists the consumers and their destinations. Refused if unused, if a connector reads it, or if another key is referenced: the one-key Secret is replaced whole. Use mode commit for consumers applied from git. Never pass a value. Needs agent-platform:admin in an organization, cluster-admin for installation models.
+Only the Secret is written, by credential-api; its page (credentials[].next) lists the consumers and asks for the whole value again. Refused if unused, if a connector reads it, or if another key is referenced: the one-key Secret is replaced whole. Use mode commit for consumers applied from git. Never pass a value. Needs agent-platform:admin in an organization, cluster-admin for installation models.
 ```
 
 ```json
@@ -1411,7 +1411,7 @@ settings names entries of the agent's tools ({"tool:x": "Allow"}; "" removes a s
 ```text
 Create or change an organization's connector (a RemoteMCPServer) as you; its credential is a Secret named by reference.
 
-A credential field sets the Secret-backed header it names (default: the only one, else Authorization; key token, the whole value); other headers stay; noCredential removes them. A URL with userinfo, a fragment, a credential-like or unparsable query is refused. Name an existing Secret: entering or allowing a connector's credential is not supported yet. Never pass a value. Needs agent-platform:admin.
+A credential field sets the Secret-backed header it names (default: the only one, else Authorization; key token, the whole value); other headers stay; noCredential removes them. A URL with userinfo, a fragment, a credential-like or unparsable query is refused. Name an existing Secret: entering a connector's credential is not supported yet. Never pass a value. Needs agent-platform:admin.
 ```
 
 ```json
@@ -1487,7 +1487,7 @@ A credential field sets the Secret-backed header it names (default: the only one
 ```text
 Create or replace an organization's egress policy as you: origins its agents may reach, credentials by Secret name.
 
-destinations replaces the whole list. A credentialHeader makes the egress gateway add that header from the Secret (default: a credential the namespace already allows for those origins, else a new one credential-api names tenant-credential-egresspolicy-<policy>-<suffix>; key token). Never pass a value: a credential to enter or allow is a URL elicitation of credential-api's page (credentials[].next). list_egress_policies lists them. Needs agent-platform:admin.
+destinations replaces the whole list. A credentialHeader makes the egress gateway add that header from the Secret (default: the origin's current one, else a new one credential-api names tenant-credential-egresspolicy-<policy>-<suffix>; key token). Never pass a value: a credential to enter is a URL elicitation of credential-api's page (credentials[].next). list_egress_policies lists them. Needs agent-platform:admin.
 ```
 
 ```json
@@ -1572,7 +1572,7 @@ destinations replaces the whole list. A credentialHeader makes the egress gatewa
 ```text
 Create or change an organization or installation model as you; credentials are Secret references.
 
-A new model becomes the default when none is set; default true moves the mark. New Anthropic models cache prompts (5m) unless promptCaching is false; omitted settings stay. Never pass a key: a credential to enter or allow is a URL elicitation of credential-api's page (credentials[].next). Vertex AI calls bypass the LLM gateway's metering, rate limits and spend reporting. list_model_configs lists them. Needs agent-platform:admin (organization) or cluster-admin (installation models).
+A new model becomes the default when none is set; default true moves the mark. New Anthropic models cache prompts (5m) unless promptCaching is false; omitted settings stay. Never pass a key: a credential to enter is a URL elicitation of credential-api's page (credentials[].next). Vertex AI calls bypass the LLM gateway's metering, rate limits and spend reporting. list_model_configs lists them. Needs agent-platform:admin (organization) or cluster-admin (installation models).
 ```
 
 ```json
@@ -1591,7 +1591,7 @@ A new model becomes the default when none is set; default true moves the mark. N
       "type": "string"
     },
     "credentialSecret": {
-      "description": "Secret in the target namespace, by name; organizations need tenant-credential-...; never a value; default: a listed one, else a new one",
+      "description": "Secret in the target namespace, by name; organizations need tenant-credential-...; never a value; default: the model's current one, else a new one",
       "type": "string"
     },
     "default": {

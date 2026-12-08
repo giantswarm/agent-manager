@@ -220,7 +220,6 @@ func TestPublicReachesThePublicNamespaceOnEveryTool(t *testing.T) {
 	for _, tool := range names {
 		t.Run(tool, func(t *testing.T) {
 			f := newPublicFixture(t, model("claude", false), in(model("claude", false), pubNS), gh, in(gh, pubNS), claudeSecret.DeepCopy())
-			ensureDestinationLists(t, f)
 			ctrl := withSessionTools(t, f)
 			createSRE(t, f)
 			clearActions(f)
@@ -513,10 +512,10 @@ func TestThePublicNamespacesModelKeyIsSavedThere(t *testing.T) {
 	require.False(t, failed, text)
 	written := f.get(t, mcGVR, pubNS, "claude")
 	require.NotNil(t, written)
-	assert.Equal(t, operation.status.Secret, written.Object["spec"].(map[string]any)["apiKeySecret"])
-	assert.NotNil(t, f.get(t, secretGVR, pubNS, operation.status.Secret))
+	assert.Equal(t, operation.status.Name, written.Object["spec"].(map[string]any)["apiKeySecret"])
+	assert.NotNil(t, f.get(t, secretGVR, pubNS, operation.status.Name))
 	assert.Nil(t, f.get(t, mcGVR, orgNS, "claude"), "nothing is written in the organization namespace")
-	assert.Nil(t, f.get(t, secretGVR, orgNS, operation.status.Secret))
+	assert.Nil(t, f.get(t, secretGVR, orgNS, operation.status.Name))
 }
 
 // An organization in Pending erase takes no writes. agent-manager's

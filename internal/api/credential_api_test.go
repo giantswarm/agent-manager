@@ -2,15 +2,20 @@ package api
 
 import (
 	"encoding/json"
+	"errors"
 	"strings"
 	"testing"
 
+	"filippo.io/age"
 	"github.com/giantswarm/credential-api/client"
-	"github.com/giantswarm/credential-api/destinations"
+	"github.com/giantswarm/gitops-commit/sopsenc"
 	"github.com/giantswarm/mcp-oauth/handler"
 	"github.com/giantswarm/mcp-oauth/providers"
 	"github.com/stretchr/testify/require"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime"
+	k8stesting "k8s.io/client-go/testing"
 
 	"github.com/giantswarm/agent-manager/internal/organizations"
 )
@@ -18,17 +23,6 @@ import (
 // newModelCredential is the name credential-api gives the new credential of
 // model claude in the fake.
 const newModelCredential = "tenant-credential-modelconfig-claude-x7k2q" // #nosec G101 -- a Secret's name
-
-// listEntry is the entry of secret in the stored credential-destinations list
-// of ns.
-func listEntry(t *testing.T, fixture *orgFixture, ns, secret string) []string {
-	t.Helper()
-	list := fixture.get(t, configMapGVR, ns, destinations.ConfigMapName)
-	require.NotNil(t, list, "the credential-destinations list of %s", ns)
-	data, _, err := unstructured.NestedStringMap(list.Object, "data")
-	require.NoError(t, err)
-	return destinations.List(data).Entry(secret)
-}
 
 func liveAPIKeySecret(t *testing.T, fixture *orgFixture, ns string) string {
 	t.Helper()
@@ -53,11 +47,12 @@ func TestANewCredentialIsEnteredOnCredentialAPIsPageThenTheObjectIsWritten(t *te
 	require.Len(t, fixture.credentials.opened, 1)
 	request := fixture.credentials.opened[0]
 	require.Equal(t, client.VerbCreate, request.Verb)
-	require.Equal(t, "tenant-credential-modelconfig-claude", request.Secret)
+	require.Equal(t, "tenant-credential-modelconfig-claude-", request.GenerateName)
+	require.Empty(t, request.Name)
 	require.Equal(t, client.ModeApply, request.Mode)
 	require.Equal(t, orgNS, request.Namespace)
 	require.Equal(t, client.Person{Issuer: "https://identity.example.com", Subject: "a"}, request.Person)
-	require.Equal(t, []client.Consumer{{Kind: "ModelConfig", Name: "claude", Destinations: []string{"provider:Anthropic"}}}, request.Consumers)
+	require.Equal(t, []client.Consumer{{Kind: "ModelConfig", Name: "claude"}}, request.Consumers)
 	require.Equal(t, []string{"apiKey"}, request.Fields.Required)
 	require.Equal(t, "string", request.Fields.Properties["apiKey"].Type)
 	require.True(t, request.Fields.Properties["apiKey"].WriteOnly)
@@ -75,13 +70,12 @@ func TestANewCredentialIsEnteredOnCredentialAPIsPageThenTheObjectIsWritten(t *te
 	require.Empty(t, saved.Credentials[0].Next, "a saved credential asks nothing of the person")
 	require.Nil(t, saved.Credentials[0].Elicitation)
 	require.Equal(t, newModelCredential, liveAPIKeySecret(t, fixture, orgNS))
-	require.Equal(t, []string{"provider:Anthropic"}, listEntry(t, fixture, orgNS, newModelCredential))
 }
 
 // In commit mode the person's save makes an encrypted file for the
-// repository's recipients; the repeated call opens one pull request with the
-// model, the encrypted Secret and the whole destination list, writes nothing
-// live and acknowledges the file.
+// repository's recipients; the repeated call takes it from the operation's
+// status and opens one pull request with the model and the encrypted Secret,
+// writing nothing live.
 func TestANewCredentialInCommitModeLandsInOnePullRequest(t *testing.T) {
 	fixture, forge := commitFixture(t, nil)
 	arguments := modelArguments(map[string]any{"mode": "commit"})
@@ -92,6 +86,7 @@ func TestANewCredentialInCommitModeLandsInOnePullRequest(t *testing.T) {
 	require.Empty(t, forge.PullRequests())
 
 	operation, saved := saveAndRepeat(t, fixture, "synthetic-value", ToolSetOrganizationModel, arguments)
+	require.False(t, saved.Pending)
 	require.Equal(t, organizations.CredentialCommitted, saved.Credentials[0].State)
 	require.Len(t, forge.PullRequests(), 1)
 	head := forge.Files(mcRepo, forge.PullRequests()[0].Head)
@@ -99,17 +94,13 @@ func TestANewCredentialInCommitModeLandsInOnePullRequest(t *testing.T) {
 	secret, _, _ := unstructured.NestedString(model.Object, "spec", "apiKeySecret")
 	require.Equal(t, newModelCredential, secret)
 	secretFile := paymentsPath + "/" + newModelCredential + "-secret.enc.yaml"
-	require.Equal(t, string(operation.file), string(head[secretFile]))
-	list := parseFile(t, head[paymentsPath+"/destinations.yaml"])
-	require.Equal(t, destinations.ConfigMapName, list.GetName())
-	data, _, err := unstructured.NestedStringMap(list.Object, "data")
-	require.NoError(t, err)
-	require.Equal(t, []string{"provider:Anthropic"}, destinations.List(data).Entry(newModelCredential))
+	require.Equal(t, operation.status.File, string(head[secretFile]))
+	require.NotContains(t, head, paymentsPath+"/destinations.yaml")
 	for _, raw := range head {
 		require.NotContains(t, string(raw), "synthetic-value")
 	}
 	require.Contains(t, commitFiles(t, mustJSON(t, saved)), secretFile)
-	require.Equal(t, []string{pendingElicitation(t, result).ElicitationID}, fixture.credentials.acked)
+	require.NotEmpty(t, pendingElicitation(t, result).ElicitationID)
 	require.Nil(t, fixture.get(t, mcGVR, orgNS, "claude"), "nothing live")
 	requireNoSecret(t, fixture, newModelCredential)
 }
@@ -121,114 +112,136 @@ func mustJSON(t *testing.T, value any) string {
 	return string(raw)
 }
 
-// In commit mode a namespace with neither a live destination list nor a list
-// file in git is refused: credential-api opens no operation there.
-func TestCommitModeWithoutADestinationListIsRefused(t *testing.T) {
-	fixture, forge := commitFixture(t, nil)
-	require.NoError(t, fixture.dyn.Tracker().Delete(configMapGVR, orgNS, destinations.ConfigMapName))
-	text, failed := fixture.call(t, ToolSetOrganizationModel, modelArguments(map[string]any{"mode": "commit"}))
-	require.True(t, failed, text)
-	require.True(t, strings.HasPrefix(text, "conflict:"), text)
-	require.Contains(t, text, "the platform has not set namespace "+orgNS+" up for credentials yet")
-	require.Empty(t, fixture.credentials.operations)
-	require.Empty(t, forge.PullRequests())
-}
-
-// A namespace the platform has not set up, without its destination list, is
-// refused: credential-api opens no operation there.
-func TestANamespaceWithoutADestinationListIsRefused(t *testing.T) {
-	fixture := newOrgFixture(t)
-	text, failed := fixture.call(t, ToolSetOrganizationModel, modelArguments(nil))
-	require.True(t, failed, text)
-	require.True(t, strings.HasPrefix(text, "conflict:"), text)
-	require.Contains(t, text, "the platform has not set namespace "+orgNS+" up for credentials yet")
-	require.Nil(t, fixture.get(t, mcGVR, orgNS, "claude"))
-	require.Len(t, fixture.credentials.opened, 1)
-	require.Empty(t, fixture.credentials.operations)
-}
-
-// A credential whose destination list entry would exceed its size limit is
-// refused with conflict, without the advice to start over: a repeat cannot
-// succeed while no destination is removed.
-func TestAFullDestinationListIsRefused(t *testing.T) {
-	fixture := newOrgFixture(t)
-	ensureDestinationLists(t, fixture)
-	fixture.credentials.mu.Lock()
-	fixture.credentials.listFull = true
-	fixture.credentials.mu.Unlock()
-	text, failed := fixture.call(t, ToolSetOrganizationModel, modelArguments(nil))
-	require.True(t, failed, text)
-	require.True(t, strings.HasPrefix(text, "conflict:"), text)
-	require.Contains(t, text, "would exceed its size limit")
-	require.NotContains(t, text, "another requestId")
-	require.Nil(t, fixture.get(t, mcGVR, orgNS, "claude"))
-	require.Empty(t, fixture.credentials.operations)
-}
-
-// A new credential of the model's own name reuses a credential the list
-// already allows where the model sends it: no operation opens, and the model
-// names that credential.
-func TestANewCredentialReusesAListedCredentialThatAllowsItsDestinations(t *testing.T) {
-	fixture := newOrgFixture(t)
-	seedUsableSecret(t, fixture, "tenant-credential-shared", "apiKey", "provider:Anthropic")
-	text, failed := fixture.call(t, ToolSetOrganizationModel, modelArguments(nil))
-	require.False(t, failed, text)
-	var result organizations.ResourceResult
-	require.NoError(t, json.Unmarshal([]byte(text), &result))
-	require.False(t, result.Pending, text)
-	require.Equal(t, "tenant-credential-shared", result.Credentials[0].Secret)
-	require.Equal(t, organizations.CredentialPresent, result.Credentials[0].State)
-	require.Empty(t, result.Credentials[0].Next, "a reused credential asks nothing of the person")
-	require.Empty(t, fixture.credentials.opened)
-	require.Equal(t, "tenant-credential-shared", liveAPIKeySecret(t, fixture, orgNS))
-}
-
-// A listed credential that does not allow where the model sends it, or that
-// another object reads with another key, is not reused.
-func TestANewCredentialDoesNotReuseACredentialThatCannotServeIt(t *testing.T) {
-	for name, seed := range map[string]func(t *testing.T, fixture *orgFixture){
-		"another destination": func(t *testing.T, fixture *orgFixture) {
-			seedUsableSecret(t, fixture, "tenant-credential-shared", "apiKey", "provider:OpenAI")
+// In commit mode the encrypted file is committed only when its plaintext
+// metadata is the operation's: the Secret credential-api named in the
+// operation's namespace, the keys asked for and the recipients sent. Any
+// other file is refused with conflict and no pull request opens.
+func TestCommitModeRefusesAnEncryptedFileThatIsNotTheOperations(t *testing.T) {
+	other, err := age.GenerateX25519Identity()
+	require.NoError(t, err)
+	for name, tamper := range map[string]func(*sopsenc.Secret, *[]string){
+		"another name":      func(secret *sopsenc.Secret, _ *[]string) { secret.Name = "tenant-credential-other" },
+		"another namespace": func(secret *sopsenc.Secret, _ *[]string) { secret.Namespace = "agents-other" },
+		"another key": func(secret *sopsenc.Secret, _ *[]string) {
+			secret.Data = map[string][]byte{"token": []byte("synthetic-value")}
 		},
-		"another key": func(t *testing.T, fixture *orgFixture) {
-			seedUsableSecret(t, fixture, "tenant-credential-shared", "token", "provider:Anthropic")
-			auth := map[string]any{"header": "x-api-key", "secretKeyRef": map[string]any{"name": "tenant-credential-shared", "key": "token"}}
-			require.NoError(t, fixture.dyn.Tracker().Create(egressGVR, egressPolicy("anthropic", map[string]any{"origin": "https://api.anthropic.com", "authentication": auth}), orgNS))
+		"an extra key":      func(secret *sopsenc.Secret, _ *[]string) { secret.Data["extra"] = []byte("synthetic-value") },
+		"another recipient": func(_ *sopsenc.Secret, recipients *[]string) { *recipients = []string{other.Recipient().String()} },
+		"an extra recipient": func(_ *sopsenc.Secret, recipients *[]string) {
+			*recipients = append(*recipients, other.Recipient().String())
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
-			fixture := newOrgFixture(t)
-			seed(t, fixture)
-			result := prepareModelOperation(t, fixture, nil)
-			require.Equal(t, "tenant-credential-modelconfig-claude", result.Credentials[0].Secret)
-			require.Len(t, fixture.credentials.opened, 1)
+			fixture, forge := commitFixture(t, nil)
+			fixture.credentials.tamper = tamper
+			arguments := modelArguments(map[string]any{"mode": "commit"})
+			prepareModelOperation(t, fixture, arguments)
+			fixture.credentials.save(t, fixture.dyn, "synthetic-value")
+			text, failed := fixture.call(t, ToolSetOrganizationModel, arguments)
+			require.True(t, failed, text)
+			require.True(t, strings.HasPrefix(text, "conflict:"), text)
+			require.Contains(t, text, "encrypted file of credential "+newModelCredential)
+			require.NotContains(t, text, "synthetic-value")
+			require.Empty(t, forge.PullRequests())
+			require.Nil(t, fixture.get(t, mcGVR, orgNS, "claude"))
 		})
 	}
 }
 
-// An existing credential the list does not allow where the written object
-// sends it asks the person to allow it: the operation names no field, and
-// once allowed, the repeated call writes the object.
-func TestAnExistingCredentialIsAllowedForANewDestination(t *testing.T) {
+// The objects are written naming the Secret the operation reports, so in
+// either mode an operation that saved another Secret than the one asked for
+// is refused with conflict and nothing is written: for a create the name
+// must be generated from the generateName sent, for an update it is the name
+// sent.
+func TestAnOperationThatSavedAnotherSecretIsRefused(t *testing.T) {
+	for name, savedAs := range map[string]string{ // #nosec G101 -- Secret names, no values
+		"another Secret":  "tenant-credential-other",
+		"no random part":  "tenant-credential-modelconfig-claude-",
+		"no name at all":  "",
+		"a longer prefix": "tenant-credential-modelconfig-claudex-x7k2q",
+	} {
+		t.Run(name, func(t *testing.T) {
+			fixture := newOrgFixture(t)
+			prepareModelOperation(t, fixture, nil)
+			operation := fixture.credentials.pending(t)
+			operation.status.Name = savedAs
+			if savedAs == "" {
+				operation.status.Name = "tenant-credential-unnamed"
+			}
+			fixture.credentials.save(t, fixture.dyn, "synthetic-value")
+			if savedAs == "" {
+				operation.status.Name = ""
+			}
+			text, failed := fixture.call(t, ToolSetOrganizationModel, modelArguments(nil))
+			require.True(t, failed, text)
+			require.True(t, strings.HasPrefix(text, "conflict:"), text)
+			require.Contains(t, text, "not the one asked for")
+			require.Nil(t, fixture.get(t, mcGVR, orgNS, "claude"), "no model names the other Secret")
+		})
+	}
+}
+
+// An object may name any existing credential of its namespace: the caller's
+// RBAC on the object decides where it is sent. A second object on an
+// existing credential, sending it to another provider or origin, opens no
+// operation and asks nothing of the person.
+func TestASecondObjectOnAnExistingCredentialAsksNothing(t *testing.T) {
+	fixture := newOrgFixture(t, model("claude", true))
+	seedSecret(t, fixture, claudeSecret, "apiKey")
+	text, failed := fixture.call(t, ToolSetOrganizationModel, map[string]any{"organization": "payments", "name": "gpt", "provider": "OpenAI", "model": "gpt-5", "credentialSecret": claudeSecret})
+	require.False(t, failed, text)
+	var result organizations.ResourceResult
+	require.NoError(t, json.Unmarshal([]byte(text), &result))
+	require.False(t, result.Pending, text)
+	require.Equal(t, organizations.CredentialPresent, result.Credentials[0].State)
+	require.Empty(t, result.Credentials[0].Next)
+	require.Nil(t, result.Credentials[0].Elicitation)
+	require.Empty(t, fixture.credentials.opened)
+	gpt := fixture.get(t, mcGVR, orgNS, "gpt")
+	require.NotNil(t, gpt)
+	require.Equal(t, claudeSecret, gpt.Object["spec"].(map[string]any)["apiKeySecret"])
+
+	text, failed = fixture.call(t, ToolSetOrganizationEgress, map[string]any{"organization": "payments", "name": "anthropic", "destinations": []any{
+		map[string]any{"origin": "https://api.anthropic.com", "credentialHeader": "x-api-key", "credentialSecret": claudeSecret, "credentialKey": "apiKey"},
+	}})
+	require.False(t, failed, text)
+	require.Empty(t, fixture.credentials.opened)
+	require.NotNil(t, fixture.get(t, egressGVR, orgNS, "anthropic"))
+}
+
+// A new credential without credentialSecret is always a new Secret, even
+// where an existing one of the namespace could serve: nothing is reused that
+// the caller did not name.
+func TestANewCredentialWithoutCredentialSecretIsANewSecret(t *testing.T) {
 	fixture := newOrgFixture(t)
-	seedUsableSecret(t, fixture, "tenant-credential-shared", "apiKey", "provider:OpenAI")
-	arguments := modelArguments(map[string]any{"credentialSecret": sharedSecret})
-	result := prepareModelOperation(t, fixture, arguments)
-	require.Equal(t, organizations.CredentialDestinationsMissing, result.Credentials[0].State)
-	require.Contains(t, result.Credentials[0].Next, "allow credential tenant-credential-shared")
-	require.Nil(t, fixture.get(t, mcGVR, orgNS, "claude"))
-
+	seedSecret(t, fixture, sharedSecret, "apiKey")
+	result := prepareModelOperation(t, fixture, nil)
+	require.Equal(t, "tenant-credential-modelconfig-claude", result.Credentials[0].Secret)
 	require.Len(t, fixture.credentials.opened, 1)
-	request := fixture.credentials.opened[0]
-	require.Equal(t, client.VerbUpdate, request.Verb)
-	require.Empty(t, request.Fields.Properties)
-	require.Equal(t, "tenant-credential-shared", request.Secret)
-	require.Equal(t, []client.Consumer{{Kind: "ModelConfig", Name: "claude", Destinations: []string{"provider:Anthropic"}}}, request.Consumers)
+	require.Equal(t, client.VerbCreate, fixture.credentials.opened[0].Verb)
+}
 
-	saveAndRepeat(t, fixture, "", ToolSetOrganizationModel, arguments)
-	require.Equal(t, "tenant-credential-shared", liveAPIKeySecret(t, fixture, orgNS))
-	require.ElementsMatch(t, []string{"provider:Anthropic", "provider:OpenAI"}, listEntry(t, fixture, orgNS, "tenant-credential-shared"))
-	require.Equal(t, map[string]any{"apiKey": encoded(liveValue)}, secretData(t, fixture, "tenant-credential-shared"))
+// A caller who may not create the credential Secret is refused by the
+// existence dry run, before any operation opens: the namespace's RBAC
+// decides who may name or enter a credential.
+func TestACallerWhoMayNotCreateTheSecretIsRefused(t *testing.T) {
+	fixture := newOrgFixture(t)
+	seedSecret(t, fixture, sharedSecret, "apiKey")
+	fixture.dyn.PrependReactor("create", "secrets", func(action k8stesting.Action) (bool, runtime.Object, error) {
+		return true, nil, apierrors.NewForbidden(action.GetResource().GroupResource(), "", errors.New("RBAC: an editor may not create Secrets"))
+	})
+	for name, arguments := range map[string]map[string]any{
+		"an existing credential": modelArguments(map[string]any{"credentialSecret": sharedSecret}),
+		"a new credential":       modelArguments(nil),
+	} {
+		t.Run(name, func(t *testing.T) {
+			text, failed := fixture.call(t, ToolSetOrganizationModel, arguments)
+			require.True(t, failed, text)
+			require.True(t, strings.HasPrefix(text, "forbidden:"), text)
+			require.Empty(t, fixture.credentials.opened)
+			require.Nil(t, fixture.get(t, mcGVR, orgNS, "claude"))
+		})
+	}
 }
 
 // An operation the person cancelled ends the write: the repeated call is
@@ -272,15 +285,15 @@ func TestADelegatedCallerCannotOpenACredentialOperation(t *testing.T) {
 	require.Nil(t, fixture.get(t, mcGVR, orgNS, "claude"))
 }
 
-// A connector's credential cannot be entered or allowed yet: a connector
-// write that needs either is refused before any operation opens, and so is
+// A connector's credential cannot be entered yet: a connector write that
+// needs one is refused before any operation opens, and so is
 // replacing a credential a connector reads.
 func TestAConnectorsCredentialIsRefused(t *testing.T) {
 	fixture := newOrgFixture(t)
 	text, failed := fixture.call(t, ToolSetOrganizationConnector, map[string]any{"organization": "payments", "name": "gh", "url": "https://mcp.github.example/mcp", "credentialHeader": "Authorization"})
 	require.True(t, failed, text)
 	require.True(t, strings.HasPrefix(text, "unsupported:"), text)
-	require.Contains(t, text, "a connector's credential cannot be entered or allowed yet")
+	require.Contains(t, text, "a connector's credential cannot be entered yet")
 	require.Empty(t, fixture.credentials.opened)
 	require.Nil(t, fixture.get(t, connGVR, orgNS, "gh"))
 

@@ -27,10 +27,6 @@ const (
 	// CredentialReplace: a person enters a new value for it
 	// (replace_organization_credential).
 	CredentialReplace = "replace"
-	// CredentialDestinationsMissing: the Secret exists, and its entry in the
-	// namespace's credential-destinations list lacks a destination the object
-	// sends it to; a person adds the destinations on credential-api's page.
-	CredentialDestinationsMissing = "destinationsMissing"
 )
 
 var secretGVR = schema.GroupVersionResource{Version: "v1", Resource: "secrets"}
@@ -48,8 +44,8 @@ type Credential struct {
 	// Elicitation is the URL mode elicitation of the open credential-api
 	// operation, while the write is pending.
 	Elicitation *Elicitation `json:"elicitation,omitempty"`
-	// Next tells the person what to do when the value is missing, to be
-	// replaced or its destinations are missing.
+	// Next tells the person what to do when the value is missing or to be
+	// replaced.
 	Next string `json:"next,omitempty"`
 
 	// exists says the Secret exists, whatever State the caller asked for.
@@ -169,5 +165,5 @@ type Elicitation struct {
 // NeedsInput reports whether a person has to act on credential-api's page
 // of an open operation.
 func (c Credential) NeedsInput() bool {
-	return c.Elicitation != nil && (c.State == CredentialMissing || c.State == CredentialReplace || c.State == CredentialDestinationsMissing)
+	return c.Elicitation != nil && (c.State == CredentialMissing || c.State == CredentialReplace)
 }
