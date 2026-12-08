@@ -219,7 +219,7 @@ spec:
           */}}
           env:
             {{- if .Values.oauth.enabled }}
-            {{- /* mcp-oauth's settings (oauthconfig.SettingsFromEnv). */}}
+            {{- /* mcp-oauth's settings (read by mcp-oauth's oauthconfig). */}}
             {{- $oauth := include "agent-manager.oauth" . | fromJson }}
             {{- $rs := .Values.oauth.resourceServer }}
             {{- $as := .Values.oauth.authorizationServer }}
