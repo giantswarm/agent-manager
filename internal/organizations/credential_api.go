@@ -279,9 +279,9 @@ func (s *Service) landResource(ctx context.Context, w *contentWriter, writes []w
 			result.Pending = pending
 			return err
 		}
-		if status.Secret != credential.Secret {
-			renameSecret(writes, admitted, credential.Secret, status.Secret)
-			credential.Secret = status.Secret
+		if status.Name != credential.Secret {
+			renameSecret(writes, admitted, credential.Secret, status.Name)
+			credential.Secret = status.Name
 		}
 		credential.State, credential.exists = CredentialPresent, true
 		if w.mode != agents.ModeCommit {
@@ -296,7 +296,7 @@ func (s *Service) landResource(ctx context.Context, w *contentWriter, writes []w
 		if err != nil {
 			return err
 		}
-		files.add(contentFile(w.dir, kindSecret, status.Secret), file)
+		files.add(contentFile(w.dir, kindSecret, status.Name), file)
 		credential.State = CredentialCommitted
 	}
 	result.Commit, err = w.land(ctx, s, writes, result.DryRun, verb, title, files.contents, files.encrypted)
@@ -440,11 +440,15 @@ func (s *Service) openCredential(ctx context.Context, w *contentWriter, credenti
 		RequestID:   requestID,
 		Person:      client.Person{Issuer: person.Issuer, Subject: person.ID},
 		Namespace:   w.org.Name,
-		Secret:      credential.Secret,
 		Mode:        w.mode,
 		Verb:        step.verb(),
 		Fields:      credentialFields(credential.Key, uses),
 		Description: title,
+	}
+	if request.Verb == client.VerbCreate {
+		request.GenerateName = credential.Secret + "-"
+	} else {
+		request.Name = credential.Secret
 	}
 	for _, use := range uses {
 		request.Consumers = append(request.Consumers, use.consumer)
@@ -469,17 +473,57 @@ func (s *Service) openCredential(ctx context.Context, w *contentWriter, credenti
 // operation, giving credential its elicitation; an operation that ended
 // without a save is the error.
 func credentialPending(status client.Status, result *ResourceResult, credential *Credential) (bool, error) {
-	switch status.State {
-	case client.StateComplete:
+	switch operationOutcome(status) {
+	case outcomeComplete:
 		return false, nil
-	case client.StatePending, client.StateSaving:
+	case outcomeOpen:
 		credential.Elicitation = &Elicitation{Mode: ElicitationModeURL, ElicitationID: status.ID, URL: status.URL, Message: elicitationMessage(result, *credential)}
 		credential.Next = credentialNext(*credential, status.URL)
 		return true, nil
-	case client.StateCancelled:
-		return false, fmt.Errorf("%w: the person cancelled entering credential %s; nothing was written. Call again with another requestId to start over", agents.ErrConflict, credential.Secret)
+	case outcomeDenied:
+		return false, fmt.Errorf("%w: entering credential %s was cancelled; nothing was written. Call again with another requestId to start over", agents.ErrConflict, credential.Secret)
 	}
 	return false, fmt.Errorf("%w: credential-api cannot tell whether credential %s was saved; nothing was written. Call again with another requestId to start over", agents.ErrConflict, credential.Secret)
+}
+
+// outcome is where a credential-api operation stands.
+type outcome int
+
+const (
+	outcomeOpen outcome = iota
+	outcomeComplete
+	outcomeDenied
+	outcomeUncertain
+)
+
+// operationOutcome reads an operation's conditions: Denied True is denied,
+// Complete True is complete, Complete Unknown is uncertain, and an operation
+// with neither is still open (pending, or approved and saving).
+func operationOutcome(status client.Status) outcome {
+	if c := status.Condition(client.ConditionDenied); c != nil && c.Status == client.ConditionTrue {
+		return outcomeDenied
+	}
+	if c := status.Condition(client.ConditionComplete); c != nil {
+		switch c.Status {
+		case client.ConditionTrue:
+			return outcomeComplete
+		case client.ConditionUnknown:
+			return outcomeUncertain
+		}
+	}
+	return outcomeOpen
+}
+
+// maxGeneratedNameLength is the length a generateName is cut to before its
+// random suffix, as Kubernetes' names.MaxGeneratedNameLength.
+const maxGeneratedNameLength = 58
+
+// generatedPrefix is the start of every name generated from generateName.
+func generatedPrefix(generateName string) string {
+	if len(generateName) > maxGeneratedNameLength {
+		return generateName[:maxGeneratedNameLength]
+	}
+	return generateName
 }
 
 // committedFile is the encrypted Secret of request's complete commit
@@ -491,12 +535,12 @@ func committedFile(request client.Request, status client.Status, secret string) 
 	refuse := func(reason string) error {
 		return fmt.Errorf("%w: credential-api's encrypted file of credential %s %s; nothing was written. Call again with another requestId to enter it again", agents.ErrConflict, secret, reason)
 	}
-	if status.State != client.StateComplete || status.File == "" {
+	if operationOutcome(status) != outcomeComplete || status.File == "" {
 		return nil, refuse("is missing")
 	}
-	named := status.Secret == secret && status.Secret == request.Secret
+	named := status.Name == secret && status.Name == request.Name
 	if request.Verb == client.VerbCreate {
-		named = status.Secret == secret && strings.HasPrefix(status.Secret, request.Secret+"-")
+		named = status.Name == secret && strings.HasPrefix(status.Name, generatedPrefix(request.GenerateName))
 	}
 	if !named {
 		return nil, refuse("names another Secret than the one asked for")
@@ -505,7 +549,7 @@ func committedFile(request client.Request, status client.Status, secret string) 
 	if err != nil {
 		return nil, refuse(fmt.Sprintf("is not an encrypted Secret: %v", err))
 	}
-	if found.Name != status.Secret || found.Namespace != request.Namespace {
+	if found.Name != status.Name || found.Namespace != request.Namespace {
 		return nil, refuse(fmt.Sprintf("holds Secret %s/%s", found.Namespace, found.Name))
 	}
 	if !slices.Equal(found.Keys, slices.Sorted(maps.Keys(request.Fields.Properties))) {
@@ -590,10 +634,10 @@ func (s *Service) AwaitCredentialOperation(ctx context.Context, id string) bool 
 		if err != nil {
 			return false
 		}
-		switch status.State {
-		case client.StateComplete:
+		switch operationOutcome(status) {
+		case outcomeComplete:
 			return true
-		case client.StatePending, client.StateSaving:
+		case outcomeOpen:
 		default:
 			return false
 		}

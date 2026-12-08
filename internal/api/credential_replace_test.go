@@ -118,7 +118,8 @@ func TestReplaceCredentialOpensAReplaceForEveryConsumerAndWritesNoObject(t *test
 	require.Len(t, fixture.credentials.opened, 1)
 	request := fixture.credentials.opened[0]
 	require.Equal(t, client.VerbUpdate, request.Verb)
-	require.Equal(t, sharedSecret, request.Secret)
+	require.Equal(t, sharedSecret, request.Name)
+	require.Empty(t, request.GenerateName)
 	require.Equal(t, orgNS, request.Namespace)
 	require.Equal(t, client.ModeApply, request.Mode)
 	require.ElementsMatch(t, []client.Consumer{

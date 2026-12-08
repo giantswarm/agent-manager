@@ -47,7 +47,8 @@ func TestANewCredentialIsEnteredOnCredentialAPIsPageThenTheObjectIsWritten(t *te
 	require.Len(t, fixture.credentials.opened, 1)
 	request := fixture.credentials.opened[0]
 	require.Equal(t, client.VerbCreate, request.Verb)
-	require.Equal(t, "tenant-credential-modelconfig-claude", request.Secret)
+	require.Equal(t, "tenant-credential-modelconfig-claude-", request.GenerateName)
+	require.Empty(t, request.Name)
 	require.Equal(t, client.ModeApply, request.Mode)
 	require.Equal(t, orgNS, request.Namespace)
 	require.Equal(t, client.Person{Issuer: "https://identity.example.com", Subject: "a"}, request.Person)

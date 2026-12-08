@@ -57,7 +57,9 @@ through a version range.
   an earlier 5.0.0 release candidate committed to a content path.
 - **credential-api's value-entry contract.** Take this release with the
   credential-api release of its client `client/v0.6.0`, which carries the
-  encrypted file in the operation status and no destinations.
+  encrypted file in the operation status and no destinations, names a new
+  Secret with Kubernetes `generateName` and reports an operation's outcome as
+  Kubernetes conditions (`Approved`, `Denied`, `Complete`).
 
 ## 4.1.0 — tool approval per agent
 

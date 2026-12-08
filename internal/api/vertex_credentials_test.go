@@ -140,12 +140,12 @@ func TestVertexCredentialOperations(t *testing.T) {
 			require.Equal(t, "GOOGLE_APPLICATION_CREDENTIALS", result.Credentials[0].Key)
 			requireGoogleKeyFileField(t, fixture.credentials.opened[0], "GOOGLE_APPLICATION_CREDENTIALS")
 			operation, saved := saveAndRepeat(t, fixture, vertexKey(t), ToolSetOrganizationModel, modelArguments(arguments))
-			require.Equal(t, operation.status.Secret, saved.Credentials[0].Secret)
+			require.Equal(t, operation.status.Name, saved.Credentials[0].Secret)
 			model := fixture.get(t, mcGVR, orgNS, "claude")
 			require.NotNil(t, model)
 			stored, _, _ := unstructured.NestedString(model.Object, "spec", "provider")
 			require.Equal(t, provider, stored)
-			text, failed := fixture.call(t, ToolReplaceOrganizationCredential, map[string]any{"organization": "payments", "secret": operation.status.Secret, "key": "GOOGLE_APPLICATION_CREDENTIALS"})
+			text, failed := fixture.call(t, ToolReplaceOrganizationCredential, map[string]any{"organization": "payments", "secret": operation.status.Name, "key": "GOOGLE_APPLICATION_CREDENTIALS"})
 			require.False(t, failed, text)
 			replace := fixture.credentials.opened[len(fixture.credentials.opened)-1]
 			require.Equal(t, client.VerbUpdate, replace.Verb)
@@ -161,7 +161,7 @@ func TestVertexCredentialSavePreservesConsumerStatus(t *testing.T) {
 			arguments := modelArguments(map[string]any{"provider": provider, "projectID": "vertex-test", "location": "global"})
 			prepareModelOperation(t, fixture, arguments)
 			first, _ := saveAndRepeat(t, fixture, vertexKey(t), ToolSetOrganizationModel, arguments)
-			require.NoError(t, fixture.dyn.Tracker().Delete(secretGVR, orgNS, first.status.Secret))
+			require.NoError(t, fixture.dyn.Tracker().Delete(secretGVR, orgNS, first.status.Name))
 			arguments["model"] = "vertex-model-edited"
 			prepareModelOperation(t, fixture, arguments)
 			model := fixture.get(t, mcGVR, orgNS, "claude")
@@ -208,7 +208,7 @@ func TestInstallationModelCredentialSave(t *testing.T) {
 	require.NotNil(t, fixture.get(t, mcGVR, "kagent", "claude"))
 	edit, failed := fixture.call(t, ToolSetOrganizationModel, map[string]any{"name": "claude", "model": "gemini-2.5-flash", "default": true})
 	require.False(t, failed, edit)
-	replace := map[string]any{"secret": operation.status.Secret, "key": "GOOGLE_APPLICATION_CREDENTIALS"}
+	replace := map[string]any{"secret": operation.status.Name, "key": "GOOGLE_APPLICATION_CREDENTIALS"}
 	text, failed := fixture.call(t, ToolReplaceOrganizationCredential, replace)
 	require.False(t, failed, text)
 	requireGoogleKeyFileField(t, fixture.credentials.opened[len(fixture.credentials.opened)-1], "GOOGLE_APPLICATION_CREDENTIALS")
@@ -216,7 +216,7 @@ func TestInstallationModelCredentialSave(t *testing.T) {
 	deleted, failed := fixture.call(t, ToolDeleteOrganizationObject, map[string]any{"kind": "model", "name": "claude"})
 	require.False(t, failed, deleted)
 	require.Nil(t, fixture.get(t, mcGVR, "kagent", "claude"))
-	require.NotNil(t, fixture.get(t, secretGVR, "kagent", operation.status.Secret))
+	require.NotNil(t, fixture.get(t, secretGVR, "kagent", operation.status.Name))
 }
 
 // An installation whose credential-api does not serve the namespace of its models (with organizations, until the
@@ -446,7 +446,7 @@ func TestVertexProjectChangeKeepsTheCredential(t *testing.T) {
 	project, _, _ := unstructured.NestedString(stored.Object, "spec", "geminiVertexAI", "projectID")
 	require.Equal(t, "vertex-other", project)
 	secret, _, _ := unstructured.NestedString(stored.Object, "spec", "apiKeySecret")
-	require.Equal(t, operation.status.Secret, secret)
+	require.Equal(t, operation.status.Name, secret)
 }
 
 // A new Vertex model that names an existing credential the list allows for

@@ -113,11 +113,11 @@ func (a *fakeCredentialAPI) open(w http.ResponseWriter, r *http.Request) {
 		writeStatus(w, http.StatusOK, status)
 		return
 	}
-	name := request.Secret
+	name := request.Name
 	if request.Verb == client.VerbCreate {
-		name += "-x7k2q"
+		name = request.GenerateName + "x7k2q"
 	}
-	operation := &fakeOperation{request: request, status: client.Status{ID: id, State: client.StatePending, Mode: request.Mode, URL: "https://credentials.example.com/credentials/" + id, Secret: name}}
+	operation := &fakeOperation{request: request, status: client.Status{ID: id, Mode: request.Mode, URL: "https://credentials.example.com/credentials/" + id, Name: name}}
 	a.operations[id] = operation
 	writeStatus(w, http.StatusCreated, operation.view())
 }
@@ -126,10 +126,16 @@ func (a *fakeCredentialAPI) open(w http.ResponseWriter, r *http.Request) {
 // operation is complete.
 func (o *fakeOperation) view() client.Status {
 	status := o.status
-	if status.State != client.StateComplete {
-		status.Secret, status.File = "", ""
+	if !o.complete() {
+		status.Name, status.File = "", ""
 	}
 	return status
+}
+
+// complete reports whether the operation's Complete condition is True.
+func (o *fakeOperation) complete() bool {
+	c := o.status.Condition(client.ConditionComplete)
+	return c != nil && c.Status == client.ConditionTrue
 }
 
 func writeStatus(w http.ResponseWriter, code int, status client.Status) {
@@ -156,7 +162,7 @@ func (a *fakeCredentialAPI) pending(t *testing.T) *fakeOperation {
 	defer a.mu.Unlock()
 	var found []*fakeOperation
 	for _, operation := range a.operations {
-		if operation.status.State == client.StatePending {
+		if len(operation.status.Conditions) == 0 {
 			found = append(found, operation)
 		}
 	}
@@ -173,13 +179,20 @@ func (a *fakeCredentialAPI) save(t *testing.T, dyn *dynamicfake.FakeDynamicClien
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	request := operation.request
-	operation.status.State = client.StateComplete
+	reason := client.ReasonSaved
+	if request.Mode == client.ModeCommit {
+		reason = client.ReasonEncrypted
+	}
+	operation.status.Conditions = []client.Condition{
+		{Type: client.ConditionApproved, Status: client.ConditionTrue, Reason: client.ReasonConfirmedByPerson},
+		{Type: client.ConditionComplete, Status: client.ConditionTrue, Reason: reason},
+	}
 	values := map[string][]byte{}
 	for key := range request.Fields.Properties {
 		values[key] = []byte(value)
 	}
 	if request.Mode == client.ModeCommit {
-		secret, recipients := sopsenc.Secret{Name: operation.status.Secret, Namespace: request.Namespace, Data: values}, slices.Clone(request.Recipients)
+		secret, recipients := sopsenc.Secret{Name: operation.status.Name, Namespace: request.Namespace, Data: values}, slices.Clone(request.Recipients)
 		if a.tamper != nil {
 			a.tamper(&secret, &recipients)
 		}
@@ -192,7 +205,7 @@ func (a *fakeCredentialAPI) save(t *testing.T, dyn *dynamicfake.FakeDynamicClien
 	for key, raw := range values {
 		encoded[key] = base64.StdEncoding.EncodeToString(raw)
 	}
-	secret := &unstructured.Unstructured{Object: map[string]any{"apiVersion": "v1", "kind": "Secret", "type": "Opaque", "metadata": map[string]any{"name": operation.status.Secret, "namespace": request.Namespace, "resourceVersion": "1"}, "data": encoded}}
+	secret := &unstructured.Unstructured{Object: map[string]any{"apiVersion": "v1", "kind": "Secret", "type": "Opaque", "metadata": map[string]any{"name": operation.status.Name, "namespace": request.Namespace, "resourceVersion": "1"}, "data": encoded}}
 	if err := dyn.Tracker().Create(secretGVR, secret, request.Namespace); apierrors.IsAlreadyExists(err) {
 		require.NoError(t, dyn.Tracker().Update(secretGVR, secret, request.Namespace))
 	} else {
@@ -207,7 +220,7 @@ func (a *fakeCredentialAPI) cancel(t *testing.T) {
 	operation := a.pending(t)
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	operation.status.State = client.StateCancelled
+	operation.status.Conditions = []client.Condition{{Type: client.ConditionDenied, Status: client.ConditionTrue, Reason: client.ReasonCancelledByPerson}}
 }
 
 func answerCredentialResourceVersions(t *testing.T, dyn *dynamicfake.FakeDynamicClient) {
