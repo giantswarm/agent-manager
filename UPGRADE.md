@@ -17,21 +17,19 @@ through a version range.
   credential carries `credentials[].elicitation` (`mode`, `elicitationId`,
   `url`, `message`, as MCP's URL mode elicitation) in place of
   `credentials[].formUrl`, the top-level `credentialOperation` and
-  `elicitationId`, and `credentials[].inputFormat`. A credential whose
-  destinations the namespace's list lacks has state `destinationsMissing`.
-  The error code `credential_operation_other_login` is gone: credential-api's
-  page refuses another person.
+  `elicitationId`, and `credentials[].inputFormat`. The error code
+  `credential_operation_other_login` is gone: credential-api's page refuses
+  another person.
 - **A Vertex AI model's project changes like any setting.** agent-manager no
   longer checks a key against a project, so a project change keeps the
-  model's credential and a new Vertex AI model may name an existing one the
-  namespace's list allows; the provider checks the key when the model calls
-  it.
+  model's credential and a new Vertex AI model may name any existing one;
+  the provider checks the key when the model calls it.
 - **`credentials.apiURL` replaces `credentials.uiURL`.** Set it to
   credential-api's manager API and bind agent-manager's ServiceAccount to
-  `credential-api:manager`; the agent-platform chart does both.
-  `credentials.uiURL` and `credentials.operationsNamespace` are accepted and
-  ignored. Without `apiURL`, a write that needs a person to enter or allow a
-  credential is refused with `unsupported`, and without `tenants.enabled` the
+  `credential-api:manager` with a RoleBinding in each namespace it writes
+  credentials in. `credentials.uiURL` and `credentials.operationsNamespace`
+  are accepted and ignored. Without `apiURL`, a write that needs a person to
+  enter a credential is refused with `unsupported`, and without `tenants.enabled` the
   installation model tools are not served.
 - **The credential operation routes are removed.** `GET`, `POST` and `DELETE
   /api/v1/credential-operations/{operation}` and `GET
@@ -42,9 +40,24 @@ through a version range.
   are not carried over: the person repeats the call and enters the credential
   on credential-api's page. Delete the old operations namespace once no
   release uses it.
-- **Each namespace needs its `credential-destinations` list.** credential-api
-  opens no operation in a namespace without it; such a write is refused with
-  `conflict`.
+- **RBAC alone decides where a credential is sent.** An object may name any
+  existing credential Secret of its namespace; the caller who may write the
+  object is the approval. There is no `credential-destinations` list, no
+  `destinationsMissing` state and no step that adds destinations: a second
+  object on an existing credential, or one sending it to a new origin, asks
+  nothing of a person. A new model or egress credential without
+  `credentialSecret` is always a new Secret.
+- **A rotation re-enters the value.** `replace_organization_credential` asks
+  the person for every key of the Secret again; there is no update without a
+  value.
+- **Commit mode checks the encrypted file.** The repeated call takes the
+  encrypted Secret from credential-api's operation status, refuses it with
+  `conflict` unless its name, namespace, keys and recipients are the
+  operation's, and commits no `destinations.yaml`. Remove a `destinations.yaml`
+  an earlier 5.0.0 release candidate committed to a content path.
+- **credential-api's value-entry contract.** Take this release with the
+  credential-api release of its client `client/v0.6.0`, which carries the
+  encrypted file in the operation status and no destinations.
 
 ## 4.1.0 — tool approval per agent
 
