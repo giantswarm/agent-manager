@@ -49,7 +49,7 @@ require (
 	sigs.k8s.io/yaml v1.6.0
 )
 
-require github.com/giantswarm/credential-api/client v0.5.1-0.20261208113853-39dee9b92a82
+require github.com/giantswarm/credential-api/client v0.5.1-0.20261208132054-25f0d8228ed9
 
 require (
 	cel.dev/expr v0.25.3 // indirect
