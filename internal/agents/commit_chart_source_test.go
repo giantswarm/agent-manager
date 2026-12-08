@@ -209,6 +209,8 @@ func (r *fileChangingForge) ReadFile(ctx context.Context, repo forge.Repository,
 func TestCommitCreateRefusesAKeptChartSourceFileThatChangesMeanwhile(t *testing.T) {
 	const source = "agents/agent-manager/agent.yaml"
 	f, fake, ctx, _ := keptChartSource(t)
+	// The file holds a ConfigMap too, which the caller's dry run applies.
+	f.typed.Resources = append(f.typed.Resources, &metav1.APIResourceList{GroupVersion: "v1", APIResources: []metav1.APIResource{{Name: "configmaps", Kind: "ConfigMap", Namespaced: true, Verbs: metav1.Verbs{"get", "patch"}}}})
 	forge := &fileChangingForge{Remote: fake, path: source, change: map[string][]byte{source: []byte(ToYAML(BuildOCIRepository("kagent", f.svc.cfg.Compose)))}}
 	f.svc.cfg.GitHub = func(string) (GitHubRemote, error) { return forge, nil }
 

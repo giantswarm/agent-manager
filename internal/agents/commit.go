@@ -1010,8 +1010,7 @@ func decodeChartSource(content []byte, group, ns, name string) error {
 // writeChartSource adds to write, the files of a create in mode commit at
 // the target of c, the chart source's file of agent-manager's directory,
 // composed, where the create writes it, and returns why a file of the chart
-// source that the directory carries stays as it is, for the answer, and
-// whether the write changes the chart source's file. ns is
+// source that the directory carries stays as it is, for the answer. ns is
 // the namespace of the new release and of its chart source; live: the
 // namespace has that chart source.
 //
@@ -1039,17 +1038,17 @@ func decodeChartSource(content []byte, group, ns, name string) error {
 // The file is read on the base branch, as layout.Build reads the files it
 // plans; a read that fails otherwise is an error. A file to write is checked
 // again on the branch that the write commits to (chartSourceAlone).
-func (s *Service) writeChartSource(ctx context.Context, c *agentCommit, ns string, live bool, composed []byte, write map[string][]byte) (kept string, changes bool, err error) {
+func (s *Service) writeChartSource(ctx context.Context, c *agentCommit, ns string, live bool, composed []byte, write map[string][]byte) (string, error) {
 	name, group := s.cfg.Compose.ChartName, s.ociRepositoryGVR().Group
 	p := c.file(kindOCIRepository, name)
 	content, err := c.remote.ReadFile(ctx, c.loc.Repository, c.loc.Branch, p)
 	switch {
 	case errors.Is(err, forge.ErrFileNotFound):
 		if live {
-			return "", false, nil
+			return "", nil
 		}
 	case err != nil:
-		return "", false, commitError(c.gh, err)
+		return "", commitError(c.gh, err)
 	default:
 		refused := decodeChartSource(content, group, ns, name)
 		switch {
@@ -1057,16 +1056,16 @@ func (s *Service) writeChartSource(ctx context.Context, c *agentCommit, ns strin
 		case live:
 			write[p] = content
 			c.recheck(func(_ context.Context, b branchRead) error { return b.keptAsItIs(p) })
-			return fmt.Sprintf("the file of the chart source OCIRepository %s/%s, %s in %s on %s, stays as it is: %v, and agent-manager writes it only while it holds that chart source alone, so that no other object leaves git. The new release renders from the chart source that the namespace has", ns, name, p, c.loc.Repository, c.loc.Branch, refused), false, nil
+			return fmt.Sprintf("the file of the chart source OCIRepository %s/%s, %s in %s on %s, stays as it is: %v, and agent-manager writes it only while it holds that chart source alone, so that no other object leaves git. The new release renders from the chart source that the namespace has", ns, name, p, c.loc.Repository, c.loc.Branch, refused), nil
 		default:
-			return "", false, conflictf("namespace %s has no agent chart source (OCIRepository %s) yet, and its file in agent-manager's directory, %s in %s on %s, does not hold it alone: %v. The new release needs that chart source from git, and agent-manager writes it only into a file that holds it alone, so that no other object leaves git and Flux does not prune it. Move the other objects of the file into a file of their own, then call again; if the file holds the chart source and Flux has not applied it yet, call again once Flux has applied it. Nothing was written", ns, name, p, c.loc.Repository, c.loc.Branch, refused)
+			return "", conflictf("namespace %s has no agent chart source (OCIRepository %s) yet, and its file in agent-manager's directory, %s in %s on %s, does not hold it alone: %v. The new release needs that chart source from git, and agent-manager writes it only into a file that holds it alone, so that no other object leaves git and Flux does not prune it. Move the other objects of the file into a file of their own, then call again; if the file holds the chart source and Flux has not applied it yet, call again once Flux has applied it. Nothing was written", ns, name, p, c.loc.Repository, c.loc.Branch, refused)
 		}
 	}
 	write[p] = composed
 	c.recheck(func(ctx context.Context, b branchRead) error {
 		return b.chartSourceAlone(ctx, p, group, ns, name)
 	})
-	return "", !bytes.Equal(content, composed), nil
+	return "", nil
 }
 
 // keptAsItIs refuses a write whose commit changes p, a file of the chart
@@ -1209,17 +1208,22 @@ func decodeReleaseValues(content []byte, hr *unstructured.Unstructured, loc comm
 // when every write of the object shared one head; otherwise the write cuts a
 // head branch of its own (Head) from the base, so no file of an earlier,
 // closed or merged, pull request of the agent rides along.
-func (c *agentCommit) open(ctx context.Context, write map[string][]byte, remove []string, object, title, body string, dryRun bool) (*CommitResult, error) {
-	return c.land(ctx, []*planner{c.planner(write, remove)}, object, title, body, dryRun)
+func (c *agentCommit) open(ctx context.Context, st *site, write map[string][]byte, removed map[string]*unstructured.Unstructured, object, title, body string, dryRun bool) (*CommitResult, error) {
+	return c.land(ctx, []*planner{c.planner(st, write, removed)}, object, title, body, dryRun)
 }
 
 // planner plans one directory's change of a write at a commit of the branch
 // that it reads: the base for the answer, and the branch that the write
 // commits to for the commit (commitOn).
 type planner struct {
-	c      *agentCommit
+	c *agentCommit
+	// st is the site of c's target: dryRun asks its cluster as the caller.
+	st     *site
 	write  map[string][]byte
 	remove []string
+	// removed are the objects of the files of remove, by path, which the
+	// merge deletes where the Kustomization prunes.
+	removed map[string]*unstructured.Unstructured
 	// asIs are the files of write that the write leaves unchanged on the
 	// base (land): the write puts them in only so that the directory's
 	// kustomization file lists them, so on another commit they keep the
@@ -1233,8 +1237,38 @@ type planner struct {
 // it keeps and goes with the last one, the target path's file lists the
 // directory while it has files, and an emptied target path without a
 // kustomization file keeps a .gitkeep.
-func (c *agentCommit) planner(write map[string][]byte, remove []string) *planner {
-	return &planner{c: c, write: write, remove: remove}
+func (c *agentCommit) planner(st *site, write map[string][]byte, removed map[string]*unstructured.Unstructured) *planner {
+	return &planner{c: c, st: st, write: write, remove: slices.Sorted(maps.Keys(removed)), removed: removed}
+}
+
+// dryRun asks the cluster of p's target whether it accepts from the caller
+// what plan, p's plan at the base, changes there (dryRunAsCaller): the
+// objects of the files of write that it adds or updates, and the objects of
+// the files of remove that it removes. A file that the plan leaves as it is,
+// or that git does not have, changes nothing that Flux applies or prunes.
+func (p *planner) dryRun(ctx context.Context, plan *layout.Plan) error {
+	var apply, remove []*unstructured.Unstructured
+	for _, f := range plan.Files {
+		switch f.Action {
+		case layout.Add, layout.Update:
+			if _, written := p.write[f.Path]; !written {
+				continue
+			}
+			objs, err := fileObjects(f.Content)
+			if err != nil {
+				return fmt.Errorf("read %s as the write leaves it: %w", f.Path, err)
+			}
+			apply = append(apply, objs...)
+		case layout.Remove:
+			if obj, ok := p.removed[f.Path]; ok {
+				remove = append(remove, obj)
+			}
+		}
+	}
+	if len(apply) == 0 && len(remove) == 0 {
+		return nil
+	}
+	return dryRunAsCaller(ctx, p.st, p.c.loc, apply, remove)
 }
 
 // plan is the write's plan at rev.
@@ -1301,8 +1335,10 @@ func planAll(ctx context.Context, planners []*planner, rev string) ([]forge.Chan
 	return changes, files, intended, nil
 }
 
-// land plans the write at the head of the base branch and lands it as one
-// pull request as the caller, or reports the files on a dry run. A write
+// land plans the write at the head of the base branch, asks the cluster
+// whether it accepts from the caller what that plan changes (planner.dryRun),
+// and lands it as one pull request as the caller, or reports the files on a
+// dry run. A write
 // commits to the head of the object's open pull request, or to a head of its
 // own cut from the base, planned again at the commit that it goes on, after
 // the file checks of c and of others, the other commits whose changes land
@@ -1320,6 +1356,9 @@ func (c *agentCommit) land(ctx context.Context, planners []*planner, object, tit
 			return nil, err
 		}
 		p.unchanged(plan)
+		if err := p.dryRun(ctx, plan); err != nil {
+			return nil, err
+		}
 		if plan.Changed() {
 			changes = append(changes, plan.Change())
 		}

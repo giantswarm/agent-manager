@@ -693,11 +693,12 @@ standard manifests a kubectl or GitOps user would apply, returns them on
   it commits. Before the pull request, and on a dry run, a write in mode
   commit asks the cluster whether it accepts the change from you: a
   server-side dry run (`dryRun=All`) with your Kubernetes identity, through
-  gitops-commit's `dryrun.Checker`. `create_agent` and `update_agent` apply
-  the release, with the chart source where the pull request changes its
-  file; `delete_agent` deletes them where the Kustomization prunes, or where
-  you may not read it; `move_agent` applies the release in the target
-  namespace and deletes it from the source the same way. Flux
+  gitops-commit's `dryrun.Checker`. It covers the objects of the files that
+  the pull request adds, updates or removes, and no other: every object of
+  a file it adds or changes is applied (the release; the chart source where
+  its file changes), and every object of a file it removes is deleted where
+  the Kustomization prunes, or where you may not read it. `move_agent`
+  applies in the target namespace and deletes in the source. Flux
   applies the merge with its own identity, so the check keeps it from doing
   for you what Kubernetes would refuse you. A refusal is `forbidden`, names
   each refused object, and opens no pull request.

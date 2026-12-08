@@ -489,31 +489,19 @@ func (b branchRead) targetFree(ctx context.Context, file, ns string) error {
 // written live.
 func (s *Service) moveCommit(ctx context.Context, m Move, from, to *site, hr *unstructured.Unstructured, git *moveInGit, res *MoveResult) (*MoveResult, error) {
 	add, drop := git.add, git.drop
-	remove := []string{git.sourceFile}
-	leaving := []*unstructured.Unstructured{hr}
+	leaving := map[string]*unstructured.Unstructured{git.sourceFile: hr}
 	if name, _ := s.sourceToRemove(ctx, from.flux, hr); name != "" {
 		file, kept, err := s.chartSourceFile(ctx, drop, hr, name, git.sourceFile)
 		if err != nil {
 			return nil, err
 		}
 		if file != "" {
-			remove = append(remove, file)
-			leaving = append(leaving, s.chartSourceObject(hr, name))
+			leaving[file] = s.chartSourceObject(hr, name)
 		} else {
 			res.Notes = append(res.Notes, kept)
 		}
 	}
-	moved, err := manifestObjects(res.Manifests.HelmRelease)
-	if err != nil {
-		return nil, err
-	}
-	if err := dryRunAsCaller(ctx, to, add.loc, moved, nil); err != nil {
-		return nil, err
-	}
-	if err := dryRunAsCaller(ctx, from, drop.loc, nil, leaving); err != nil {
-		return nil, err
-	}
-	planners := []*planner{add.planner(map[string][]byte{git.target: []byte(res.Manifests.HelmRelease)}, nil), drop.planner(nil, remove)}
+	planners := []*planner{add.planner(to, map[string][]byte{git.target: []byte(res.Manifests.HelmRelease)}, nil), drop.planner(from, nil, leaving)}
 	base, err := add.remote.Head(ctx, add.loc.Repository, add.loc.Branch)
 	if err != nil {
 		return nil, commitError(add.gh, err)

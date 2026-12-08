@@ -1,25 +1,29 @@
 package agents
 
 import (
+	"bytes"
 	"context"
 	"errors"
-	"fmt"
+	"io"
 
 	"github.com/giantswarm/gitops-commit/dryrun"
 	"github.com/giantswarm/gitops-commit/manifest"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	utilyaml "k8s.io/apimachinery/pkg/util/yaml"
 )
 
 // dryRunAsCaller asks st's cluster whether it accepts from the caller what
-// the merge of a write in mode commit changes there: gitops-commit's
-// dryrun.Checker server-side applies every object of apply and, where loc's
-// Kustomization prunes or loc has no Kustomization read (an organization's
-// content path the caller may not read, whose Kustomization
-// agent-platform-operator makes with prune, or a target the caller names),
-// deletes every object of remove, with dryRun=All and the caller's client. Flux applies the merge with its own identity, so
-// without this check it would make for the caller a change that RBAC or
-// admission refuses them in mode apply. A refusal is forbidden and names
-// each refused object.
+// the merge of a write in mode commit changes there (planner.dryRun gives
+// the objects of the files that the plan adds, updates or removes):
+// gitops-commit's dryrun.Checker server-side applies every object of apply
+// and deletes every object of remove, with dryRun=All and the caller's
+// client. Removals are checked where loc's Kustomization prunes, and where
+// loc has none read: an organization's content path that the caller may not
+// read, whose Kustomization agent-platform-operator makes with prune, or a
+// target that the caller names. Flux applies the merge with its own
+// identity, so without this check it would make for the caller a change
+// that RBAC or admission refuses them in mode apply. A refusal is forbidden
+// and names each refused object.
 //
 // The objects are checked as their files hold them. A Kustomization that
 // transforms them before apply (gitops-commit's Controller.Transforms) is
@@ -35,20 +39,6 @@ func dryRunAsCaller(ctx context.Context, st *site, loc commitLocation, apply, re
 	return err
 }
 
-// manifestObjects decodes the manifests that a write in mode commit puts
-// into its files.
-func manifestObjects(manifests ...string) ([]*unstructured.Unstructured, error) {
-	objs := make([]*unstructured.Unstructured, 0, len(manifests))
-	for _, m := range manifests {
-		obj, err := decodeObject([]byte(m))
-		if err != nil {
-			return nil, fmt.Errorf("read the composed manifest: %w", err)
-		}
-		objs = append(objs, obj)
-	}
-	return objs, nil
-}
-
 // chartSourceObject is the OCIRepository name that hr's chartRef names, as
 // the object that removing its file prunes.
 func (s *Service) chartSourceObject(hr *unstructured.Unstructured, name string) *unstructured.Unstructured {
@@ -57,4 +47,24 @@ func (s *Service) chartSourceObject(hr *unstructured.Unstructured, name string) 
 	obj.SetNamespace(orDefault(chartRefOf(hr).Namespace, hr.GetNamespace()))
 	obj.SetName(name)
 	return obj
+}
+
+// fileObjects are the objects of every YAML document of a file, empty
+// documents left out: what Flux applies of it.
+func fileObjects(content []byte) ([]*unstructured.Unstructured, error) {
+	dec := utilyaml.NewYAMLOrJSONDecoder(bytes.NewReader(content), 4096)
+	var objs []*unstructured.Unstructured
+	for {
+		obj := &unstructured.Unstructured{}
+		err := dec.Decode(&obj.Object)
+		if errors.Is(err, io.EOF) {
+			return objs, nil
+		}
+		if err != nil {
+			return nil, err
+		}
+		if len(obj.Object) > 0 {
+			objs = append(objs, obj)
+		}
+	}
 }

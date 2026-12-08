@@ -1760,29 +1760,17 @@ func (s *Service) createCommit(ctx context.Context, st *site, spec Spec, values 
 		return nil, err
 	}
 	write := map[string][]byte{c.file("HelmRelease", st.releaseName(spec.Name)): []byte(res.Manifests.HelmRelease)}
-	writesSource := false
 	if !loc.liveChartSource {
-		if res.OCIRepositoryKept, writesSource, err = s.writeChartSource(ctx, c, ns, source != nil, []byte(res.Manifests.OCIRepository), write); err != nil {
+		if res.OCIRepositoryKept, err = s.writeChartSource(ctx, c, ns, source != nil, []byte(res.Manifests.OCIRepository), write); err != nil {
 			return nil, err
 		}
 	}
 	res.Created.OCIRepository = source == nil
 	res.Created.HelmRelease = true
-	manifests := []string{res.Manifests.HelmRelease}
-	if writesSource {
-		manifests = append(manifests, res.Manifests.OCIRepository)
-	}
-	apply, err := manifestObjects(manifests...)
-	if err != nil {
-		return nil, err
-	}
-	if err := dryRunAsCaller(ctx, st, c.loc, apply, nil); err != nil {
-		return nil, err
-	}
 	title := fmt.Sprintf("feat(agents): add agent %s in %s", spec.Name, ns)
 	body := fmt.Sprintf("Adds the agent `%s` to namespace `%s`: a HelmRelease of the agent chart (`%s`, range `%s`) with model config `%s` and toolset `%s`. Flux applies it after the merge, and the agent's Harness compiles it.",
 		spec.Name, ns, s.cfg.Compose.ChartOCIURL, s.cfg.Compose.ChartSemver, spec.ModelConfig, strings.Join(spec.Toolset, ", "))
-	if res.Commit, err = c.open(ctx, write, nil, commitBranch("create", ns, spec.Name), title, body, spec.DryRun); err != nil {
+	if res.Commit, err = c.open(ctx, st, write, nil, commitBranch("create", ns, spec.Name), title, body, spec.DryRun); err != nil {
 		return nil, err
 	}
 	// The release is not live yet: Flux applies it once the pull request is
@@ -2190,14 +2178,8 @@ func (s *Service) updateCommit(ctx context.Context, st *site, upd Update, hr *un
 	ns := st.ns()
 	title := fmt.Sprintf("chore(agents): update agent %s in %s", upd.Name, ns)
 	body := fmt.Sprintf("Updates the agent `%s` in namespace `%s`: %s.", upd.Name, ns, strings.Join(res.Changed, ", "))
-	apply, err := manifestObjects(res.Manifests.HelmRelease)
-	if err != nil {
-		return nil, err
-	}
-	if err := dryRunAsCaller(ctx, st, c.loc, apply, nil); err != nil {
-		return nil, err
-	}
-	if res.Commit, err = c.open(ctx, map[string][]byte{p: []byte(res.Manifests.HelmRelease)}, nil, commitBranch("update", ns, upd.Name), title, body, upd.DryRun); err != nil {
+	var err error
+	if res.Commit, err = c.open(ctx, st, map[string][]byte{p: []byte(res.Manifests.HelmRelease)}, nil, commitBranch("update", ns, upd.Name), title, body, upd.DryRun); err != nil {
 		return nil, err
 	}
 	if !upd.DryRun {
@@ -2402,7 +2384,7 @@ func (s *Service) deleteCommit(ctx context.Context, st *site, hr *unstructured.U
 	if err != nil {
 		return nil, err
 	}
-	remove := []string{p}
+	removed := map[string]*unstructured.Unstructured{p: hr}
 	source, kept := s.sourceToRemove(ctx, st.flux, hr)
 	file := ""
 	if source != "" {
@@ -2410,20 +2392,15 @@ func (s *Service) deleteCommit(ctx context.Context, st *site, hr *unstructured.U
 			return nil, err
 		}
 	}
-	removed := []*unstructured.Unstructured{hr}
 	if file != "" {
-		remove = append(remove, file)
-		removed = append(removed, s.chartSourceObject(hr, source))
+		removed[file] = s.chartSourceObject(hr, source)
 	} else {
 		res.OCIRepositoryKept = kept
-	}
-	if err := dryRunAsCaller(ctx, st, c.loc, nil, removed); err != nil {
-		return nil, err
 	}
 	ns, name := hr.GetNamespace(), hr.GetName()
 	title := fmt.Sprintf("feat(agents): remove agent %s in %s", name, ns)
 	body := fmt.Sprintf("Removes the agent `%s` from namespace `%s`: its HelmRelease, and with it the Agent and the RemoteMCPServer it renders.", name, ns)
-	if res.Commit, err = c.open(ctx, nil, remove, commitBranch("delete", ns, name), title, body, w.DryRun); err != nil {
+	if res.Commit, err = c.open(ctx, st, nil, removed, commitBranch("delete", ns, name), title, body, w.DryRun); err != nil {
 		return nil, err
 	}
 	if loc := c.loc; !loc.prune && loc.kustomization != "" {

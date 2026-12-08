@@ -122,3 +122,23 @@ func TestCommitCreateChecksTheChartSourceOnlyWhereItChangesIt(t *testing.T) {
 		})
 	}
 }
+
+// An update in mode commit whose release file git already holds as the
+// update writes it, as after a merge that Flux has not applied yet, changes
+// nothing that Flux applies: it opens no pull request, and the release is not
+// dry-run, so a caller whom the cluster would refuse it is not refused.
+func TestCommitUpdateThatGitHoldsAlreadyChecksNothing(t *testing.T) {
+	const file = "agents/agent-manager/gitops.yaml"
+	f, fake, ctx := gitOpsFixture(t, true)
+	upd := Update{Name: "gitops", Description: str("reviews"), WriteOptions: WriteOptions{Mode: ModeCommit, DryRun: true}}
+	planned, err := f.svc.Update(ctx, upd)
+	require.NoError(t, err)
+	require.NoError(t, fake.Commit(ctx, fleetRepo, "main", "merged", map[string][]byte{file: []byte(planned.Manifests.HelmRelease)}))
+	refuseDryRun(f, "HelmRelease")
+
+	upd.DryRun = false
+	res, err := f.svc.Update(ctx, upd)
+	require.NoError(t, err)
+	assert.Empty(t, res.Commit.PullRequest)
+	assert.Empty(t, fake.PullRequests())
+}
