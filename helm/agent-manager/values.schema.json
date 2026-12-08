@@ -1146,6 +1146,38 @@
                 }
             }
         },
+        "platformEditors": {
+            "type": "array",
+            "description": "The platform editors: RBAC subjects (`kind` User, Group or ServiceAccount with its `namespace`, and `name`, as the API server authenticates callers). Only they may create, change, move or delete agents in the platform namespaces, `kagent.namespace` and `kagent.additionalNamespaces`, even where the API server allows others (a cluster-admin); `get_info` offers those namespaces to them alone. Organization namespaces are untouched. Empty: the API server alone decides.",
+            "items": {
+                "type": "object",
+                "required": [
+                    "kind",
+                    "name"
+                ],
+                "additionalProperties": false,
+                "properties": {
+                    "apiGroup": {
+                        "type": "string"
+                    },
+                    "kind": {
+                        "type": "string",
+                        "enum": [
+                            "User",
+                            "Group",
+                            "ServiceAccount"
+                        ]
+                    },
+                    "name": {
+                        "type": "string",
+                        "minLength": 1
+                    },
+                    "namespace": {
+                        "type": "string"
+                    }
+                }
+            }
+        },
         "podAnnotations": {
             "type": "object",
             "description": "Annotations on the pod.",

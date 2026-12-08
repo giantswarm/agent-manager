@@ -167,6 +167,11 @@ func (s *Service) Move(ctx context.Context, m Move) (*MoveResult, error) {
 	if err != nil {
 		return nil, err
 	}
+	for _, st := range []*site{from, to} {
+		if err := s.requirePlatformEditor(ctx, st, "move"); err != nil {
+			return nil, err
+		}
+	}
 	// A suspended release is refused below, with its own answer.
 	hr, obj, err := s.writableHelmRelease(ctx, from, m.Name, true, mode == ModeCommit)
 	if err != nil {

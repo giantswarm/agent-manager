@@ -156,6 +156,13 @@ type Config struct {
 	// GitOps namespace): writing a release there is trusted like listing it
 	// in PlatformReleases. The release must still render the very Agent.
 	ReleaseNamespaces []string
+	// PlatformEditors are the only callers who may create, change, move or
+	// delete agents in the platform namespaces (DefaultNamespace and
+	// ManagedNamespaces, never an organization namespace), whatever the API
+	// server allows them: RBAC subjects, matched against the user and groups
+	// the API server authenticates the caller as. Empty: the API server
+	// alone decides.
+	PlatformEditors []Subject
 	// DefaultAgentTTL is how long a caller's default agent is reused
 	// (get_info, list_agents and get_agent each report it); zero reads it
 	// on every call.
@@ -427,12 +434,24 @@ func (s *Service) Info(ctx context.Context) InfoResponse {
 // creatableNamespaces are the managed namespaces in which the caller may
 // create a HelmRelease, asked with a SelfSubjectAccessReview per namespace as
 // the caller (the ServiceAccount without OAuth). A namespace whose review
-// fails is left out: the list never offers what a create would refuse.
+// fails is left out: the list never offers what a create would refuse. With
+// platform editors configured, the platform namespaces are offered to them
+// alone (requirePlatformEditor), and to nobody when who the caller is cannot
+// be told.
 func (s *Service) creatableNamespaces(ctx context.Context) []string {
 	managed := s.Managed(ctx)
 	c, err := s.kube.Client(ctx)
 	if err != nil {
 		return []string{}
+	}
+	if len(s.cfg.PlatformEditors) > 0 {
+		user, err := authenticated(ctx, c)
+		if err != nil {
+			s.log.Debug("who the caller is could not be reviewed; leaving the platform namespaces out", UserAttr(ctx), "error", err)
+		}
+		if err != nil || !s.isPlatformEditor(user) {
+			managed = slices.DeleteFunc(managed, s.editorsOnly)
+		}
 	}
 	allowed := make([]bool, len(managed))
 	g, gctx := errgroup.WithContext(ctx)
@@ -1224,7 +1243,12 @@ func (s *Service) ValidateCreate(ctx context.Context, spec Spec) (*ValidateResul
 	// A caller who may not create is told so as a violation, with the
 	// manifests the review page shows, and nothing about the name.
 	var refused error
-	if mode == ModeApply {
+	if err := s.requirePlatformEditor(ctx, st, "create"); errorsIs(err, ErrForbidden) {
+		refused = err
+	} else if err != nil {
+		return nil, err
+	}
+	if mode == ModeApply && refused == nil {
 		if err := s.requireCreate(ctx, st, spec.Name); errorsIs(err, ErrForbidden) {
 			refused = err
 		} else if err != nil {
@@ -1506,6 +1530,9 @@ func (s *Service) ValidateUpdate(ctx context.Context, upd Update) (*ValidateResu
 	if err != nil {
 		return nil, err
 	}
+	if err := s.requirePlatformEditor(ctx, st, "change"); err != nil {
+		return nil, err
+	}
 	hr, _, err := s.writableHelmRelease(ctx, st, upd.Name, upd.Force, upd.Mode == ModeCommit)
 	if err != nil {
 		return nil, err
@@ -1595,6 +1622,9 @@ func (s *Service) Create(ctx context.Context, spec Spec) (*CreateResult, error) 
 	}
 	st, err := s.site(ctx, spec.Location)
 	if err != nil {
+		return nil, err
+	}
+	if err := s.requirePlatformEditor(ctx, st, "create"); err != nil {
 		return nil, err
 	}
 	if err := s.requireTargetMuster(st); err != nil {
@@ -2067,6 +2097,9 @@ func (s *Service) Update(ctx context.Context, upd Update) (*UpdateResult, error)
 	if err != nil {
 		return nil, err
 	}
+	if err := s.requirePlatformEditor(ctx, st, "change"); err != nil {
+		return nil, err
+	}
 	var res *UpdateResult
 	if err := retry.RetryOnConflict(retry.DefaultBackoff, func() error {
 		var err error
@@ -2249,6 +2282,9 @@ func (s *Service) Delete(ctx context.Context, loc Location, name string, force b
 	}
 	st, err := s.site(ctx, loc)
 	if err != nil {
+		return nil, err
+	}
+	if err := s.requirePlatformEditor(ctx, st, "delete"); err != nil {
 		return nil, err
 	}
 	ns := st.ns()

@@ -866,6 +866,10 @@ audience it trusts (`dex-k8s-authenticator` on Giant Swarm clusters,
 client id *is* the apiserver's `--oidc-client-id` (`requiredAudiences: []`).
 `get_info` reports `identity: caller` and `capabilities.writesAsCaller: true`.
 
+RBAC cannot take a right away, so `--platform-editors` names the only callers
+who may write agents in the platform namespaces, whatever the API server
+allows others: [platform editors](docs/platform-editors.md).
+
 `github.tokenExchange` (chart `github.enabled` with
 `github.tokenExchange.tokenEndpoint`) configures a confidential RFC 8693
 client that retrieves the person's App user grant per call that needs it.
