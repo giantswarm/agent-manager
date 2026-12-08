@@ -11,7 +11,7 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/giantswarm/gitops-commit/commit"
+	"github.com/giantswarm/gitops-commit/forge"
 	"github.com/giantswarm/gitops-commit/layout"
 	orgv1alpha1 "github.com/giantswarm/organization-operator/api/v1alpha1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -213,9 +213,9 @@ func (s *Service) deleteCommit(ctx context.Context, c kube.Client, u *unstructur
 	// reads alone: its reviews, statuses and check runs are not read, which
 	// the App's permissions do not cover. listErr is a listing that failed.
 	var (
-		pr      commit.PullRequest
+		pr      forge.PullRequest
 		merged  bool
-		changes []commit.FileChange
+		changes []forge.FileChange
 		listErr error
 	)
 	if prURL != "" {
@@ -230,7 +230,7 @@ func (s *Service) deleteCommit(ctx context.Context, c kube.Client, u *unstructur
 		// listing that fails leaves it false, so restoring the file and
 		// opening the delete again recovers from a listing that keeps
 		// failing. A refused token is still answered.
-		if _, refused := errors.AsType[*commit.AuthError](listErr); refused {
+		if _, refused := errors.AsType[*forge.AuthError](listErr); refused {
 			return false, commitError(cm.gh, listErr)
 		}
 		if req.Confirm != "" {
@@ -289,7 +289,7 @@ func (s *Service) deleteCommit(ctx context.Context, c kube.Client, u *unstructur
 // removedBy refuses the erase unless the merged pull request pr removed the
 // organization's file p itself: another merge may have removed it, or the
 // pull request may have been edited before its merge. A move of the file
-// that GitHub reports as a rename is refused although commit.Removes counts
+// that GitHub reports as a rename is refused although forge.Removes counts
 // it: the moved file may still define the organization in git. A move
 // whose content changed so much that GitHub reports a removal and an
 // addition is refused by stillInGit. The object's file alone decides:
@@ -297,13 +297,13 @@ func (s *Service) deleteCommit(ctx context.Context, c kube.Client, u *unstructur
 // which the erase removes, and a create refuses a content path an earlier
 // organization left. changes are the merged pull request's files; the
 // caller erases nothing when they could not be listed.
-func removedBy(changes []commit.FileChange, pr commit.PullRequest, what, p string) error {
+func removedBy(changes []forge.FileChange, pr forge.PullRequest, what, p string) error {
 	for _, c := range changes {
-		if c.Kind == commit.FileRenamed && c.PreviousPath == p {
+		if c.Kind == forge.FileRenamed && c.PreviousPath == p {
 			return fmt.Errorf("%w: %s: its merged delete pull request %s moved its file to %s instead of removing it, so the organization may still be in git; it is not pending erase and is not erased; move the file back to %s, %s", agents.ErrConflict, what, pr.URL, c.Path, p, nextDelete)
 		}
 	}
-	if !commit.Removes(changes, p) {
+	if !forge.Removes(changes, p) {
 		return fmt.Errorf("%w: %s is gone from git (%s), but its merged delete pull request %s did not remove it: it is Missing from git, not pending erase, and is not erased; restore its file, %s", agents.ErrConflict, what, p, pr.URL, nextDelete)
 	}
 	return nil
@@ -345,7 +345,7 @@ const nextDelete = "then call delete_organization again with mode commit and no 
 // repository with such an overlay an erase can be refused although Flux's
 // build no longer holds the organization: the answer names the overlay to
 // remove or change.
-func (c *orgCommit) stillInGit(ctx context.Context, pr commit.PullRequest, name, what, p string) error {
+func (c *orgCommit) stillInGit(ctx context.Context, pr forge.PullRequest, name, what, p string) error {
 	repo, base, dir := c.cfg.Objects.Repository, c.cfg.Objects.Branch, c.cfg.Objects.Directory
 	unknown := func(err error, step string) error {
 		return fmt.Errorf("%w (nothing was erased: %s could not be read, so whether the organization is still defined in git is unknown; call delete_organization again with mode commit and confirm to retry)", commitError(c.gh, err), step)
@@ -372,7 +372,7 @@ func (c *orgCommit) stillInGit(ctx context.Context, pr commit.PullRequest, name,
 	)
 	for _, f := range files {
 		raw, err := c.remote.ReadFile(ctx, repo, sha, f)
-		if errors.Is(err, commit.ErrFileNotFound) {
+		if errors.Is(err, forge.ErrFileNotFound) {
 			// Listed at the same commit, so not a file a later commit
 			// moved: a symlink out of the repository, which Kustomize
 			// cannot load either.
@@ -712,13 +712,13 @@ func (s *Service) markDelete(ctx context.Context, c kube.Client, name, url strin
 }
 
 // mergedFiles reads whether pr is merged and, when it is, the files it
-// changed, with the pull request reads alone (commit.MergedFilesLister):
+// changed, with the pull request reads alone (forge.MergedFilesLister):
 // never its reviews or the statuses and check runs of its head, which the
 // App's permissions do not cover. One not merged is merged false, no error.
-func (c *orgCommit) mergedFiles(ctx context.Context, pr commit.PullRequest) (bool, []commit.FileChange, error) {
+func (c *orgCommit) mergedFiles(ctx context.Context, pr forge.PullRequest) (bool, []forge.FileChange, error) {
 	changes, err := c.remote.MergedFiles(ctx, pr)
 	switch {
-	case errors.Is(err, commit.ErrNotMerged):
+	case errors.Is(err, forge.ErrNotMerged):
 		return false, nil, nil
 	case err != nil:
 		return false, nil, err
@@ -729,18 +729,18 @@ func (c *orgCommit) mergedFiles(ctx context.Context, pr commit.PullRequest) (boo
 // pullRequest reads a pull request URL of the organizations repository:
 // https://github.com/<owner>/<name>/pull/<number>. Any other URL is not
 // agent-manager's delete.
-func (c *orgCommit) pullRequest(raw string) (commit.PullRequest, bool) {
+func (c *orgCommit) pullRequest(raw string) (forge.PullRequest, bool) {
 	u, err := url.Parse(raw)
 	if err != nil || u.Scheme != "https" {
-		return commit.PullRequest{}, false
+		return forge.PullRequest{}, false
 	}
 	parts := strings.Split(strings.Trim(u.Path, "/"), "/")
 	if len(parts) != 4 || parts[2] != "pull" || parts[0]+"/"+parts[1] != c.cfg.Objects.Repository.String() {
-		return commit.PullRequest{}, false
+		return forge.PullRequest{}, false
 	}
 	n, err := strconv.Atoi(parts[3])
 	if err != nil || n <= 0 {
-		return commit.PullRequest{}, false
+		return forge.PullRequest{}, false
 	}
-	return commit.PullRequest{Repository: c.cfg.Objects.Repository, Number: n, URL: raw, Base: c.cfg.Objects.Branch}, true
+	return forge.PullRequest{Repository: c.cfg.Objects.Repository, Number: n, URL: raw, Base: c.cfg.Objects.Branch}, true
 }

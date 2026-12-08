@@ -5,13 +5,14 @@ import (
 	"errors"
 	"fmt"
 
-	"github.com/giantswarm/gitops-commit/provenance"
+	"github.com/giantswarm/gitops-commit/target/flux"
+
 	"github.com/giantswarm/gitops-commit/target"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/client-go/dynamic"
 )
 
-// FluxRead is what gitops-commit's Flux resolver (target.NewFlux) found of
+// FluxRead is what gitops-commit's Flux resolver (flux.NewResolver) found of
 // an object: whether the Kustomization that the object's Flux labels name
 // lists it in its inventory, and where its file lives.
 type FluxRead struct {
@@ -23,21 +24,21 @@ type FluxRead struct {
 	// Listed: the Kustomization lists the object in its inventory. A
 	// GitRepository that cannot be read or gives no commit target still
 	// leaves it listed; a source that is no GitRepository is the error
-	// provenance.ErrNotGit, with Source set.
+	// flux.ErrNotGit, with Source set.
 	Listed bool
 	// Unread: the API server refused the read of the Kustomization (to the
 	// caller, and to agent-manager's ServiceAccount where ResolveFlux asked it
 	// too), so its inventory is unknown and Flux may apply the object.
 	Unread bool
 	// Source describes the source that is no git source, where the error is
-	// provenance.ErrNotGit (nonGitSource).
+	// flux.ErrNotGit (nonGitSource).
 	Source string
 }
 
 // classifyFlux sorts the resolver's answer t, err for an object. The error
 // stays for the not-applied answer (notApplied), labels that cannot be
 // confirmed (target.ErrUnconfirmed), a refused read of the Kustomization
-// (Unread), a source that is no git source (provenance.ErrNotGit, Listed) and
+// (Unread), a source that is no git source (flux.ErrNotGit, Listed) and
 // a read that failed otherwise. The other answers of a source that gives no
 // commit target (sourceErrors), and a refused read of the GitRepository, come
 // after the inventory listed the object: Listed, without an error.
@@ -45,11 +46,11 @@ func classifyFlux(t target.Target, err error) (FluxRead, error) {
 	switch {
 	case err == nil:
 		return FluxRead{Target: t, Resolved: true, Listed: true}, nil
-	case refusedRead(err, target.KustomizationGVR):
+	case refusedRead(err, flux.KustomizationGVR):
 		return FluxRead{Unread: true}, err
-	case errors.Is(err, provenance.ErrNotGit):
+	case errors.Is(err, flux.ErrNotGit):
 		return FluxRead{Listed: true}, err
-	case noCommitSource(err), refusedRead(err, target.GitRepositoryGVR):
+	case noCommitSource(err), refusedRead(err, flux.GitRepositoryGVR):
 		return FluxRead{Listed: true}, nil
 	}
 	return FluxRead{}, err
@@ -83,7 +84,7 @@ func (k OwnKustomization) names(obj *unstructured.Unstructured) bool {
 
 // ResolveFlux is whether Flux applies obj from git, by the agent tools' rule
 // (gitOpsRefusal, ownKustomization), for the packages that hold their own
-// objects to it: gitops-commit's target.NewFlux reads the Kustomization that
+// objects to it: gitops-commit's flux.NewResolver reads the Kustomization that
 // obj's Flux labels name with caller, and obj counts as applied only when its
 // inventory lists obj. Where the API server refuses that read, and the labels
 // name own, an organization's own Kustomization (OwnKustomization.names),
@@ -96,7 +97,7 @@ func (k OwnKustomization) names(obj *unstructured.Unstructured) bool {
 // Kustomization does not list (forged) or that name a Kustomization of
 // another cluster; Unread with the refused read; target.ErrUnconfirmed,
 // labels that cannot be confirmed (the Kustomization is gone or has recorded
-// no inventory yet); provenance.ErrNotGit with Source, a Kustomization that
+// no inventory yet); flux.ErrNotGit with Source, a Kustomization that
 // lists obj and applies it from a source that is no git source; any other
 // error, a read that failed. Only the first two are an answer on whether
 // Flux applies obj: for every other one, Flux may apply it.
@@ -110,10 +111,10 @@ func ResolveFlux(ctx context.Context, caller, reader dynamic.Interface, obj *uns
 		return FluxRead{}, fmt.Errorf("%w: %s carries no apiVersion and kind, so the inventory of the Kustomization %s/%s cannot be read for it", target.ErrUnconfirmed, obj.GetName(), labels[KustomizationNamespaceLabel], labels[KustomizationNameLabel])
 	}
 	used := caller
-	t, err := target.NewFlux(caller).ForObject(ctx, obj)
-	if refusedRead(err, target.KustomizationGVR) && reader != nil && own.names(obj) {
+	t, err := flux.NewResolver(caller).ForObject(ctx, obj)
+	if refusedRead(err, flux.KustomizationGVR) && reader != nil && own.names(obj) {
 		used = reader
-		t, err = target.NewFlux(reader).ForObject(ctx, obj)
+		t, err = flux.NewResolver(reader).ForObject(ctx, obj)
 	}
 	read, err := classifyFlux(t, err)
 	if source, ok := nonGitSource(ctx, used, obj, err); ok {

@@ -7,7 +7,9 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/giantswarm/gitops-commit/commit"
+	"github.com/giantswarm/gitops-commit/forge/forgetest"
+
+	"github.com/giantswarm/gitops-commit/forge"
 	"github.com/stretchr/testify/require"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -21,7 +23,7 @@ import (
 // the write asks for an open pull request: after the object's file was
 // checked and the change planned, before the branch is cut.
 type racingRemote struct {
-	*commit.Fake
+	*forgetest.Remote
 	file    string
 	content []byte
 	done    bool
@@ -29,19 +31,19 @@ type racingRemote struct {
 	cut []string
 }
 
-func (r *racingRemote) FindPullRequestsByPrefix(ctx context.Context, repo commit.Repository, prefix string) ([]commit.PullRequest, error) {
+func (r *racingRemote) FindPullRequestsByPrefix(ctx context.Context, repo forge.Repository, prefix string) ([]forge.PullRequest, error) {
 	if !r.done && r.file != "" {
 		r.done = true
 		if err := r.Commit(ctx, repo, "main", "another writer adds the object", map[string][]byte{r.file: r.content}); err != nil {
 			return nil, err
 		}
 	}
-	return r.Fake.FindPullRequestsByPrefix(ctx, repo, prefix)
+	return r.Remote.FindPullRequestsByPrefix(ctx, repo, prefix)
 }
 
-func (r *racingRemote) CreateBranch(ctx context.Context, repo commit.Repository, branch, base string) error {
+func (r *racingRemote) CreateBranch(ctx context.Context, repo forge.Repository, branch, base string) error {
 	r.cut = append(r.cut, branch)
-	return r.Fake.CreateBranch(ctx, repo, branch, base)
+	return r.Remote.CreateBranch(ctx, repo, branch, base)
 }
 
 // commitRaceSubject is a set tool that creates an object of name, with the
@@ -91,8 +93,8 @@ func TestCommitModeCreateRefusesAFileAddedBeforeTheBranch(t *testing.T) {
 				if scenario.race {
 					remote.file, remote.content = subject.file, otherFile
 				}
-				fixture, forge := commitFixtureWith(t, nil, func(fake *commit.Fake) organizations.GitHubRemote {
-					remote.Fake = fake
+				fixture, forge := commitFixtureWith(t, nil, func(fake *forgetest.Remote) organizations.GitHubRemote {
+					remote.Remote = fake
 					return remote
 				})
 				seedSecret(t, fixture, subject.secret, subject.key)
@@ -128,8 +130,8 @@ func TestCommitModeCreateRefusesAFileAddedBeforeTheBranch(t *testing.T) {
 func TestCommitModeContentWriteChecksTheKustomizationFilesOfTheCutBranch(t *testing.T) {
 	subject := commitRaceSubjects()[0]
 	remote := &racingRemote{file: paymentsPath + "/kustomization.yml", content: []byte("resources:\n  - other.yaml\n")}
-	fixture, forge := commitFixtureWith(t, nil, func(fake *commit.Fake) organizations.GitHubRemote {
-		remote.Fake = fake
+	fixture, forge := commitFixtureWith(t, nil, func(fake *forgetest.Remote) organizations.GitHubRemote {
+		remote.Remote = fake
 		return remote
 	})
 	seedSecret(t, fixture, subject.secret, subject.key)
@@ -166,8 +168,8 @@ func TestCommitModeUpdateChecksItsFileOnTheCutBranch(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			// The other writer removes the file.
 			remote := &racingRemote{file: tc.file}
-			fixture, forge := gitOrganizationWith(t, func(fake *commit.Fake) organizations.GitHubRemote {
-				remote.Fake = fake
+			fixture, forge := gitOrganizationWith(t, func(fake *forgetest.Remote) organizations.GitHubRemote {
+				remote.Remote = fake
 				return remote
 			})
 			arguments := map[string]any{"mode": "commit"}
@@ -269,8 +271,8 @@ func TestCommitModeWriteAfterAnEndedPullRequestUsesANewBranch(t *testing.T) {
 func TestCommitModeCreateOrganizationRefusesAFileAddedBeforeTheBranch(t *testing.T) {
 	other := []byte("apiVersion: security.giantswarm.io/v1alpha1\nkind: Organization\nmetadata:\n  name: payments\n")
 	remote := &racingRemote{file: paymentsFile, content: other}
-	fixture, forge := commitFixtureWith(t, nil, func(fake *commit.Fake) organizations.GitHubRemote {
-		remote.Fake = fake
+	fixture, forge := commitFixtureWith(t, nil, func(fake *forgetest.Remote) organizations.GitHubRemote {
+		remote.Remote = fake
 		return remote
 	})
 	fixture.dropOrganization(t, "payments")

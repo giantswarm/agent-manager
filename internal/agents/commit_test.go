@@ -11,7 +11,10 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/giantswarm/gitops-commit/commit"
+	"github.com/giantswarm/gitops-commit/forge/forgetest"
+	"github.com/giantswarm/gitops-commit/layout"
+
+	"github.com/giantswarm/gitops-commit/forge"
 	"github.com/giantswarm/gitops-commit/provenance"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -25,7 +28,7 @@ import (
 var (
 	ksGVR      = schema.GroupVersionResource{Group: "kustomize.toolkit.fluxcd.io", Version: "v1", Resource: "kustomizations"}
 	gitRepoGVR = schema.GroupVersionResource{Group: "source.toolkit.fluxcd.io", Version: "v1", Resource: "gitrepositories"}
-	fleetRepo  = commit.Repository{Owner: "giantswarm", Name: "fleet"}
+	fleetRepo  = forge.Repository{Owner: "giantswarm", Name: "fleet"}
 )
 
 // gitOpsFixture is seeded() with the namespace's agents applied from git:
@@ -33,7 +36,7 @@ var (
 // main, and it applies, and lists in its inventory, the chart source and the
 // release "gitops", whose file agent-manager's directory carries. The caller
 // holds a GitHub grant.
-func gitOpsFixture(t *testing.T, prune bool) (*fixture, *commit.Fake, context.Context) {
+func gitOpsFixture(t *testing.T, prune bool) (*fixture, *forgetest.Remote, context.Context) {
 	t.Helper()
 	f := seeded(t)
 	fake := fromGit(t, f, prune)
@@ -59,9 +62,9 @@ func gitOpsFixture(t *testing.T, prune bool) (*fixture, *commit.Fake, context.Co
 // of giantswarm/fleet on main and has recorded no inventory yet (listIn adds
 // to it), and the caller a GitHub grant whose remote is the returned fake,
 // with no branch yet.
-func fromGit(t *testing.T, f *fixture, prune bool) *commit.Fake {
+func fromGit(t *testing.T, f *fixture, prune bool) *forgetest.Remote {
 	t.Helper()
-	fake := commit.NewFake()
+	fake := forgetest.NewRemote()
 	f.svc.cfg.GitHub = func(token string) (GitHubRemote, error) {
 		require.Equal(t, "ghu_person", token)
 		return fake, nil
@@ -235,13 +238,13 @@ const (
 	orgContent = "agent-platform/organizations/pay"
 )
 
-var orgRepo = commit.Repository{Owner: "giantswarm", Name: "mc-config"}
+var orgRepo = forge.Repository{Owner: "giantswarm", Name: "mc-config"}
 
 // organizationFixture is gitOpsFixture with the organization namespace orgNS,
 // its model config "own", and the organizations commit mode, which finds
 // orgContent of orgRepo on main for orgNS. The namespace has no agent chart
 // source, and orgRepo no branch yet.
-func organizationFixture(t *testing.T) (*fixture, *commit.Fake, context.Context) {
+func organizationFixture(t *testing.T) (*fixture, *forgetest.Remote, context.Context) {
 	t.Helper()
 	f, fake, ctx := gitOpsFixture(t, true)
 	withTenants(f, &fakeTenants{namespaces: []string{orgNS}, owners: map[string]string{orgNS: "pay"}})
@@ -405,7 +408,7 @@ const (
 // model config "own" and agent-platform-operator's chart source there; the
 // organizations commit mode finds pubPath for pubNS. The content path and
 // the public path start as create_organization leaves them.
-func publicFixture(t *testing.T) (*fixture, *commit.Fake, context.Context) {
+func publicFixture(t *testing.T) (*fixture, *forgetest.Remote, context.Context) {
 	t.Helper()
 	f, fake, ctx := organizationFixture(t)
 	withTenants(f, &fakeTenants{namespaces: []string{orgNS, pubNS}, owners: map[string]string{orgNS: "pay", pubNS: "pay"}, public: map[string]string{pubNS: "pay"}})
@@ -557,9 +560,8 @@ func testCommitInAPublicNamespace(t *testing.T, configured bool) {
 // that git carries already, an agent-manager directory that keeps another
 // agent, and the repository's root, which no merge removes, get no new
 // .gitkeep. A path whose kustomization.yml lists agent-manager's directory
-// keeps the directory instead, with an empty kustomization.yaml: the
-// kustomization.yml goes on listing it, and Flux would fail on a directory
-// that does not exist before it prunes (giantswarm/agent-manager#502 item 2).
+// loses the entry with the directory, as a kustomization.yaml does
+// (giantswarm/agent-manager#502 item 2).
 // A path whose kustomization.yaml does not list the directory, which the
 // delete therefore leaves as it is, does not refuse the delete on the branch
 // that it commits to: the delete empties agent-manager's directory, and
@@ -578,23 +580,23 @@ func TestCommitDeleteOfTheLastAgentKeepsItsTargetPath(t *testing.T) {
 		target string
 		more   map[string][]byte
 		added  bool
-		// keepsDirectory: agent-manager's kustomization.yaml stays, with an
-		// empty list.
-		keepsDirectory bool
+		// unlisted is the target path's kustomization file that loses the
+		// directory's entry, empty for none.
+		unlisted string
 	}{
-		{"content path, its Kustomization refused", "refused", nil, true, false},
-		{"content path, its Kustomization read", "own", nil, true, false},
-		{"another Kustomization's path", "other", nil, true, false},
-		{"a path the caller names", "named", nil, true, false},
-		{"the repository's root, which no merge removes", "root", map[string][]byte{"README.md": []byte("fleet\n")}, false, false},
-		{"content path with a kustomization.yaml", "refused", map[string][]byte{orgContent + "/kustomization.yaml": []byte("resources:\n  - agent-manager\n")}, false, false},
-		{"content path with a kustomization.yaml that does not list the directory", "refused", map[string][]byte{orgContent + "/kustomization.yaml": []byte("resources: []\n")}, false, false},
-		{"content path with a .gitkeep", "refused", map[string][]byte{orgContent + "/.gitkeep": []byte("\n")}, false, false},
+		{"content path, its Kustomization refused", "refused", nil, true, ""},
+		{"content path, its Kustomization read", "own", nil, true, ""},
+		{"another Kustomization's path", "other", nil, true, ""},
+		{"a path the caller names", "named", nil, true, ""},
+		{"the repository's root, which no merge removes", "root", map[string][]byte{"README.md": []byte("fleet\n")}, false, ""},
+		{"content path with a kustomization.yaml", "refused", map[string][]byte{orgContent + "/kustomization.yaml": []byte("resources:\n  - agent-manager\n")}, false, orgContent + "/kustomization.yaml"},
+		{"content path with a kustomization.yaml that does not list the directory", "refused", map[string][]byte{orgContent + "/kustomization.yaml": []byte("resources: []\n")}, false, ""},
+		{"content path with a .gitkeep", "refused", map[string][]byte{orgContent + "/.gitkeep": []byte("\n")}, false, ""},
 		{"content path with another agent", "refused", map[string][]byte{
 			contentDir + "/kustomization.yaml": []byte("resources:\n  - first.yaml\n  - second.yaml\n"),
 			contentDir + "/second.yaml":        []byte("kind: HelmRelease\n"),
-		}, false, false},
-		{"content path with a kustomization.yml that lists the directory", "refused", map[string][]byte{orgContent + "/kustomization.yml": []byte("resources:\n  - agent-manager\n")}, false, true},
+		}, false, ""},
+		{"content path with a kustomization.yml that lists the directory", "refused", map[string][]byte{orgContent + "/kustomization.yml": []byte("resources:\n  - agent-manager\n")}, false, orgContent + "/kustomization.yml"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			target, ks := orgContent, orgNS
@@ -665,9 +667,11 @@ func TestCommitDeleteOfTheLastAgentKeepsItsTargetPath(t *testing.T) {
 				assert.Equal(t, "add", filesByPath(res.Commit)[marker].Action)
 				assert.Contains(t, head, marker)
 			}
-			if tc.keepsDirectory {
-				assert.Equal(t, "update", filesByPath(dry.Commit)[dir+"/kustomization.yaml"].Action, "a dry run shows the kept kustomization.yaml")
-				assert.Equal(t, "resources: []\n", string(head[dir+"/kustomization.yaml"]), "agent-manager's directory stays, with an empty list")
+			if tc.unlisted != "" {
+				listed, err := layout.Resources(head[tc.unlisted])
+				require.NoError(t, err)
+				assert.NotContains(t, listed, "agent-manager", "%s no longer lists the directory", tc.unlisted)
+				assert.NotContains(t, head, dir+"/kustomization.yaml", "the directory goes with its last file")
 			}
 		})
 	}
@@ -675,42 +679,40 @@ func TestCommitDeleteOfTheLastAgentKeepsItsTargetPath(t *testing.T) {
 
 // An agent write in mode commit whose target path, the directory above
 // agent-manager's, has a kustomization.yml or a Kustomization and no
-// kustomization.yaml is refused while that file does not list agent-manager's
-// directory: gitops-commit lists the directory only in a kustomization.yaml,
-// and Flux builds only what the other file lists, so it would never apply the
-// agent (giantswarm/agent-manager#502 item 2). One that lists the directory,
-// read as Kustomize reads it (as "./agent-manager/", "agent-manager/." or
-// through a YAML alias), lets the write go on and stays as it is; of two
-// resources keys the last counts. A path with two kustomization files is
-// refused: Kustomize refuses it. So is agent-manager's directory with a
-// kustomization file of another name, beside which layout.Build would add a
-// kustomization.yaml. A refusal names the files and the way out, and nothing
+// kustomization.yaml lists the directory in that file (giantswarm/agent-manager#502
+// item 2): one that lists it already, read as Kustomize reads it (as
+// "./agent-manager/", "agent-manager/." or through a YAML alias), stays as it
+// is; one that does not gains the entry, in its last resources key. Neither
+// gets a kustomization.yaml beside it. So is agent-manager's directory with a
+// kustomization file of another name: the write lists its file there. A path
+// with two kustomization files is refused: Kustomize refuses it, and nothing
 // is written. An organization's public path is held to the same rule.
 func TestCommitChecksATargetPathWithAKustomizationFileOfAnotherName(t *testing.T) {
-	notListed := func(repo, target, file string) string {
-		return "conflict: the target path " + target + " in " + repo + " has " + target + "/" + file + " and no kustomization.yaml, and " + file + " does not list agent-manager's directory " + target + "/agent-manager: Flux builds only what it lists, so it would not apply that directory, and agent-manager lists the directory only in a kustomization.yaml. Rename " + target + "/" + file + " to kustomization.yaml, or add agent-manager to its resources, then call again; nothing was written"
-	}
 	for _, tc := range []struct {
 		name   string
 		public bool
 		// files change the target path's files on the base branch: a path
 		// below it and its content, "" to remove the file.
 		files map[string]string
+		// kustomization is the file below the target path that lists the
+		// write's files, and edited whether the write changes it.
+		kustomization string
+		edited        bool
 		// refused is the answer, "" when the write goes on.
 		refused string
 	}{
-		{"kustomization.yml without the directory", false, map[string]string{"kustomization.yaml": "", "kustomization.yml": "resources:\n  - apps.yaml\n"}, notListed("giantswarm/fleet", "agents", "kustomization.yml")},
-		{"Kustomization without the directory", false, map[string]string{"kustomization.yaml": "", "Kustomization": "resources:\n  - apps.yaml\n"}, notListed("giantswarm/fleet", "agents", "Kustomization")},
-		{"kustomization.yml that lists the directory", false, map[string]string{"kustomization.yaml": "", "kustomization.yml": "resources:\n  - apps.yaml\n  - ./agent-manager/\n"}, ""},
-		{"kustomization.yml that lists agent-manager/.", false, map[string]string{"kustomization.yaml": "", "kustomization.yml": "resources:\n  - agent-manager/.\n"}, ""},
-		{"kustomization.yml that lists the directory through an alias", false, map[string]string{"kustomization.yaml": "", "kustomization.yml": "metadata:\n  name: &dir agent-manager\nresources:\n  - *dir\n"}, ""},
-		{"kustomization.yml whose last resources key does not list the directory", false, map[string]string{"kustomization.yaml": "", "kustomization.yml": "resources:\n  - agent-manager\nresources:\n  - apps.yaml\n"}, notListed("giantswarm/fleet", "agents", "kustomization.yml")},
-		{"two kustomization files", false, map[string]string{"kustomization.yml": "resources:\n  - agent-manager\n"}, "conflict: the target path agents in giantswarm/fleet has more than one kustomization file (agents/kustomization.yaml, agents/kustomization.yml): Kustomize refuses such a directory, so Flux applies nothing of it. Keep one, named kustomization.yaml, then call again; nothing was written"},
-		{"agent-manager's directory with a kustomization.yml", false, map[string]string{"agent-manager/kustomization.yaml": "", "agent-manager/kustomization.yml": "resources:\n  - agent.yaml\n  - gitops.yaml\n"}, "conflict: agent-manager's directory agents/agent-manager in giantswarm/fleet has agents/agent-manager/kustomization.yml and no kustomization.yaml: agent-manager lists its files only in a kustomization.yaml, and would add one beside kustomization.yml, which Kustomize refuses. Rename agents/agent-manager/kustomization.yml to kustomization.yaml, then call again; nothing was written"},
-		{"a public path's kustomization.yml without the directory", true, map[string]string{"kustomization.yaml": "", "kustomization.yml": "resources: []\n"}, notListed("giantswarm/mc-config", pubPath, "kustomization.yml")},
+		{"kustomization.yml without the directory", false, map[string]string{"kustomization.yaml": "", "kustomization.yml": "resources:\n  - apps.yaml\n"}, "kustomization.yml", true, ""},
+		{"Kustomization without the directory", false, map[string]string{"kustomization.yaml": "", "Kustomization": "resources:\n  - apps.yaml\n"}, "Kustomization", true, ""},
+		{"kustomization.yml that lists the directory", false, map[string]string{"kustomization.yaml": "", "kustomization.yml": "resources:\n  - apps.yaml\n  - ./agent-manager/\n"}, "kustomization.yml", false, ""},
+		{"kustomization.yml that lists agent-manager/.", false, map[string]string{"kustomization.yaml": "", "kustomization.yml": "resources:\n  - agent-manager/.\n"}, "kustomization.yml", false, ""},
+		{"kustomization.yml that lists the directory through an alias", false, map[string]string{"kustomization.yaml": "", "kustomization.yml": "metadata:\n  name: &dir agent-manager\nresources:\n  - *dir\n"}, "kustomization.yml", false, ""},
+		{"kustomization.yml whose last resources key does not list the directory", false, map[string]string{"kustomization.yaml": "", "kustomization.yml": "resources:\n  - agent-manager\nresources:\n  - apps.yaml\n"}, "kustomization.yml", true, ""},
+		{"two kustomization files", false, map[string]string{"kustomization.yml": "resources:\n  - agent-manager\n"}, "", false, "conflict: multiple kustomization files: directory \"agents\" in giantswarm/fleet contains agents/kustomization.yaml, agents/kustomization.yml: Kustomize refuses a directory with more than one kustomization file, so Flux would apply nothing of it. Keep one, then call again; nothing was written"},
+		{"agent-manager's directory with a kustomization.yml", false, map[string]string{"agent-manager/kustomization.yaml": "", "agent-manager/kustomization.yml": "resources:\n  - agent.yaml\n  - gitops.yaml\n"}, "agent-manager/kustomization.yml", true, ""},
+		{"a public path's kustomization.yml without the directory", true, map[string]string{"kustomization.yaml": "", "kustomization.yml": "resources: []\n"}, "kustomization.yml", true, ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			setup := func(t *testing.T) (*fixture, *commit.Fake, context.Context) { return gitOpsFixture(t, true) }
+			setup := func(t *testing.T) (*fixture, *forgetest.Remote, context.Context) { return gitOpsFixture(t, true) }
 			repo, target := fleetRepo, "agents"
 			spec := Spec{Name: "sre", ModelConfig: "default-model-config", Toolset: []string{"preset:read-only"}, WriteOptions: WriteOptions{Mode: ModeCommit}}
 			if tc.public {
@@ -739,8 +741,18 @@ func TestCommitChecksATargetPathWithAKustomizationFileOfAnotherName(t *testing.T
 			require.Len(t, fake.PullRequests(), 1)
 			head := fake.Files(repo, fake.PullRequests()[0].Head)
 			assert.Equal(t, res.Manifests.HelmRelease, string(head[target+"/agent-manager/sre.yaml"]))
-			assert.Equal(t, string(base[target+"/kustomization.yml"]), string(head[target+"/kustomization.yml"]), "the kustomization.yml stays as it is")
-			assert.NotContains(t, head, target+"/kustomization.yaml", "no second kustomization file")
+			p := target + "/" + tc.kustomization
+			listed, err := layout.Resources(head[p])
+			require.NoError(t, err)
+			entry := "agent-manager"
+			if path.Dir(tc.kustomization) == "agent-manager" {
+				entry = "sre.yaml"
+			}
+			assert.True(t, slices.ContainsFunc(listed, func(r string) bool { return path.Clean(r) == entry }), "%s lists %s as Kustomize reads it", p, entry)
+			if !tc.edited {
+				assert.Equal(t, string(base[p]), string(head[p]), "%s stays as it is", p)
+			}
+			assert.NotContains(t, head, path.Join(path.Dir(p), "kustomization.yaml"), "no second kustomization file")
 		})
 	}
 }
@@ -1136,14 +1148,14 @@ func TestCommitKeepsTheGrantRequiredApp(t *testing.T) {
 func TestGitHubRefusalNamesWhatRenewsTheToken(t *testing.T) {
 	granted := &GitHubUserAccessToken{Login: "alice", Token: "granted", App: "manager-app"}
 
-	err := GitHubRefusal(granted, &commit.AuthError{Op: "create branch", Status: 401})
+	err := GitHubRefusal(granted, &forge.AuthError{Op: "create branch", Status: 401})
 	grant, isGrant := errors.AsType[*GrantRequiredError](err)
 	require.True(t, isGrant)
 	require.Equal(t, "manager-app", grant.App)
 	require.Contains(t, grant.Reason, "core_auth_login app=manager-app")
 	require.NotContains(t, err.Error(), "server=agent-manager")
 
-	err = GitHubRefusal(granted, &commit.AuthError{Op: "open pull request", Status: 403})
+	err = GitHubRefusal(granted, &forge.AuthError{Op: "open pull request", Status: 403})
 	require.ErrorIs(t, err, ErrForbidden)
 	require.NotErrorIs(t, err, ErrAuthRequired)
 	require.ErrorContains(t, err, "manager-app")
@@ -1156,10 +1168,10 @@ func TestGitHubRefusalNamesWhatRenewsTheToken(t *testing.T) {
 // for no sign-in and no push access. A 401 on it still asks for the grant.
 func TestAReadRefusedWith403NamesTheAppsPermissions(t *testing.T) {
 	granted := &GitHubUserAccessToken{Login: "alice", Token: "granted", App: "manager-app"}
-	reads := []string{commit.OpStatus, commit.OpHead, commit.OpReadFile, commit.OpListFiles, commit.OpFindPullRequest, commit.OpFindByPrefix, commit.OpMergedFiles}
+	reads := []string{forge.OpStatus, forge.OpHead, forge.OpReadFile, forge.OpListFiles, forge.OpFindPullRequest, forge.OpFindByPrefix, forge.OpMergedFiles}
 	for _, op := range reads {
 		t.Run(op, func(t *testing.T) {
-			err := GitHubRefusal(granted, &commit.AuthError{Op: op, Status: http.StatusForbidden})
+			err := GitHubRefusal(granted, &forge.AuthError{Op: op, Status: http.StatusForbidden})
 			require.ErrorIs(t, err, ErrForbidden)
 			require.NotErrorIs(t, err, ErrAuthRequired)
 			_, isGrant := errors.AsType[*GrantRequiredError](err)
@@ -1172,10 +1184,10 @@ func TestAReadRefusedWith403NamesTheAppsPermissions(t *testing.T) {
 		})
 	}
 
-	err := GitHubRefusal(granted, &commit.AuthError{Op: commit.OpStatus, Status: http.StatusUnauthorized})
+	err := GitHubRefusal(granted, &forge.AuthError{Op: forge.OpStatus, Status: http.StatusUnauthorized})
 	_, isGrant := errors.AsType[*GrantRequiredError](err)
 	require.True(t, isGrant)
-	err = GitHubRefusal(granted, &commit.AuthError{Op: commit.OpCommit, Status: http.StatusForbidden})
+	err = GitHubRefusal(granted, &forge.AuthError{Op: forge.OpCommit, Status: http.StatusForbidden})
 	require.ErrorIs(t, err, ErrForbidden, "a write refused with 403 names what the App and the person lack")
 }
 
