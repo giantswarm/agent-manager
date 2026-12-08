@@ -52,6 +52,9 @@ spec:
             {{- with .Values.kagent.additionalNamespaces }}
             - --managed-namespaces={{ join "," . }}
             {{- end }}
+            {{- with .Values.platformEditors }}
+            - {{ printf "--platform-editors=%s" (toJson .) | quote }}
+            {{- end }}
             - --kagent-api-version={{ .Values.kagent.apiVersion }}
             - --harness-name={{ .Values.harness.name }}
             {{- with .Values.harness.egress }}
