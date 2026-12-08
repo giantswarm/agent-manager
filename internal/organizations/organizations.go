@@ -77,8 +77,8 @@ var rbacGVR = schema.GroupVersionResource{Group: "rbac.authorization.k8s.io", Ve
 // Config is what the tools need besides the caller's client.
 type Config struct {
 	PlatformNamespace string
-	// CredentialAPI opens the operations in which a person enters or allows
-	// a credential; nil: a write that needs one is refused.
+	// CredentialAPI opens the operations in which a person enters a
+	// credential; nil: a write that needs one is refused.
 	CredentialAPI *client.Client
 	// Namespaces finds the organization namespaces with the ServiceAccount.
 	Namespaces *Namespaces

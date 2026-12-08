@@ -95,7 +95,7 @@ func TestCommitModeCreateRefusesAFileAddedBeforeTheBranch(t *testing.T) {
 					remote.Fake = fake
 					return remote
 				})
-				seedUsableSecret(t, fixture, subject.secret, subject.key, subject.sent...)
+				seedSecret(t, fixture, subject.secret, subject.key)
 				arguments := map[string]any{"mode": "commit", "create": scenario.create}
 				for key, value := range subject.arguments {
 					arguments[key] = value
@@ -132,7 +132,7 @@ func TestCommitModeContentWriteChecksTheKustomizationFilesOfTheCutBranch(t *test
 		remote.Fake = fake
 		return remote
 	})
-	seedUsableSecret(t, fixture, subject.secret, subject.key, subject.sent...)
+	seedSecret(t, fixture, subject.secret, subject.key)
 	arguments := map[string]any{"mode": "commit", "create": true}
 	for key, value := range subject.arguments {
 		arguments[key] = value
@@ -203,7 +203,7 @@ func TestCommitModeWriteAfterAnEndedPullRequestUsesANewBranch(t *testing.T) {
 			}
 			t.Run(name, func(t *testing.T) {
 				fixture, forge := commitFixture(t, nil)
-				seedUsableSecret(t, fixture, subject.secret, subject.key, subject.sent...)
+				seedSecret(t, fixture, subject.secret, subject.key)
 				arguments := map[string]any{"mode": "commit", "create": true}
 				for key, value := range subject.arguments {
 					arguments[key] = value
@@ -295,7 +295,7 @@ func TestCommitModeWriteIsRefusedWhileAPullRequestOfTheObjectIsOpen(t *testing.T
 			}
 			t.Run(name, func(t *testing.T) {
 				fixture, forge := commitFixture(t, nil)
-				seedUsableSecret(t, fixture, subject.secret, subject.key, subject.sent...)
+				seedSecret(t, fixture, subject.secret, subject.key)
 				arguments := map[string]any{"mode": "commit", "create": true}
 				for key, value := range subject.arguments {
 					arguments[key] = value

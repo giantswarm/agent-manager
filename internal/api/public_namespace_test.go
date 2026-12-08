@@ -220,7 +220,6 @@ func TestPublicReachesThePublicNamespaceOnEveryTool(t *testing.T) {
 	for _, tool := range names {
 		t.Run(tool, func(t *testing.T) {
 			f := newPublicFixture(t, model("claude", false), in(model("claude", false), pubNS), gh, in(gh, pubNS), claudeSecret.DeepCopy())
-			ensureDestinationLists(t, f)
 			ctrl := withSessionTools(t, f)
 			createSRE(t, f)
 			clearActions(f)

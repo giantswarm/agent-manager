@@ -206,7 +206,6 @@ func TestEveryPublicWriteInCommitModeLandsInThePublicPath(t *testing.T) {
 				objs = append(objs, o.DeepCopyObject())
 			}
 			f, fake := publicCommitFixture(t, base, objs...)
-			seedList(t, f.dyn, pubNS, map[string]any{})
 			applyPublicAgent(t, f)
 			clearActions(f)
 			args := map[string]any{"organization": "payments", "public": true, "mode": "commit"}
@@ -225,7 +224,7 @@ func TestEveryPublicWriteInCommitModeLandsInThePublicPath(t *testing.T) {
 				f.credentials.save(t, f.dyn, "synthetic-credential")
 				text, isErr = f.call(t, tc.tool, args)
 				require.False(t, isErr, text)
-				assert.Contains(t, commitFiles(t, text), publicPath+"/destinations.yaml")
+				assert.NotContains(t, commitFiles(t, text), publicPath+"/destinations.yaml")
 			}
 			for _, p := range commitFiles(t, text) {
 				assert.True(t, strings.HasPrefix(p, publicPath+"/"), "commit.files names %s, outside the public path", p)
@@ -361,8 +360,6 @@ func TestAPublicConsumerDoesNotStopAPrivateCredentialSave(t *testing.T) {
 		publicKustomization:                     []byte("resources:\n  - remotemcpserver-gh.yaml\n"),
 		publicPath + "/remotemcpserver-gh.yaml": ghFile,
 	})
-
-	seedList(t, f.dyn, orgNS, map[string]any{})
 
 	prepareModelOperation(t, f, map[string]any{"mode": "commit"})
 	f.credentials.save(t, f.dyn, "synthetic-credential")

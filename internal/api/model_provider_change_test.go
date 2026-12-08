@@ -99,7 +99,7 @@ func TestSetModelProviderChangeWithANewSecret(t *testing.T) {
 	prepareModelOperation(t, fixture, change)
 	require.Equal(t, "Anthropic", liveModelField(t, fixture, "provider"))
 	require.Zero(t, consumerWrites(fixture))
-	require.Equal(t, []client.Consumer{{Kind: "ModelConfig", Name: "claude", Destinations: []string{"provider:OpenAI"}}}, fixture.credentials.opened[0].Consumers)
+	require.Equal(t, []client.Consumer{{Kind: "ModelConfig", Name: "claude"}}, fixture.credentials.opened[0].Consumers)
 
 	operation := fixture.credentials.save(t, fixture.dyn, "openai-value")
 	text, failed := fixture.call(t, ToolSetOrganizationModel, modelArguments(change))

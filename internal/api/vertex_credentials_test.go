@@ -227,7 +227,7 @@ func TestInstallationModelKeyIsRefusedWhereCredentialAPIDoesNotServeTheNamespace
 		configuration.Namespaces = nil
 		configuration.PlatformNamespace = "kagent"
 	})
-	fixture.credentials.notServed = map[string]bool{"kagent": true}
+	fixture.credentials.unbound = map[string]bool{"kagent": true}
 	text, failed := fixture.call(t, ToolSetOrganizationModel, modelArguments(map[string]any{"organization": "", "provider": "GeminiVertexAI", "projectID": "vertex-test", "location": "global"}))
 	require.True(t, failed, text)
 	require.True(t, strings.HasPrefix(text, "unsupported:"), text)
@@ -341,7 +341,6 @@ func TestInstallationKeylessModelProviderChangeAsksForACredential(t *testing.T) 
 		configuration.Namespaces = nil
 		configuration.PlatformNamespace = "kagent"
 	}, keyless)
-	ensureDestinationLists(t, fixture)
 
 	answer, failed := fixture.call(t, ToolSetOrganizationModel, map[string]any{"name": "local", "displayName": "Local model"})
 	require.False(t, failed, answer)
@@ -408,7 +407,6 @@ func TestKeylessEditsOpenAFormOutsideInstallationModels(t *testing.T) {
 					configuration.PlatformNamespace = "kagent"
 				}
 			}, keylessModel(test.namespace, test.provider))
-			ensureDestinationLists(t, fixture)
 			args := map[string]any{"name": "claude", "displayName": "Edited"}
 			if test.namespace == orgNS {
 				args["organization"] = "payments"
@@ -455,7 +453,7 @@ func TestVertexProjectChangeKeepsTheCredential(t *testing.T) {
 // it uses that credential as any model does: no operation opens.
 func TestNewVertexModelOnAnExistingSecretUsesIt(t *testing.T) {
 	fixture := newOrgFixture(t)
-	seedUsableSecret(t, fixture, "tenant-credential-shared", "GOOGLE_APPLICATION_CREDENTIALS", "provider:GeminiVertexAI")
+	seedSecret(t, fixture, "tenant-credential-shared", "GOOGLE_APPLICATION_CREDENTIALS")
 	arguments := modelArguments(map[string]any{"provider": "GeminiVertexAI", "projectID": "vertex-test", "location": "europe-west1", "credentialSecret": "tenant-credential-shared"}) // #nosec G101 -- a Secret name, no value.
 	answer, failed := fixture.call(t, ToolSetOrganizationModel, arguments)
 	require.False(t, failed, answer)
