@@ -11,7 +11,7 @@ require (
 	github.com/giantswarm/agent-platform-operator v0.7.5
 	github.com/giantswarm/gitops-commit v0.13.0
 	github.com/giantswarm/mcp-oauth v1.30.0
-	github.com/giantswarm/mcp-toolkit v0.18.0
+	github.com/giantswarm/mcp-toolkit v0.19.1
 	github.com/giantswarm/mcp-toolkit/k8s v0.1.1
 	github.com/giantswarm/mcp-toolkit/telemetry v0.2.1
 	// The commit of organization-operator's v2.3.0 tag: its module path has no /v2 (giantswarm/giantswarm#39492).
