@@ -1315,6 +1315,54 @@ fields) are dropped from the HelmRelease, and everything else (`agent.*`,
 `labels`, `annotations`) is kept. A skill reference that cannot be resolved
 (a private repository without a token) leaves the release pending.
 
+### Moved connectors
+
+When an installation moves connectors (muster `MCPServer`s) from muster's
+namespace to `public-agents`, muster keys each one `public-agents/<name>` and
+exposes its tools as `x_public-agents_<prefix>_<tool>` in place of
+`x_<prefix>_<tool>`, with no alias for the old names. `--moved-connectors`
+(`AGENT_MANAGER_MIGRATE_MOVED_CONNECTORS`) names them, comma-separated: each
+`<name>`, or `<name>=<toolPrefix>` for a connector whose `spec.toolPrefix` is
+not its name (`github,pagerduty=pd`). An empty or malformed entry fails the
+run before it reads anything. With it, the selectors that name a moved
+connector in the `tools` and `toolset` of every release the run reads, the
+organization namespaces' included, are renamed; every other selector and
+value stays:
+
+| Before | After |
+|---|---|
+| `server:<name>` | `server:public-agents/<name>` |
+| `tool:x_<prefix>_<tool>` | `tool:x_public-agents_<prefix>_<tool>` |
+
+A `tools` entry keeps its setting. A new name the list carries already is
+listed once; with two settings the release fails and is left as it is. A tool
+selector is taken for a moved connector when its name starts with
+`x_<prefix>_`: the run cannot tell another server's prefix from a tool name,
+so a tool of a server that stays in muster's namespace and whose prefix
+starts with a moved connector's prefix and `_` (`github_enterprise` beside a
+moved `github`) is renamed too. A dry run lists every rename in
+`changes.toolSelectors` and in the diffs; review them before the move change
+applies them.
+
+The rename runs on whichever path the target range picks, beside its rewrite.
+A release whose values are on the target major already is renamed whatever its
+chart source, its siblings or the registry say (the new selectors render
+alike under every chart major), and a GitOps-owned, external or platform
+release gets the diff (`changes.toolSelectors` lists each rename). Such a diff
+is named in the namespace's `warnings` and holds neither the phase nor an
+organization's ready mark. A release that also moves to the target major's
+values is held, written or diffed as its path says, with the rename in the
+same write or diff. A
+release with `spec.valuesFrom` on the 2.x → 3.x path is not renamed: its
+warnings say what to rename by hand.
+
+Run it as a dry run before the move, for the diffs the move change applies in
+git, and as a writing run after it; a second run changes nothing. Without the
+flag no selector is renamed. Give it the installation's own target range and
+namespace flags, as its Job has them: `--organization-namespaces auto` reads
+the organization namespaces on the 2.x → 3.x path only, and the default
+`--agent-chart-semver 2.x` picks the 1.x → 2.x path.
+
 ### The phases
 
 1. **Expand.** Every release's rewrite is computed and validated against the
@@ -1385,6 +1433,7 @@ releases:
       removed: ["extraTools[1].agent.isolation"]
       renamed: ["extraTools[1].agent -> extraTools[1].subAgent"]
       set: ["agent.harness=claude"]                         # 0.x -> 1.x also: skills, driftIgnoreRemoved
+      toolSelectors: ["tools: server:github -> server:public-agents/github"]   # --moved-connectors
     warnings:                      # what the write does not wait for
       - "sub-agent templateRef \"helper\" names no agenttemplates.api.kagent.dev in namespace kagent; …"
     template: {name: lead, exists: true, verdict: ready, summary: "…"}  # wait phase: the Agent (2.x) or AgentTemplate (1.x)
