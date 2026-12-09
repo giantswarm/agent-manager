@@ -9,11 +9,11 @@ require (
 	github.com/a2aproject/a2a-go/v2 v2.9.0
 	// The release candidate with the Organization kind (giantswarm/agent-platform-operator#69).
 	github.com/giantswarm/agent-platform-operator v0.7.5
-	github.com/giantswarm/gitops-commit v0.18.0
+	github.com/giantswarm/gitops-commit v0.18.1
 	github.com/giantswarm/mcp-oauth v1.30.0
 	github.com/giantswarm/mcp-toolkit v0.19.1
 	github.com/giantswarm/mcp-toolkit/k8s v0.1.1
-	github.com/giantswarm/mcp-toolkit/telemetry v0.2.1
+	github.com/giantswarm/mcp-toolkit/telemetry v0.3.0
 	// The commit of organization-operator's v2.3.0 tag: its module path has no /v2 (giantswarm/giantswarm#39492).
 	github.com/giantswarm/organization-operator v1.6.5-0.20261204084741-0bc8135f9b8d
 	github.com/go-jose/go-jose/v4 v4.1.9
@@ -34,7 +34,7 @@ require (
 	go.opentelemetry.io/otel/sdk/metric v1.48.0
 	go.opentelemetry.io/otel/trace v1.48.0
 	go.yaml.in/yaml/v2 v2.4.5
-	golang.org/x/net v0.63.0
+	golang.org/x/net v0.64.0
 	golang.org/x/sync v0.25.0
 	golang.org/x/text v0.44.0
 	google.golang.org/grpc v1.85.0
