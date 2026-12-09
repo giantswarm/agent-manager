@@ -1736,7 +1736,7 @@ func (s *Service) createCommit(ctx context.Context, st *site, spec Spec, values 
 	if err != nil {
 		return nil, err
 	}
-	loc, named, err := s.namespaceLocation(ctx, st, spec.WriteOptions)
+	loc, named, err := s.namespaceLocation(ctx, st, spec.WriteOptions, newAgentWay)
 	if err != nil {
 		return nil, err
 	}

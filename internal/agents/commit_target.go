@@ -169,9 +169,60 @@ func (s *Service) noNamedTarget(ctx context.Context, st *site, org OrganizationN
 	return noOrganizationPath(org, st.fluxNS, namedTargetNeeds(st.fluxNS)), nil
 }
 
-// targetLocation is the commit location of t, a target the resolver found.
+// targetLocation is the commit location of t, a target the resolver found,
+// with what its Kustomization, as the resolver read it (Controller.Object),
+// does to the files there: whether it prunes, and whether it substitutes from
+// ConfigMaps or Secrets (substitutesFrom).
 func targetLocation(t target.Target) commitLocation {
-	return commitLocation{Location: t.Location, kustomization: t.Controller.Object.GetNamespace() + "/" + t.Controller.Object.GetName(), prune: t.Controller.Prunes}
+	ks := t.Controller.Object
+	return commitLocation{Location: t.Location, kustomization: ks.GetNamespace() + "/" + ks.GetName(), prune: t.Controller.Prunes, substitutesFrom: substitutesFrom(ks)}
+}
+
+// substitutesFrom reports whether the Flux Kustomization ks fills ${...} in
+// the files it applies from ConfigMaps or Secrets: whether it sets
+// spec.postBuild.substituteFrom. It fails closed: anything there but nothing,
+// null or an empty list counts, and so does a spec or postBuild that is no
+// map. Inline spec.postBuild.substitute values are the Kustomization's own
+// and do not count.
+func substitutesFrom(ks *unstructured.Unstructured) bool {
+	value, found, err := unstructured.NestedFieldNoCopy(ks.Object, "spec", "postBuild", "substituteFrom")
+	switch {
+	case err != nil:
+		return true
+	case !found || value == nil:
+		return false
+	}
+	list, ok := value.([]any)
+	return !ok || len(list) > 0
+}
+
+// The ways out of a substitution refusal besides removing the field: for a
+// new agent, and for an agent that exists (update_agent, update_agent_access,
+// set_agent_approval, and the target of move_agent). Mode apply writes a new
+// agent live; it refuses a release that Flux applies (gitOpsRefusal), and so
+// the move of one.
+const (
+	newAgentWay = "create the agent in a namespace whose agents another Kustomization applies, or use mode apply"
+	agentWay    = "move the agent to a namespace whose agents another Kustomization applies"
+)
+
+// substitution refuses a write in mode commit that adds or rewrites an
+// agent's file in loc, its target, where the Kustomization of loc substitutes
+// from ConfigMaps or Secrets (substitutesFrom): Flux fills each ${...} in the
+// files it applies from them, and the person may not be able to read them
+// (giantswarm/connector-manager#22). way is the way out besides removing the
+// field. The refusal is no answer in which agent-manager finds no target
+// (noTargetError): the writes run it on the target that commitTarget
+// answers, so a target that the caller names does not take its place. A
+// target that the caller names where agent-manager finds none, and an
+// organization's content path or public path found without its
+// Kustomization (contentLocation), carry no Kustomization and are not
+// refused.
+func substitution(loc commitLocation, way string) error {
+	if !loc.substitutesFrom {
+		return nil
+	}
+	return invalidf("the agent's file goes to %s, which the Flux Kustomization %s applies, and that Kustomization sets spec.postBuild.substituteFrom: Flux fills each ${...} in the files it applies with values from ConfigMaps or Secrets that you may not be able to read. Remove spec.postBuild.substituteFrom from that Kustomization, or %s; nothing was written", loc.describe(), loc.kustomization, way)
 }
 
 // sourceRefusalError refuses an object that a Kustomization lists and applies

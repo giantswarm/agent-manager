@@ -1089,6 +1089,8 @@ func TestCommitWritesRefuseAReleaseFileOfMoreThanOneDocument(t *testing.T) {
 	} {
 		t.Run(tc.tool, func(t *testing.T) {
 			a, fake := listedAgentFixture(t)
+			// A move finds its target before it reads the source's file.
+			withTenant(t, a, fake)
 			ctx := dana(t)
 			release := fake.Files(fleetRepo, "main")[file]
 			require.NotEmpty(t, release)

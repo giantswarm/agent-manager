@@ -126,6 +126,11 @@ type commitLocation struct {
 	// (decodeRelease).
 	targetNamespace string
 	applied         []string
+	// substitutesFrom: the Kustomization of the target sets
+	// spec.postBuild.substituteFrom (substitutesFrom), as the resolver read it
+	// where it found the target (targetLocation). A write that adds or
+	// rewrites an agent's file here is refused (substitution).
+	substitutesFrom bool
 }
 
 func (l commitLocation) directory() layout.Directory {
@@ -239,9 +244,12 @@ func (s *Service) ownerLocation(ctx context.Context, st *site, obj *unstructured
 // source that gives no commit target (sourceRefusalError): the new agent is
 // not that object, so the search goes on (namespaceOwner), and where nothing
 // else gives a target the caller's target is taken, and without one the
-// answer refuses, naming that source.
-func (s *Service) namespaceLocation(ctx context.Context, st *site, w WriteOptions) (commitLocation, bool, error) {
-	return commitTarget(w, func() (commitLocation, error) {
+// answer refuses, naming that source. A target whose Kustomization
+// substitutes from ConfigMaps or Secrets is refused, with way as the way out
+// besides removing that field (substitution), also where the caller names
+// it: commitTarget answers the found target then.
+func (s *Service) namespaceLocation(ctx context.Context, st *site, w WriteOptions, way string) (commitLocation, bool, error) {
+	loc, named, err := commitTarget(w, func() (commitLocation, error) {
 		loc, err := s.namespaceOwner(ctx, st)
 		var source sourceRefusalError
 		if errors.As(err, &source) {
@@ -249,6 +257,13 @@ func (s *Service) namespaceLocation(ctx context.Context, st *site, w WriteOption
 		}
 		return loc, err
 	})
+	if err == nil {
+		err = substitution(loc, way)
+	}
+	if err != nil {
+		return commitLocation{}, false, err
+	}
+	return loc, named, nil
 }
 
 // namespaceOwner is the target that agent-manager finds for a new agent of
@@ -460,29 +475,68 @@ func (s *Service) releaseLocation(ctx context.Context, st *site, hr *unstructure
 // release of the site: its target (releaseLocation, with the rules of
 // siteCommit), with what withKustomization reads of its Kustomization, which
 // the check of hr's file needs (decodeRelease). The writes that start from
-// hr's file (releaseInGit) and the delete that removes it (deleteCommit) find
-// their target this one way.
+// hr's file (releaseInGit), the move that takes it from its source
+// (planMoveCommit) and the delete that removes it (deleteCommit) find their
+// target this one way (releaseTarget).
 func (s *Service) releaseCommit(ctx context.Context, st *site, hr *unstructured.Unstructured, w WriteOptions) (*agentCommit, error) {
-	org, err := s.organizationPath(ctx, st)
+	loc, org, named, err := s.releaseTarget(ctx, st, hr, w, removeFile)
 	if err != nil {
-		return nil, err
-	}
-	loc, named, err := s.releaseLocation(ctx, st, hr, w)
-	if err != nil {
-		return nil, err
-	}
-	if loc, err = s.withKustomization(ctx, st, loc); err != nil {
 		return nil, err
 	}
 	return s.siteCommit(ctx, st, loc, org, named)
 }
 
-// releaseInGit is where a write in mode commit of hr, an existing release of
-// the site, lands (releaseCommit), and what it starts from: the commit, the
-// path of hr's file, and spec.values of that file on the base branch
-// (releaseFileValues).
+// fileChange is what a write in mode commit does to the file of an existing
+// release in git.
+type fileChange bool
+
+const (
+	// rewriteFile: update_agent, update_agent_access and set_agent_approval
+	// write the file anew.
+	rewriteFile fileChange = true
+	// removeFile: delete_agent, and move_agent at its source, remove it.
+	removeFile fileChange = false
+)
+
+// releaseTarget is the part of releaseCommit that reads the clusters alone,
+// before siteCommit reaches GitHub: the organization's path of the site
+// (organizationPath), the target of hr (releaseLocation) and what
+// withKustomization reads of its Kustomization. change is what the write
+// does to hr's file there. A write that rewrites it is refused where the
+// Kustomization of its target substitutes from ConfigMaps or Secrets
+// (substitution), also where the caller names that target (commitTarget
+// answers the found target then). A removal is not: it writes no text of the
+// person into git, and a refusal would keep the agent there.
+func (s *Service) releaseTarget(ctx context.Context, st *site, hr *unstructured.Unstructured, w WriteOptions, change fileChange) (commitLocation, *OrganizationNamespace, bool, error) {
+	org, err := s.organizationPath(ctx, st)
+	if err != nil {
+		return commitLocation{}, nil, false, err
+	}
+	loc, named, err := s.releaseLocation(ctx, st, hr, w)
+	if err != nil {
+		return commitLocation{}, nil, false, err
+	}
+	if change == rewriteFile {
+		if err := substitution(loc, agentWay); err != nil {
+			return commitLocation{}, nil, false, err
+		}
+	}
+	if loc, err = s.withKustomization(ctx, st, loc); err != nil {
+		return commitLocation{}, nil, false, err
+	}
+	return loc, org, named, nil
+}
+
+// releaseInGit is where a write in mode commit that rewrites the file of hr,
+// an existing release of the site, lands (releaseTarget), and what it starts
+// from: the commit, the path of hr's file, and spec.values of that file on
+// the base branch (releaseFileValues).
 func (s *Service) releaseInGit(ctx context.Context, st *site, hr *unstructured.Unstructured, w WriteOptions) (*agentCommit, string, map[string]any, error) {
-	c, err := s.releaseCommit(ctx, st, hr, w)
+	loc, org, named, err := s.releaseTarget(ctx, st, hr, w, rewriteFile)
+	if err != nil {
+		return nil, "", nil, err
+	}
+	c, err := s.siteCommit(ctx, st, loc, org, named)
 	if err != nil {
 		return nil, "", nil, err
 	}

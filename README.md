@@ -609,7 +609,19 @@ standard manifests a kubectl or GitOps user would apply, returns them on
   moves objects elsewhere. Where agent-manager finds a target, the caller's must be the
   same repository, branch and path, and another is refused (`conflict`) with
   the found target named; so a caller cannot move the files of a release that
-  a Kustomization lists. In an organization's namespace a target that the
+  a Kustomization lists. A write of an agent's file (`create_agent`,
+  `update_agent`, `update_agent_access`, `set_agent_approval`, and the target
+  of `move_agent`) into the directory of a Kustomization that agent-manager
+  finds and that sets `spec.postBuild.substituteFrom` is refused
+  (`invalid_request`, also where the caller names that directory), before
+  agent-manager uses the caller's GitHub grant or reads the target
+  repository: Flux would fill each `${...}` in the file with values from
+  ConfigMaps or Secrets that the caller may not be able to read. The answer
+  names the Kustomization. Inline `spec.postBuild.substitute` values are
+  allowed, and `delete_agent` and the source of `move_agent`, which remove a
+  file, are not refused. A target that the caller names where agent-manager
+  finds none, and an organization's content path found without its
+  Kustomization, are not checked. In an organization's namespace a target that the
   caller names, where agent-manager finds none, must be the organization's
   content path (in its public namespace, its public path), and another is
   refused (`invalid_request`); the answers that ask for a target name that
