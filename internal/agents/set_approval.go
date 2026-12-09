@@ -95,7 +95,7 @@ func (s *Service) SetApproval(ctx context.Context, in SetApproval) (*SetApproval
 	if mode == ModeCommit {
 		// The save starts from the release's file in git (Update), so the
 		// list it changes is that file's.
-		if _, _, values, err = s.releaseInGit(ctx, st, hr, in.WriteOptions, rewriteFile); err != nil {
+		if _, _, values, err = s.releaseInGit(ctx, st, hr, in.WriteOptions); err != nil {
 			return nil, err
 		}
 	}

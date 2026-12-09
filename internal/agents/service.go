@@ -2092,7 +2092,7 @@ func (s *Service) update(ctx context.Context, st *site, upd Update) (*UpdateResu
 	var c *agentCommit
 	var file string
 	if upd.Mode == ModeCommit {
-		if c, file, current, err = s.releaseInGit(ctx, st, hr, upd.WriteOptions, rewriteFile); err != nil {
+		if c, file, current, err = s.releaseInGit(ctx, st, hr, upd.WriteOptions); err != nil {
 			return nil, err
 		}
 	}

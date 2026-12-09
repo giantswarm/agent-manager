@@ -394,10 +394,11 @@ type moveInGit struct {
 }
 
 // planMoveCommit is the part of Move in mode commit that reads git before
-// anything is checked: the target's directory, found as for a create
-// (namespaceLocation), then the source's release file in git (releaseInGit),
-// each with the rules of every write of a public namespace: its public path
-// alone, and a content path with a kustomization file; the
+// anything is checked: the source's release file in git (releaseTarget, then
+// its file), and the target's directory, found as for a create
+// (namespaceLocation) before GitHub is reached, each with the rules of every
+// write of a public namespace: its public path alone, and a content path
+// with a kustomization file; the
 // target's file is named after the agent, name. In mode
 // commit git is the source of an agent's values: the move writes the values
 // of the source's file, also when they differ from the live release's (a
@@ -411,10 +412,14 @@ func (s *Service) planMoveCommit(ctx context.Context, from, to *site, name strin
 	if err := s.requireOwnFile(to.releaseName(name)); err != nil {
 		return nil, err
 	}
-	// The target is found from the clusters alone, before GitHub is reached
-	// for the source's file: a target whose Kustomization substitutes from
-	// ConfigMaps or Secrets is refused there (substitution). The source's file
-	// is removed, which is not refused.
+	// Both targets are found from the clusters alone, the source's first,
+	// before GitHub is reached for the source's file: a target whose
+	// Kustomization substitutes from ConfigMaps or Secrets is refused
+	// (substitution). The source's file is removed, which is not refused.
+	sourceLoc, fromOrg, _, err := s.releaseTarget(ctx, from, hr, WriteOptions{}, removeFile)
+	if err != nil {
+		return nil, err
+	}
 	toOrg, err := s.organizationPath(ctx, to)
 	if err != nil {
 		return nil, err
@@ -423,7 +428,11 @@ func (s *Service) planMoveCommit(ctx context.Context, from, to *site, name strin
 	if err != nil {
 		return nil, err
 	}
-	drop, sourceFile, values, err := s.releaseInGit(ctx, from, hr, WriteOptions{}, removeFile)
+	drop, err := s.siteCommit(ctx, from, sourceLoc, fromOrg, false)
+	if err != nil {
+		return nil, err
+	}
+	sourceFile, values, err := drop.releaseFileValues(ctx, hr)
 	if err != nil {
 		return nil, err
 	}

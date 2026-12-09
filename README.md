@@ -614,7 +614,8 @@ standard manifests a kubectl or GitOps user would apply, returns them on
   of `move_agent`) into the directory of a Kustomization that agent-manager
   finds and that sets `spec.postBuild.substituteFrom` is refused
   (`invalid_request`, also where the caller names that directory), before
-  GitHub is reached: Flux would fill each `${...}` in the file with values from
+  agent-manager uses the caller's GitHub grant or reads the target
+  repository: Flux would fill each `${...}` in the file with values from
   ConfigMaps or Secrets that the caller may not be able to read. The answer
   names the Kustomization. Inline `spec.postBuild.substitute` values are
   allowed, and `delete_agent` and the source of `move_agent`, which remove a

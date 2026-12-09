@@ -140,6 +140,20 @@ func TestAWriteIntoAKustomizationThatSubstitutesFromConfigMapsOrSecretsIsRefused
 	}
 }
 
+// A move in mode commit of a live agent keeps its own answer, use mode apply,
+// where the target's Kustomization substitutes from ConfigMaps or Secrets:
+// mode apply moves that agent, so the source is checked before the target.
+func TestAMoveOfALiveAgentIntoAKustomizationThatSubstitutesNamesModeApply(t *testing.T) {
+	a, fake := listedAgentFixture(t)
+	withTenant(t, a, fake)
+	setPostBuild(t, a.fixture, "tenants", substitutesFromASecret)
+	untouched(t, a.fixture)
+	_, err := a.svc.Move(dana(t), Move{Name: "verifier", From: "kagent", To: "tenant", Mode: ModeCommit})
+	require.ErrorIs(t, err, ErrConflict)
+	assert.Contains(t, err.Error(), "HelmRelease kagent/verifier is not applied from git")
+	assert.Contains(t, err.Error(), "use mode apply")
+}
+
 // Only a spec.postBuild.substituteFrom that reads ConfigMaps or Secrets
 // refuses a write, and any value there but an empty list or null counts.
 // Inline spec.postBuild.substitute values are the Kustomization's own.

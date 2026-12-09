@@ -475,10 +475,15 @@ func (s *Service) releaseLocation(ctx context.Context, st *site, hr *unstructure
 // release of the site: its target (releaseLocation, with the rules of
 // siteCommit), with what withKustomization reads of its Kustomization, which
 // the check of hr's file needs (decodeRelease). The writes that start from
-// hr's file (releaseInGit) and the delete that removes it (deleteCommit) find
-// their target this one way.
+// hr's file (releaseInGit), the move that takes it from its source
+// (planMoveCommit) and the delete that removes it (deleteCommit) find their
+// target this one way (releaseTarget).
 func (s *Service) releaseCommit(ctx context.Context, st *site, hr *unstructured.Unstructured, w WriteOptions) (*agentCommit, error) {
-	return s.releaseCommitFor(ctx, st, hr, w, removeFile)
+	loc, org, named, err := s.releaseTarget(ctx, st, hr, w, removeFile)
+	if err != nil {
+		return nil, err
+	}
+	return s.siteCommit(ctx, st, loc, org, named)
 }
 
 // fileChange is what a write in mode commit does to the file of an existing
@@ -493,38 +498,45 @@ const (
 	removeFile fileChange = false
 )
 
-// releaseCommitFor is releaseCommit for a write that does change, a
-// fileChange, to hr's file. A write that rewrites it is refused where the Kustomization of its
-// target substitutes from ConfigMaps or Secrets (substitution), before GitHub
-// is reached, also where the caller names that target (commitTarget answers
-// the found target then). A removal is not: it writes no text of the person
-// into git, and a refusal would keep the agent there.
-func (s *Service) releaseCommitFor(ctx context.Context, st *site, hr *unstructured.Unstructured, w WriteOptions, change fileChange) (*agentCommit, error) {
+// releaseTarget is the part of releaseCommit that reads the clusters alone,
+// before siteCommit reaches GitHub: the organization's path of the site
+// (organizationPath), the target of hr (releaseLocation) and what
+// withKustomization reads of its Kustomization. change is what the write
+// does to hr's file there. A write that rewrites it is refused where the
+// Kustomization of its target substitutes from ConfigMaps or Secrets
+// (substitution), also where the caller names that target (commitTarget
+// answers the found target then). A removal is not: it writes no text of the
+// person into git, and a refusal would keep the agent there.
+func (s *Service) releaseTarget(ctx context.Context, st *site, hr *unstructured.Unstructured, w WriteOptions, change fileChange) (commitLocation, *OrganizationNamespace, bool, error) {
 	org, err := s.organizationPath(ctx, st)
 	if err != nil {
-		return nil, err
+		return commitLocation{}, nil, false, err
 	}
 	loc, named, err := s.releaseLocation(ctx, st, hr, w)
 	if err != nil {
-		return nil, err
+		return commitLocation{}, nil, false, err
 	}
 	if change == rewriteFile {
 		if err := substitution(loc, agentWay); err != nil {
-			return nil, err
+			return commitLocation{}, nil, false, err
 		}
 	}
 	if loc, err = s.withKustomization(ctx, st, loc); err != nil {
-		return nil, err
+		return commitLocation{}, nil, false, err
 	}
-	return s.siteCommit(ctx, st, loc, org, named)
+	return loc, org, named, nil
 }
 
-// releaseInGit is where a write in mode commit of hr, an existing release of
-// the site, lands (releaseCommitFor, with change), and what it starts from:
-// the commit, the path of hr's file, and spec.values of that file on the base
-// branch (releaseFileValues).
-func (s *Service) releaseInGit(ctx context.Context, st *site, hr *unstructured.Unstructured, w WriteOptions, change fileChange) (*agentCommit, string, map[string]any, error) {
-	c, err := s.releaseCommitFor(ctx, st, hr, w, change)
+// releaseInGit is where a write in mode commit that rewrites the file of hr,
+// an existing release of the site, lands (releaseTarget), and what it starts
+// from: the commit, the path of hr's file, and spec.values of that file on
+// the base branch (releaseFileValues).
+func (s *Service) releaseInGit(ctx context.Context, st *site, hr *unstructured.Unstructured, w WriteOptions) (*agentCommit, string, map[string]any, error) {
+	loc, org, named, err := s.releaseTarget(ctx, st, hr, w, rewriteFile)
+	if err != nil {
+		return nil, "", nil, err
+	}
+	c, err := s.siteCommit(ctx, st, loc, org, named)
 	if err != nil {
 		return nil, "", nil, err
 	}
