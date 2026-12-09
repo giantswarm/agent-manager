@@ -1736,7 +1736,7 @@ func (s *Service) createCommit(ctx context.Context, st *site, spec Spec, values 
 	if err != nil {
 		return nil, err
 	}
-	loc, named, err := s.namespaceLocation(ctx, st, spec.WriteOptions)
+	loc, named, err := s.namespaceLocation(ctx, st, spec.WriteOptions, newAgentWay)
 	if err != nil {
 		return nil, err
 	}
@@ -2092,7 +2092,7 @@ func (s *Service) update(ctx context.Context, st *site, upd Update) (*UpdateResu
 	var c *agentCommit
 	var file string
 	if upd.Mode == ModeCommit {
-		if c, file, current, err = s.releaseInGit(ctx, st, hr, upd.WriteOptions); err != nil {
+		if c, file, current, err = s.releaseInGit(ctx, st, hr, upd.WriteOptions, rewriteFile); err != nil {
 			return nil, err
 		}
 	}
