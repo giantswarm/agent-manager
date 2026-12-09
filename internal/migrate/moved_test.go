@@ -12,23 +12,29 @@ import (
 var movedConnectors = []MovedConnector{{Name: "github"}, {Name: "pagerduty", ToolPrefix: "pd"}}
 
 // movedValues are 3.x values of an agent whose tools name both moved
-// connectors beside selectors no move touches.
+// connectors beside selectors no move touches; it selects github whole and
+// blocks one of its tools.
 func movedValues(name string) map[string]any {
 	return map[string]any{
 		"agent":       map[string]any{"name": name},
 		"modelConfig": map[string]any{"name": "default-model-config"},
 		"tools": []any{
-			"server:github", map[string]any{"tool:x_pd_create_incident": "Ask"}, "server:pagerduty",
+			"server:github", map[string]any{"tool:x_github_delete_repo": "Block"}, map[string]any{"tool:x_pd_create_incident": "Ask"}, "server:pagerduty",
 			"server:kubernetes", "tool:x_pdq_list", "tool:x_kubernetes_get", "preset:read-only", "workflow:triage", "tool:core_mcpserver_list",
 		},
 	}
 }
 
-// movedRenamed are movedValues as muster names the moved connectors' tools.
+// movedRenamed are movedValues as muster names the moved connectors' tools:
+// each old tool name may mean the connector's tool <tool> or <prefix>_<tool>,
+// and the Block and the Ask hold for both.
 func movedRenamed(name string) map[string]any {
 	values := movedValues(name)
 	values["tools"] = []any{
-		"server:public-agents/github", map[string]any{"tool:x_public-agents_pd_create_incident": "Ask"}, "server:public-agents/pagerduty",
+		"server:public-agents/github",
+		map[string]any{"tool:x_public-agents_github_delete_repo": "Block"}, map[string]any{"tool:x_public-agents_github_github_delete_repo": "Block"},
+		map[string]any{"tool:x_public-agents_pd_create_incident": "Ask"}, map[string]any{"tool:x_public-agents_pd_pd_create_incident": "Ask"},
+		"server:public-agents/pagerduty",
 		"server:kubernetes", "tool:x_pdq_list", "tool:x_kubernetes_get", "preset:read-only", "workflow:triage", "tool:core_mcpserver_list",
 	}
 	return values
@@ -73,12 +79,15 @@ func TestMovedConnectorsRenameTheToolSelectors(t *testing.T) {
 	require.Equal(t, ActionRewritten, triage.Action, triage.Reason)
 	require.Equal(t, []string{
 		"tools: server:github -> server:public-agents/github",
+		"tools: tool:x_github_delete_repo -> tool:x_public-agents_github_delete_repo",
+		"tools: tool:x_github_delete_repo -> tool:x_public-agents_github_github_delete_repo",
 		"tools: tool:x_pd_create_incident -> tool:x_public-agents_pd_create_incident",
+		"tools: tool:x_pd_create_incident -> tool:x_public-agents_pd_pd_create_incident",
 		"tools: server:pagerduty -> server:public-agents/pagerduty",
 	}, triage.Changes.ToolSelectors)
 	require.Equal(t, movedRenamed("triage"), c.values(t, kagentNS, "triage"))
 	require.Equal(t, ActionRewritten, rels["kagent/legacy"].Action, rels["kagent/legacy"].Reason)
-	require.Equal(t, []any{"server:public-agents/github", "tool:x_public-agents_github_list_issues", "preset:infrastructure"}, c.values(t, kagentNS, "legacy")["toolset"],
+	require.Equal(t, []any{"server:public-agents/github", "tool:x_public-agents_github_list_issues", "tool:x_public-agents_github_github_list_issues", "preset:infrastructure"}, c.values(t, kagentNS, "legacy")["toolset"],
 		"the toolset is renamed too, and the new name listed by hand already is kept once")
 	vfRel := rels["kagent/vf"]
 	require.Equal(t, ActionUnchanged, vfRel.Action)
@@ -95,10 +104,33 @@ func TestMovedConnectorsRenameTheToolSelectors(t *testing.T) {
 	require.Equal(t, ActionUnchanged, byRelease(res.Reports[0])["kagent/triage"].Action)
 }
 
+// A tool selector of a moved connector gets muster's two names for what it
+// may mean, the connector's tool <tool> and its tool <prefix>_<tool>; the
+// moved connector with the longest prefix it carries owns it, as muster
+// routes it.
+func TestMovedConnectorToolNames(t *testing.T) {
+	moved := []MovedConnector{{Name: "github"}, {Name: "github-enterprise", ToolPrefix: "github_enterprise"}, {Name: "pagerduty", ToolPrefix: "pd"}}
+	for sel, want := range map[string][]any{
+		"tool:x_github_delete_repo":       {"tool:x_public-agents_github_delete_repo", "tool:x_public-agents_github_github_delete_repo"},
+		"tool:x_pd_pd_page":               {"tool:x_public-agents_pd_pd_pd_page"},
+		"tool:x_github_enterprise_list":   {"tool:x_public-agents_github_enterprise_list", "tool:x_public-agents_github_enterprise_github_enterprise_list"},
+		"tool:x_github_":                  {"tool:x_github_"},
+		"tool:x_pdq_list":                 {"tool:x_pdq_list"},
+		"server:github-enterprise":        {"server:public-agents/github-enterprise"},
+		"server:public-agents/github":     {"server:public-agents/github"},
+		"tool:x_public-agents_github_get": {"tool:x_public-agents_github_get"},
+	} {
+		values := map[string]any{"tools": []any{sel}}
+		require.NoError(t, renameMovedTools(values, moved, &ValueChanges{}), sel)
+		require.Equal(t, want, values["tools"], sel)
+	}
+}
+
 // A release git owns is never written: its rename is the diff, in a dry run
 // and in a writing run. It holds neither its siblings, nor the phase, nor an
 // organization's ready mark: the release beside it is renamed although
-// their chart source is git's too.
+// their chart source is git's too. A dry run shows the diff of a release it
+// would write too.
 func TestMovedConnectorsOfAReleaseGitOwns(t *testing.T) {
 	ctx := t.Context()
 	source := gitOpsLabeled(ociRepository(kagentNS, v3Target))
@@ -122,6 +154,8 @@ func TestMovedConnectorsOfAReleaseGitOwns(t *testing.T) {
 	require.Equal(t, ActionRewritten, rels["kagent/hand"].Action)
 	require.Equal(t, "dry run: would be written", rels["kagent/hand"].Reason)
 	require.Contains(t, rels["kagent/hand"].Changes.ToolSelectors, "tools: server:github -> server:public-agents/github")
+	require.Contains(t, rels["kagent/hand"].Diff, "-    - server:github\n")
+	require.Contains(t, rels["kagent/hand"].Diff, "+    - server:public-agents/github\n")
 	require.Empty(t, c.writes(kagentNS), "a dry run writes nothing")
 	require.Equal(t, movedValues("hand"), c.values(t, kagentNS, "hand"))
 
@@ -144,6 +178,47 @@ func TestMovedConnectorsOfAReleaseGitOwns(t *testing.T) {
 	require.Equal(t, "3", ready, "a diff that renames tools only keeps the organization's ready mark")
 }
 
+// A release that still moves to 3.x values keeps the holds of its path: under
+// a chart source git owns it is held, with the rename in its diff. A release
+// on 3.x values is renamed while the registry has no 3.x chart yet.
+func TestMovedConnectorsBesideTheHopsHolds(t *testing.T) {
+	ctx := t.Context()
+	source := gitOpsLabeled(ociRepository(kagentNS, v2Range))
+	c := newCluster(source, listedByFlux(source), helmRelease(kagentNS, "triage", approvalValues(), "2.6.1"))
+	res, err := c.runnerV3(t, Options{Namespaces: []string{kagentNS}, MovedConnectors: movedConnectors}, v3Latest).Run(ctx)
+	require.NoError(t, err)
+	rel := byRelease(res.Reports[0])["kagent/triage"]
+	require.Equal(t, ActionPending, rel.Action)
+	require.Contains(t, rel.Reason, "this run cannot move its chart source")
+	require.Contains(t, rel.Diff, "+    default: Ask\n")
+	require.Contains(t, rel.Diff, "+    - server:public-agents/github\n")
+	require.Equal(t, approvalValues(), c.values(t, kagentNS, "triage"))
+
+	c = newCluster(ociRepository(kagentNS, v3Target), helmRelease(kagentNS, "triage", movedValues("triage"), v3Latest))
+	res, err = c.runnerV3(t, Options{Namespaces: []string{kagentNS}, MovedConnectors: movedConnectors}, "").Run(ctx)
+	require.NoError(t, err)
+	rel = byRelease(res.Reports[0])["kagent/triage"]
+	require.Equal(t, ActionRewritten, rel.Action, rel.Reason)
+	require.Equal(t, movedRenamed("triage"), c.values(t, kagentNS, "triage"))
+}
+
+// On the 1.x -> 2.x path a release with spec.valuesFrom is renamed in
+// spec.values, and its warning names what the run did not read.
+func TestMovedConnectorsOfAValuesFromReleaseOnThe2xPath(t *testing.T) {
+	values := map[string]any{
+		"agent":       map[string]any{"name": "vf"},
+		"modelConfig": map[string]any{"name": "default-model-config"},
+		"toolset":     []any{"server:github"},
+	}
+	c := newCluster(ociRepository(kagentNS, v2Target), valuesFromRelease(kagentNS, "vf", values))
+	res, err := c.runnerV2(t, Options{Namespaces: []string{kagentNS}, MovedConnectors: movedConnectors}, v2Latest).Run(t.Context())
+	require.NoError(t, err)
+	rel := byRelease(res.Reports[0])["kagent/vf"]
+	require.Equal(t, ActionRewritten, rel.Action, rel.Reason)
+	require.Contains(t, strings.Join(rel.Warnings, "\n"), "the tool selectors there are not renamed, only those of spec.values")
+	require.Equal(t, []any{"server:public-agents/github"}, c.values(t, kagentNS, "vf")["toolset"])
+}
+
 // A rename that would list one selector twice with two settings is refused:
 // either setting changes what the agent runs unasked.
 func TestMovedConnectorListedTwiceWithTwoSettingsIsRefused(t *testing.T) {
@@ -156,6 +231,27 @@ func TestMovedConnectorListedTwiceWithTwoSettingsIsRefused(t *testing.T) {
 	require.Equal(t, ActionFailed, rel.Action)
 	require.Contains(t, rel.Reason, "would list server:public-agents/github twice")
 	require.Equal(t, values, c.values(t, kagentNS, "triage"))
+}
+
+// A rename that takes a list over the chart's 8192 bytes of selectors is
+// refused: the chart would not render it.
+func TestMovedConnectorsRenameOverTheInlineLimitIsRefused(t *testing.T) {
+	toolset := []any{"server:github"}
+	size := len("server:github")
+	for size < inlineSelectorBytes-1000 {
+		toolset = append(toolset, "preset:"+strings.Repeat("a", 993))
+		size += 1 + 1000
+	}
+	toolset = append(toolset, "preset:"+strings.Repeat("b", inlineSelectorBytes-size-1-len("preset:")))
+	values := map[string]any{"agent": map[string]any{"name": "big"}, "modelConfig": map[string]any{"name": "default-model-config"}, "toolset": toolset}
+	require.Equal(t, inlineSelectorBytes, selectorBytes(toolset), "at the limit before the rename")
+	c := newCluster(ociRepository(kagentNS, v3Target), helmRelease(kagentNS, "big", values, v3Latest))
+	res, err := c.runnerV3(t, Options{Namespaces: []string{kagentNS}, MovedConnectors: movedConnectors}, v3Latest).Run(t.Context())
+	require.NoError(t, err)
+	rel := byRelease(res.Reports[0])["kagent/big"]
+	require.Equal(t, ActionFailed, rel.Action)
+	require.Contains(t, rel.Reason, "toolset encodes to 8206 bytes")
+	require.Equal(t, values, c.values(t, kagentNS, "big"))
 }
 
 func TestParseMovedConnectors(t *testing.T) {

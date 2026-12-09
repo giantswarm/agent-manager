@@ -216,7 +216,7 @@ func (r *Runner) Run(ctx context.Context) (*Result, error) {
 	chartAvailable := info.LatestVersion != ""
 	r.credentialDeadline = r.now().Add(r.opts.SkillsGitAuthWait)
 	if !chartAvailable {
-		r.log.Warn("the registry has no chart version in the target range; no source is moved and no writable release is rewritten this run", "chart", r.opts.ChartOCIURL, "range", r.opts.TargetSemver, "error", info.Error)
+		r.log.Warn("the registry has no chart version in the target range; no source is moved and no release moves to the target major's values this run", "chart", r.opts.ChartOCIURL, "range", r.opts.TargetSemver, "error", info.Error)
 	}
 
 	var (
@@ -761,10 +761,13 @@ func (r *Runner) planRelease(ctx context.Context, st *nsState, rel *release, cha
 	}
 	values, _, _ := unstructured.NestedMap(rel.obj.Object, "spec", "values")
 	values = orEmpty(values)
-	if from, _, _ := unstructured.NestedSlice(rel.obj.Object, "spec", "valuesFrom"); len(from) > 0 && r.hop.to == 3 {
-		if w := movedToolsUnread(r.opts.MovedConnectors); w != "" {
-			rep.Warnings = append(rep.Warnings, w)
-		}
+	from, _, _ := unstructured.NestedSlice(rel.obj.Object, "spec", "valuesFrom")
+	if w := movedToolsUnread(r.opts.MovedConnectors, r.hop.to != 3); len(from) > 0 && w != "" {
+		// The 2.x -> 3.x path writes no such release; the other paths
+		// rename its spec.values.
+		rep.Warnings = append(rep.Warnings, w)
+	}
+	if len(from) > 0 && r.hop.to == 3 {
 		if r.versionOnTarget(rep.ChartVersion) {
 			// The 3.x chart refuses muster.requireApproval in schema and
 			// template, so a release it renders carries none in its merged
@@ -803,7 +806,7 @@ func (r *Runner) planRelease(ctx context.Context, st *nsState, rel *release, cha
 		rep.Action, rep.Reason = ActionFailed, fmt.Sprintf("the %d.x values do not satisfy the agent chart schema %s (%s): %s; the release is left as it is", to, sch.Version, sch.Source, strings.Join(violations, "; "))
 		return rep
 	}
-	rep.Warnings = r.subAgentWarnings(st, rel, rewritten)
+	rep.Warnings = append(rep.Warnings, r.subAgentWarnings(st, rel, rewritten)...)
 	if renameWarning != "" {
 		rep.Warnings = append(rep.Warnings, renameWarning)
 	}
@@ -842,6 +845,10 @@ func (r *Runner) planRelease(ctx context.Context, st *nsState, rel *release, cha
 	}
 	rep.Action = ActionRewritten
 	rel.onTarget, rel.write = true, true
+	if r.opts.DryRun && len(changes.ToolSelectors) > 0 {
+		// The renames are reviewed before the connectors move.
+		rep.Diff = manifestDiff(rel.obj, rewrittenHR)
+	}
 	return rep
 }
 

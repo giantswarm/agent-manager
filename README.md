@@ -1332,29 +1332,49 @@ value stays:
 | Before | After |
 |---|---|
 | `server:<name>` | `server:public-agents/<name>` |
-| `tool:x_<prefix>_<tool>` | `tool:x_public-agents_<prefix>_<tool>` |
+| `tool:x_<prefix>_<tool>` | `tool:x_public-agents_<prefix>_<tool>` and `tool:x_public-agents_<prefix>_<prefix>_<tool>` |
+
+muster does not repeat a server's prefix in front of a tool whose own name
+starts with it, so before the move `x_github_delete_repo` names the
+connector's tool `delete_repo` or its tool `github_delete_repo`. After the
+move these are `x_public-agents_github_delete_repo` and
+`x_public-agents_github_github_delete_repo`, and the run lists both: a
+selector that names no tool matches nothing, and a `Block` or an `Ask` keeps
+holding whichever tool it meant. When `<tool>` starts with `<prefix>_` itself,
+only the second name can be meant, and only it is listed.
 
 A `tools` entry keeps its setting. A new name the list carries already is
-listed once; with two settings the release fails and is left as it is. A tool
-selector is taken for a moved connector when its name starts with
-`x_<prefix>_`: the run cannot tell another server's prefix from a tool name,
-so a tool of a server that stays in muster's namespace and whose prefix
-starts with a moved connector's prefix and `_` (`github_enterprise` beside a
-moved `github`) is renamed too. A dry run lists every rename in
-`changes.toolSelectors` and in the diffs; review them before the move change
-applies them.
+listed once; with two settings the release fails and is left as it is, and so
+does a list the rename takes over the chart's limits (32 `tools` entries,
+8192 bytes of selectors): define a preset for its tools. A tool selector is
+taken for the moved connector with the longest prefix it starts with, after
+`x_` and before `_`, as muster routes it. The run cannot tell another
+server's prefix from a tool name, so a tool of a server that stays in
+muster's namespace and whose prefix starts with a moved connector's prefix
+and `_` (`github_enterprise` beside a moved `github`) is renamed too. A dry
+run lists every rename in `changes.toolSelectors` and in the diffs; review
+them before the move change applies them.
 
 The rename runs on whichever path the target range picks, beside its rewrite.
 A release whose values are on the target major already is renamed whatever its
-chart source, its siblings or the registry say (the new selectors render
-alike under every chart major), and a GitOps-owned, external or platform
-release gets the diff (`changes.toolSelectors` lists each rename). Such a diff
-is named in the namespace's `warnings` and holds neither the phase nor an
-organization's ready mark. A release that also moves to the target major's
-values is held, written or diffed as its path says, with the rename in the
-same write or diff. A
-release with `spec.valuesFrom` on the 2.x → 3.x path is not renamed: its
-warnings say what to rename by hand.
+chart source or its siblings say (the new selectors render alike under every
+chart major), and a GitOps-owned, external or platform release gets the diff
+(`changes.toolSelectors` lists each rename). Such a diff is named in the
+namespace's `warnings` and holds neither the phase nor an organization's
+ready mark. A release that also moves to the target major's values is held,
+written or diffed as its path says, with the rename in the same write or
+diff. A release with `spec.valuesFrom` gets a warning that says what to
+rename by hand there: the run does not read those values. On the 2.x → 3.x
+path such a release is not renamed at all; on the other paths its
+`spec.values` are.
+
+A writing run raises the generation of each release it renames, and
+agent-manager drops the [approval grants](docs/tool-approval.md) written at an
+older generation: a renamed agent loses its grants (a connector admin's
+`Allow` over that connector's `Ask`), on the connectors that stay too, and
+asks again where they applied. A connector admin sets them again with
+`set_agent_approval`. The grants on a moved connector would not hold anyway:
+they name the connector's old `MCPServer`.
 
 Run it as a dry run before the move, for the diffs the move change applies in
 git, and as a writing run after it; a second run changes nothing. Without the
