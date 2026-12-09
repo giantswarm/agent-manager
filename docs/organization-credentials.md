@@ -98,8 +98,18 @@ region such as `europe-west1`; `projectID` is a Google project ID. Vertex AI cal
 agent to Google directly: the LLM gateway's metering, rate limits and spend
 reporting do not apply to them. Model deletion keeps its Secret.
 
-Model tools also accept the configured installation namespace, requiring
-cluster-admin. Its target declares `scope: platform`, without an organization.
+Model tools also accept the configured installation namespace, agent-manager's
+default namespace (`--kagent-namespace`). There each tool first asks a
+SelfSubjectAccessReview as the person for its own verb on ModelConfigs in that
+namespace: `set_organization_model` `create` for a new model and `update` for
+one that exists, `replace_organization_credential` `update`, and
+`delete_organization_object` `delete`. The namespace's RBAC decides, whatever
+role grants the verb: a cluster-admin passes, and so does the platform team's
+`agent-platform:admin` where the default namespace is the Platform public
+namespace `public-agents`. A
+refusal names the verb, the resource and the namespace. The writes and their
+dry runs stay the person's, and credential-api checks the person's own Secret
+write. Its target declares `scope: platform`, without an organization.
 `endpoint`, `insecureSkipTLSVerify` and `noCredential: true` (keyless
 endpoints, excluding Vertex) apply to installation models only; an
 organization model with one of them is refused. In the installation namespace

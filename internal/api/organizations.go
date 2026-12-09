@@ -368,7 +368,7 @@ func addOrganizationTools(s *mcpserver.MCPServer, orgs *organizations.Service) {
 
 	t.addTool(s, mcp.NewTool(ToolSetOrganizationModel,
 		tooldescmcpgo.Describe("Create or change an organization or installation model as you; credentials are Secret references.",
-			"A new model becomes the default when none is set; default true moves the mark. New Anthropic models cache prompts ("+agents.DefaultCacheTTL+") unless promptCaching is false; omitted settings stay. Never pass a key: a credential to enter is a URL elicitation of credential-api's page (credentials[].next). Vertex AI calls bypass the LLM gateway's metering, rate limits and spend reporting. list_model_configs lists them. Needs agent-platform:admin (organization) or cluster-admin (installation models)."),
+			"A new model becomes the default when none is set; default true moves the mark. New Anthropic models cache prompts ("+agents.DefaultCacheTTL+") unless promptCaching is false; omitted settings stay. Never pass a key: a credential to enter is a URL elicitation of credential-api's page (credentials[].next). Vertex AI calls bypass the LLM gateway's metering, rate limits and spend reporting. list_model_configs lists them. Needs agent-platform:admin (organization) or create/update on ModelConfigs in the installation namespace."),
 		modelOrgProp,
 		modelPublicProp,
 		mcp.WithString(argName, mcp.Required(), mcp.Description("ModelConfig name")),
@@ -541,7 +541,7 @@ func addOrganizationTools(s *mcpserver.MCPServer, orgs *organizations.Service) {
 
 	t.addTool(s, mcp.NewTool(ToolReplaceOrganizationCredential,
 		tooldescmcpgo.Describe("Replace an organization credential or installation model credential by its Secret and key, as you.",
-			"Only the Secret is written, by credential-api; its page (credentials[].next) lists the consumers and asks for the whole value again. Refused if unused, if a connector reads it, or if another key is referenced: the one-key Secret is replaced whole. Use mode commit for consumers applied from git. Never pass a value. Needs agent-platform:admin in an organization, cluster-admin for installation models."),
+			"Only the Secret is written, by credential-api; its page (credentials[].next) lists the consumers and asks for the whole value again. Refused if unused, if a connector reads it, or if another key is referenced: the one-key Secret is replaced whole. Use mode commit for consumers applied from git. Never pass a value. Needs agent-platform:admin in an organization; installation models need update on ModelConfigs in their namespace."),
 		modelOrgProp,
 		optionalOrgPublicProp,
 		mcp.WithString(argSecret, mcp.Required(), mcp.Description(credSecretDesc)),
@@ -572,7 +572,7 @@ func addOrganizationTools(s *mcpserver.MCPServer, orgs *organizations.Service) {
 
 	t.addTool(s, mcp.NewTool(ToolDeleteOrganizationObject,
 		tooldescmcpgo.Describe("Delete an organization object or installation model as you.",
-			"Dry run first. Its credential Secret stays. Deleting the default model leaves its namespace without one until another is marked. Copies the platform curates are refused. Needs agent-platform:admin in an organization, cluster-admin for installation models."),
+			"Dry run first. Its credential Secret stays. Deleting the default model leaves its namespace without one until another is marked. Copies the platform curates are refused. Needs agent-platform:admin in an organization; installation models need delete on ModelConfigs in their namespace."),
 		modelOrgProp,
 		optionalOrgPublicProp,
 		mcp.WithString(argKind, mcp.Required(), mcp.Enum(organizations.KindModel, organizations.KindConnector, organizations.KindEgressPolicy)),

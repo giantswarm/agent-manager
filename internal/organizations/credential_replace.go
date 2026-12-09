@@ -45,6 +45,11 @@ func (s *Service) ReplaceCredential(ctx context.Context, req CredentialRequest) 
 	if err != nil {
 		return nil, err
 	}
+	// A new key for an installation model changes what the model sends, as
+	// a new credentialSecret on it would: update.
+	if err := s.requireInstallationModel(ctx, c, org, opUpdate, ""); err != nil {
+		return nil, err
+	}
 	// The caller reads first: one who may not gets forbidden, not the
 	// organization's state.
 	live, err := s.unwrittenObjects(ctx, c, org.Name, nil)

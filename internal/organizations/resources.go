@@ -101,7 +101,7 @@ type ResourceResult struct {
 func (s *Service) existing(ctx context.Context, c kube.Client, ns string, gvr schema.GroupVersionResource, what string) ([]unstructured.Unstructured, error) {
 	list, err := c.Dynamic().Resource(gvr).Namespace(ns).List(ctx, metav1.ListOptions{})
 	if err != nil {
-		return nil, kubeErr(err, "list "+what+" in "+ns, wayOrganizationAdmin(ns))
+		return nil, kubeErr(err, "list "+what+" in "+ns, s.wayIn(ns))
 	}
 	return list.Items, nil
 }
@@ -190,6 +190,15 @@ func (s *Service) SetModel(ctx context.Context, req ModelRequest) (*ResourceResu
 	gvr := s.kagentGVR("modelconfigs")
 	items, err := s.existing(ctx, c, ns, gvr, "ModelConfigs")
 	if err != nil {
+		return nil, err
+	}
+	// The model's own write decides the verb: create where none of that name
+	// is live, update where one is.
+	verb, named := opCreate, ""
+	if find(items, req.Name) != nil {
+		verb, named = opUpdate, req.Name
+	}
+	if err := s.requireInstallationModel(ctx, c, org, verb, named); err != nil {
 		return nil, err
 	}
 	w, err := s.contentWriter(ctx, org, req.Mode)
@@ -285,7 +294,7 @@ func (s *Service) SetModel(ctx context.Context, req ModelRequest) (*ResourceResu
 			marks = append(marks, items[i].GetName())
 		}
 	}
-	way := wayOrganizationAdmin(ns)
+	way := s.wayIn(ns)
 	var writes, unmarks []write
 	switch {
 	case req.Default:
@@ -1094,13 +1103,16 @@ func (s *Service) DeleteResource(ctx context.Context, organization string, space
 	if err != nil {
 		return nil, err
 	}
+	if err := s.requireInstallationModel(ctx, c, org, opDelete, name); err != nil {
+		return nil, err
+	}
 	gvr := s.kagentGVR(info.resource)
 	what := info.kubeKind + " " + ns + "/" + name
 	// The caller reads first: one who may not gets forbidden, not the
 	// organization's state.
 	obj, err := c.Dynamic().Resource(gvr).Namespace(ns).Get(ctx, name, metav1.GetOptions{})
 	if err != nil {
-		return nil, kubeErr(err, "get "+what, wayOrganizationAdmin(ns))
+		return nil, kubeErr(err, "get "+what, s.wayIn(ns))
 	}
 	w, err := s.contentWriter(ctx, org, mode)
 	if err != nil {
@@ -1109,7 +1121,7 @@ func (s *Service) DeleteResource(ctx context.Context, organization string, space
 	if _, err := w.source(ctx, obj, info.kubeKind); err != nil {
 		return nil, err
 	}
-	wr := write{gvr: gvr, kind: info.kubeKind, op: opDelete, ns: ns, name: name, what: what, reason: wayOrganizationAdmin(ns)}
+	wr := write{gvr: gvr, kind: info.kubeKind, op: opDelete, ns: ns, name: name, what: what, reason: s.wayIn(ns)}
 	committed, err := w.land(ctx, s, []write{wr}, dryRun, "delete-"+strings.ToLower(info.kubeKind)+"-"+name, "chore(organizations): remove "+kind+" "+name, nil, nil)
 	if err != nil {
 		return nil, err

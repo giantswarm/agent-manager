@@ -178,6 +178,22 @@ func wayOrganizationAdmin(ns string) string {
 	return fmt.Sprintf("this needs %s in organization namespace %s: an organizations-admin (%s) adds you to the Organization's spec.admins (update_organization)", RoleAdmin, ns, RoleOrganizationsAdmin)
 }
 
+// wayInstallation names what gives the caller a right on the installation's
+// models in ns, agent-manager's default namespace: that namespace's RBAC,
+// whatever role grants it.
+func wayInstallation(ns string) string {
+	return fmt.Sprintf("installation models in namespace %s need this right from a RoleBinding there or a ClusterRoleBinding; for an organization's model, pass organization", ns)
+}
+
+// wayIn is the way out of a refusal in ns: wayInstallation in the
+// installation's own namespace, wayOrganizationAdmin in any other.
+func (s *Service) wayIn(ns string) string {
+	if ns != "" && ns == s.cfg.PlatformNamespace {
+		return wayInstallation(ns)
+	}
+	return wayOrganizationAdmin(ns)
+}
+
 // kubeErr maps an API server error onto the domain sentinels; a refusal by
 // RBAC or admission names way, the way out.
 func kubeErr(err error, what, way string) error {
