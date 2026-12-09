@@ -93,6 +93,7 @@ func newServiceAllowed(t *testing.T, allowed bool) (*agents.Service, *dynamicfak
 	}})
 	kubetest.AnswerDryRuns(dyn)
 	typed := kubefake.NewClientset()
+	kubetest.ServeFluxAPIs(typed)
 	typed.PrependReactor("create", "selfsubjectaccessreviews", func(a k8stesting.Action) (bool, runtime.Object, error) {
 		review := a.(k8stesting.CreateAction).GetObject().(*authorizationv1.SelfSubjectAccessReview)
 		review.Status.Allowed = allowed
