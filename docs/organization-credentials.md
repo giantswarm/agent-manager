@@ -99,10 +99,12 @@ agent to Google directly: the LLM gateway's metering, rate limits and spend
 reporting do not apply to them. Model deletion keeps its Secret.
 
 Model tools also accept the configured installation namespace, agent-manager's
-default namespace (`--kagent-namespace`). There each tool first asks a
+default namespace (`--kagent-namespace`). There each tool asks a
 SelfSubjectAccessReview as the person for its own verb on ModelConfigs in that
-namespace: `set_organization_model` `create` for a new model and `update` for
-one that exists, `replace_organization_credential` `update`, and
+namespace, before it writes, dry-runs or opens a credential operation:
+`set_organization_model` `create` for a new model and `update` for one that
+exists (it lists the namespace's ModelConfigs as the person first, to tell
+which), `replace_organization_credential` `update`, and
 `delete_organization_object` `delete`. The namespace's RBAC decides, whatever
 role grants the verb: a cluster-admin passes, and so does the platform team's
 `agent-platform:admin` where the default namespace is the Platform public

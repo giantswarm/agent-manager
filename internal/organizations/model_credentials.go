@@ -59,7 +59,7 @@ func (s *Service) requireInstallationModel(ctx context.Context, c kube.Client, t
 	if target.Scope != scopePlatform {
 		return nil
 	}
-	gvr := s.kagentGVR("modelconfigs")
+	gvr := s.kagentGVR(kinds[KindModel].resource)
 	return requireAccess(ctx, c, wayInstallation(target.Name), access{namespace: target.Name, verb: verb, group: gvr.Group, resource: gvr.Resource, name: name})
 }
 

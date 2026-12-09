@@ -368,7 +368,7 @@ func addOrganizationTools(s *mcpserver.MCPServer, orgs *organizations.Service) {
 
 	t.addTool(s, mcp.NewTool(ToolSetOrganizationModel,
 		tooldescmcpgo.Describe("Create or change an organization or installation model as you; credentials are Secret references.",
-			"A new model becomes the default when none is set; default true moves the mark. New Anthropic models cache prompts ("+agents.DefaultCacheTTL+") unless promptCaching is false; omitted settings stay. Never pass a key: a credential to enter is a URL elicitation of credential-api's page (credentials[].next). Vertex AI calls bypass the LLM gateway's metering, rate limits and spend reporting. list_model_configs lists them. Needs agent-platform:admin (organization) or create/update on ModelConfigs in the installation namespace."),
+			"A new model becomes the default when none is set; default true moves the mark. New Anthropic models cache prompts ("+agents.DefaultCacheTTL+") unless promptCaching is false; omitted settings stay. Never pass a key: a credential to enter is a URL elicitation of credential-api's page (credentials[].next). Vertex AI calls bypass the LLM gateway's metering, rate limits and spend reporting. list_model_configs lists them. Needs agent-platform:admin (organization) or create/update on the installation's ModelConfigs."),
 		modelOrgProp,
 		modelPublicProp,
 		mcp.WithString(argName, mcp.Required(), mcp.Description("ModelConfig name")),
