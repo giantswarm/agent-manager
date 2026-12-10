@@ -119,7 +119,23 @@ func New(cfg Config) (*Clients, error) {
 	return fromRESTConfig(restCfg)
 }
 
+// clientQPS and clientBurst replace client-go's default limit of 5 requests
+// a second, burst 10, which every client gets when its config sets none.
+// One tool call can need dozens of requests: list_organizations asks up to
+// three SelfSubjectAccessReviews per organization, the public list_agents
+// reads every public namespace, and the calls of one person share the cached
+// clients of their token. Under the default, 60 reviews wait 10 s in the
+// client. The API server's Priority and Fairness protects it instead.
+const (
+	clientQPS   = 50
+	clientBurst = 100
+)
+
 func fromRESTConfig(restCfg *rest.Config) (*Clients, error) {
+	if restCfg.QPS == 0 && restCfg.Burst == 0 && restCfg.RateLimiter == nil {
+		restCfg = rest.CopyConfig(restCfg)
+		restCfg.QPS, restCfg.Burst = clientQPS, clientBurst
+	}
 	dyn, err := dynamic.NewForConfig(restCfg)
 	if err != nil {
 		return nil, fmt.Errorf("dynamic client: %w", err)
