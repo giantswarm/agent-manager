@@ -4,9 +4,10 @@ The manager relays URL interactions requested by Muster, including sign-in,
 consent and credential setup. It preserves the producer's message and URL;
 a URL elicitation alone does not identify an authentication challenge.
 
-A client declaring URL elicitation gets an `input_required` result on MCP
-2026-07-28, or JSON-RPC error `-32042` on 2025-11-25. Other clients get a tool
-error naming the URL.
+A client declaring URL mode elicitation gets an `input_required` result on
+MCP 2026-07-28, or JSON-RPC error `-32042` on 2025-11-25. Other clients get a
+tool error with the message and without the URL, because a tool result reaches
+the model. agent-manager's own credential pages follow the same rule.
 
 A modern continuation is sealed for the validated issuer, subject, OAuth
 client, original tool and arguments. Accept retries the same Muster call

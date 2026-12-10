@@ -3,9 +3,13 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"log/slog"
 	"maps"
 
+	"github.com/giantswarm/mcp-toolkit/urlelicitation"
+	urlelicitationmcpgo "github.com/giantswarm/mcp-toolkit/urlelicitation/mcpgo"
 	"github.com/mark3labs/mcp-go/mcp"
 	mcpserver "github.com/mark3labs/mcp-go/server"
 
@@ -22,23 +26,20 @@ var credentialInputOutcome = map[mcp.ElicitationResponseAction]string{
 	mcp.ElicitationResponseActionCancel:  "cancelled",
 }
 
-// runWrite answers a write that may need a person to enter a
-// credential: fn opens, or finds again, the credential-api operation of the
-// call, and the client repeats the call once the person saved it there. A
-// client that declared URL elicitation gets the operation's page as one: from
-// protocol 2026-07-28 an input request whose URL mode params carry no
-// elicitationId, before -32042 URLElicitationRequiredError, whose
-// elicitations carry one. No notifications/elicitation/complete is sent (a
-// MAY in 2025-11-25, removed in 2026-07-28). Any other client gets the
-// result, with the page as a resource link for the person.
+// runWrite answers a write that may need a person to enter a credential: fn
+// opens, or finds again, the credential-api operation of the call, bound to
+// the person, the OAuth client, the tool and its arguments, never to the MCP
+// session. The elicitor answers a pending operation for the caller's
+// protocol revision: an input request with a sealed requestState from
+// 2026-07-28, -32042 URLElicitationRequiredError before, and for a client
+// without URL mode elicitation a refusal without the page's URL, which would
+// pass through the model. The client repeats the call once the value is
+// saved, the operation is found again from the server's own records, and the
+// write lands; no notifications/elicitation/complete is sent.
 func (t *orgTools) runWrite(fn func(context.Context, mcp.CallToolRequest) (*organizations.ResourceResult, error)) mcpserver.ToolHandlerFunc {
 	return func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 		if t.svc == nil {
 			return errResult(errOrganizationsUnsupported), nil
-		}
-		arguments, err := json.Marshal(req.Params.Arguments)
-		if err != nil {
-			return errResult(errCredentialBody), nil
 		}
 		if value, present := req.GetArguments()[argRequestID]; present {
 			requestID, valid := value.(string)
@@ -49,12 +50,22 @@ func (t *orgTools) runWrite(fn func(context.Context, mcp.CallToolRequest) (*orga
 			delete(bound, argRequestID)
 			req.Params.Arguments = bound
 		}
-		// The operation is bound to the person and the OAuth client, not to
-		// the MCP session: a client that reconnects finds the same operation
-		// (MCP 2025-11-25, client/elicitation: bind elicitation requests to
-		// the client and user identity, not to session IDs).
+		user := agents.User(ctx)
+		var answer *urlelicitationmcpgo.Result
+		if t.elicitor != nil {
+			var err error
+			// A retry's requestState must be sealed for this person and this
+			// call before anything runs.
+			if answer, err = t.elicitor.Result(ctx, req, user); err != nil {
+				return nil, err
+			}
+		}
+		arguments, err := json.Marshal(req.Params.Arguments)
+		if err != nil {
+			return errResult(errCredentialBody), nil
+		}
 		clientID := ""
-		if user := agents.User(ctx); user != nil {
+		if user != nil {
 			clientID = user.ClientID
 		}
 		ctx = organizations.ContextWithCredentialRequest(ctx, req.Params.Name, string(arguments), clientID)
@@ -62,81 +73,57 @@ func (t *orgTools) runWrite(fn func(context.Context, mcp.CallToolRequest) (*orga
 		if err != nil {
 			return errResult(err), nil
 		}
-		var pending *organizations.Elicitation
-		for _, c := range res.Credentials {
-			if c.NeedsInput() {
-				pending = c.Elicitation
-				break
+		pending := waitingElicitation(res)
+		if pending == nil || res.DryRun {
+			return structuredResult(res)
+		}
+		key := credentialInputPrefix + pending.ElicitationID
+		if answer != nil && answer.Key == key && answer.Action != mcp.ElicitationResponseActionAccept {
+			return mcp.NewToolResultError(fmt.Sprintf("Credential input was %s; no resource was written. Do not retry unless the person asks to.", credentialInputOutcome[answer.Action])), nil
+		}
+		if t.elicitor == nil {
+			return errResult(errNoURLElicitation), nil
+		}
+		// An accepted elicitation whose value is still pending is asked again:
+		// accept means the person agreed to open the page, not that they saved.
+		answered, err := t.elicitor.Elicit(ctx, req, user, urlelicitation.URLParams{Key: key, Message: pending.Message, URL: pending.URL}, nil)
+		if err != nil {
+			if _, required := errors.AsType[mcp.URLElicitationRequiredError](err); required {
+				return nil, err
 			}
+			// Any other error is the server's (a page URL the library
+			// refuses, a state it cannot seal), and its text can carry the
+			// page's URL: the caller gets a generic failure, the log the
+			// error.
+			t.log.ErrorContext(ctx, "credential URL elicitation failed", agents.UserAttr(ctx), slog.Any("error", err))
+			return errResult(errCredentialElicitation), nil
 		}
-		if pending != nil {
-			if response, ok := req.Params.InputResponses[credentialInputPrefix+pending.ElicitationID]; ok {
-				if response.DecodeFor(mcp.MethodElicitationCreate) != nil {
-					return errResult(errCredentialBody), nil
-				}
-				if outcome, ends := credentialInputOutcome[elicitationAction(response.Elicitation)]; ends {
-					return mcp.NewToolResultError(fmt.Sprintf("Credential input was %s; no resource was written. Do not retry unless the person asks to.", outcome)), nil
-				}
-			}
-		}
-		if pending == nil || res.DryRun || !clientSupportsURLElicitation(ctx) {
-			return credentialResult(ctx, res)
-		}
-		elicitation := mcp.ElicitationParams{
-			Mode:    mcp.ElicitationModeURL,
-			Message: pending.Message,
-			URL:     pending.URL,
-		}
-		if mcp.IsModernProtocol(mcpserver.RequestProtocolVersion(ctx)) {
-			return mcpserver.NewInputRequestBuilder("").Elicit(credentialInputPrefix+pending.ElicitationID, elicitation).ToolResult(), nil
-		}
-		elicitation.ElicitationID = pending.ElicitationID
-		return nil, mcp.URLElicitationRequiredError{Elicitations: []mcp.ElicitationParams{elicitation}}
+		return answered, nil
 	}
 }
 
-func elicitationAction(response *mcp.ElicitationResult) mcp.ElicitationResponseAction {
-	if response == nil {
-		return ""
+// waitingElicitation is the first elicitation res waits on, nil when it
+// waits on none.
+func waitingElicitation(res *organizations.ResourceResult) *organizations.Elicitation {
+	for _, c := range res.Credentials {
+		if c.NeedsInput() {
+			return c.Elicitation
+		}
 	}
-	return response.Action
+	return nil
 }
-
-// credentialResult answers a credential write as the tools' outputSchema
-// declares: the result as structuredContent and its JSON as text. From
-// protocol 2025-06-18, which defines resource_link, each credential waiting
-// on a value adds a link to credential-api's page for a client without URL
-// elicitation to offer the person.
-func credentialResult(ctx context.Context, res *organizations.ResourceResult) (*mcp.CallToolResult, error) {
+// structuredResult answers a credential write as the tools' outputSchema
+// declares: the result as structuredContent and its JSON as text.
+func structuredResult(res *organizations.ResourceResult) (*mcp.CallToolResult, error) {
 	result, err := mcp.NewToolResultJSON(res)
 	if err != nil {
 		return mcp.NewToolResultError(fmt.Sprintf("encode result: %v", err)), nil
 	}
-	if mcpserver.RequestProtocolVersion(ctx) < mcp.ProtocolVersion20250618 {
-		return result, nil
-	}
-	for _, c := range res.Credentials {
-		if c.Elicitation != nil {
-			link := mcp.NewResourceLink(c.Elicitation.URL, "credential-api", c.Elicitation.Message, "text/html")
-			link.Annotations = &mcp.Annotations{Audience: []mcp.Role{mcp.RoleUser}}
-			result.Content = append(result.Content, link)
-		}
-	}
 	return result, nil
 }
 
-// clientSupportsURLElicitation reports whether the client declared URL mode
-// elicitation: in the request's capabilities from protocol 2026-07-28, at
-// initialize before.
-func clientSupportsURLElicitation(ctx context.Context) bool {
-	var capabilities *mcp.ClientCapabilities
-	if info := mcpserver.RequestProtocolInfoFromContext(ctx); info != nil && info.Modern {
-		capabilities = info.ClientCapabilities
-	} else if session, ok := mcpserver.ClientSessionFromContext(ctx).(mcpserver.SessionWithClientInfo); ok {
-		declared := session.GetClientCapabilities()
-		capabilities = &declared
-	}
-	return capabilities != nil && capabilities.Elicitation != nil && capabilities.Elicitation.URL != nil
-}
-
-var errCredentialBody = fmt.Errorf("%w: invalid credential request", agents.ErrInvalid)
+var (
+	errCredentialBody        = fmt.Errorf("%w: invalid credential request", agents.ErrInvalid)
+	errNoURLElicitation      = fmt.Errorf("%w: no request-state key is configured to ask for the credential's page; set oauth.encryptionKey", agents.ErrUnsupported)
+	errCredentialElicitation = errors.New("the credential's page cannot be offered")
+)

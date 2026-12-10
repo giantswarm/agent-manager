@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"maps"
+	"strings"
 	"sync"
 	"testing"
 
@@ -169,8 +170,7 @@ func resultText(t *testing.T, res map[string]any) string {
 
 // A missing credential is answered with a URL elicitation of its page on
 // credential-api: a -32042 error before protocol 2026-07-28, an
-// input_required result from it; a client without URL elicitation gets the
-// link as text. No shape carries a value.
+// input_required result from it. No shape carries a value.
 func TestAMissingCredentialIsAURLElicitation(t *testing.T) {
 	arguments := map[string]any{"organization": "payments", "name": "claude", "provider": "Anthropic", "model": "claude-sonnet-4-6"}
 	for _, modern := range []bool{false, true} {
@@ -207,7 +207,7 @@ func TestAMissingCredentialIsAURLElicitation(t *testing.T) {
 			if modern {
 				require.NotContains(t, elicitation, "elicitationId", "2026-07-28 removed elicitationId from URL mode params")
 			} else {
-				require.Equal(t, operation.status.ID, elicitation["elicitationId"])
+				require.NotEmpty(t, elicitation["elicitationId"])
 			}
 			require.Nil(t, fixture.get(t, mcGVR, orgNS, "claude"))
 			if modern {
@@ -231,13 +231,15 @@ func TestCredentialInputCanBeCancelledWithoutWriting(t *testing.T) {
 			fixture := newOrgFixture(t)
 			arguments := map[string]any{"organization": "payments", "name": "claude", "provider": "Anthropic", "model": "claude-sonnet-4-6"}
 			response := rawCall(t, fixture.ctx, fixture.srv, toolCall(ToolSetOrganizationModel, arguments, modernMeta(true)))
-			requests := response["result"].(map[string]any)["inputRequests"].(map[string]any)
+			result := response["result"].(map[string]any)
+			requests := result["inputRequests"].(map[string]any)
 			key := ""
 			for name := range requests {
 				key = name
 			}
 			extra := modernMeta(true)
 			extra["inputResponses"] = map[string]any{key: map[string]any{"action": action}}
+			extra["requestState"] = result["requestState"]
 			response = rawCall(t, fixture.ctx, fixture.srv, toolCall(ToolSetOrganizationModel, arguments, extra))
 			require.Equal(t, true, response["result"].(map[string]any)["isError"], response)
 			require.Contains(t, resultText(t, response), "Credential input was "+outcome)
@@ -247,48 +249,53 @@ func TestCredentialInputCanBeCancelledWithoutWriting(t *testing.T) {
 	}
 }
 
-func TestCredentialFallbackAndDryRun(t *testing.T) {
-	fixture := newOrgFixture(t)
-	result := prepareModelOperation(t, fixture, nil)
-	require.True(t, result.Pending)
-	require.NotNil(t, result.Credentials[0].Elicitation)
-	require.Contains(t, result.Credentials[0].Next, "Never send a value")
-	fixture = newOrgFixture(t)
-	text, failed := fixture.call(t, ToolSetOrganizationModel, map[string]any{"organization": "payments", "name": "claude", "provider": "Anthropic", "model": "claude-sonnet-4-6", "dryRun": true})
-	require.False(t, failed, text)
-	require.NotContains(t, text, `"elicitation":`)
-	require.Nil(t, fixture.get(t, mcGVR, orgNS, "claude"))
-}
-
-func TestCredentialWithoutURLElicitationIsAStructuredResultWithAResourceLink(t *testing.T) {
+// A client without URL elicitation is refused with the elicitation's
+// message and without the page's URL, which would reach the model; nothing is
+// written. A dry run asks for nothing and answers its result.
+func TestCredentialWithoutURLElicitationIsRefusedWithoutTheURL(t *testing.T) {
 	arguments := map[string]any{"organization": "payments", "name": "claude", "provider": "Anthropic", "model": "claude-sonnet-4-6"}
+	for name, call := range map[string]func(*orgFixture) map[string]any{
+		"2026-07-28": func(fixture *orgFixture) map[string]any {
+			return rawCall(t, fixture.ctx, fixture.srv, toolCall(ToolSetOrganizationModel, arguments, modernMeta(false)))
+		},
+		"2025-11-25": func(fixture *orgFixture) map[string]any {
+			ctx := legacyContext(t, fixture, mcp.ProtocolVersion20251125, false)
+			return rawCall(t, ctx, fixture.srv, toolCall(ToolSetOrganizationModel, arguments, nil))
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			fixture := newOrgFixture(t)
+			response := call(fixture)
+			require.Nil(t, response["error"], response)
+			result := response["result"].(map[string]any)
+			require.Equal(t, true, result["isError"], result)
+			operation := fixture.credentials.pending(t)
+			text := resultText(t, response)
+			require.NotEmpty(t, text)
+			require.NotContains(t, text, operation.status.URL)
+			require.NotContains(t, mustJSON(t, response), operation.status.URL)
+			require.Nil(t, fixture.get(t, mcGVR, orgNS, "claude"))
+		})
+	}
 
-	t.Run("apply", func(t *testing.T) {
+	t.Run("dry run", func(t *testing.T) {
+		dryRun := map[string]any{"dryRun": true}
+		for key, value := range arguments {
+			dryRun[key] = value
+		}
 		fixture := newOrgFixture(t)
-		structured, content := structuredCredentialResult(t, fixture, arguments)
-		credential := structured["credentials"].([]any)[0].(map[string]any)
-		elicitation := credential["elicitation"].(map[string]any)
-		operation := fixture.credentials.pending(t)
-		require.Equal(t, map[string]any{"mode": "url", "elicitationId": operation.status.ID, "url": operation.status.URL, "message": elicitation["message"]}, elicitation, "the shape of MCP's ElicitRequestURLParams")
-		require.NotEmpty(t, elicitation["message"])
-		pageURL := elicitation["url"].(string)
-		require.Contains(t, credential["next"], pageURL)
-		require.Len(t, content, 2)
-		link := content[1].(map[string]any)
-		require.Equal(t, "resource_link", link["type"])
-		require.Equal(t, pageURL, link["uri"])
-		require.Equal(t, map[string]any{"audience": []any{"user"}}, link["annotations"])
-	})
-
-	t.Run("before resource_link", func(t *testing.T) {
-		fixture := newOrgFixture(t)
-		ctx := legacyContext(t, fixture, mcp.ProtocolVersion20250326, false)
-		response := rawCall(t, ctx, fixture.srv, toolCall(ToolSetOrganizationModel, arguments, nil))
+		response := rawCall(t, fixture.ctx, fixture.srv, toolCall(ToolSetOrganizationModel, dryRun, modernMeta(false)))
 		result := response["result"].(map[string]any)
 		require.NotEqual(t, true, result["isError"], result)
-		require.NotNil(t, result["structuredContent"])
-		require.Len(t, result["content"].([]any), 1)
+		require.NotContains(t, resultText(t, response), `"elicitation":`)
+		require.Nil(t, fixture.get(t, mcGVR, orgNS, "claude"))
 	})
+}
+
+// A credential write answers as its outputSchema declares: a dry run, and
+// the write repeated after the person's save, in apply and commit modes.
+func TestCredentialWriteAnswersItsOutputSchema(t *testing.T) {
+	arguments := map[string]any{"organization": "payments", "name": "claude", "provider": "Anthropic", "model": "claude-sonnet-4-6"}
 
 	t.Run("dry run", func(t *testing.T) {
 		dryRun := map[string]any{"dryRun": true}
@@ -298,24 +305,34 @@ func TestCredentialWithoutURLElicitationIsAStructuredResultWithAResourceLink(t *
 		structuredCredentialResult(t, newOrgFixture(t), dryRun)
 	})
 
+	t.Run("apply", func(t *testing.T) {
+		fixture := newOrgFixture(t)
+		pendingCall(t, fixture, ToolSetOrganizationModel, arguments)
+		fixture.credentials.save(t, fixture.dyn, "synthetic-value")
+		structured, _ := structuredCredentialResult(t, fixture, arguments)
+		require.NotEmpty(t, structured["credentials"])
+	})
+
 	t.Run("commit", func(t *testing.T) {
 		commit := map[string]any{"mode": "commit"}
 		for key, value := range arguments {
 			commit[key] = value
 		}
 		fixture, _ := commitFixture(t, nil)
+		pendingCall(t, fixture, ToolSetOrganizationModel, commit)
+		fixture.credentials.save(t, fixture.dyn, "synthetic-value")
 		structured, _ := structuredCredentialResult(t, fixture, commit)
 		require.NotEmpty(t, structured["credentials"])
 	})
 }
 
-// structuredCredentialResult calls set_organization_model without URL
-// elicitation and returns the structuredContent, validated against the
+// structuredCredentialResult calls set_organization_model as a client that
+// declares URL elicitation and returns the structuredContent, validated against the
 // outputSchema tools/list declares and equal to the JSON text, with the
 // result's content.
 func structuredCredentialResult(t *testing.T, fixture *orgFixture, arguments map[string]any) (map[string]any, []any) {
 	t.Helper()
-	response := rawCall(t, fixture.ctx, fixture.srv, toolCall(ToolSetOrganizationModel, arguments, modernMeta(false)))
+	response := rawCall(t, fixture.ctx, fixture.srv, toolCall(ToolSetOrganizationModel, arguments, modernMeta(true)))
 	result := response["result"].(map[string]any)
 	require.NotEqual(t, true, result["isError"], result)
 	structured := result["structuredContent"].(map[string]any)
@@ -346,16 +363,54 @@ func outputSchema(t *testing.T, fixture *orgFixture, name string) *jsonschema.Sc
 	return nil
 }
 
-// prepareModelOperation calls set_organization_model for model claude of
-// payments, with extra arguments, and returns its pending answer.
-func prepareModelOperation(t *testing.T, fixture *orgFixture, extra map[string]any) organizations.ResourceResult {
+// pendingInput is the URL elicitation a credential write waits on, as a
+// 2026-07-28 client that declares URL elicitation receives it.
+type pendingInput struct {
+	Key     string
+	ID      string
+	URL     string
+	Message string
+}
+
+// pendingCall calls tool with arguments as a client that declares URL
+// elicitation and returns the one URL elicitation it answers.
+func pendingCall(t *testing.T, fixture *orgFixture, tool string, arguments map[string]any) pendingInput {
 	t.Helper()
-	text, failed := fixture.call(t, ToolSetOrganizationModel, modelArguments(extra))
+	text, failed := fixture.call(t, tool, arguments)
 	require.False(t, failed, text)
-	var result organizations.ResourceResult
-	require.NoError(t, json.Unmarshal([]byte(text), &result))
-	require.True(t, result.Pending, text)
-	return result
+	return pendingOf(t, text)
+}
+
+// pendingOf reads the input_required answer fixture.call returned as text.
+func pendingOf(t *testing.T, text string) pendingInput {
+	t.Helper()
+	var result struct {
+		ResultType    string `json:"resultType"`
+		InputRequests map[string]struct {
+			Method string `json:"method"`
+			Params struct {
+				Mode    string `json:"mode"`
+				URL     string `json:"url"`
+				Message string `json:"message"`
+			} `json:"params"`
+		} `json:"inputRequests"`
+	}
+	require.NoError(t, json.Unmarshal([]byte(text), &result), text)
+	require.Equal(t, "input_required", result.ResultType, text)
+	require.Len(t, result.InputRequests, 1, text)
+	for key, request := range result.InputRequests {
+		require.Equal(t, "url", request.Params.Mode, text)
+		require.True(t, strings.HasPrefix(key, credentialInputPrefix), key)
+		return pendingInput{Key: key, ID: strings.TrimPrefix(key, credentialInputPrefix), URL: request.Params.URL, Message: request.Params.Message}
+	}
+	return pendingInput{}
+}
+
+// prepareModelOperation calls set_organization_model for model claude of
+// payments, with extra arguments, and returns the elicitation it waits on.
+func prepareModelOperation(t *testing.T, fixture *orgFixture, extra map[string]any) pendingInput {
+	t.Helper()
+	return pendingCall(t, fixture, ToolSetOrganizationModel, modelArguments(extra))
 }
 
 // modelArguments are the arguments of set_organization_model for model
@@ -388,14 +443,12 @@ func TestCredentialWriteToolsDeclareTheirOutputSchema(t *testing.T) {
 func TestACredentialOperationOutlivesTheSession(t *testing.T) {
 	fixture := newOrgFixture(t)
 	arguments := map[string]any{"organization": "payments", "name": "claude", "provider": "Anthropic", "model": "claude-sonnet-4-6"}
-	first, failed := fixture.call(t, ToolSetOrganizationModel, arguments)
-	require.False(t, failed, first)
-	ctx := legacyContext(t, fixture, mcp.ProtocolVersion20250326, false)
+	first := pendingCall(t, fixture, ToolSetOrganizationModel, arguments)
+	ctx := legacyContext(t, fixture, mcp.ProtocolVersion20251125, true)
 	again := rawCall(t, ctx, fixture.srv, toolCall(ToolSetOrganizationModel, arguments, nil))
-	require.Nil(t, again["error"], again)
-	var opened, reopened organizations.ResourceResult
-	require.NoError(t, json.Unmarshal([]byte(first), &opened))
-	require.NoError(t, json.Unmarshal([]byte(resultText(t, again)), &reopened))
-	require.Equal(t, pendingElicitation(t, opened).ElicitationID, pendingElicitation(t, reopened).ElicitationID)
+	refusal := again["error"].(map[string]any)
+	require.EqualValues(t, mcp.URL_ELICITATION_REQUIRED, refusal["code"])
+	elicitation := refusal["data"].(map[string]any)["elicitations"].([]any)[0].(map[string]any)
+	require.Equal(t, first.URL, elicitation["url"])
 	require.Len(t, fixture.credentials.operations, 1)
 }

@@ -19,7 +19,6 @@ import (
 	apov1alpha1 "github.com/giantswarm/agent-platform-operator/api/v1alpha1"
 	credentialclient "github.com/giantswarm/credential-api/client"
 	"github.com/giantswarm/mcp-oauth/oauthconfig"
-	"github.com/giantswarm/mcp-oauth/requeststate"
 	"github.com/giantswarm/mcp-toolkit/telemetry/metrics"
 	"github.com/giantswarm/mcp-toolkit/telemetry/tracing"
 	urlelicitationmcpgo "github.com/giantswarm/mcp-toolkit/urlelicitation/mcpgo"
@@ -874,8 +873,5 @@ func urlElicitor(log *slog.Logger) (*api.URLElicitor, error) {
 	if sealer == nil {
 		return nil, nil
 	}
-	return urlelicitationmcpgo.New(sealer,
-		urlelicitationmcpgo.WithExpired(func(err error) bool { return errors.Is(err, requeststate.ErrExpired) }),
-		urlelicitationmcpgo.WithLogger(log),
-	)
+	return urlelicitationmcpgo.New(sealer, urlelicitationmcpgo.WithLogger(log))
 }

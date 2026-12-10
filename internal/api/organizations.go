@@ -123,7 +123,9 @@ func WithOrganizations(orgs *organizations.Service) Option {
 }
 
 type orgTools struct {
-	svc *organizations.Service
+	svc      *organizations.Service
+	elicitor *URLElicitor
+	log      *slog.Logger
 }
 
 func (t *orgTools) addTool(server *mcpserver.MCPServer, tool mcp.Tool, handler mcpserver.ToolHandlerFunc) {
@@ -166,8 +168,11 @@ func bindArgs(req mcp.CallToolRequest, into any) error {
 	return nil
 }
 
-func addOrganizationTools(s *mcpserver.MCPServer, orgs *organizations.Service) {
-	t := &orgTools{svc: orgs}
+func addOrganizationTools(s *mcpserver.MCPServer, orgs *organizations.Service, elicitor *URLElicitor, log *slog.Logger) {
+	if log == nil {
+		log = slog.Default()
+	}
+	t := &orgTools{svc: orgs, elicitor: elicitor, log: log}
 	orgNameProp := mcp.WithString(argName, mcp.Required(), mcp.Description("The organization's name: the name of its Organization (at most 56 characters, no dot)"))
 	orgProp := mcp.WithString(argOrganization, mcp.Required(), mcp.Description(organizationArgDescription))
 	modelOrgProp := mcp.WithString(argOrganization, mcp.Description(organizationArgDescription+"; omit for the installation's models"))

@@ -241,7 +241,8 @@ func newOrgFixtureOf(t *testing.T, configure func(*organizations.Config), seed b
 	orgs := organizations.New(f.provider, cfg, slog.New(slog.NewJSONHandler(f.logs, nil)))
 	f.orgs = orgs
 	svc, _ := newService(t)
-	f.srv = NewMCPServer(svc, "test", WithOrganizations(orgs), WithLifecycle(t.Context()))
+	log := slog.New(slog.NewJSONHandler(f.logs, nil))
+	f.srv = NewMCPServer(svc, "test", WithOrganizations(orgs), WithLifecycle(t.Context()), WithURLElicitationRelay(newElicitor(t), log))
 	f.ctx = handler.ContextWithUserInfo(t.Context(), &providers.UserInfo{Issuer: "https://identity.example.com", ClientID: "platform", ID: "a", Email: "alice@example.com"})
 	return f
 }
@@ -267,9 +268,26 @@ func namespace(name string, labels map[string]string) *corev1.Namespace {
 	return &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: name, Labels: labels}}
 }
 
+// call runs tool as a 2026-07-28 client that declares URL elicitation and
+// answers its text and whether it failed. A call that waits on a credential
+// answers input_required: the text is then that result as JSON, not failed,
+// and pendingCall reads it.
 func (f *orgFixture) call(t *testing.T, tool string, args map[string]any) (string, bool) {
 	t.Helper()
-	return callToolCtx(t, f.ctx, f.srv, tool, args)
+	response := rawCall(t, f.ctx, f.srv, toolCall(tool, args, modernMeta(true)))
+	if refusal, ok := response["error"].(map[string]any); ok {
+		return refusal["message"].(string), true
+	}
+	result, ok := response["result"].(map[string]any)
+	require.True(t, ok, response)
+	if result["resultType"] == "input_required" {
+		delete(result, "_meta")
+		raw, err := json.Marshal(result)
+		require.NoError(t, err)
+		return string(raw), false
+	}
+	failed, _ := result["isError"].(bool)
+	return resultText(t, response), failed
 }
 
 // dropOrganization removes the Organization name the fixture seeded: for a
@@ -731,19 +749,14 @@ func TestCredentialsAreReferencesOnly(t *testing.T) {
 	}
 	assert.Equal(t, len(OrganizationToolNames()), seen)
 
-	text, isErr := f.call(t, ToolSetOrganizationModel, map[string]any{"organization": "payments", "name": "claude", "provider": "Anthropic", "model": "claude-sonnet-4-6"})
-	require.False(t, isErr, text)
-	cred := decode(t, text)["credentials"].([]any)[0].(map[string]any)
-	assert.Equal(t, organizations.CredentialMissing, cred["state"])
-	elicitation := cred["elicitation"].(map[string]any)
-	assert.Equal(t, f.credentials.pending(t).status.URL, elicitation["url"])
-	assert.Contains(t, cred["next"], elicitation["url"])
+	pending := pendingCall(t, f, ToolSetOrganizationModel, map[string]any{"organization": "payments", "name": "claude", "provider": "Anthropic", "model": "claude-sonnet-4-6"})
+	assert.Equal(t, f.credentials.pending(t).status.URL, pending.URL)
 
 	seedSecret(t, f, "tenant-credential-gh", "token")
-	text, isErr = f.call(t, ToolSetOrganizationConnector, map[string]any{"organization": "payments", "name": "gh", "url": "https://mcp.github.example/mcp", "credentialHeader": "Authorization", "credentialSecret": "tenant-credential-gh"}) // #nosec G101 -- a Secret's name, not a credential
+	text, isErr := f.call(t, ToolSetOrganizationConnector, map[string]any{"organization": "payments", "name": "gh", "url": "https://mcp.github.example/mcp", "credentialHeader": "Authorization", "credentialSecret": "tenant-credential-gh"}) // #nosec G101 -- a Secret's name, not a credential
 	require.False(t, isErr, text)
 	assert.NotContains(t, text, liveValue)
-	cred = decode(t, text)["credentials"].([]any)[0].(map[string]any)
+	cred := decode(t, text)["credentials"].([]any)[0].(map[string]any)
 	assert.Equal(t, organizations.CredentialPresent, cred["state"])
 	assert.NotContains(t, cred, "next")
 	headers, _, _ := unstructured.NestedSlice(f.get(t, connGVR, orgNS, "gh").Object, "spec", "headersFrom")
@@ -891,7 +904,7 @@ func TestCreateAgentsIsTheRightCreateAgentNeeds(t *testing.T) {
 			svc := agents.New(f.provider, embeddedChart{}, nil, agents.InProcessPinner(pinner{}), agents.Config{
 				DefaultNamespace: "kagent", Version: "test", Tags: tagstest.Rule(), Tenants: f.cfg.Namespaces,
 			}, nil)
-			f.srv = NewMCPServer(svc, "test", WithOrganizations(f.orgs), WithLifecycle(t.Context()))
+			f.srv = NewMCPServer(svc, "test", WithOrganizations(f.orgs), WithLifecycle(t.Context()), WithURLElicitationRelay(newElicitor(t), nil))
 
 			text, isErr := f.call(t, ToolListOrganizations, nil)
 			require.False(t, isErr, text)

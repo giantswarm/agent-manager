@@ -136,8 +136,7 @@ func TestVertexCredentialOperations(t *testing.T) {
 		t.Run(provider, func(t *testing.T) {
 			fixture := newOrgFixture(t)
 			arguments := map[string]any{"provider": provider, "projectID": "vertex-test", "location": "global"}
-			result := prepareModelOperation(t, fixture, arguments)
-			require.Equal(t, "GOOGLE_APPLICATION_CREDENTIALS", result.Credentials[0].Key)
+			prepareModelOperation(t, fixture, arguments)
 			requireGoogleKeyFileField(t, fixture.credentials.opened[0], "GOOGLE_APPLICATION_CREDENTIALS")
 			operation, saved := saveAndRepeat(t, fixture, vertexKey(t), ToolSetOrganizationModel, modelArguments(arguments))
 			require.Equal(t, operation.status.Name, saved.Credentials[0].Secret)
@@ -310,8 +309,7 @@ func TestOrganizationModelsRefuseInstallationSettings(t *testing.T) {
 		})
 	}
 	fixture := newOrgFixture(t)
-	result := prepareModelOperation(t, fixture, map[string]any{"endpoint": "", "insecureSkipTLSVerify": false, "noCredential": false})
-	require.True(t, result.Pending)
+	prepareModelOperation(t, fixture, map[string]any{"endpoint": "", "insecureSkipTLSVerify": false, "noCredential": false})
 }
 
 func TestOrganizationModelInsecureSkipTLSVerifyFalseClearsDisableVerify(t *testing.T) {
@@ -351,10 +349,9 @@ func TestInstallationKeylessModelProviderChangeAsksForACredential(t *testing.T) 
 
 	answer, failed = fixture.call(t, ToolSetOrganizationModel, map[string]any{"name": "local", "provider": "OpenAI", "model": "gpt-5"})
 	require.False(t, failed, answer)
-	var result organizations.ResourceResult
-	require.NoError(t, json.Unmarshal([]byte(answer), &result))
-	require.True(t, result.Pending, answer)
-	require.Equal(t, organizations.CredentialPrefix+"modelconfig-local", result.Credentials[0].Secret)
+	pendingOf(t, answer)
+	require.Len(t, fixture.credentials.opened, 1)
+	require.Equal(t, organizations.CredentialPrefix+"modelconfig-local-", fixture.credentials.opened[0].GenerateName)
 	provider, _, _ := unstructured.NestedString(fixture.get(t, mcGVR, "kagent", "local").Object, "spec", "provider")
 	require.Equal(t, "Ollama", provider)
 }
@@ -415,10 +412,9 @@ func TestKeylessEditsOpenAFormOutsideInstallationModels(t *testing.T) {
 			}
 			answer, failed := fixture.call(t, ToolSetOrganizationModel, args)
 			require.False(t, failed, answer)
-			var result organizations.ResourceResult
-			require.NoError(t, json.Unmarshal([]byte(answer), &result))
-			require.True(t, result.Pending, answer)
-			require.Equal(t, organizations.CredentialPrefix+"modelconfig-claude", result.Credentials[0].Secret)
+			pendingOf(t, answer)
+			require.Len(t, fixture.credentials.opened, 1)
+			require.Equal(t, organizations.CredentialPrefix+"modelconfig-claude-", fixture.credentials.opened[0].GenerateName)
 			stored := fixture.get(t, mcGVR, test.namespace, "claude")
 			secret, _, _ := unstructured.NestedString(stored.Object, "spec", "apiKeySecret")
 			require.Empty(t, secret)
