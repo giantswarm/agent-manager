@@ -36,14 +36,16 @@ func movedRenamed(name string) map[string]any {
 }
 
 // toolValues are 3.x values of an agent with tool selectors of the moved
-// connectors, and one of kept github_enterprise, whose prefix starts with
-// github_: their names after the move cannot be known.
+// connectors, github's tool named github_ among them, and one of kept
+// github_enterprise, whose prefix starts with github_: their names after the
+// move cannot be known.
 func toolValues(name string) map[string]any {
 	return map[string]any{
 		"agent":       map[string]any{"name": name},
 		"modelConfig": map[string]any{"name": "default-model-config"},
 		"tools": []any{
-			"server:github", map[string]any{"tool:x_github_delete_repo": "Block"}, map[string]any{"tool:x_pd_create_incident": "Ask"}, "tool:x_github_enterprise_list",
+			"server:github", map[string]any{"tool:x_github_delete_repo": "Block"}, map[string]any{"tool:x_github_": "Block"},
+			map[string]any{"tool:x_pd_create_incident": "Ask"}, "tool:x_github_enterprise_list",
 		},
 	}
 }
@@ -134,7 +136,7 @@ func TestMovedConnectorsToolSelectorFailsItsRelease(t *testing.T) {
 			require.Equal(t, ActionFailed, rel.Action, "dry run %v: %s", o.DryRun, name)
 			require.Equal(t, name, rel.Name)
 			require.Equal(t, kagentNS, rel.Namespace)
-			require.Contains(t, rel.Reason, "(tools: tool:x_github_delete_repo, tools: tool:x_pd_create_incident, tools: tool:x_github_enterprise_list)")
+			require.Contains(t, rel.Reason, "(tools: tool:x_github_delete_repo, tools: tool:x_github_, tools: tool:x_pd_create_incident, tools: tool:x_github_enterprise_list)")
 			require.Contains(t, rel.Reason, "its server: selectors neither")
 			require.Empty(t, rel.Diff)
 			require.Equal(t, toolValues(name), c.values(t, kagentNS, name))

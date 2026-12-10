@@ -234,14 +234,15 @@ func movedServer(sel string, moved []MovedConnector) (string, bool) {
 }
 
 // movedTool reports whether sel is a tool: selector that may name a tool of
-// a moved connector: x_, the connector's prefix, _ and a tool name.
+// a moved connector: its name starts with x_, the connector's prefix and _
+// (muster exposes a tool named <prefix>_ as x_<prefix>_).
 func movedTool(sel string, moved []MovedConnector) bool {
 	rest, ok := strings.CutPrefix(sel, "tool:x_")
 	if !ok {
 		return false
 	}
 	for _, m := range moved {
-		if tool, ok := strings.CutPrefix(rest, m.prefix()+"_"); ok && tool != "" {
+		if strings.HasPrefix(rest, m.prefix()+"_") {
 			return true
 		}
 	}
