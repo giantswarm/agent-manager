@@ -23,7 +23,6 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	dynamicfake "k8s.io/client-go/dynamic/fake"
 	k8stesting "k8s.io/client-go/testing"
-
 )
 
 // fakeOperation is one operation the fake credential-api holds.
@@ -287,4 +286,3 @@ func egressPolicy(name string, destinations ...any) *unstructured.Unstructured {
 		"spec":     map[string]any{"destinations": destinations},
 	}}
 }
-

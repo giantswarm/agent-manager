@@ -107,11 +107,11 @@ const organizationArgDescription = "The organization's name (list_organizations)
 type Option func(*serverOptions)
 
 type serverOptions struct {
-	orgs            *organizations.Service
-	lifecycle       context.Context
-	urlElicitations *URLElicitor
-	principalTools  []string
-	log             *slog.Logger
+	orgs           *organizations.Service
+	lifecycle      context.Context
+	urlElicitor    *URLElicitor
+	principalTools []string
+	log            *slog.Logger
 }
 
 func WithLifecycle(ctx context.Context) Option {

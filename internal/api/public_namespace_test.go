@@ -183,7 +183,7 @@ func withSessionTools(t *testing.T, f *orgFixture) *kagenttest.Controller {
 	svc := agents.New(f.provider, approvalChart{}, nil, agents.InProcessPinner(pinner{}), agents.Config{
 		DefaultNamespace: "kagent", Version: "test", Tags: tagstest.Rule(), Tenants: f.cfg.Namespaces, Sessions: kagent.NewClient(conn), Bindings: sendingBinder{},
 	}, nil)
-	f.srv = NewMCPServer(svc, "test", WithOrganizations(f.orgs), WithLifecycle(t.Context()), WithURLElicitationRelay(newElicitor(t), nil))
+	f.srv = NewMCPServer(svc, "test", WithOrganizations(f.orgs), WithLifecycle(t.Context()), WithURLElicitor(newElicitor(t), nil))
 	return ctrl
 }
 

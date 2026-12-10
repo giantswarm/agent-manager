@@ -113,8 +113,8 @@ func credentialInputMessage(res *organizations.ResourceResult, c organizations.C
 	return fmt.Sprintf("Enter the value of key %s of Secret %s, which %s %s uses, in the credential UI.", c.Key, c.Secret, res.Kind, res.Name)
 }
 
-// credentialFormResult is credentialResult for the credential form: it a credential write as the tools' outputSchema
-// declares: the result as structuredContent and its JSON as text. From
+// credentialFormResult answers a credential form write as the tools'
+// outputSchema declares: the result as structuredContent and its JSON as text. From
 // protocol 2025-06-18, which defines resource_link, each credential waiting
 // on a value adds a link to the credential UI for a client without URL
 // elicitation to offer the person.

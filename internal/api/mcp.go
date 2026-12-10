@@ -165,12 +165,16 @@ func reportProgress(next mcpserver.ToolHandlerFunc) mcpserver.ToolHandlerFunc {
 	}
 }
 
-// URLElicitor relays URL elicitations with state bound to a validated caller.
+// URLElicitor asks a tool's caller to open a URL with MCP URL mode
+// elicitation, its requestState sealed for the caller mcp-oauth validated.
 type URLElicitor = urlelicitationmcpgo.Elicitor[*providers.UserInfo]
 
-// WithURLElicitationRelay relays URL input requests and caller-bound retries.
-func WithURLElicitationRelay(elicitor *URLElicitor, log *slog.Logger) Option {
-	return func(o *serverOptions) { o.urlElicitations, o.log = elicitor, log }
+// WithURLElicitor asks callers to open credential-api's pages and relays the
+// URL interactions muster requests through elicitor. Without one, a
+// credential-api write that waits for a value fails and muster's URL
+// interactions are answered as tool errors.
+func WithURLElicitor(elicitor *URLElicitor, log *slog.Logger) Option {
+	return func(o *serverOptions) { o.urlElicitor, o.log = elicitor, log }
 }
 
 // relayURLElicitations passes URL interactions muster requests on to the
@@ -218,7 +222,7 @@ func NewMCPServer(svc *agents.Service, version string, opts ...Option) *mcpserve
 		mcpserver.WithToolHandlerMiddleware(principalGate(o.principalTools, log)),
 		mcpserver.WithToolHandlerMiddleware(reportProgress),
 	}
-	middleware = append(middleware, mcpserver.WithToolHandlerMiddleware(relayURLElicitations(o.urlElicitations)))
+	middleware = append(middleware, mcpserver.WithToolHandlerMiddleware(relayURLElicitations(o.urlElicitor)))
 	s := mcpserver.NewMCPServer("agent-manager", version, append(middleware,
 		// The HTTP server span already joined the inbound traceparent, so the
 		// MCP spans nest under it instead of extracting it a second time.
@@ -719,7 +723,7 @@ func NewMCPServer(svc *agents.Service, version string, opts ...Option) *mcpserve
 		mcp.WithOpenWorldHintAnnotation(false),
 	), t.toolchainUsers)
 
-	addOrganizationTools(s, o.orgs, o.lifecycle, o.urlElicitations, o.log)
+	addOrganizationTools(s, o.orgs, o.lifecycle, o.urlElicitor, o.log)
 	return s
 }
 
