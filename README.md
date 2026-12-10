@@ -702,7 +702,18 @@ standard manifests a kubectl or GitOps user would apply, returns them on
   value that holds one is checked as it is written.
   `validate_agent` for an update checks the change against the live values
   and needs no GitHub grant; `dryRun: true` on the write shows the file that
-  it commits.
+  it commits. Before the pull request, and on a dry run, a write in mode
+  commit asks the cluster whether it accepts the change from you: a
+  server-side dry run (`dryRun=All`) with your Kubernetes identity, through
+  gitops-commit's `dryrun.Checker`. It covers the objects of the files that
+  the pull request adds, updates or removes, and no other: every object of
+  a file it adds or changes is applied (the release; the chart source where
+  its file changes), and every object of a file it removes is deleted where
+  the Kustomization prunes, or where you may not read it. `move_agent`
+  applies in the target namespace and deletes in the source. Flux
+  applies the merge with its own identity, so the check keeps it from doing
+  for you what Kubernetes would refuse you. A refusal is `forbidden`, names
+  each refused object, and opens no pull request.
   agent-manager plans the files with gitops-commit's `layout`, which reads
   every kustomization file as Kustomize does: `kustomization.yaml`,
   `kustomization.yml` or `Kustomization`, the last of two `resources` keys,

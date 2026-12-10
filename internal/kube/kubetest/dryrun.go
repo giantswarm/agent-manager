@@ -10,12 +10,13 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/types"
 	dynamicfake "k8s.io/client-go/dynamic/fake"
 	k8stesting "k8s.io/client-go/testing"
 )
 
-// DryRuns plays the API server's side of the dry-run creates, updates and
-// deletes (dryRun=All) a fake dynamic client receives, which the fake would otherwise
+// DryRuns plays the API server's side of the dry-run creates, updates,
+// server-side applies and deletes (dryRun=All) a fake dynamic client receives, which the fake would otherwise
 // perform: it records every object and answers with Refuse's error, accepting
 // when Refuse is nil or returns nil. A dry-run create of an object the fake
 // holds answers AlreadyExists, as the API server does. A dry-run never
@@ -51,6 +52,19 @@ func AnswerDryRuns(dyn *dynamicfake.FakeDynamicClient) *DryRuns {
 	dyn.PrependReactor("update", "*", func(a k8stesting.Action) (bool, runtime.Object, error) {
 		u := a.(k8stesting.UpdateActionImpl)
 		return d.answer(u.GetObject(), u.UpdateOptions.DryRun, u.UpdateOptions.FieldManager)
+	})
+	// A dry-run server-side apply, as gitops-commit's dryrun.Checker sends
+	// it, is answered with the applied object.
+	dyn.PrependReactor("patch", "*", func(a k8stesting.Action) (bool, runtime.Object, error) {
+		p, ok := a.(k8stesting.PatchActionImpl)
+		if !ok || p.PatchType != types.ApplyPatchType {
+			return false, nil, nil
+		}
+		obj := &unstructured.Unstructured{}
+		if err := obj.UnmarshalJSON(p.Patch); err != nil {
+			return true, nil, err
+		}
+		return d.answer(obj, p.PatchOptions.DryRun, p.PatchOptions.FieldManager)
 	})
 	// A dry-run delete is answered with an object that names what it
 	// deletes: its namespace and name, the resource as its kind.

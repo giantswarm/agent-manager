@@ -31,6 +31,7 @@ import (
 	"github.com/giantswarm/agent-manager/internal/chart"
 	"github.com/giantswarm/agent-manager/internal/idtoken"
 	"github.com/giantswarm/agent-manager/internal/kube"
+	"github.com/giantswarm/agent-manager/internal/kube/kubetest"
 	"github.com/giantswarm/agent-manager/internal/tags/tagstest"
 )
 
@@ -64,6 +65,7 @@ func newFixture(t *testing.T, dynObjs []runtime.Object, typedObjs ...runtime.Obj
 	dyn := dynamicfake.NewSimpleDynamicClientWithCustomListKinds(runtime.NewScheme(), listKinds, dynObjs...)
 	typed := kubefake.NewClientset(typedObjs...)
 	allowCreate(typed, func(string) bool { return true })
+	kubetest.ServeFluxAPIs(typed)
 	client := kube.FromInterfaces(dyn, typed, typed.Discovery())
 	pinner := &fakePinner{}
 	svc := New(kube.NewServiceAccountProvider(client), embeddedChart{}, nil, InProcessPinner(pinner), Config{

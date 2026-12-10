@@ -1262,17 +1262,22 @@ func decodeReleaseValues(content []byte, hr *unstructured.Unstructured, loc comm
 // when every write of the object shared one head; otherwise the write cuts a
 // head branch of its own (Head) from the base, so no file of an earlier,
 // closed or merged, pull request of the agent rides along.
-func (c *agentCommit) open(ctx context.Context, write map[string][]byte, remove []string, object, title, body string, dryRun bool) (*CommitResult, error) {
-	return c.land(ctx, []*planner{c.planner(write, remove)}, object, title, body, dryRun)
+func (c *agentCommit) open(ctx context.Context, st *site, write map[string][]byte, removed map[string]*unstructured.Unstructured, object, title, body string, dryRun bool) (*CommitResult, error) {
+	return c.land(ctx, []*planner{c.planner(st, write, removed)}, object, title, body, dryRun)
 }
 
 // planner plans one directory's change of a write at a commit of the branch
 // that it reads: the base for the answer, and the branch that the write
 // commits to for the commit (commitOn).
 type planner struct {
-	c      *agentCommit
+	c *agentCommit
+	// st is the site of c's target: dryRun asks its cluster as the caller.
+	st     *site
 	write  map[string][]byte
 	remove []string
+	// removed are the objects of the files of remove, by path, which the
+	// merge deletes where the Kustomization prunes.
+	removed map[string]*unstructured.Unstructured
 	// asIs are the files of write that the write leaves unchanged on the
 	// base (land): the write puts them in only so that the directory's
 	// kustomization file lists them, so on another commit they keep the
@@ -1286,8 +1291,38 @@ type planner struct {
 // it keeps and goes with the last one, the target path's file lists the
 // directory while it has files, and an emptied target path without a
 // kustomization file keeps a .gitkeep.
-func (c *agentCommit) planner(write map[string][]byte, remove []string) *planner {
-	return &planner{c: c, write: write, remove: remove}
+func (c *agentCommit) planner(st *site, write map[string][]byte, removed map[string]*unstructured.Unstructured) *planner {
+	return &planner{c: c, st: st, write: write, remove: slices.Sorted(maps.Keys(removed)), removed: removed}
+}
+
+// dryRun asks the cluster of p's target whether it accepts from the caller
+// what plan, p's plan at the base, changes there (dryRunAsCaller): the
+// objects of the files of write that it adds or updates, and the objects of
+// the files of remove that it removes. A file that the plan leaves as it is,
+// or that git does not have, changes nothing that Flux applies or prunes.
+func (p *planner) dryRun(ctx context.Context, plan *layout.Plan) error {
+	var apply, remove []*unstructured.Unstructured
+	for _, f := range plan.Files {
+		switch f.Action {
+		case layout.Add, layout.Update:
+			if _, written := p.write[f.Path]; !written {
+				continue
+			}
+			objs, err := fileObjects(f.Content)
+			if err != nil {
+				return fmt.Errorf("read %s as the write leaves it: %w", f.Path, err)
+			}
+			apply = append(apply, objs...)
+		case layout.Remove:
+			if obj, ok := p.removed[f.Path]; ok {
+				remove = append(remove, obj)
+			}
+		}
+	}
+	if len(apply) == 0 && len(remove) == 0 {
+		return nil
+	}
+	return dryRunAsCaller(ctx, p.st, p.c.loc, apply, remove)
 }
 
 // plan is the write's plan at rev.
@@ -1354,8 +1389,10 @@ func planAll(ctx context.Context, planners []*planner, rev string) ([]forge.Chan
 	return changes, files, intended, nil
 }
 
-// land plans the write at the head of the base branch and lands it as one
-// pull request as the caller, or reports the files on a dry run. A write
+// land plans the write at the head of the base branch, asks the cluster
+// whether it accepts from the caller what that plan changes (planner.dryRun),
+// and lands it as one pull request as the caller, or reports the files on a
+// dry run. A write
 // commits to the head of the object's open pull request, or to a head of its
 // own cut from the base, planned again at the commit that it goes on, after
 // the file checks of c and of others, the other commits whose changes land
@@ -1373,6 +1410,9 @@ func (c *agentCommit) land(ctx context.Context, planners []*planner, object, tit
 			return nil, err
 		}
 		p.unchanged(plan)
+		if err := p.dryRun(ctx, plan); err != nil {
+			return nil, err
+		}
 		if plan.Changed() {
 			changes = append(changes, plan.Change())
 		}
