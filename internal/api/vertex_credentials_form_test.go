@@ -222,9 +222,13 @@ func TestInstallationModelCredentialAuthorizationForm(t *testing.T) {
 	require.Equal(t, "platform", confirmation.Organization.Scope)
 	require.Empty(t, confirmation.Organization.Organization)
 	require.Contains(t, result.Credentials[0].FormURL, "/kagent/")
-	fixture.deny = func(namespace, verb, resource, name string) bool { return resource == "*" }
-	readStatus, _, _ := operationHTTP(t, fixture, http.MethodGet, result.CredentialOperation, "", "", nil)
+	// Every other right stays: the operation asks for its ModelConfig write
+	// in the installation namespace, not for cluster-admin.
+	fixture.deny = func(namespace, verb, resource, name string) bool { return resource == "modelconfigs" }
+	readStatus, readBody, _ := operationHTTP(t, fixture, http.MethodGet, result.CredentialOperation, "", "", nil)
 	require.Equal(t, http.StatusForbidden, readStatus)
+	require.Contains(t, readBody, "modelconfigs.api.kagent.dev/claude in kagent")
+	require.Contains(t, readBody, "installation models in namespace kagent need this right")
 	status, _, _ := operationHTTP(t, fixture, http.MethodPost, result.CredentialOperation, confirmation.Version, valuesBody(t, result, "installation-test-key"), nil)
 	require.Equal(t, http.StatusForbidden, status)
 	require.Nil(t, fixture.get(t, secretGVRForm, "kagent", result.Credentials[0].Secret))

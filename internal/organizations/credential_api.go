@@ -333,7 +333,7 @@ func (s *Service) consumers(ctx context.Context, caller kube.Client, w *contentW
 			op = opUpdate
 		}
 		object.SetNamespace(w.org.Name)
-		planned = append(planned, write{gvr: s.kagentGVR(info.resource), kind: info.kubeKind, op: op, obj: object.Object, ns: w.org.Name, name: object.GetName(), what: objectName(info.kubeKind, w.org.Name, object.GetName()) + " from " + file, reason: wayOrganizationAdmin(w.org.Name)})
+		planned = append(planned, write{gvr: s.kagentGVR(info.resource), kind: info.kubeKind, op: op, obj: object.Object, ns: w.org.Name, name: object.GetName(), what: objectName(info.kubeKind, w.org.Name, object.GetName()) + " from " + file, reason: s.wayIn(w.org.Name)})
 	}
 	return admit(ctx, caller, planned)
 }

@@ -284,7 +284,7 @@ func (s *Service) saveCredentialOperation(ctx context.Context, id, version strin
 			// An earlier attempt may have created the Secret before its write
 			// was recorded; the retry carries the same value, so it writes it
 			// whole either way.
-			exists, err := secretExists(ctx, caller, operation.Namespace.Name, credential.Secret)
+			exists, err := s.secretExists(ctx, caller, operation.Namespace.Name, credential.Secret)
 			if err != nil {
 				return nil, err
 			}
@@ -296,7 +296,9 @@ func (s *Service) saveCredentialOperation(ctx context.Context, id, version strin
 			created = append(created, credential.Secret)
 		}
 		data := map[string]any{credential.Key: base64.StdEncoding.EncodeToString([]byte(values[index].Value))}
-		writes = append([]write{credentialSecretWrite(operation.Namespace.Name, credential.Secret, action, data)}, writes...)
+		secret := credentialSecretWrite(operation.Namespace.Name, credential.Secret, action, data)
+		secret.reason = wayOf(operation.Namespace)
+		writes = append([]write{secret}, writes...)
 	}
 	step = "dry run"
 	for _, planned := range writes {
@@ -461,7 +463,7 @@ func remainingOperationWrites(ctx context.Context, caller kube.Client, operation
 	for _, planned := range operationWrites(operation) {
 		current, err := caller.Dynamic().Resource(planned.gvr).Namespace(planned.ns).Get(ctx, planned.name, metav1.GetOptions{})
 		if err != nil && !apierrors.IsNotFound(err) {
-			return nil, kubeErr(err, "read credential consumer", wayOrganizationAdmin(planned.ns))
+			return nil, kubeErr(err, "read credential consumer", wayOf(operation.Namespace))
 		}
 		if current != nil && operation.State == operationUncertain && current.GetAnnotations()[credentialOperationAnnotation] == operation.ElicitationID {
 			if !appliedCredentialConsumerMatches(operation, current) || !operationObjectApplied(current, planned.obj, operation.ElicitationID) {

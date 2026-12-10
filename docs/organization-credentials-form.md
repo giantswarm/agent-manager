@@ -11,8 +11,11 @@ an operation before writing any consumer. Ordinary edits with existing
 credentials do not prepare an operation or change the Secret; a new value for
 an existing credential goes through `replace_organization_credential`.
 
-Model operations also accept the configured installation namespace, requiring
-cluster-admin authorization again when an operation is read or saved. Its target
+Model operations also accept the configured installation namespace. There the
+model tools ask the person for their own verb on ModelConfigs, as
+[organization-credentials.md](organization-credentials.md#models) says, and
+reading or saving an operation asks again, as the person, for each write it
+plans, such as the ModelConfig and the credential Secret. Its target
 declares `scope: platform`, without a synthetic organization. Connector and egress
 operations remain organization-scoped. Installation models require
 `credentials.uiURL` with a `{namespace}` expression and no `{organization}`:
