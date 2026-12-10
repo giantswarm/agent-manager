@@ -188,7 +188,9 @@ func TestInstallationModelCredentialAuthorization(t *testing.T) {
 	require.Len(t, fixture.credentials.opened, 1)
 	require.Equal(t, "kagent", fixture.credentials.opened[0].Namespace)
 	operation := fixture.credentials.save(t, fixture.dyn, "installation-test-key")
-	fixture.deny = func(namespace, verb, resource, name string) bool { return resource == "*" }
+	// The installation namespace's RBAC no longer grants the person the
+	// model's create: the saved operation writes no model and shows no URL.
+	grantOnly(fixture)
 	text, failed := fixture.call(t, ToolSetOrganizationModel, arguments)
 	require.True(t, failed, text)
 	require.Nil(t, fixture.get(t, mcGVR, "kagent", "claude"))

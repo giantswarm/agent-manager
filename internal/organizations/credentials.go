@@ -73,7 +73,7 @@ func credentialRef(secret, key string) error {
 // AlreadyExists when the Secret exists. A refusal of the dry run (the caller
 // may not create the Secret, or admission refuses its name) is the error.
 func (s *Service) credential(ctx context.Context, c kube.Client, org Namespace, secret, key string) (Credential, error) {
-	exists, err := secretExists(ctx, c, org.Name, secret)
+	exists, err := s.secretExists(ctx, c, org.Name, secret)
 	if err != nil {
 		return Credential{}, err
 	}
@@ -122,9 +122,12 @@ const (
 )
 
 // secretExists says whether the Secret ns/name exists, by a dry-run create
-// as the caller: nothing is written and nothing of the Secret is returned.
-func secretExists(ctx context.Context, c kube.Client, ns, name string) (bool, error) {
-	_, err := do(ctx, c.Dynamic(), credentialSecretWrite(ns, name, opCreate, nil), dryRunAll)
+// as the caller: nothing is written and nothing of the Secret is returned. A
+// refusal names the way out of ns (wayIn).
+func (s *Service) secretExists(ctx context.Context, c kube.Client, ns, name string) (bool, error) {
+	probe := credentialSecretWrite(ns, name, opCreate, nil)
+	probe.reason = s.wayIn(ns)
+	_, err := do(ctx, c.Dynamic(), probe, dryRunAll)
 	switch {
 	case err == nil:
 		return false, nil
