@@ -57,11 +57,15 @@ generate-kagent: ## Refresh the kagent protos from KAGENT_PROTO_COMMIT and regen
 ##@ Helm
 
 .PHONY: helm-lint
-helm-lint: ## Lint the chart.
+helm-lint: helm-dependency-build ## Lint the chart.
 	helm lint helm/agent-manager
 
+.PHONY: helm-dependency-build
+helm-dependency-build: ## Fetch the chart's dependencies at the versions Chart.lock pins.
+	helm dependency build helm/agent-manager
+
 .PHONY: helm-template
-helm-template: ## Render the chart with defaults.
+helm-template: helm-dependency-build ## Render the chart with defaults.
 	helm template agent-manager helm/agent-manager
 
 HELM_UNITTEST_VERSION := 1.0.3
@@ -70,7 +74,7 @@ HELM_UNITTEST_VERSION := 1.0.3
 helm-test: helm-lint helm-unittest ## Run every chart check (what the chart-test CI job runs).
 
 .PHONY: helm-unittest
-helm-unittest: helm-plugin-unittest ## Run the helm-unittest suites in helm/agent-manager/tests/.
+helm-unittest: helm-plugin-unittest helm-dependency-build ## Run the helm-unittest suites in helm/agent-manager/tests/.
 	helm unittest helm/agent-manager
 
 .PHONY: helm-plugin-unittest

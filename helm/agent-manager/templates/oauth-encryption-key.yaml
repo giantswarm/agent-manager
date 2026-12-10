@@ -1,0 +1,3 @@
+{{- if (include "agent-manager.oauthEncryptionKeyRef" . | fromJson).generated }}
+{{ include "helm-mcp-lib.oauth.encryptionKeySecret" . }}
+{{- end }}
