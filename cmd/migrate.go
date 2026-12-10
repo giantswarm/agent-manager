@@ -103,23 +103,25 @@ values are on the target major already; a GitOps-owned release gets the diff.
 
 With --moved-connectors, the connectors (muster MCPServers) the installation
 moves from muster's namespace to public-agents, every release's tools and
-toolset selectors that name one are renamed to muster's names for it there:
-server:<name> becomes server:public-agents/<name>, and
-tool:x_<prefix>_<tool> becomes both tool:x_public-agents_<prefix>_<tool> and
-tool:x_public-agents_<prefix>_<prefix>_<tool> (muster's names, after the
-move, of the connector's tools <tool> and <prefix>_<tool>, which the old name
-may mean). Other selectors stay, except a tool of a server that stays and
-whose prefix starts with a moved connector's prefix and _ (github_enterprise
-beside a moved github): it is renamed too, so review the renames a dry run
-lists. A release whose values are on the target major already is renamed
+toolset selectors server:<name> of one become server:public-agents/<name>.
+No tool: selector is renamed: muster's name after the move of
+tool:x_<prefix>_<tool> is x_public-agents_<prefix>_<tool> or
+x_public-agents_<prefix>_<prefix>_<tool>, and the old name does not tell
+which. A release with a tool: selector that starts with x_<prefix>_ of a
+moved connector fails and is not written, its server: selectors neither: the
+report names each such selector for the move change to fix by hand. A tool
+of a server that stays and whose prefix starts with a moved connector's
+prefix and _ (github_enterprise beside a moved github) fails its release the
+same way. A release whose values are on the target major already is renamed
 whatever its chart source and its siblings; a GitOps-owned or external
 release gets the diff, which holds neither the phase nor an organization's
-ready mark. A dry run before the move reports the diffs; a writing run after
-it renames; a second run changes nothing. A renamed release loses its
-approval grants (a write raises its generation): a connector admin sets them
-again. Without the flag no selector is renamed. Give it the installation's
-own target range and namespace flags: --organization-namespaces auto reads
-the organization namespaces on the 2.x -> 3.x path only.
+ready mark. A dry run before the move reports the diffs and the failures; a
+writing run after it renames; a second run changes nothing. A renamed
+release loses its approval grants (a write raises its generation): a
+connector admin sets them again. Without the flag no selector is renamed.
+Give it the installation's own target range and namespace flags:
+--organization-namespaces auto reads the organization namespaces on the
+2.x -> 3.x path only.
 
   expand    every Generic-chart HelmRelease rendering into a managed namespace
             gets the target major's values, validated against the target
@@ -178,7 +180,7 @@ variable named next to it; flags win.`,
 	f.DurationVar(&o.skillsGitAuthWait, "skills-git-auth-wait", envDuration("AGENT_MANAGER_SKILLS_GIT_AUTH_WAIT", 10*time.Minute), "How long the run waits, all in all, for the --skills-git-auth-secret-name Secret to appear where a release still names a previous name (agent-manager's rollout may trail the run); then such a release keeps the previous name until a later run (AGENT_MANAGER_SKILLS_GIT_AUTH_WAIT)")
 	f.StringVar(&o.reportConfigMap, "report-configmap", envOr("AGENT_MANAGER_MIGRATE_REPORT_CONFIGMAP", migrate.DefaultReportConfigMap), "Name of the report ConfigMap written in every managed namespace (AGENT_MANAGER_MIGRATE_REPORT_CONFIGMAP)")
 	f.StringVar(&o.organizations, "organization-namespaces", envOr("AGENT_MANAGER_MIGRATE_ORGANIZATION_NAMESPACES", "auto"), "Organization namespaces migrated like the managed ones, their chart sources excepted: those are the agent-platform-operator's, which moves one across a major only once the namespace's report carries agent-platform.giantswarm.io/agent-chart-ready-major (every release there on the target major's values). Releases agent-manager owns are rewritten, GitOps-owned ones get their diff; one not on target values keeps the run pending. auto: on the 2.x -> 3.x path every namespace labelled agent-platform.giantswarm.io/organization (an unreadable list fails the run), none on the others; none: skip; or a comma-separated list (AGENT_MANAGER_MIGRATE_ORGANIZATION_NAMESPACES)")
-	f.StringVar(&o.movedConnectors, "moved-connectors", envOr("AGENT_MANAGER_MIGRATE_MOVED_CONNECTORS", ""), "Comma-separated connectors (muster MCPServers) moved from muster's namespace to "+migrate.MovedConnectorsNamespace+", each <name>, or <name>=<toolPrefix> where its spec.toolPrefix is not its name: the tools and toolset selectors naming one are renamed in every release (server:<name> to server:"+migrate.MovedConnectorsNamespace+"/<name>, tool:x_<prefix>_<tool> to both tool:x_"+migrate.MovedConnectorsNamespace+"_<prefix>_<tool> and tool:x_"+migrate.MovedConnectorsNamespace+"_<prefix>_<prefix>_<tool>), a GitOps-owned or external release gets the diff. A tool of a server that stays and whose prefix starts with a moved connector's prefix and _ is renamed too: review the renames a dry run lists. A renamed release loses its approval grants. Empty renames nothing; an empty or malformed entry fails the run before it reads anything (AGENT_MANAGER_MIGRATE_MOVED_CONNECTORS)")
+	f.StringVar(&o.movedConnectors, "moved-connectors", envOr("AGENT_MANAGER_MIGRATE_MOVED_CONNECTORS", ""), "Comma-separated connectors (muster MCPServers) moved from muster's namespace to "+migrate.MovedConnectorsNamespace+", each <name>, or <name>=<toolPrefix> where its spec.toolPrefix is not its name: the tools and toolset selectors server:<name> of one become server:"+migrate.MovedConnectorsNamespace+"/<name> in every release, a GitOps-owned or external release gets the diff. A release with a tool:x_<prefix>_<tool> selector of one, whose name after the move cannot be known, fails and is not written; so does one with a tool of a server that stays and whose prefix starts with a moved connector's prefix and _. A renamed release loses its approval grants. Empty renames nothing; an empty or malformed entry fails the run before it reads anything (AGENT_MANAGER_MIGRATE_MOVED_CONNECTORS)")
 	f.BoolVar(&o.dryRun, "dry-run", envBool("AGENT_MANAGER_MIGRATE_DRY_RUN", false), "Print the report and the diffs; write nothing, not even the report (AGENT_MANAGER_MIGRATE_DRY_RUN)")
 	return cmd
 }

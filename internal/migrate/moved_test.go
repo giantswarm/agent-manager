@@ -11,45 +11,53 @@ import (
 // namespace to public-agents; kubernetes stays.
 var movedConnectors = []MovedConnector{{Name: "github"}, {Name: "pagerduty", ToolPrefix: "pd"}}
 
-// movedValues are 3.x values of an agent whose tools name both moved
-// connectors beside selectors no move touches; it selects github whole and
-// blocks one of its tools.
+// movedValues are 3.x values of an agent whose tools select both moved
+// connectors whole, beside selectors no move touches: tool:x_pdq_list starts
+// with pd but not with pd_.
 func movedValues(name string) map[string]any {
 	return map[string]any{
 		"agent":       map[string]any{"name": name},
 		"modelConfig": map[string]any{"name": "default-model-config"},
 		"tools": []any{
-			"server:github", map[string]any{"tool:x_github_delete_repo": "Block"}, map[string]any{"tool:x_pd_create_incident": "Ask"}, "server:pagerduty",
+			"server:github", map[string]any{"server:pagerduty": "Ask"},
 			"server:kubernetes", "tool:x_pdq_list", "tool:x_kubernetes_get", "preset:read-only", "workflow:triage", "tool:core_mcpserver_list",
 		},
 	}
 }
 
-// movedRenamed are movedValues as muster names the moved connectors' tools:
-// each old tool name may mean the connector's tool <tool> or <prefix>_<tool>,
-// and the Block and the Ask hold for both.
+// movedRenamed are movedValues as muster names the moved connectors.
 func movedRenamed(name string) map[string]any {
 	values := movedValues(name)
 	values["tools"] = []any{
-		"server:public-agents/github",
-		map[string]any{"tool:x_public-agents_github_delete_repo": "Block"}, map[string]any{"tool:x_public-agents_github_github_delete_repo": "Block"},
-		map[string]any{"tool:x_public-agents_pd_create_incident": "Ask"}, map[string]any{"tool:x_public-agents_pd_pd_create_incident": "Ask"},
-		"server:public-agents/pagerduty",
+		"server:public-agents/github", map[string]any{"server:public-agents/pagerduty": "Ask"},
 		"server:kubernetes", "tool:x_pdq_list", "tool:x_kubernetes_get", "preset:read-only", "workflow:triage", "tool:core_mcpserver_list",
 	}
 	return values
 }
 
-// Without the input nothing is renamed. With it, the tools and toolset
-// selectors of the moved connectors are renamed in every release the run
-// writes, an organization's included, and nothing else; a second run
-// changes nothing.
-func TestMovedConnectorsRenameTheToolSelectors(t *testing.T) {
+// toolValues are 3.x values of an agent with tool selectors of the moved
+// connectors, and one of kept github_enterprise, whose prefix starts with
+// github_: their names after the move cannot be known.
+func toolValues(name string) map[string]any {
+	return map[string]any{
+		"agent":       map[string]any{"name": name},
+		"modelConfig": map[string]any{"name": "default-model-config"},
+		"tools": []any{
+			"server:github", map[string]any{"tool:x_github_delete_repo": "Block"}, map[string]any{"tool:x_pd_create_incident": "Ask"}, "tool:x_github_enterprise_list",
+		},
+	}
+}
+
+// Without the input nothing is renamed. With it, the server selectors of the
+// moved connectors in tools and toolset are renamed in every release the run
+// writes, an organization's included, and nothing else; a second run changes
+// nothing.
+func TestMovedConnectorsRenameTheServerSelectors(t *testing.T) {
 	ctx := t.Context()
 	legacy := map[string]any{
 		"agent":       map[string]any{"name": "legacy"},
 		"modelConfig": map[string]any{"name": "default-model-config"},
-		"toolset":     []any{"server:github", "tool:x_github_list_issues", "server:public-agents/github", "preset:infrastructure"},
+		"toolset":     []any{"server:github", "server:public-agents/github", "preset:infrastructure"},
 	}
 	vf := valuesFromRelease(kagentNS, "vf", movedValues("vf"))
 	vf.Object["status"].(map[string]any)["history"] = []any{map[string]any{"chartVersion": v3Latest, "status": "deployed"}}
@@ -79,15 +87,11 @@ func TestMovedConnectorsRenameTheToolSelectors(t *testing.T) {
 	require.Equal(t, ActionRewritten, triage.Action, triage.Reason)
 	require.Equal(t, []string{
 		"tools: server:github -> server:public-agents/github",
-		"tools: tool:x_github_delete_repo -> tool:x_public-agents_github_delete_repo",
-		"tools: tool:x_github_delete_repo -> tool:x_public-agents_github_github_delete_repo",
-		"tools: tool:x_pd_create_incident -> tool:x_public-agents_pd_create_incident",
-		"tools: tool:x_pd_create_incident -> tool:x_public-agents_pd_pd_create_incident",
 		"tools: server:pagerduty -> server:public-agents/pagerduty",
 	}, triage.Changes.ToolSelectors)
 	require.Equal(t, movedRenamed("triage"), c.values(t, kagentNS, "triage"))
 	require.Equal(t, ActionRewritten, rels["kagent/legacy"].Action, rels["kagent/legacy"].Reason)
-	require.Equal(t, []any{"server:public-agents/github", "tool:x_public-agents_github_list_issues", "tool:x_public-agents_github_github_list_issues", "preset:infrastructure"}, c.values(t, kagentNS, "legacy")["toolset"],
+	require.Equal(t, []any{"server:public-agents/github", "preset:infrastructure"}, c.values(t, kagentNS, "legacy")["toolset"],
 		"the toolset is renamed too, and the new name listed by hand already is kept once")
 	vfRel := rels["kagent/vf"]
 	require.Equal(t, ActionUnchanged, vfRel.Action)
@@ -104,26 +108,40 @@ func TestMovedConnectorsRenameTheToolSelectors(t *testing.T) {
 	require.Equal(t, ActionUnchanged, byRelease(res.Reports[0])["kagent/triage"].Action)
 }
 
-// A tool selector of a moved connector gets muster's two names for what it
-// may mean, the connector's tool <tool> and its tool <prefix>_<tool>; the
-// moved connector with the longest prefix it carries owns it, as muster
-// routes it.
-func TestMovedConnectorToolNames(t *testing.T) {
-	moved := []MovedConnector{{Name: "github"}, {Name: "github-enterprise", ToolPrefix: "github_enterprise"}, {Name: "pagerduty", ToolPrefix: "pd"}}
-	for sel, want := range map[string][]any{
-		"tool:x_github_delete_repo":       {"tool:x_public-agents_github_delete_repo", "tool:x_public-agents_github_github_delete_repo"},
-		"tool:x_pd_pd_page":               {"tool:x_public-agents_pd_pd_pd_page"},
-		"tool:x_github_enterprise_list":   {"tool:x_public-agents_github_enterprise_list", "tool:x_public-agents_github_enterprise_github_enterprise_list"},
-		"tool:x_github_":                  {"tool:x_github_"},
-		"tool:x_pdq_list":                 {"tool:x_pdq_list"},
-		"server:github-enterprise":        {"server:public-agents/github-enterprise"},
-		"server:public-agents/github":     {"server:public-agents/github"},
-		"tool:x_public-agents_github_get": {"tool:x_public-agents_github_get"},
-	} {
-		values := map[string]any{"tools": []any{sel}}
-		require.NoError(t, renameMovedTools(values, moved, &ValueChanges{}), sel)
-		require.Equal(t, want, values["tools"], sel)
+// A release with a tool selector of a moved connector, or of a kept server
+// whose prefix starts with a moved one's, fails and is not written, its
+// server selectors neither, in a dry run and in a writing run, also when git
+// owns it; its report names each such selector. The release beside it on the
+// same chart source is renamed.
+func TestMovedConnectorsToolSelectorFailsItsRelease(t *testing.T) {
+	ctx := t.Context()
+	git := gitOpsLabeled(helmRelease(kagentNS, "git", toolValues("git"), v3Latest))
+	c := newCluster(
+		ociRepository(kagentNS, v3Target),
+		helmRelease(kagentNS, "tooled", toolValues("tooled"), v3Latest),
+		git, listedByFlux(git),
+		helmRelease(kagentNS, "triage", movedValues("triage"), v3Latest),
+	)
+	opts := Options{Namespaces: []string{kagentNS}, MovedConnectors: movedConnectors}
+	dry := opts
+	dry.DryRun = true
+	for _, o := range []Options{dry, opts} {
+		res, err := c.runnerV3(t, o, v3Latest).Run(ctx)
+		require.NoError(t, err)
+		rels := byRelease(res.Reports[0])
+		for _, name := range []string{"tooled", "git"} {
+			rel := rels["kagent/"+name]
+			require.Equal(t, ActionFailed, rel.Action, "dry run %v: %s", o.DryRun, name)
+			require.Equal(t, name, rel.Name)
+			require.Equal(t, kagentNS, rel.Namespace)
+			require.Contains(t, rel.Reason, "(tools: tool:x_github_delete_repo, tools: tool:x_pd_create_incident, tools: tool:x_github_enterprise_list)")
+			require.Contains(t, rel.Reason, "its server: selectors neither")
+			require.Empty(t, rel.Diff)
+			require.Equal(t, toolValues(name), c.values(t, kagentNS, name))
+		}
+		require.Equal(t, ActionRewritten, rels["kagent/triage"].Action, rels["kagent/triage"].Reason)
 	}
+	require.Equal(t, movedRenamed("triage"), c.values(t, kagentNS, "triage"))
 }
 
 // A release git owns is never written: its rename is the diff, in a dry run
@@ -215,7 +233,7 @@ func TestMovedConnectorsOfAValuesFromReleaseOnThe2xPath(t *testing.T) {
 	require.NoError(t, err)
 	rel := byRelease(res.Reports[0])["kagent/vf"]
 	require.Equal(t, ActionRewritten, rel.Action, rel.Reason)
-	require.Contains(t, strings.Join(rel.Warnings, "\n"), "the tool selectors there are not renamed, only those of spec.values")
+	require.Contains(t, strings.Join(rel.Warnings, "\n"), "the tool selectors there are not renamed, only the server selectors of spec.values")
 	require.Equal(t, []any{"server:public-agents/github"}, c.values(t, kagentNS, "vf")["toolset"])
 }
 

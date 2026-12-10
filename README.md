@@ -1324,7 +1324,7 @@ exposes its tools as `x_public-agents_<prefix>_<tool>` in place of
 (`AGENT_MANAGER_MIGRATE_MOVED_CONNECTORS`) names them, comma-separated: each
 `<name>`, or `<name>=<toolPrefix>` for a connector whose `spec.toolPrefix` is
 not its name (`github,pagerduty=pd`). An empty or malformed entry fails the
-run before it reads anything. With it, the selectors that name a moved
+run before it reads anything. With it, the `server:` selectors of a moved
 connector in the `tools` and `toolset` of every release the run reads, the
 organization namespaces' included, are renamed; every other selector and
 value stays:
@@ -1332,28 +1332,32 @@ value stays:
 | Before | After |
 |---|---|
 | `server:<name>` | `server:public-agents/<name>` |
-| `tool:x_<prefix>_<tool>` | `tool:x_public-agents_<prefix>_<tool>` and `tool:x_public-agents_<prefix>_<prefix>_<tool>` |
 
-muster does not repeat a server's prefix in front of a tool whose own name
-starts with it, so before the move `x_github_delete_repo` names the
-connector's tool `delete_repo` or its tool `github_delete_repo`. After the
-move these are `x_public-agents_github_delete_repo` and
-`x_public-agents_github_github_delete_repo`, and the run lists both: a
-selector that names no tool matches nothing, and a `Block` or an `Ask` keeps
-holding whichever tool it meant. When `<tool>` starts with `<prefix>_` itself,
-only the second name can be meant, and only it is listed.
+No `tool:` selector is renamed. muster does not repeat a server's prefix in
+front of a tool whose own name starts with it, so before the move
+`x_github_delete_repo` names the connector's tool `delete_repo` or its tool
+`github_delete_repo`. After the move these are
+`x_public-agents_github_delete_repo` and
+`x_public-agents_github_github_delete_repo`, and the old name does not tell
+which one it meant; a guess could drop a `Block` or add an `Allow`. A release
+with a `tool:` selector whose name starts with `x_<prefix>_` of a moved
+connector therefore fails and is not written, its `server:` selectors
+neither: after the move its old names match nothing. Its report names each
+such selector. The move change renames them by hand to the tool's name after
+the move, or replaces them with `server:` or `preset:` selectors, and the run
+is repeated. The run cannot tell another server's prefix from a tool name, so
+a tool of a server that stays in muster's namespace and whose prefix starts
+with a moved connector's prefix and `_` (`github_enterprise` beside a moved
+`github`) fails its release the same way: replace it with that server's
+`server:` selector or a preset. Like any failed release, it holds the
+chart-major hop of its chart source's other releases, but not their renames.
 
 A `tools` entry keeps its setting. A new name the list carries already is
 listed once; with two settings the release fails and is left as it is, and so
-does a list the rename takes over the chart's limits (32 `tools` entries,
-8192 bytes of selectors): define a preset for its tools. A tool selector is
-taken for the moved connector with the longest prefix it starts with, after
-`x_` and before `_`, as muster routes it. The run cannot tell another
-server's prefix from a tool name, so a tool of a server that stays in
-muster's namespace and whose prefix starts with a moved connector's prefix
-and `_` (`github_enterprise` beside a moved `github`) is renamed too. A dry
-run lists every rename in `changes.toolSelectors` and in the diffs; review
-them before the move change applies them.
+does a list the rename takes over the chart's limit of 8192 bytes of
+selectors: define a preset for its tools. A dry run lists every rename in
+`changes.toolSelectors` and in the diffs, and every failure; review them
+before the move change.
 
 The rename runs on whichever path the target range picks, beside its rewrite.
 A release whose values are on the target major already is renamed whatever its
@@ -1365,8 +1369,8 @@ ready mark. A release that also moves to the target major's values is held,
 written or diffed as its path says, with the rename in the same write or
 diff. A release with `spec.valuesFrom` gets a warning that says what to
 rename by hand there: the run does not read those values. On the 2.x → 3.x
-path such a release is not renamed at all; on the other paths its
-`spec.values` are.
+path such a release is not renamed at all; on the other paths the `server:`
+selectors of its `spec.values` are.
 
 A writing run raises the generation of each release it renames, and
 agent-manager drops the [approval grants](docs/tool-approval.md) written at an

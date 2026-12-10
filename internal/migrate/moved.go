@@ -12,34 +12,31 @@ import (
 )
 
 // Moving a connector (a muster MCPServer) from muster's namespace to the
-// platform public namespace renames its tools: muster keys a server outside
-// its namespace <namespace>/<name> and exposes its tools as
+// platform public namespace renames it and its tools: muster keys a server
+// outside its namespace <namespace>/<name> and exposes its tools as
 // x_<namespace>_<toolPrefix or name>_<tool>, with no alias for the old names.
-// Given the moved connectors, a run renames the selectors that name one in
-// the `tools` and `toolset` of every release it reads, so the agents keep
-// their tools:
+// Given the moved connectors, a run renames the server: selectors that name
+// one in the `tools` and `toolset` of every release it reads, so the agents
+// keep their tools:
 //
-//	server:<name>            -> server:public-agents/<name>
-//	tool:x_<prefix>_<tool>   -> tool:x_public-agents_<prefix>_<tool>
-//	                            tool:x_public-agents_<prefix>_<prefix>_<tool>
+//	server:<name>  ->  server:public-agents/<name>
 //
-// muster does not repeat a server's prefix in front of a tool whose own name
-// starts with it, so before the move x_<prefix>_<tool> names the connector's
-// tool <tool> or its tool <prefix>_<tool>; after it the prefix is
-// public-agents_<prefix>, and the two tools get the two names above. Both are
-// listed, with the entry's setting: a selector that names no tool matches
-// nothing, and a Block or an Ask keeps holding whichever tool it meant.
+// It renames no tool: selector. muster does not repeat a server's prefix in
+// front of a tool whose own name starts with it, so before the move
+// x_<prefix>_<tool> names the connector's tool <tool> or its tool
+// <prefix>_<tool>; after it the prefix is public-agents_<prefix>, and the two
+// get two names. The old name does not tell which one it meant, and a guess
+// can drop a Block or add an Allow. A release with a tool: selector of a moved
+// connector, one whose name starts with x_<prefix>_, is not written at all
+// (fail closed: after the move its old names match nothing), and the report
+// names each such selector for the move change to fix by hand. A server that
+// stays in muster's namespace and whose prefix starts with a moved one's and
+// _ (github and github_enterprise) cannot be told apart from it and is
+// reported too.
 //
-// Every other selector stays: presets, workflows, core and workflow tools,
-// the servers of other connectors and namespaces. A tool selector is taken
-// for the moved connector with the longest prefix it carries after x_ and
-// before _, as muster routes it: a server left in muster's namespace whose
-// prefix extends a moved one's with _ (github and github_enterprise) is not
-// told apart from it.
-//
-// The new selectors render alike under every chart major, so a release whose
-// values are on the target major already is renamed whatever its chart
-// source and its siblings say (release.toolsOnly).
+// The new server: selectors render alike under every chart major, so a
+// release whose values are on the target major already is renamed whatever
+// its chart source and its siblings say (release.toolsOnly).
 
 // MovedConnectorsNamespace is where the moved connectors live after the
 // move: the platform public namespace.
@@ -91,7 +88,7 @@ func ParseMovedConnectors(s string) ([]MovedConnector, error) {
 			return nil, fmt.Errorf("entry %q: tool prefix %q does not match muster's spec.toolPrefix pattern %s", entry, m.ToolPrefix, toolPrefixPattern)
 		case m.prefix() == MovedConnectorsNamespace || strings.HasPrefix(m.prefix(), MovedConnectorsNamespace+"_"):
 			// muster gives such a server every name of that namespace's
-			// servers, and a second run would rename the renamed tools.
+			// servers: every tool there would be taken for its own.
 			return nil, fmt.Errorf("entry %q: tool prefix %q starts with %s, the namespace the connectors move to", entry, m.prefix(), MovedConnectorsNamespace)
 		case seen[m.Name]:
 			return nil, fmt.Errorf("entry %q: connector %s is listed twice", entry, m.Name)
@@ -102,17 +99,33 @@ func ParseMovedConnectors(s string) ([]MovedConnector, error) {
 	return out, nil
 }
 
-// renameMovedTools renames, in values, the selectors of `tools` and `toolset`
-// that name a moved connector, and records each rename in ch. A renamed
-// selector the list carries already is dropped when both have the same
-// setting; with two settings the release is refused, since either choice
-// changes what the agent runs unasked. A list the rename takes over the
-// chart's inline limit is refused too: the chart would not render it.
+// renameMovedTools renames, in values, the server: selectors of `tools` and
+// `toolset` that name a moved connector, and records each rename in ch. A
+// tool: selector of a moved connector refuses the release, naming each one:
+// its name after the move cannot be known. A renamed selector the list
+// carries already is dropped when both have the same setting; with two
+// settings the release is refused, since either choice changes what the
+// agent runs unasked. A list the rename takes over the chart's inline limit
+// is refused too: the chart would not render it.
 func renameMovedTools(values map[string]any, moved []MovedConnector, ch *ValueChanges) error {
 	if len(moved) == 0 {
 		return nil
 	}
-	for _, key := range []string{agents.ToolsValuesKey, agents.ToolsetValuesKey} {
+	keys := []string{agents.ToolsValuesKey, agents.ToolsetValuesKey}
+	var tools []string
+	for _, key := range keys {
+		items, _ := values[key].([]any)
+		for _, item := range items {
+			if sel, _, ok := toolEntry(item); ok && movedTool(sel, moved) {
+				tools = append(tools, key+": "+sel)
+			}
+		}
+	}
+	if len(tools) > 0 {
+		ns := MovedConnectorsNamespace
+		return fmt.Errorf("names tools of connectors moved to %s by their names before the move (%s), and muster's names after it cannot be known from those: x_<prefix>_<tool> is the connector's tool <tool>, x_%s_<prefix>_<tool> after the move, or its tool <prefix>_<tool>, x_%s_<prefix>_<prefix>_<tool> after it. The release is not written, its server: selectors neither: rename these selectors by hand in the move change, or replace them with server: or preset: selectors, then run again. A tool selector of a server that stays in muster's namespace and whose prefix starts with a moved connector's prefix and _ is named here too: replace it the same way", ns, strings.Join(tools, ", "), ns, ns)
+	}
+	for _, key := range keys {
 		items, ok := values[key].([]any)
 		if !ok {
 			continue
@@ -125,7 +138,7 @@ func renameMovedTools(values map[string]any, moved []MovedConnector, ch *ValueCh
 			continue
 		}
 		if before, after := selectorBytes(items), selectorBytes(renamed); before <= inlineSelectorBytes && after > inlineSelectorBytes {
-			return fmt.Errorf("%w: %s encodes to %d bytes once the selectors of the connectors moved to %s are renamed, above the agent chart's inline limit of %d: define a preset (muster toolsetPresets) for its tools and select it with preset:<name>", agents.ErrInvalid, key, after, MovedConnectorsNamespace, inlineSelectorBytes)
+			return fmt.Errorf("%w: %s encodes to %d bytes once the server selectors of the connectors moved to %s are renamed, above the agent chart's inline limit of %d: define a preset (muster toolsetPresets) for its tools and select it with preset:<name>", agents.ErrInvalid, key, after, MovedConnectorsNamespace, inlineSelectorBytes)
 		}
 		values[key] = renamed
 		ch.ToolSelectors = append(ch.ToolSelectors, changes...)
@@ -147,9 +160,9 @@ func selectorBytes(items []any) int {
 	return n
 }
 
-// renameSelectors renames one list. An item is a selector string or a
-// one-key {selector: setting} object; anything else is kept for the chart
-// schema to judge.
+// renameSelectors renames the server: selectors of moved connectors in one
+// list. An item is a selector string or a one-key {selector: setting}
+// object; anything else is kept for the chart schema to judge.
 func renameSelectors(key string, items []any, moved []MovedConnector) ([]any, []string, error) {
 	type listed struct {
 		setting any
@@ -164,41 +177,32 @@ func renameSelectors(key string, items []any, moved []MovedConnector) ([]any, []
 			out = append(out, item)
 			continue
 		}
-		tos, renamed := movedSelectors(sel, moved)
-		if !renamed {
-			if prev, dup := index[sel]; dup && prev.renamed {
-				if !reflect.DeepEqual(prev.setting, setting) {
-					return nil, nil, listedTwice(key, sel, prev.setting, setting)
-				}
-				changes = append(changes, fmt.Sprintf("%s: %s, listed already once renamed: dropped", key, sel))
-				continue
+		to, renamed := movedServer(sel, moved)
+		if prev, dup := index[to]; dup && (renamed || prev.renamed) {
+			if !reflect.DeepEqual(prev.setting, setting) {
+				return nil, nil, fmt.Errorf("%w: %s would list %s twice once the server selectors of the connectors moved to %s are renamed, with %s and %s; keep one of them", agents.ErrInvalid, key, to, describeSetting(prev.setting), describeSetting(setting), MovedConnectorsNamespace)
 			}
+			if renamed {
+				changes = append(changes, fmt.Sprintf("%s: %s -> %s, listed already: dropped", key, sel, to))
+			} else {
+				changes = append(changes, fmt.Sprintf("%s: %s, listed already once renamed: dropped", key, sel))
+			}
+			continue
+		}
+		if !renamed {
 			index[sel] = listed{setting: setting}
 			out = append(out, item)
 			continue
 		}
-		for _, to := range tos {
-			if prev, dup := index[to]; dup {
-				if !reflect.DeepEqual(prev.setting, setting) {
-					return nil, nil, listedTwice(key, to, prev.setting, setting)
-				}
-				changes = append(changes, fmt.Sprintf("%s: %s -> %s, listed already: dropped", key, sel, to))
-				continue
-			}
-			index[to] = listed{setting: setting, renamed: true}
-			changes = append(changes, fmt.Sprintf("%s: %s -> %s", key, sel, to))
-			if setting == nil {
-				out = append(out, to)
-			} else {
-				out = append(out, map[string]any{to: setting})
-			}
+		index[to] = listed{setting: setting, renamed: true}
+		changes = append(changes, fmt.Sprintf("%s: %s -> %s", key, sel, to))
+		if setting == nil {
+			out = append(out, to)
+		} else {
+			out = append(out, map[string]any{to: setting})
 		}
 	}
 	return out, changes, nil
-}
-
-func listedTwice(key, sel string, first, second any) error {
-	return fmt.Errorf("%w: %s would list %s twice once the selectors of the connectors moved to %s are renamed, with %s and %s; keep one of them", agents.ErrInvalid, key, sel, describeSetting(first), describeSetting(second), MovedConnectorsNamespace)
 }
 
 // toolEntry reads a list item: its selector and its setting, nil for none.
@@ -216,41 +220,32 @@ func toolEntry(item any) (string, any, bool) {
 	return "", nil, false
 }
 
-// movedSelectors are the selectors that name after the move what sel names
-// before it, and whether sel names a moved connector. A tool selector belongs
-// to the moved connector with the longest matching prefix, the server muster
-// routes the call to (gh_enterprise before gh). Its first new name is the
-// connector's tool <tool>; that tool cannot be meant when <tool> starts with
-// the prefix too, since muster would have exposed it without a second one.
-// Its second new name is the connector's tool <prefix>_<tool>.
-func movedSelectors(sel string, moved []MovedConnector) ([]string, bool) {
+// movedServer is sel as muster names it after the move when it is the
+// server: selector of a moved connector, and whether it is one.
+func movedServer(sel string, moved []MovedConnector) (string, bool) {
 	if name, ok := strings.CutPrefix(sel, "server:"); ok {
 		for _, m := range moved {
 			if m.Name == name {
-				return []string{"server:" + MovedConnectorsNamespace + "/" + name}, true
+				return "server:" + MovedConnectorsNamespace + "/" + name, true
 			}
 		}
-		return nil, false
 	}
+	return sel, false
+}
+
+// movedTool reports whether sel is a tool: selector that may name a tool of
+// a moved connector: x_, the connector's prefix, _ and a tool name.
+func movedTool(sel string, moved []MovedConnector) bool {
 	rest, ok := strings.CutPrefix(sel, "tool:x_")
 	if !ok {
-		return nil, false
+		return false
 	}
-	prefix := ""
 	for _, m := range moved {
-		if p := m.prefix() + "_"; len(p) > len(prefix) && len(rest) > len(p) && strings.HasPrefix(rest, p) {
-			prefix = p
+		if tool, ok := strings.CutPrefix(rest, m.prefix()+"_"); ok && tool != "" {
+			return true
 		}
 	}
-	if prefix == "" {
-		return nil, false
-	}
-	to := "tool:x_" + MovedConnectorsNamespace + "_" + prefix
-	tool := strings.TrimPrefix(rest, prefix)
-	if strings.HasPrefix(tool, prefix) {
-		return []string{to + rest}, true
-	}
-	return []string{to + tool, to + rest}, true
+	return false
 }
 
 func describeSetting(setting any) string {
@@ -261,7 +256,7 @@ func describeSetting(setting any) string {
 }
 
 // movedToolsUnread is the warning of a release whose values come from
-// spec.valuesFrom too, which this command does not read: the tool selectors
+// spec.valuesFrom too, which this command does not read: the selectors
 // there are left as they are, and those of spec.values too unless
 // valuesRenamed. "" without moved connectors.
 func movedToolsUnread(moved []MovedConnector, valuesRenamed bool) string {
@@ -274,10 +269,10 @@ func movedToolsUnread(moved []MovedConnector, valuesRenamed bool) string {
 	}
 	which := "its tool selectors are not renamed"
 	if valuesRenamed {
-		which = "the tool selectors there are not renamed, only those of spec.values"
+		which = "the tool selectors there are not renamed, only the server selectors of spec.values"
 	}
 	ns := MovedConnectorsNamespace
-	return fmt.Sprintf("takes values from spec.valuesFrom, which this command does not read: %s; rename those of the moved connectors (%s) by hand, server:<name> to server:%s/<name> and tool:x_<prefix>_<tool> to both tool:x_%s_<prefix>_<tool> and tool:x_%s_<prefix>_<prefix>_<tool>", which, join(names), ns, ns, ns)
+	return fmt.Sprintf("takes values from spec.valuesFrom, which this command does not read: %s; for the moved connectors (%s), rename server:<name> to server:%s/<name> by hand, and each tool:x_<prefix>_<tool> to the tool's name after the move: x_%s_<prefix>_<tool> for its tool <tool>, x_%s_<prefix>_<prefix>_<tool> for its tool <prefix>_<tool>", which, join(names), ns, ns, ns)
 }
 
 // movedToolsDiffWarning is the warning of a release whose only change is the
