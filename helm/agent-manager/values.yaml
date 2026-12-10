@@ -406,8 +406,9 @@ oauth:
     # authorization server on, encrypts its stored tokens and consent cookies
     # with it and keys derived from it. Give each server its own key; changing
     # it invalidates every requestState in flight and every stored token.
-    # Rendered with `oauth.enabled` false too. Empty name: the chart
-    # generates the key in `<fullname>-oauth-encryption-key`, entry
+    # A Secret named here is mounted with `oauth.enabled` false too. Empty
+    # name, with `oauth.enabled`: the chart generates the key with
+    # helm-mcp-lib in `<fullname>-oauth-encryption-key`, entry
     # `encryption-key`, reuses it on every upgrade and keeps it on uninstall;
     # an offline render (`helm template`) carries no key, so set a Secret of
     # your own where manifests are rendered offline. No key is generated while
@@ -954,3 +955,6 @@ nodeSelector: {}  # @schema additionalProperties: true
 tolerations: []  # @schema item: object ; itemProperties: {key: {type: string}, operator: {type: string}, value: {type: string}, effect: {type: string}, tolerationSeconds: {type: integer}}
 # -- Affinity.
 affinity: {}  # @schema additionalProperties: true
+
+# @ignored The library chart's own values, which Helm adds under its name.
+helm-mcp-lib: {}  # @schema additionalProperties: true

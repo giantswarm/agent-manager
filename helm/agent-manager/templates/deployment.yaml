@@ -15,7 +15,7 @@ spec:
   template:
     metadata:
       {{- $podAnnotations := dict }}
-      {{- with (include "agent-manager.oauthEncryptionKey" . | fromJson).checksum }}
+      {{- with include "agent-manager.oauthEncryptionKeyChecksum" . }}
       {{- $_ := set $podAnnotations "checksum/oauth-encryption-key" . }}
       {{- end }}
       {{- with mergeOverwrite $podAnnotations (.Values.podAnnotations | default dict) }}

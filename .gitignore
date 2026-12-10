@@ -9,3 +9,5 @@
 .idea/
 .vscode/
 .DS_Store
+# chart dependencies, fetched by helm dependency build
+/helm/agent-manager/charts/

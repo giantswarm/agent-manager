@@ -2,9 +2,15 @@ suite: encryption key
 templates:
   - templates/deployment.yaml
 tests:
-  - it: mounts the generated key by default
+  - it: mounts the generated key with oauth on
     release:
       name: agent-manager
+    set:
+      oauth.enabled: true
+      oauth.existingSecret: platform-oauth
+      global.domain: example.com
+      global.identity.issuerUrl: https://dex.example.com
+      global.identity.clientId: platform-client
     asserts:
       - contains:
           path: spec.template.spec.containers[0].env
@@ -23,8 +29,25 @@ tests:
                     items:
                       - key: encryption-key
                         path: encryption-key
+  - it: mounts no key with oauth off and no Secret named
+    asserts:
+      - notContains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: OAUTH_ENCRYPTION_KEY_FILE
+          any: true
+      - notContains:
+          path: spec.template.spec.volumes
+          content:
+            name: oauth-encryption-key
+          any: true
   - it: mounts no encryption key with the deprecated request state Secret
     set:
+      oauth.enabled: true
+      oauth.existingSecret: platform-oauth
+      global.domain: example.com
+      global.identity.issuerUrl: https://dex.example.com
+      global.identity.clientId: platform-client
       oauth.requestStateSecret.name: manager-request-state
     asserts:
       - notContains:
