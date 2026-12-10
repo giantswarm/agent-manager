@@ -42,15 +42,9 @@ func sharedEgress() *unstructured.Unstructured {
 	)
 }
 
-func replaceCredential(t *testing.T, fixture *orgFixture, extra map[string]any) organizations.ResourceResult {
+func replaceCredential(t *testing.T, fixture *orgFixture, extra map[string]any) pendingInput {
 	t.Helper()
-	text, failed := fixture.call(t, ToolReplaceOrganizationCredential, replaceArguments(extra))
-	require.False(t, failed, text)
-	var result organizations.ResourceResult
-	require.NoError(t, json.Unmarshal([]byte(text), &result))
-	require.True(t, result.Pending, text)
-	require.True(t, result.Pending, text)
-	return result
+	return pendingCall(t, fixture, ToolReplaceOrganizationCredential, replaceArguments(extra))
 }
 
 // consumerWrites counts the writes, dry runs aside, of the kinds that read a
@@ -109,11 +103,8 @@ func TestReplaceCredentialOpensAReplaceForEveryConsumerAndWritesNoObject(t *test
 	seedSecret(t, fixture, sharedSecret, "token")
 
 	result := replaceCredential(t, fixture, nil)
-	require.Equal(t, organizations.KindCredential, result.Kind)
-	require.Equal(t, sharedSecret, result.Name)
-	require.Len(t, result.Credentials, 1)
-	require.Equal(t, organizations.CredentialReplace, result.Credentials[0].State)
-	require.Equal(t, fixture.credentials.pending(t).status.URL, result.Credentials[0].Elicitation.URL)
+	require.Equal(t, fixture.credentials.pending(t).status.URL, result.URL)
+	require.Contains(t, result.Message, sharedSecret)
 
 	require.Len(t, fixture.credentials.opened, 1)
 	request := fixture.credentials.opened[0]
@@ -136,6 +127,8 @@ func TestReplaceCredentialOpensAReplaceForEveryConsumerAndWritesNoObject(t *test
 	var saved organizations.ResourceResult
 	require.NoError(t, json.Unmarshal([]byte(text), &saved))
 	require.False(t, saved.Pending, text)
+	require.Equal(t, organizations.KindCredential, saved.Kind)
+	require.Equal(t, sharedSecret, saved.Name)
 	require.Equal(t, organizations.CredentialPresent, saved.Credentials[0].State)
 	require.Len(t, fixture.credentials.opened, 2)
 	require.Equal(t, fixture.credentials.opened[0], fixture.credentials.opened[1], "the repeated call finds the same operation")

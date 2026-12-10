@@ -7,6 +7,7 @@ import (
 	"maps"
 	"net/http"
 
+	urlelicitationmcpgo "github.com/giantswarm/mcp-toolkit/urlelicitation/mcpgo"
 	"github.com/mark3labs/mcp-go/mcp"
 	mcpserver "github.com/mark3labs/mcp-go/server"
 
@@ -68,7 +69,7 @@ func (t *orgTools) runWriteForm(fn func(context.Context, mcp.CallToolRequest) (*
 				}
 			}
 		}
-		if res.DryRun || !clientSupportsURLElicitation(ctx) {
+		if res.DryRun || !urlelicitationmcpgo.SupportsURL(ctx) {
 			return credentialFormResult(ctx, res)
 		}
 		var elicitations []mcp.ElicitationParams

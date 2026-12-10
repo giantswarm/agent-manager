@@ -132,6 +132,8 @@ type orgTools struct {
 	server            *mcpserver.MCPServer
 	credentialWatches sync.Map
 	lifecycle         context.Context
+	elicitor          *URLElicitor
+	log               *slog.Logger
 }
 
 // text is form, the credential form's wording, while the service uses no
@@ -183,11 +185,14 @@ func bindArgs(req mcp.CallToolRequest, into any) error {
 	return nil
 }
 
-func addOrganizationTools(s *mcpserver.MCPServer, orgs *organizations.Service, lifecycle context.Context) {
+func addOrganizationTools(s *mcpserver.MCPServer, orgs *organizations.Service, lifecycle context.Context, elicitor *URLElicitor, log *slog.Logger) {
 	if lifecycle == nil {
 		lifecycle = context.Background()
 	}
-	t := &orgTools{svc: orgs, server: s, lifecycle: lifecycle}
+	if log == nil {
+		log = slog.Default()
+	}
+	t := &orgTools{svc: orgs, server: s, lifecycle: lifecycle, elicitor: elicitor, log: log}
 	orgNameProp := mcp.WithString(argName, mcp.Required(), mcp.Description("The organization's name: the name of its Organization (at most 56 characters, no dot)"))
 	orgProp := mcp.WithString(argOrganization, mcp.Required(), mcp.Description(organizationArgDescription))
 	modelOrgProp := mcp.WithString(argOrganization, mcp.Description(organizationArgDescription+"; omit for the installation's models"))

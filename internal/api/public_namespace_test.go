@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
 	"net/http"
@@ -182,7 +183,7 @@ func withSessionTools(t *testing.T, f *orgFixture) *kagenttest.Controller {
 	svc := agents.New(f.provider, approvalChart{}, nil, agents.InProcessPinner(pinner{}), agents.Config{
 		DefaultNamespace: "kagent", Version: "test", Tags: tagstest.Rule(), Tenants: f.cfg.Namespaces, Sessions: kagent.NewClient(conn), Bindings: sendingBinder{},
 	}, nil)
-	f.srv = NewMCPServer(svc, "test", WithOrganizations(f.orgs), WithLifecycle(t.Context()))
+	f.srv = NewMCPServer(svc, "test", WithOrganizations(f.orgs), WithLifecycle(t.Context()), WithURLElicitationRelay(newElicitor(t), nil))
 	return ctrl
 }
 
@@ -241,6 +242,12 @@ func TestPublicReachesThePublicNamespaceOnEveryTool(t *testing.T) {
 				return
 			}
 			require.False(t, isErr, text)
+			if tool == ToolReplaceOrganizationCredential {
+				pendingOf(t, text)
+				require.Len(t, f.credentials.opened, 1)
+				assert.Equal(t, pubNS, f.credentials.opened[0].Namespace)
+				return
+			}
 			got := decode(t, text)
 			assert.Equal(t, "payments", got["organization"], text)
 			assert.Equal(t, true, got["public"], text)
@@ -501,15 +508,17 @@ func TestOrganizationsAnswerThePublicNamespace(t *testing.T) {
 // the model land in the public namespace.
 func TestThePublicNamespacesModelKeyIsSavedThere(t *testing.T) {
 	f := newPublicFixture(t)
-	result := prepareModelOperation(t, f, map[string]any{"public": true})
-	assert.Equal(t, pubNS, result.Namespace)
-	assert.True(t, result.Public)
+	prepareModelOperation(t, f, map[string]any{"public": true})
 	require.Len(t, f.credentials.opened, 1)
 	assert.Equal(t, pubNS, f.credentials.opened[0].Namespace)
 
 	operation := f.credentials.save(t, f.dyn, "synthetic-credential")
 	text, failed := f.call(t, ToolSetOrganizationModel, modelArguments(map[string]any{"public": true}))
 	require.False(t, failed, text)
+	var result organizations.ResourceResult
+	require.NoError(t, json.Unmarshal([]byte(text), &result))
+	assert.Equal(t, pubNS, result.Namespace)
+	assert.True(t, result.Public)
 	written := f.get(t, mcGVR, pubNS, "claude")
 	require.NotNil(t, written)
 	assert.Equal(t, operation.status.Name, written.Object["spec"].(map[string]any)["apiKeySecret"])

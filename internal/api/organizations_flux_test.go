@@ -1,7 +1,6 @@
 package api
 
 import (
-	"encoding/json"
 	"errors"
 	"log/slog"
 	"strings"
@@ -37,7 +36,7 @@ func (f *orgFixture) withKustomizationReader(t *testing.T, reader dynamic.Interf
 	f.cfg.KustomizationReader = reader
 	f.orgs = organizations.New(f.provider, f.cfg, slog.New(slog.NewJSONHandler(f.logs, nil)))
 	svc, _ := newService(t)
-	f.srv = NewMCPServer(svc, "test", WithOrganizations(f.orgs), WithLifecycle(t.Context()))
+	f.srv = NewMCPServer(svc, "test", WithOrganizations(f.orgs), WithLifecycle(t.Context()), WithURLElicitationRelay(newElicitor(t), nil))
 }
 
 // refuseKustomizations makes the API server refuse every read of a Flux
@@ -363,9 +362,7 @@ func TestACredentialFollowsTheInventoryOfItsConsumersKustomization(t *testing.T)
 				return
 			}
 			require.False(t, failed, answer)
-			var result organizations.ResourceResult
-			require.NoError(t, json.Unmarshal([]byte(answer), &result))
-			require.True(t, result.Pending, answer)
+			pendingOf(t, answer)
 			require.Len(t, f.credentials.opened, 1)
 			assert.Equal(t, client.ModeApply, f.credentials.opened[0].Mode)
 		})
