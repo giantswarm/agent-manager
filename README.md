@@ -973,7 +973,7 @@ argument, result, log or trace. See
 
 `start_session` reads workspace and toolchain information through Muster. See
 [URL elicitation](docs/url-elicitation.md) for caller consent, sealed retries
-and the `oauth.requestStateSecret` configuration.
+and the `oauth.encryptionKey` configuration.
 
 An organization's principal, the Dex client muster acts as for an
 organization, is served `list_organization_members` of its own organization
