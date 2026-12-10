@@ -407,7 +407,8 @@ oauth:
     # with it and keys derived from it. Give each server its own key; changing
     # it invalidates every requestState in flight and every stored token.
     # Rendered with `oauth.enabled` false too. Empty name: no key, and a URL
-    # interaction is answered as a tool error naming its URL.
+    # interaction is answered as a tool error, not relayed as URL mode
+    # elicitation.
     secretKeyRef:
       name: ""
       key: encryption-key
