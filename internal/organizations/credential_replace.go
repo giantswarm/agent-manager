@@ -91,7 +91,7 @@ func (s *Service) ReplaceCredential(ctx context.Context, req CredentialRequest) 
 	if !used {
 		return nil, fmt.Errorf("%w: nothing in %s uses key %s of credential Secret %s, so there is no credential to replace", agents.ErrNotFound, org.Name, req.Key, req.Secret)
 	}
-	exists, err := secretExists(ctx, c, org.Name, req.Secret)
+	exists, err := s.secretExists(ctx, c, org.Name, req.Secret)
 	if err != nil {
 		return nil, err
 	}

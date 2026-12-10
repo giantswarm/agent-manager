@@ -193,9 +193,10 @@ func (s *Service) SetModel(ctx context.Context, req ModelRequest) (*ResourceResu
 		return nil, err
 	}
 	// The model's own write decides the verb: create where none of that name
-	// is live, update where one is.
+	// is live, update where one is. A create-only call never updates: it asks
+	// create, and a taken name answers already_exists (refuseTaken).
 	verb, named := opCreate, ""
-	if find(items, req.Name) != nil {
+	if find(items, req.Name) != nil && !req.Create {
 		verb, named = opUpdate, req.Name
 	}
 	if err := s.requireInstallationModel(ctx, c, org, verb, named); err != nil {
@@ -701,7 +702,7 @@ func (s *Service) credentialStates(ctx context.Context, c kube.Client, ns string
 			cred := &connectors[i].Credentials[j]
 			state, ok := states[cred.Secret]
 			if !ok {
-				exists, err := secretExists(ctx, c, ns, cred.Secret)
+				exists, err := s.secretExists(ctx, c, ns, cred.Secret)
 				switch {
 				case err != nil:
 					state = CredentialUnknown

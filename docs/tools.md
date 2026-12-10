@@ -585,7 +585,7 @@ Dry run first. Its credential Secret stays. Deleting the default model leaves it
       "type": "string"
     },
     "organization": {
-      "description": "The organization's name (list_organizations); agent-manager finds its namespace; omit for the installation's models (cluster admins)",
+      "description": "The organization's name (list_organizations); agent-manager finds its namespace; omit for the installation's models",
       "type": "string"
     },
     "public": {
@@ -1286,7 +1286,7 @@ Only the Secret is written, by credential-api; its page (credentials[].next) lis
       "type": "string"
     },
     "organization": {
-      "description": "The organization's name (list_organizations); agent-manager finds its namespace; omit for the installation's models (cluster admins)",
+      "description": "The organization's name (list_organizations); agent-manager finds its namespace; omit for the installation's models",
       "type": "string"
     },
     "public": {
@@ -1643,7 +1643,7 @@ A new model becomes the default when none is set; default true moves the mark. N
       "type": "boolean"
     },
     "organization": {
-      "description": "The organization's name (list_organizations); agent-manager finds its namespace; omit for the installation's models (cluster admins)",
+      "description": "The organization's name (list_organizations); agent-manager finds its namespace; omit for the installation's models",
       "type": "string"
     },
     "projectID": {

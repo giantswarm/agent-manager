@@ -170,7 +170,7 @@ func addOrganizationTools(s *mcpserver.MCPServer, orgs *organizations.Service) {
 	t := &orgTools{svc: orgs}
 	orgNameProp := mcp.WithString(argName, mcp.Required(), mcp.Description("The organization's name: the name of its Organization (at most 56 characters, no dot)"))
 	orgProp := mcp.WithString(argOrganization, mcp.Required(), mcp.Description(organizationArgDescription))
-	modelOrgProp := mcp.WithString(argOrganization, mcp.Description(organizationArgDescription+"; omit for the installation's models (cluster admins)"))
+	modelOrgProp := mcp.WithString(argOrganization, mcp.Description(organizationArgDescription+"; omit for the installation's models"))
 	orgPublicProp := mcp.WithBoolean(argPublic, mcp.Description("Its public namespace, where it shares agents with every person, in place of its own (default false)."))
 	optionalOrgPublicProp := mcp.WithBoolean(argPublic, mcp.Description("With organization: its public namespace, where it shares agents with every person, in place of its own (default false)."))
 	modelPublicProp := mcp.WithBoolean(argPublic, mcp.Description("With organization: its public namespace's own models and keys, in place of its own (default false)."))
