@@ -15,7 +15,8 @@ Model operations also accept the configured installation namespace. There the
 model tools ask the person for their own verb on ModelConfigs, as
 [organization-credentials.md](organization-credentials.md#models) says, and
 reading or saving an operation asks again, as the person, for each write it
-plans, such as the ModelConfig and the credential Secret. Its target
+plans (the ModelConfig, the credential Secret); a replacement, which plans no
+ModelConfig write, asks again for `update` on ModelConfigs. Its target
 declares `scope: platform`, without a synthetic organization. Connector and egress
 operations remain organization-scoped. Installation models require
 `credentials.uiURL` with a `{namespace}` expression and no `{organization}`:

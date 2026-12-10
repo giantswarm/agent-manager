@@ -219,6 +219,13 @@ func (s *Service) credentialOperation(ctx context.Context, id string) (*credenti
 		}
 		checks = append(checks, access{namespace: organization.Name, verb: verb, resource: "secrets", name: credential.Secret})
 	}
+	// A replacement plans no ModelConfig write; in the installation
+	// namespace it asks again for the update replace_organization_credential
+	// asked when it was prepared.
+	if organization.Scope == scopePlatform && operation.Result.Kind == KindCredential {
+		gvr := s.kagentGVR(kinds[KindModel].resource)
+		checks = append(checks, access{namespace: organization.Name, verb: opUpdate, group: gvr.Group, resource: gvr.Resource})
+	}
 	if err := requireAccess(ctx, caller, wayOf(organization), checks...); err != nil {
 		return nil, err
 	}

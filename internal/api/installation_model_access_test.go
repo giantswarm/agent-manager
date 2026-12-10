@@ -27,6 +27,19 @@ func grantOnly(f *orgFixture, granted ...authorizationv1.ResourceAttributes) {
 	})
 }
 
+// grantIn answers the caller's SelfSubjectAccessReviews as RBAC that grants
+// every right in namespace ns, and models too while models() is true, and
+// nothing anywhere else: no wildcard, so not a cluster-admin.
+func grantIn(f *orgFixture, ns string, models func() bool) {
+	f.typed.PrependReactor("create", "selfsubjectaccessreviews", func(a k8stesting.Action) (bool, runtime.Object, error) {
+		review := a.(k8stesting.CreateAction).GetObject().(*authorizationv1.SelfSubjectAccessReview)
+		attributes := review.Spec.ResourceAttributes
+		review.Status.Allowed = attributes != nil && attributes.Namespace == ns && attributes.Verb != "*" && attributes.Group != "*" && attributes.Resource != "*" &&
+			(attributes.Resource != "modelconfigs" || models())
+		return true, review, nil
+	})
+}
+
 // installationWay is the way out that a refusal in the installation
 // namespace kagent names: its RBAC, not an Organization's spec.admins.
 const installationWay = "installation models in namespace kagent need this right from a RoleBinding there or a ClusterRoleBinding; for an organization's model, pass organization"
