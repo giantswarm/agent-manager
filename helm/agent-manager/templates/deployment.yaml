@@ -14,7 +14,11 @@ spec:
       {{- include "agent-manager.selectorLabels" . | nindent 6 }}
   template:
     metadata:
-      {{- with .Values.podAnnotations }}
+      {{- $podAnnotations := dict }}
+      {{- with (include "agent-manager.oauthEncryptionKey" . | fromJson).checksum }}
+      {{- $_ := set $podAnnotations "checksum/oauth-encryption-key" . }}
+      {{- end }}
+      {{- with mergeOverwrite $podAnnotations (.Values.podAnnotations | default dict) }}
       annotations:
         {{- toYaml . | nindent 8 }}
       {{- end }}
@@ -319,11 +323,9 @@ spec:
             {{- if and .Values.oauth.encryptionKey.secretKeyRef.name .Values.oauth.requestStateSecret.name }}
             {{- fail "oauth.encryptionKey.secretKeyRef.name and the deprecated oauth.requestStateSecret.name are both set: mcp-oauth seals requestState with the requestStateSecret key when both are set; set only oauth.encryptionKey" }}
             {{- end }}
-            {{- with .Values.oauth.encryptionKey.secretKeyRef }}
-            {{- if .name }}
+            {{- if (include "agent-manager.oauthEncryptionKeyRef" . | fromJson).name }}
             - name: OAUTH_ENCRYPTION_KEY_FILE
               value: /etc/agent-manager/oauth-encryption-key/encryption-key
-            {{- end }}
             {{- end }}
             {{- with .Values.oauth.requestStateSecret }}
             {{- if .name }}
@@ -464,7 +466,7 @@ spec:
               mountPath: /etc/agent-manager/skills-github-app
               readOnly: true
             {{- end }}
-            {{- if .Values.oauth.encryptionKey.secretKeyRef.name }}
+            {{- if (include "agent-manager.oauthEncryptionKeyRef" . | fromJson).name }}
             - name: oauth-encryption-key
               mountPath: /etc/agent-manager/oauth-encryption-key
               readOnly: true
@@ -540,7 +542,7 @@ spec:
         {{- end }}
         {{- end }}
         {{- end }}
-        {{- with .Values.oauth.encryptionKey.secretKeyRef }}
+        {{- with include "agent-manager.oauthEncryptionKeyRef" . | fromJson }}
         {{- if .name }}
         - name: oauth-encryption-key
           projected:
@@ -549,7 +551,7 @@ spec:
               - secret:
                   name: {{ .name }}
                   items:
-                    - key: {{ required "oauth.encryptionKey.secretKeyRef.key is required with its name" .key }}
+                    - key: {{ .key }}
                       path: encryption-key
         {{- end }}
         {{- end }}
