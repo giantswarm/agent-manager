@@ -31,6 +31,11 @@ func (s *Service) replaceCredentialForm(ctx context.Context, req CredentialReque
 	if err != nil {
 		return nil, err
 	}
+	// A new key for an installation model changes what the model sends, as
+	// a new credentialSecret on it would: update.
+	if err := s.requireInstallationModel(ctx, c, org, opUpdate, ""); err != nil {
+		return nil, err
+	}
 	// The caller reads first: one who may not gets forbidden, not the
 	// organization's state.
 	gate := s.gateFor(c, org)
@@ -67,7 +72,7 @@ func (s *Service) replaceCredentialForm(ctx context.Context, req CredentialReque
 			return nil, err
 		}
 	}
-	exists, err := secretExists(ctx, c, org.Name, req.Secret)
+	exists, err := s.secretExists(ctx, c, org.Name, req.Secret)
 	if err != nil {
 		return nil, err
 	}

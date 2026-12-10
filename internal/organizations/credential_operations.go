@@ -191,7 +191,7 @@ func (s *Service) credentialOperation(ctx context.Context, id string) (*credenti
 	operation.Namespace.prepared = true
 	var organization Namespace
 	if operation.Namespace.Scope == scopePlatform {
-		organization, err = s.platformTarget(ctx)
+		organization, err = s.platformTarget()
 	} else {
 		organization, err = s.organization(ctx, operation.Namespace.Organization, SpaceOf(operation.Namespace.Public))
 	}
@@ -219,7 +219,14 @@ func (s *Service) credentialOperation(ctx context.Context, id string) (*credenti
 		}
 		checks = append(checks, access{namespace: organization.Name, verb: verb, resource: "secrets", name: credential.Secret})
 	}
-	if err := requireAccess(ctx, caller, wayOrganizationAdmin(organization.Name), checks...); err != nil {
+	// A replacement plans no ModelConfig write; in the installation
+	// namespace it asks again for the update replace_organization_credential
+	// asked when it was prepared.
+	if organization.Scope == scopePlatform && operation.Result.Kind == KindCredential {
+		gvr := s.kagentGVR(kinds[KindModel].resource)
+		checks = append(checks, access{namespace: organization.Name, verb: opUpdate, group: gvr.Group, resource: gvr.Resource})
+	}
+	if err := requireAccess(ctx, caller, wayOf(organization), checks...); err != nil {
 		return nil, err
 	}
 	return operation, nil
@@ -323,7 +330,9 @@ func (s *Service) landResourceForm(ctx context.Context, writer *contentWriter, w
 		// in a dry run too: it sees the stored Secret the caller may not read,
 		// and refuses one git applied in an apply-mode write.
 		if credential.exists && writer.mode == agents.ModeApply {
-			if _, err := do(ctx, caller.Dynamic(), credentialSecretWrite(writer.org.Name, credential.Secret, opUpdate, map[string]any{credential.Key: ""}), dryRunAll); err != nil {
+			probe := credentialSecretWrite(writer.org.Name, credential.Secret, opUpdate, map[string]any{credential.Key: ""})
+			probe.reason = wayOf(writer.org)
+			if _, err := do(ctx, caller.Dynamic(), probe, dryRunAll); err != nil {
 				return err
 			}
 		}
@@ -460,7 +469,7 @@ func (s *Service) CancelCredentialOperation(ctx context.Context, id, version str
 func operationWrites(operation *credentialOperation) []write {
 	writes := make([]write, 0, len(operation.Writes))
 	for _, planned := range operation.Writes {
-		writes = append(writes, write{gvr: planned.Resource, kind: planned.Kind, op: planned.Action, obj: planned.Object, ns: operation.Namespace.Name, name: planned.Name, what: planned.Kind + " " + operation.Namespace.Name + "/" + planned.Name, reason: wayOrganizationAdmin(operation.Namespace.Name)})
+		writes = append(writes, write{gvr: planned.Resource, kind: planned.Kind, op: planned.Action, obj: planned.Object, ns: operation.Namespace.Name, name: planned.Name, what: planned.Kind + " " + operation.Namespace.Name + "/" + planned.Name, reason: wayOf(operation.Namespace)})
 	}
 	return writes
 }

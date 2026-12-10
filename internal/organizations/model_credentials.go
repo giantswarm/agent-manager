@@ -12,12 +12,16 @@ import (
 	"k8s.io/apimachinery/pkg/util/validation"
 
 	"github.com/giantswarm/agent-manager/internal/agents"
+	"github.com/giantswarm/agent-manager/internal/kube"
 )
 
 // modelNamespace is where a model tool acts: the organization's namespace
 // of space, or without an organization the installation's own namespace.
 // Public names an organization's public namespace, so it needs the
-// organization: it never falls back to the installation's models.
+// organization: it never falls back to the installation's models. A tool
+// asks requireInstallationModel for the verb of its write before it reads
+// more than the namespace's ModelConfigs, writes or opens a credential
+// operation there.
 func (s *Service) modelNamespace(ctx context.Context, organization string, space Space) (Namespace, error) {
 	if organization != "" {
 		return s.organization(ctx, organization, space)
@@ -25,7 +29,7 @@ func (s *Service) modelNamespace(ctx context.Context, organization string, space
 	if space == Public {
 		return Namespace{}, errPublicNeedsOrganization()
 	}
-	return s.platformTarget(ctx)
+	return s.platformTarget()
 }
 
 // errPublicNeedsOrganization refuses public: true without organization: the
@@ -35,22 +39,31 @@ func errPublicNeedsOrganization() error {
 }
 
 // platformTarget is the installation's own namespace for installation
-// models, for a cluster admin only.
-func (s *Service) platformTarget(ctx context.Context) (Namespace, error) {
+// models: agent-manager's default namespace.
+func (s *Service) platformTarget() (Namespace, error) {
 	if s.cfg.PlatformNamespace == "" {
 		return Namespace{}, invalidf("organization (the name of its Organization) is required: this installation serves no installation models")
 	}
 	if s.cfg.CredentialAPI == nil && !CredentialUIURLServesInstallations(s.cfg.CredentialUIURL) {
 		return Namespace{}, fmt.Errorf("%w: installation model management requires a credential UI URL with a {namespace} expression and no {organization}", agents.ErrUnsupported)
 	}
-	caller, err := s.caller(ctx)
-	if err != nil {
-		return Namespace{}, err
-	}
-	if err := requireAccess(ctx, caller, "installation model management requires cluster-admin authorization; for an organization's model, pass organization", access{verb: "*", group: "*", resource: "*"}); err != nil {
-		return Namespace{}, err
-	}
 	return Namespace{Name: s.cfg.PlatformNamespace, Scope: scopePlatform}, nil
+}
+
+// requireInstallationModel refuses verb on an installation model unless the
+// caller may verb ModelConfigs in target, asked as the caller with a
+// SelfSubjectAccessReview: the installation namespace's own RBAC decides,
+// whatever role grants the verb (a cluster-admin's, the platform team's
+// agent-platform:admin in the Platform public namespace). name narrows the
+// review to one ModelConfig; a create has none. An organization's namespace
+// needs no review here. The writes stay the caller's, dry run first, so the
+// API server still answers each of them.
+func (s *Service) requireInstallationModel(ctx context.Context, c kube.Client, target Namespace, verb, name string) error {
+	if target.Scope != scopePlatform {
+		return nil
+	}
+	gvr := s.kagentGVR(kinds[KindModel].resource)
+	return requireAccess(ctx, c, wayInstallation(target.Name), access{namespace: target.Name, verb: verb, group: gvr.Group, resource: gvr.Resource, name: name})
 }
 
 func modelCredentialRef(target Namespace, secret, key string) error {

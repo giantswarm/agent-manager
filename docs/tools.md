@@ -554,7 +554,7 @@ Without confirm it answers what is erased (erases.organizationNamespace: organiz
 ```text
 Delete an organization object or installation model as you.
 
-Dry run first. Its credential Secret stays. Deleting the default model leaves its namespace without one until another is marked. Copies the platform curates are refused. Needs agent-platform:admin in an organization, cluster-admin for installation models.
+Dry run first. Its credential Secret stays. Deleting the default model leaves its namespace without one until another is marked. Copies the platform curates are refused. Needs agent-platform:admin in an organization; installation models need delete on ModelConfigs in their namespace.
 ```
 
 ```json
@@ -585,7 +585,7 @@ Dry run first. Its credential Secret stays. Deleting the default model leaves it
       "type": "string"
     },
     "organization": {
-      "description": "The organization's name (list_organizations); agent-manager finds its namespace; omit for the installation's models (cluster admins)",
+      "description": "The organization's name (list_organizations); agent-manager finds its namespace; omit for the installation's models",
       "type": "string"
     },
     "public": {
@@ -1263,7 +1263,7 @@ Another person's session is refused as not_found.
 ```text
 Replace an organization credential or installation model credential by its Secret and key, as you.
 
-Only the Secret is written. The form (credentials[].next) lists its consumers and destinations; another login: 403 credential_operation_other_login. Refused if unused or another key is referenced: the one-key Secret is replaced whole. Use mode commit for consumers applied from git. Never pass a value. Needs agent-platform:admin in an organization, cluster-admin for installation models.
+Only the Secret is written. The form (credentials[].next) lists its consumers and destinations; another login: 403 credential_operation_other_login. Refused if unused or another key is referenced: the one-key Secret is replaced whole. Use mode commit for consumers applied from git. Never pass a value. Needs agent-platform:admin in an organization; installation models need update on ModelConfigs in their namespace.
 ```
 
 ```json
@@ -1286,7 +1286,7 @@ Only the Secret is written. The form (credentials[].next) lists its consumers an
       "type": "string"
     },
     "organization": {
-      "description": "The organization's name (list_organizations); agent-manager finds its namespace; omit for the installation's models (cluster admins)",
+      "description": "The organization's name (list_organizations); agent-manager finds its namespace; omit for the installation's models",
       "type": "string"
     },
     "public": {
@@ -1572,7 +1572,7 @@ destinations replaces the whole list. A credentialHeader makes the egress gatewa
 ```text
 Create or change an organization or installation model as you; credentials are Secret references.
 
-A new model becomes the default when none is set; default true moves the mark. New Anthropic models cache prompts (5m) unless promptCaching is false; omitted settings stay. Never pass a key: missing credentials open the form (credentials[].next); another login: 403 credential_operation_other_login. Vertex AI calls bypass the LLM gateway's metering, rate limits and spend reporting. list_model_configs lists them. Needs agent-platform:admin (organization) or cluster-admin (installation models).
+A new model becomes the default when none is set; default true moves the mark. New Anthropic models cache prompts (5m) unless promptCaching is false; omitted settings stay. Never pass a key: missing credentials open the form (credentials[].next); another login: 403 credential_operation_other_login. Vertex AI calls bypass the LLM gateway's metering, rate limits and spend reporting. list_model_configs lists them. Needs agent-platform:admin (organization) or ModelConfig create/update (installation).
 ```
 
 ```json
@@ -1643,7 +1643,7 @@ A new model becomes the default when none is set; default true moves the mark. N
       "type": "boolean"
     },
     "organization": {
-      "description": "The organization's name (list_organizations); agent-manager finds its namespace; omit for the installation's models (cluster admins)",
+      "description": "The organization's name (list_organizations); agent-manager finds its namespace; omit for the installation's models",
       "type": "string"
     },
     "projectID": {

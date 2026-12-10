@@ -222,9 +222,13 @@ func TestInstallationModelCredentialAuthorizationForm(t *testing.T) {
 	require.Equal(t, "platform", confirmation.Organization.Scope)
 	require.Empty(t, confirmation.Organization.Organization)
 	require.Contains(t, result.Credentials[0].FormURL, "/kagent/")
-	fixture.deny = func(namespace, verb, resource, name string) bool { return resource == "*" }
-	readStatus, _, _ := operationHTTP(t, fixture, http.MethodGet, result.CredentialOperation, "", "", nil)
+	// Every other right stays: the operation asks for its ModelConfig write
+	// in the installation namespace, not for cluster-admin.
+	fixture.deny = func(namespace, verb, resource, name string) bool { return resource == "modelconfigs" }
+	readStatus, readBody, _ := operationHTTP(t, fixture, http.MethodGet, result.CredentialOperation, "", "", nil)
 	require.Equal(t, http.StatusForbidden, readStatus)
+	require.Contains(t, readBody, "modelconfigs.api.kagent.dev/claude in kagent")
+	require.Contains(t, readBody, "installation models in namespace kagent need this right")
 	status, _, _ := operationHTTP(t, fixture, http.MethodPost, result.CredentialOperation, confirmation.Version, valuesBody(t, result, "installation-test-key"), nil)
 	require.Equal(t, http.StatusForbidden, status)
 	require.Nil(t, fixture.get(t, secretGVRForm, "kagent", result.Credentials[0].Secret))
@@ -232,33 +236,76 @@ func TestInstallationModelCredentialAuthorizationForm(t *testing.T) {
 	require.True(t, failed)
 }
 
+// A cluster-admin and a person with every right in the installation
+// namespace and no wildcard both save an installation model's key, replace it
+// and delete the model through the credential form.
 func TestInstallationModelCredentialSaveForm(t *testing.T) {
+	for _, namespaceRights := range []bool{false, true} {
+		t.Run(map[bool]string{false: "cluster-admin", true: "namespace RBAC"}[namespaceRights], func(t *testing.T) {
+			fixture := newFormOrgFixtureWith(t, func(configuration *organizations.Config) {
+				configuration.Namespaces = nil
+				configuration.PlatformNamespace = "kagent"
+				configuration.CredentialUIURL = "https://portal.example.com/model-credentials/{namespace}/{operation}"
+			})
+			if namespaceRights {
+				grantIn(fixture, "kagent", func() bool { return true })
+			}
+			result := prepareModelOperationForm(t, fixture, map[string]any{"organization": "", "provider": "GeminiVertexAI", "projectID": "vertex-test", "location": "global"})
+			confirmation := confirmOperation(t, fixture, result.CredentialOperation)
+			encoded, err := json.Marshal(vertexCredentialForm(t))
+			require.NoError(t, err)
+			status, answer, _ := operationHTTP(t, fixture, http.MethodPost, result.CredentialOperation, confirmation.Version, valuesBody(t, result, string(encoded)), nil)
+			require.Equal(t, http.StatusOK, status, answer)
+			require.NotNil(t, fixture.get(t, mcGVR, "kagent", "claude"))
+			edit, failed := fixture.call(t, ToolSetOrganizationModel, map[string]any{"name": "claude", "model": "gemini-2.5-flash", "default": true})
+			require.False(t, failed, edit)
+			text, failed := fixture.call(t, ToolReplaceOrganizationCredential, map[string]any{"secret": result.Credentials[0].Secret, "key": result.Credentials[0].Key})
+			require.False(t, failed, text)
+			var replacement organizations.ResourceResult
+			require.NoError(t, json.Unmarshal([]byte(text), &replacement))
+			require.Equal(t, "google-service-account-json", replacement.Credentials[0].InputFormat)
+			confirmation = confirmOperation(t, fixture, replacement.CredentialOperation)
+			status, answer, _ = operationHTTP(t, fixture, http.MethodPost, replacement.CredentialOperation, confirmation.Version, valuesBody(t, replacement, string(encoded)), nil)
+			require.Equal(t, http.StatusOK, status, answer)
+			deleted, failed := fixture.call(t, ToolDeleteOrganizationObject, map[string]any{"kind": "model", "name": "claude"})
+			require.False(t, failed, deleted)
+			require.Nil(t, fixture.get(t, mcGVR, "kagent", "claude"))
+			require.NotNil(t, fixture.get(t, secretGVRForm, "kagent", result.Credentials[0].Secret))
+		})
+	}
+}
+
+// A replacement plans no ModelConfig write, so reading or saving it asks
+// again for update on the installation's ModelConfigs: a person who lost that
+// right since the preparation saves nothing, though it may still write the
+// Secret.
+func TestInstallationModelReplacementFormAsksUpdateAgain(t *testing.T) {
+	claude := model("claude", true)
+	claude.SetNamespace("kagent")
+	credential := &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": "v1", "kind": "Secret", "type": "Opaque",
+		"metadata": map[string]any{"name": "tenant-credential-claude", "namespace": "kagent"},
+		"data":     map[string]any{"apiKey": "e30="}, // #nosec G101 -- the fake API server's Secret, no live value.
+	}}
 	fixture := newFormOrgFixtureWith(t, func(configuration *organizations.Config) {
 		configuration.Namespaces = nil
 		configuration.PlatformNamespace = "kagent"
 		configuration.CredentialUIURL = "https://portal.example.com/model-credentials/{namespace}/{operation}"
-	})
-	result := prepareModelOperationForm(t, fixture, map[string]any{"organization": "", "provider": "GeminiVertexAI", "projectID": "vertex-test", "location": "global"})
-	confirmation := confirmOperation(t, fixture, result.CredentialOperation)
-	encoded, err := json.Marshal(vertexCredentialForm(t))
-	require.NoError(t, err)
-	status, answer, _ := operationHTTP(t, fixture, http.MethodPost, result.CredentialOperation, confirmation.Version, valuesBody(t, result, string(encoded)), nil)
-	require.Equal(t, http.StatusOK, status, answer)
-	require.NotNil(t, fixture.get(t, mcGVR, "kagent", "claude"))
-	edit, failed := fixture.call(t, ToolSetOrganizationModel, map[string]any{"name": "claude", "model": "gemini-2.5-flash", "default": true})
-	require.False(t, failed, edit)
-	text, failed := fixture.call(t, ToolReplaceOrganizationCredential, map[string]any{"secret": result.Credentials[0].Secret, "key": result.Credentials[0].Key})
+	}, claude, credential)
+	models := true
+	grantIn(fixture, "kagent", func() bool { return models })
+	text, failed := fixture.call(t, ToolReplaceOrganizationCredential, map[string]any{"secret": "tenant-credential-claude", "key": "apiKey"}) // #nosec G101 -- Secret and key names, no value.
 	require.False(t, failed, text)
 	var replacement organizations.ResourceResult
 	require.NoError(t, json.Unmarshal([]byte(text), &replacement))
-	require.Equal(t, "google-service-account-json", replacement.Credentials[0].InputFormat)
-	confirmation = confirmOperation(t, fixture, replacement.CredentialOperation)
-	status, answer, _ = operationHTTP(t, fixture, http.MethodPost, replacement.CredentialOperation, confirmation.Version, valuesBody(t, replacement, string(encoded)), nil)
-	require.Equal(t, http.StatusOK, status, answer)
-	deleted, failed := fixture.call(t, ToolDeleteOrganizationObject, map[string]any{"kind": "model", "name": "claude"})
-	require.False(t, failed, deleted)
-	require.Nil(t, fixture.get(t, mcGVR, "kagent", "claude"))
-	require.NotNil(t, fixture.get(t, secretGVRForm, "kagent", result.Credentials[0].Secret))
+	confirmation := confirmOperation(t, fixture, replacement.CredentialOperation)
+	models = false
+	readStatus, readBody, _ := operationHTTP(t, fixture, http.MethodGet, replacement.CredentialOperation, "", "", nil)
+	require.Equal(t, http.StatusForbidden, readStatus, readBody)
+	require.Contains(t, readBody, "update modelconfigs.api.kagent.dev in kagent")
+	status, answer, _ := operationHTTP(t, fixture, http.MethodPost, replacement.CredentialOperation, confirmation.Version, valuesBody(t, replacement, "new-test-key"), nil)
+	require.Equal(t, http.StatusForbidden, status, answer)
+	require.Equal(t, credential.Object["data"], fixture.get(t, secretGVRForm, "kagent", "tenant-credential-claude").Object["data"])
 }
 
 func TestInstallationModelToolsKeepOrganizationManagementDisabledForm(t *testing.T) {

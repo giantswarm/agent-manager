@@ -48,6 +48,11 @@ func (s *Service) ReplaceCredential(ctx context.Context, req CredentialRequest) 
 	if err != nil {
 		return nil, err
 	}
+	// A new key for an installation model changes what the model sends, as
+	// a new credentialSecret on it would: update.
+	if err := s.requireInstallationModel(ctx, c, org, opUpdate, ""); err != nil {
+		return nil, err
+	}
 	// The caller reads first: one who may not gets forbidden, not the
 	// organization's state.
 	live, err := s.unwrittenObjects(ctx, c, org.Name, nil)
@@ -89,7 +94,7 @@ func (s *Service) ReplaceCredential(ctx context.Context, req CredentialRequest) 
 	if !used {
 		return nil, fmt.Errorf("%w: nothing in %s uses key %s of credential Secret %s, so there is no credential to replace", agents.ErrNotFound, org.Name, req.Key, req.Secret)
 	}
-	exists, err := secretExists(ctx, c, org.Name, req.Secret)
+	exists, err := s.secretExists(ctx, c, org.Name, req.Secret)
 	if err != nil {
 		return nil, err
 	}
