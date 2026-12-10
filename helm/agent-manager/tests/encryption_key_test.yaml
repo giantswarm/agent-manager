@@ -1,0 +1,82 @@
+suite: encryption key
+templates:
+  - templates/deployment.yaml
+tests:
+  - it: mounts no key by default
+    asserts:
+      - notContains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: OAUTH_ENCRYPTION_KEY_FILE
+          any: true
+      - notContains:
+          path: spec.template.spec.volumes
+          content:
+            name: oauth-encryption-key
+          any: true
+  - it: mounts the key from the Secret
+    set:
+      oauth.encryptionKey.secretKeyRef.name: manager-encryption-key
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: OAUTH_ENCRYPTION_KEY_FILE
+            value: /etc/agent-manager/oauth-encryption-key/encryption-key
+      - notContains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: OAUTH_REQUEST_STATE_KEY_FILE
+          any: true
+      - contains:
+          path: spec.template.spec.containers[0].volumeMounts
+          content:
+            name: oauth-encryption-key
+            mountPath: /etc/agent-manager/oauth-encryption-key
+            readOnly: true
+      - contains:
+          path: spec.template.spec.volumes
+          content:
+            name: oauth-encryption-key
+            projected:
+              defaultMode: 0440
+              sources:
+                - secret:
+                    name: manager-encryption-key
+                    items:
+                      - key: encryption-key
+                        path: encryption-key
+  - it: reads the Secret key it names
+    set:
+      oauth.encryptionKey.secretKeyRef.name: manager-encryption-key
+      oauth.encryptionKey.secretKeyRef.key: key
+    asserts:
+      - contains:
+          path: spec.template.spec.volumes
+          content:
+            name: oauth-encryption-key
+            projected:
+              defaultMode: 0440
+              sources:
+                - secret:
+                    name: manager-encryption-key
+                    items:
+                      - key: key
+                        path: encryption-key
+  - it: mounts the key with oauth disabled
+    set:
+      oauth.enabled: false
+      oauth.encryptionKey.secretKeyRef.name: manager-encryption-key
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: OAUTH_ENCRYPTION_KEY_FILE
+            value: /etc/agent-manager/oauth-encryption-key/encryption-key
+  - it: refuses the key with the deprecated request state Secret
+    set:
+      oauth.encryptionKey.secretKeyRef.name: manager-encryption-key
+      oauth.requestStateSecret.name: manager-request-state
+    asserts:
+      - failedTemplate:
+          errorPattern: oauth.encryptionKey.secretKeyRef.name and the deprecated oauth.requestStateSecret.name are both set
