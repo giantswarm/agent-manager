@@ -37,7 +37,7 @@ func (f *orgFixture) withKustomizationReader(t *testing.T, reader dynamic.Interf
 	f.cfg.KustomizationReader = reader
 	f.orgs = organizations.New(f.provider, f.cfg, slog.New(slog.NewJSONHandler(f.logs, nil)))
 	svc, _ := newService(t)
-	f.srv = NewMCPServer(svc, "test", WithOrganizations(f.orgs), WithLifecycle(t.Context()), WithURLElicitationRelay(newElicitor(t), nil))
+	f.srv = NewMCPServer(svc, "test", WithOrganizations(f.orgs), WithLifecycle(t.Context()), WithURLElicitor(newElicitor(t), nil))
 }
 
 // refuseKustomizations makes the API server refuse every read of a Flux

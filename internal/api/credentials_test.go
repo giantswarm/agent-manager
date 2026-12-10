@@ -249,6 +249,57 @@ func TestCredentialInputCanBeCancelledWithoutWriting(t *testing.T) {
 	}
 }
 
+// A declined or cancelled page ends the repeated call before the write, also
+// when the person saved the value meanwhile.
+func TestDeclinedCredentialInputWritesNothingAfterASave(t *testing.T) {
+	fixture := newOrgFixture(t)
+	arguments := modelArguments(nil)
+	response := rawCall(t, fixture.ctx, fixture.srv, toolCall(ToolSetOrganizationModel, arguments, modernMeta(true)))
+	result := response["result"].(map[string]any)
+	pending := pendingOf(t, mustJSON(t, result))
+	fixture.credentials.save(t, fixture.dyn, "synthetic-value")
+
+	extra := modernMeta(true)
+	extra["inputResponses"] = map[string]any{pending.Key: map[string]any{"action": "decline"}}
+	extra["requestState"] = result["requestState"]
+	response = rawCall(t, fixture.ctx, fixture.srv, toolCall(ToolSetOrganizationModel, arguments, extra))
+	require.Equal(t, true, response["result"].(map[string]any)["isError"], response)
+	require.Contains(t, resultText(t, response), "Credential input was declined")
+	require.Nil(t, fixture.get(t, mcGVR, orgNS, "claude"))
+}
+
+// A requestState this server did not seal for the call is refused as invalid
+// params before anything runs.
+func TestCredentialRetryWithAnotherRequestStateIsRefused(t *testing.T) {
+	fixture := newOrgFixture(t)
+	arguments := modelArguments(nil)
+	response := rawCall(t, fixture.ctx, fixture.srv, toolCall(ToolSetOrganizationModel, arguments, modernMeta(true)))
+	result := response["result"].(map[string]any)
+	pending := pendingOf(t, mustJSON(t, result))
+
+	extra := modernMeta(true)
+	extra["inputResponses"] = map[string]any{pending.Key: map[string]any{"action": "accept"}}
+	extra["requestState"] = result["requestState"].(string) + "x"
+	response = rawCall(t, fixture.ctx, fixture.srv, toolCall(ToolSetOrganizationModel, arguments, extra))
+	refusal, ok := response["error"].(map[string]any)
+	require.True(t, ok, response)
+	require.EqualValues(t, mcp.INVALID_PARAMS, refusal["code"])
+	require.Len(t, fixture.credentials.opened, 1, "the refused retry opens no operation")
+}
+
+// Without a requestState key a credential write that waits for a value fails
+// naming the setting, and never carries the page's URL.
+func TestWithoutAURLElicitorACredentialWriteFails(t *testing.T) {
+	fixture := newOrgFixture(t)
+	svc, _ := newService(t)
+	fixture.srv = NewMCPServer(svc, "test", WithOrganizations(fixture.orgs), WithLifecycle(t.Context()))
+	response := rawCall(t, fixture.ctx, fixture.srv, toolCall(ToolSetOrganizationModel, modelArguments(nil), modernMeta(true)))
+	require.Equal(t, true, response["result"].(map[string]any)["isError"], response)
+	require.Contains(t, resultText(t, response), "oauth.encryptionKey")
+	require.NotContains(t, mustJSON(t, response), fixture.credentials.pending(t).status.URL)
+	require.Nil(t, fixture.get(t, mcGVR, orgNS, "claude"))
+}
+
 // A client without URL elicitation is refused with the elicitation's
 // message and without the page's URL, which would reach the model; nothing is
 // written. A dry run asks for nothing and answers its result.

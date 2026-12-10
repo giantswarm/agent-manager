@@ -612,14 +612,14 @@ func runServe(ctx context.Context, o *serveOptions) error {
 	if principals != nil {
 		mcpOptions = append(mcpOptions, api.WithPrincipalTools(principals.Tools()))
 	}
-	urlElicitations, err := urlElicitor(log)
+	elicitor, err := urlElicitor(log)
 	if err != nil {
 		return err
 	}
-	if urlElicitations != nil {
-		mcpOptions = append(mcpOptions, api.WithURLElicitationRelay(urlElicitations, log))
-	} else if workspaceManager != nil || toolchainCatalog != nil {
-		log.Info("OAUTH_ENCRYPTION_KEY is not set: URL interactions requested by muster are answered as tool errors, not relayed as URL elicitation")
+	if elicitor != nil {
+		mcpOptions = append(mcpOptions, api.WithURLElicitor(elicitor, log))
+	} else {
+		log.Warn("OAUTH_ENCRYPTION_KEY is not set: credential writes that wait for a value fail, and URL interactions requested by muster are answered as tool errors")
 	}
 	mcpSrv := api.NewMCPServer(svc, build.Version, mcpOptions...)
 	if principals != nil {
@@ -861,10 +861,11 @@ func skillsTokenSource(o *serveOptions) (skills.TokenSource, error) {
 	return skills.NewApp(o.skillsGitHubAPI, o.skillsAppID, o.skillsAppInstall, key, nil)
 }
 
-// urlElicitor relays URL interactions requested by muster to a tool's caller with
-// requestState sealed by a key mcp-oauth derives from OAUTH_ENCRYPTION_KEY, or by
-// the deprecated OAUTH_REQUEST_STATE_KEY when that is set (each also as _FILE);
-// nil when neither is set.
+// urlElicitor asks a tool's caller to open URLs (credential-api's pages and
+// the URL interactions muster requests) with requestState sealed by a key
+// mcp-oauth derives from OAUTH_ENCRYPTION_KEY, or by the deprecated
+// OAUTH_REQUEST_STATE_KEY when that is set (each also as _FILE); nil when
+// neither is set.
 func urlElicitor(log *slog.Logger) (*api.URLElicitor, error) {
 	sealer, err := oauthconfig.NewRequestStateSealerFromEnv()
 	if err != nil {

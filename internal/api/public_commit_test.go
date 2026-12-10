@@ -52,7 +52,7 @@ func publicCommitFixture(t *testing.T, base map[string][]byte, objs ...runtime.O
 		GitHub:              func(string) (agents.GitHubRemote, error) { return fake, nil },
 		GitHubUser:          f.cfg.Commit.User,
 	}, nil)
-	f.srv = NewMCPServer(svc, "test", WithOrganizations(f.orgs), WithLifecycle(t.Context()), WithURLElicitationRelay(newElicitor(t), nil))
+	f.srv = NewMCPServer(svc, "test", WithOrganizations(f.orgs), WithLifecycle(t.Context()), WithURLElicitor(newElicitor(t), nil))
 	return f, fake
 }
 

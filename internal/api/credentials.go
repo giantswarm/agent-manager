@@ -32,10 +32,12 @@ var credentialInputOutcome = map[mcp.ElicitationResponseAction]string{
 // session. The elicitor answers a pending operation for the caller's
 // protocol revision: an input request with a sealed requestState from
 // 2026-07-28, -32042 URLElicitationRequiredError before, and for a client
-// without URL mode elicitation a refusal without the page's URL, which would
-// pass through the model. The client repeats the call once the value is
+// without URL mode elicitation a tool error without the page's URL, which
+// would reach the model. The client repeats the call once the value is
 // saved, the operation is found again from the server's own records, and the
-// write lands; no notifications/elicitation/complete is sent.
+// write lands; no notifications/elicitation/complete is sent. A 2026-07-28
+// retry that answers decline or cancel ends the call before fn runs: nothing
+// is written, also when the value is saved.
 func (t *orgTools) runWrite(fn func(context.Context, mcp.CallToolRequest) (*organizations.ResourceResult, error)) mcpserver.ToolHandlerFunc {
 	return func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 		if t.svc == nil {
@@ -60,6 +62,11 @@ func (t *orgTools) runWrite(fn func(context.Context, mcp.CallToolRequest) (*orga
 				return nil, err
 			}
 		}
+		// The requestState is sealed for this person, tool, arguments and
+		// input request key, so the answer is to this call's own elicitation.
+		if answer != nil && answer.Action != mcp.ElicitationResponseActionAccept {
+			return mcp.NewToolResultError(fmt.Sprintf("Credential input was %s; no resource was written (a value already saved on credential-api's page stays saved). Do not retry unless the person asks to.", credentialInputOutcome[answer.Action])), nil
+		}
 		arguments, err := json.Marshal(req.Params.Arguments)
 		if err != nil {
 			return errResult(errCredentialBody), nil
@@ -77,16 +84,12 @@ func (t *orgTools) runWrite(fn func(context.Context, mcp.CallToolRequest) (*orga
 		if pending == nil || res.DryRun {
 			return structuredResult(res)
 		}
-		key := credentialInputPrefix + pending.ElicitationID
-		if answer != nil && answer.Key == key && answer.Action != mcp.ElicitationResponseActionAccept {
-			return mcp.NewToolResultError(fmt.Sprintf("Credential input was %s; no resource was written. Do not retry unless the person asks to.", credentialInputOutcome[answer.Action])), nil
-		}
 		if t.elicitor == nil {
-			return errResult(errNoURLElicitation), nil
+			return errResult(errNoURLElicitor), nil
 		}
 		// An accepted elicitation whose value is still pending is asked again:
 		// accept means the person agreed to open the page, not that they saved.
-		answered, err := t.elicitor.Elicit(ctx, req, user, urlelicitation.URLParams{Key: key, Message: pending.Message, URL: pending.URL}, nil)
+		answered, err := t.elicitor.Elicit(ctx, req, user, urlelicitation.URLParams{Key: credentialInputPrefix + pending.ElicitationID, Message: pending.Message, URL: pending.URL}, nil)
 		if err != nil {
 			if _, required := errors.AsType[mcp.URLElicitationRequiredError](err); required {
 				return nil, err
@@ -112,6 +115,7 @@ func waitingElicitation(res *organizations.ResourceResult) *organizations.Elicit
 	}
 	return nil
 }
+
 // structuredResult answers a credential write as the tools' outputSchema
 // declares: the result as structuredContent and its JSON as text.
 func structuredResult(res *organizations.ResourceResult) (*mcp.CallToolResult, error) {
@@ -124,6 +128,6 @@ func structuredResult(res *organizations.ResourceResult) (*mcp.CallToolResult, e
 
 var (
 	errCredentialBody        = fmt.Errorf("%w: invalid credential request", agents.ErrInvalid)
-	errNoURLElicitation      = fmt.Errorf("%w: no request-state key is configured to ask for the credential's page; set oauth.encryptionKey", agents.ErrUnsupported)
+	errNoURLElicitor         = fmt.Errorf("%w: no requestState key is configured to ask for the credential's page; set oauth.encryptionKey", agents.ErrUnsupported)
 	errCredentialElicitation = errors.New("the credential's page cannot be offered")
 )

@@ -242,7 +242,7 @@ func newOrgFixtureOf(t *testing.T, configure func(*organizations.Config), seed b
 	f.orgs = orgs
 	svc, _ := newService(t)
 	log := slog.New(slog.NewJSONHandler(f.logs, nil))
-	f.srv = NewMCPServer(svc, "test", WithOrganizations(orgs), WithLifecycle(t.Context()), WithURLElicitationRelay(newElicitor(t), log))
+	f.srv = NewMCPServer(svc, "test", WithOrganizations(orgs), WithLifecycle(t.Context()), WithURLElicitor(newElicitor(t), log))
 	f.ctx = handler.ContextWithUserInfo(t.Context(), &providers.UserInfo{Issuer: "https://identity.example.com", ClientID: "platform", ID: "a", Email: "alice@example.com"})
 	return f
 }
@@ -904,7 +904,7 @@ func TestCreateAgentsIsTheRightCreateAgentNeeds(t *testing.T) {
 			svc := agents.New(f.provider, embeddedChart{}, nil, agents.InProcessPinner(pinner{}), agents.Config{
 				DefaultNamespace: "kagent", Version: "test", Tags: tagstest.Rule(), Tenants: f.cfg.Namespaces,
 			}, nil)
-			f.srv = NewMCPServer(svc, "test", WithOrganizations(f.orgs), WithLifecycle(t.Context()), WithURLElicitationRelay(newElicitor(t), nil))
+			f.srv = NewMCPServer(svc, "test", WithOrganizations(f.orgs), WithLifecycle(t.Context()), WithURLElicitor(newElicitor(t), nil))
 
 			text, isErr := f.call(t, ToolListOrganizations, nil)
 			require.False(t, isErr, text)
