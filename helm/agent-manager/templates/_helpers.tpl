@@ -463,51 +463,28 @@ The namespace that holds the approval grants.
 
 {{/*
 The Secret and entry agent-manager reads its OAuth encryption key from, as
-JSON {name, key, generated}: oauth.encryptionKey.secretKeyRef, else the Secret
-the chart generates, <fullname>-oauth-encryption-key, entry encryption-key
-(helm-mcp-lib's name). {} while the deprecated oauth.requestStateSecret is set.
+JSON {name, key, generated}: oauth.encryptionKey.secretKeyRef, else, with
+oauth.enabled, the Secret helm-mcp-lib generates
+(helm-mcp-lib.oauth.encryptionKeyRef). {} while the deprecated
+oauth.requestStateSecret is set.
 */}}
 {{- define "agent-manager.oauthEncryptionKeyRef" -}}
 {{- $ref := .Values.oauth.encryptionKey.secretKeyRef -}}
 {{- if $ref.name -}}
 {{- toJson (dict "name" $ref.name "key" (required "oauth.encryptionKey.secretKeyRef.key is required with its name" $ref.key) "generated" false) -}}
-{{- else if not .Values.oauth.requestStateSecret.name -}}
-{{- toJson (dict "name" (printf "%s-oauth-encryption-key" (include "agent-manager.fullname" .)) "key" "encryption-key" "generated" true) -}}
+{{- else if and .Values.oauth.enabled (not .Values.oauth.requestStateSecret.name) -}}
+{{- include "helm-mcp-lib.oauth.encryptionKeyRef" . -}}
 {{- else -}}
 {}
 {{- end -}}
 {{- end -}}
 
 {{/*
-The generated OAuth encryption key, as JSON {name, key, data, checksum}; {}
-when agent-manager reads an installation's own Secret. data is the live
-Secret's entry, else 32 new random bytes, and is resolved only when the render
-reaches the cluster (Helm install and upgrade, helm-controller,
---dry-run=server): an offline render has no data, so it never carries a key
-that would replace the live one. One render resolves it once, so the Secret and
-the pod's checksum agree.
+The generated key's checksum, the pods' checksum/oauth-encryption-key;
+empty unless the chart generates the key and the render reaches the cluster.
 */}}
-{{- define "agent-manager.oauthEncryptionKey" -}}
-{{- if not (hasKey .Values "__agentManagerOAuthEncryptionKey") -}}
-{{- $out := dict -}}
-{{- $ref := include "agent-manager.oauthEncryptionKeyRef" . | fromJson -}}
-{{- if $ref.generated -}}
-{{- $out = dict "name" $ref.name "key" $ref.key "data" "" "checksum" "" -}}
-{{- if lookup "v1" "Namespace" "" "kube-system" -}}
-{{- with lookup "v1" "Secret" .Release.Namespace $ref.name -}}
-{{- $owner := dig "metadata" "annotations" "meta.helm.sh/release-name" "" . -}}
-{{- $ownerNamespace := dig "metadata" "annotations" "meta.helm.sh/release-namespace" "" . -}}
-{{- if or (ne $owner $.Release.Name) (ne $ownerNamespace $.Release.Namespace) -}}
-{{- fail (printf "Secret %s/%s exists and is not this release's: the chart never replaces a key it does not own; set oauth.encryptionKey.secretKeyRef.name to use it" $.Release.Namespace $ref.name) -}}
+{{- define "agent-manager.oauthEncryptionKeyChecksum" -}}
+{{- if (include "agent-manager.oauthEncryptionKeyRef" . | fromJson).generated -}}
+{{- (include "helm-mcp-lib.oauth.encryptionKey" . | fromJson).checksum -}}
 {{- end -}}
-{{- $_ := set $out "data" (required (printf "Secret %s/%s has no entry %s: restore the key, or delete the Secret for a new one, which drops every requestState and token it sealed" $.Release.Namespace $ref.name $ref.key) (get (.data | default dict) $ref.key)) -}}
-{{- else -}}
-{{- $_ := set $out "data" (randBytes 32 | b64enc) -}}
-{{- end -}}
-{{- $_ := set $out "checksum" ($out.data | sha256sum) -}}
-{{- end -}}
-{{- end -}}
-{{- $_ := set .Values "__agentManagerOAuthEncryptionKey" $out -}}
-{{- end -}}
-{{- get .Values "__agentManagerOAuthEncryptionKey" | toJson -}}
 {{- end -}}

@@ -1,20 +1,3 @@
-{{- /*
-agent-manager's generated OAuth encryption key. Kept on uninstall and when an
-upgrade stops rendering it: a new key drops every requestState and token the
-old one sealed.
-*/ -}}
-{{- $key := include "agent-manager.oauthEncryptionKey" . | fromJson }}
-{{- if $key.data }}
-apiVersion: v1
-kind: Secret
-metadata:
-  name: {{ $key.name }}
-  namespace: {{ .Release.Namespace }}
-  labels:
-    {{- include "agent-manager.labels" . | nindent 4 }}
-  annotations:
-    helm.sh/resource-policy: keep
-type: Opaque
-data:
-  {{ $key.key }}: {{ $key.data | quote }}
+{{- if (include "agent-manager.oauthEncryptionKeyRef" . | fromJson).generated }}
+{{ include "helm-mcp-lib.oauth.encryptionKeySecret" . }}
 {{- end }}

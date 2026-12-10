@@ -15,8 +15,9 @@ the browser interaction. Decline and cancel run nothing. Invalid state or a
 sealing failure fails the call; it never falls back to an unsealed continuation.
 
 agent-manager seals requestState with a key mcp-oauth derives from its
-encryption key, mounted as `OAUTH_ENCRYPTION_KEY_FILE`. The chart generates
-it: 32 random bytes in the Secret `<fullname>-oauth-encryption-key`, entry
+encryption key, mounted as `OAUTH_ENCRYPTION_KEY_FILE`. With `oauth.enabled`,
+the chart generates it with helm-mcp-lib (`helm-mcp-lib.oauth.encryptionKeySecret`):
+32 random bytes in the Secret `<fullname>-oauth-encryption-key`, entry
 `encryption-key`, reused on every upgrade and kept on uninstall. The pods carry
 its checksum, so every replica restarts on a new key together. To use a key of
 your own, set `oauth.encryptionKey.secretKeyRef` to an existing Secret and its
