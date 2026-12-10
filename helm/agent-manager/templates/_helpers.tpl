@@ -452,3 +452,31 @@ The namespace that holds the approval grants.
 {{- define "agent-manager.toolApproval" -}}
 {{- if and .Values.muster.toolApproval.enabled .Values.oauth.enabled .Values.kagent.controllerTarget .Values.muster.bindingsUrl .Values.muster.mcpUrl }}true{{ end }}
 {{- end }}
+
+{{/*
+The Secret and entry agent-manager reads its OAuth encryption key from, as
+JSON {name, key, generated}: oauth.encryptionKey.secretKeyRef, else, with
+oauth.enabled, the Secret helm-mcp-lib generates
+(helm-mcp-lib.oauth.encryptionKeyRef). {} while the deprecated
+oauth.requestStateSecret is set.
+*/}}
+{{- define "agent-manager.oauthEncryptionKeyRef" -}}
+{{- $ref := .Values.oauth.encryptionKey.secretKeyRef -}}
+{{- if $ref.name -}}
+{{- toJson (dict "name" $ref.name "key" (required "oauth.encryptionKey.secretKeyRef.key is required with its name" $ref.key) "generated" false) -}}
+{{- else if and .Values.oauth.enabled (not .Values.oauth.requestStateSecret.name) -}}
+{{- include "helm-mcp-lib.oauth.encryptionKeyRef" . -}}
+{{- else -}}
+{}
+{{- end -}}
+{{- end -}}
+
+{{/*
+The generated key's checksum, the pods' checksum/oauth-encryption-key;
+empty unless the chart generates the key and the render reaches the cluster.
+*/}}
+{{- define "agent-manager.oauthEncryptionKeyChecksum" -}}
+{{- if (include "agent-manager.oauthEncryptionKeyRef" . | fromJson).generated -}}
+{{- (include "helm-mcp-lib.oauth.encryptionKey" . | fromJson).checksum -}}
+{{- end -}}
+{{- end -}}
