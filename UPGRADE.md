@@ -7,7 +7,7 @@ A section is headed with the version that ships it (`## 4.1.0 — <title>`).
 A pull request that adds notes heads them `## Next — <title>`; the release
 renames each `Next` to its version.
 
-## Next — credentials entered on credential-api (opt-in)
+## 4.3.0 — credentials entered on credential-api (opt-in)
 
 Nothing changes without `credentials.apiURL`: the credential form, its routes
 (`/api/v1/credential-operations/{operation}`,
