@@ -15,14 +15,18 @@ with Muster's own state. It means consent to open the URL, not completion of
 the browser interaction. Decline and cancel run nothing. Invalid state or a
 sealing failure fails the call; it never falls back to an unsealed continuation.
 
-Configure the chart's `requestStateSecret` under `oauth` (agent-manager) or
-`auth` (toolchain-manager). `name` selects an existing Secret; `key` selects
-its current key and `previousKey` optionally selects the previous key during
-rotation. Each manager uses its own key. These mount the shared mcp-oauth
-`OAUTH_REQUEST_STATE_KEY_FILE` and `OAUTH_REQUEST_STATE_PREVIOUS_KEY_FILE`
-configuration. Keys contain 32 random bytes encoded as base64 or hex. Roll
-all replicas after changing the Secret, retain the previous key for in-flight
-continuations, then remove it after those continuations have expired.
+agent-manager seals requestState with a key mcp-oauth derives from its
+encryption key: set the chart's `oauth.encryptionKey.secretKeyRef` to an
+existing Secret and its key, mounted as `OAUTH_ENCRYPTION_KEY_FILE`. The key
+contains 32 random bytes encoded as base64 or hex, and each server has its
+own. Changing it invalidates every requestState it sealed, so roll all
+replicas after changing the Secret, between operations where possible.
+
+The deprecated `oauth.requestStateSecret` still mounts
+`OAUTH_REQUEST_STATE_KEY_FILE` (and `OAUTH_REQUEST_STATE_PREVIOUS_KEY_FILE`
+with `previousKey`); mcp-oauth logs a deprecation warning for it, and the
+chart refuses it together with `oauth.encryptionKey`. toolchain-manager
+configures its key with `requestStateSecret` under `auth`.
 
 The protocol contracts are [MCP multi round-trip requests](https://modelcontextprotocol.io/specification/2026-07-28/basic/patterns/mrtr)
 and [URL elicitation](https://modelcontextprotocol.io/specification/2026-07-28/client/elicitation).
