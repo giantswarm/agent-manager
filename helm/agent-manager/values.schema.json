@@ -875,7 +875,7 @@
                     "properties": {
                         "secretKeyRef": {
                             "type": "object",
-                            "description": "This server's own 32-byte key, base64 or hex (`OAUTH_ENCRYPTION_KEY_FILE`). mcp-oauth derives from it the key that seals the requestState of URL mode elicitation and, with the authorization server on, encrypts its stored tokens and consent cookies with it and keys derived from it. Give each server its own key; changing it invalidates every requestState in flight and every stored token. Rendered with `oauth.enabled` false too. Empty name: no key, and a URL interaction is answered as a tool error, not relayed as URL mode elicitation.",
+                            "description": "This server's own 32-byte key, base64 or hex (`OAUTH_ENCRYPTION_KEY_FILE`). mcp-oauth derives from it the key that seals the requestState of URL mode elicitation and, with the authorization server on, encrypts its stored tokens and consent cookies with it and keys derived from it. Give each server its own key; changing it invalidates every requestState in flight and every stored token. Rendered with `oauth.enabled` false too. Empty name: the chart generates the key in `<fullname>-oauth-encryption-key`, entry `encryption-key`, reuses it on every upgrade and keeps it on uninstall; an offline render (`helm template`) carries no key, so set a Secret of your own where manifests are rendered offline. No key is generated while the deprecated `requestStateSecret` is set.",
                             "additionalProperties": false,
                             "properties": {
                                 "key": {
