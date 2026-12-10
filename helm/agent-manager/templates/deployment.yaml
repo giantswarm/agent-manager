@@ -316,6 +316,15 @@ spec:
             {{- else if .Values.oauth.principals.clients }}
             {{- fail "oauth.principals.clients needs oauth.enabled: a principal is told from a person only where callers are authenticated" }}
             {{- end }}
+            {{- if and .Values.oauth.encryptionKey.secretKeyRef.name .Values.oauth.requestStateSecret.name }}
+            {{- fail "oauth.encryptionKey.secretKeyRef.name and the deprecated oauth.requestStateSecret.name are both set: mcp-oauth seals requestState with the requestStateSecret key when both are set; set only oauth.encryptionKey" }}
+            {{- end }}
+            {{- with .Values.oauth.encryptionKey.secretKeyRef }}
+            {{- if .name }}
+            - name: OAUTH_ENCRYPTION_KEY_FILE
+              value: /etc/agent-manager/oauth-encryption-key/encryption-key
+            {{- end }}
+            {{- end }}
             {{- with .Values.oauth.requestStateSecret }}
             {{- if .name }}
             - name: OAUTH_REQUEST_STATE_KEY_FILE
@@ -455,6 +464,11 @@ spec:
               mountPath: /etc/agent-manager/skills-github-app
               readOnly: true
             {{- end }}
+            {{- if .Values.oauth.encryptionKey.secretKeyRef.name }}
+            - name: oauth-encryption-key
+              mountPath: /etc/agent-manager/oauth-encryption-key
+              readOnly: true
+            {{- end }}
             {{- if .Values.oauth.requestStateSecret.name }}
             - name: request-state
               mountPath: /etc/agent-manager/request-state
@@ -524,6 +538,19 @@ spec:
               - key: {{ required "oauth.authorizationServer.dynamicClientRegistration.initialAccessToken.secretKeyRef.key is required with its name" .key }}
                 path: token
         {{- end }}
+        {{- end }}
+        {{- end }}
+        {{- with .Values.oauth.encryptionKey.secretKeyRef }}
+        {{- if .name }}
+        - name: oauth-encryption-key
+          projected:
+            defaultMode: 0440
+            sources:
+              - secret:
+                  name: {{ .name }}
+                  items:
+                    - key: {{ required "oauth.encryptionKey.secretKeyRef.key is required with its name" .key }}
+                      path: encryption-key
         {{- end }}
         {{- end }}
         {{- with .Values.oauth.requestStateSecret }}

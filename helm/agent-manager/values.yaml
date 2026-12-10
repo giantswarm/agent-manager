@@ -399,13 +399,23 @@ oauth:
   # registration without an initial access token, public clients included
   # (labs only). MCP clients register with client ID metadata documents.
   allowPublicClientRegistration: false
-  # -- Existing Secret with the 32-byte key (base64 or hex) that seals the
+  encryptionKey:
+    # -- This server's own 32-byte key, base64 or hex
+    # (`OAUTH_ENCRYPTION_KEY_FILE`). mcp-oauth encrypts stored tokens with it
+    # and derives its other keys from it, among them the key that seals the
+    # requestState of URL mode elicitation and the access token signing key.
+    # Give each server its own key; changing it invalidates what it sealed or
+    # signed. Rendered with `oauth.enabled` false too. Empty name: no key, and
+    # a URL interaction is answered as a tool error naming its URL.
+    secretKeyRef:
+      name: ""
+      key: encryption-key
+  # -- Deprecated: use `oauth.encryptionKey`; setting both fails the render.
+  # Existing Secret with the 32-byte key (base64 or hex) that seals the
   # requestState of a URL interaction relayed to the tool's caller as URL mode
   # elicitation, mounted as `OAUTH_REQUEST_STATE_KEY_FILE`; `previousKey`
   # names the Secret's key holding the key before a rotation, mounted as
-  # `OAUTH_REQUEST_STATE_PREVIOUS_KEY_FILE`. Each server has its own key.
-  # Empty name: no key, and a URL interaction is answered as a tool error
-  # naming its URL.
+  # `OAUTH_REQUEST_STATE_PREVIOUS_KEY_FILE`.
   requestStateSecret:
     name: ""
     key: key

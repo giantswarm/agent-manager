@@ -7,6 +7,17 @@ A section is headed with the version that ships it (`## 4.1.0 — <title>`).
 A pull request that adds notes heads them `## Next — <title>`; the release
 renames each `Next` to its version.
 
+## Next — one OAuth encryption key
+
+`oauth.encryptionKey.secretKeyRef` names agent-manager's own 32-byte key,
+mounted as mcp-oauth's `OAUTH_ENCRYPTION_KEY_FILE`; mcp-oauth derives the
+requestState sealing key of URL mode elicitation from it.
+`oauth.requestStateSecret` is deprecated: mcp-oauth logs a deprecation
+warning for it on every start. Move to `oauth.encryptionKey` and unset
+`oauth.requestStateSecret` in the same change, since the chart refuses both;
+a retry carrying a requestState sealed with the old key fails, and its
+caller calls the tool again.
+
 ## 4.3.0 — credentials entered on credential-api (opt-in)
 
 Nothing changes without `credentials.apiURL`: the credential form, its routes
