@@ -138,6 +138,10 @@ type Options struct {
 	// still names a previous one: agent-manager's chart creates it, and its
 	// rollout may trail the run. Zero does not wait.
 	SkillsGitAuthWait time.Duration
+	// MovedConnectors are the connectors moved from muster's namespace to
+	// MovedConnectorsNamespace: the tool selectors that name one are renamed
+	// in every release (moved.go). Empty renames nothing.
+	MovedConnectors []MovedConnector
 }
 
 // StatusReader is the verdict on the object a release on the target chart
@@ -212,7 +216,7 @@ func (r *Runner) Run(ctx context.Context) (*Result, error) {
 	chartAvailable := info.LatestVersion != ""
 	r.credentialDeadline = r.now().Add(r.opts.SkillsGitAuthWait)
 	if !chartAvailable {
-		r.log.Warn("the registry has no chart version in the target range; no source is moved and no writable release is rewritten this run", "chart", r.opts.ChartOCIURL, "range", r.opts.TargetSemver, "error", info.Error)
+		r.log.Warn("the registry has no chart version in the target range; no source is moved and no release moves to the target major's values this run", "chart", r.opts.ChartOCIURL, "range", r.opts.TargetSemver, "error", info.Error)
 	}
 
 	var (
@@ -310,8 +314,10 @@ func (r *Runner) planOrganizations(ctx context.Context, states []*nsState, chart
 		r.expand(ctx, st, chartAvailable)
 		var own []string
 		for _, rel := range st.releases {
-			switch rel.report.Action {
-			case ActionDiff, ActionFailed, ActionPending:
+			switch {
+			case rel.report.Action == ActionDiff && rel.toolsOnly:
+				st.report.Warnings = append(st.report.Warnings, movedToolsDiffWarning(rel))
+			case rel.report.Action == ActionDiff, rel.report.Action == ActionFailed, rel.report.Action == ActionPending:
 				own = append(own, fmt.Sprintf("release %s (%s): %s", rel.id(), rel.report.Action, rel.report.Reason))
 			}
 		}
@@ -403,6 +409,11 @@ type release struct {
 	write             bool
 	// onTarget: the values are the target major's after this run.
 	onTarget bool
+	// toolsOnly: the values are the target major's already, and the run's
+	// one change renames the moved connectors' tool selectors, which every
+	// chart major renders alike. No hold of the hop applies to it, and its
+	// diff gates neither the phase nor an organization's ready mark.
+	toolsOnly bool
 	// version is the UID and generation the release is at after this run:
 	// as read, or as this run's write left it.
 	version ReleaseVersion
@@ -750,7 +761,13 @@ func (r *Runner) planRelease(ctx context.Context, st *nsState, rel *release, cha
 	}
 	values, _, _ := unstructured.NestedMap(rel.obj.Object, "spec", "values")
 	values = orEmpty(values)
-	if from, _, _ := unstructured.NestedSlice(rel.obj.Object, "spec", "valuesFrom"); len(from) > 0 && r.hop.to == 3 {
+	from, _, _ := unstructured.NestedSlice(rel.obj.Object, "spec", "valuesFrom")
+	if w := movedToolsUnread(r.opts.MovedConnectors, r.hop.to != 3); len(from) > 0 && w != "" {
+		// The 2.x -> 3.x path writes no such release; the other paths
+		// rename its spec.values.
+		rep.Warnings = append(rep.Warnings, w)
+	}
+	if len(from) > 0 && r.hop.to == 3 {
 		if r.versionOnTarget(rep.ChartVersion) {
 			// The 3.x chart refuses muster.requireApproval in schema and
 			// template, so a release it renders carries none in its merged
@@ -771,19 +788,25 @@ func (r *Runner) planRelease(ctx context.Context, st *nsState, rel *release, cha
 		return rep
 	}
 	renameWarning := r.renameSkillsGitAuth(ctx, rel, rewritten, changes)
+	onTargetValues := changes.Empty() && reflect.DeepEqual(values, rewritten)
+	if err := renameMovedTools(rewritten, r.opts.MovedConnectors, changes); err != nil {
+		rep.Action, rep.Reason = ActionFailed, err.Error()
+		return rep
+	}
 	rel.values, rel.rewritten = values, rewritten
 	rewrittenHR := &unstructured.Unstructured{Object: runtime.DeepCopyJSON(rel.obj.Object)}
 	_ = unstructured.SetNestedMap(rewrittenHR.Object, rewritten, "spec", "values")
 	if to == 1 {
 		changes.DriftIgnoreRemoved = removeDriftIgnore(rewrittenHR)
 	}
+	rel.toolsOnly = onTargetValues && len(changes.DriftIgnoreRemoved) == 0 && len(changes.ToolSelectors) > 0
 	sch, violations := agents.ValidateValues(ctx, r.chart, rewritten)
 	if len(violations) > 0 {
 		rep.Changes = nilIfEmpty(changes)
 		rep.Action, rep.Reason = ActionFailed, fmt.Sprintf("the %d.x values do not satisfy the agent chart schema %s (%s): %s; the release is left as it is", to, sch.Version, sch.Source, strings.Join(violations, "; "))
 		return rep
 	}
-	rep.Warnings = r.subAgentWarnings(st, rel, rewritten)
+	rep.Warnings = append(rep.Warnings, r.subAgentWarnings(st, rel, rewritten)...)
 	if renameWarning != "" {
 		rep.Warnings = append(rep.Warnings, renameWarning)
 	}
@@ -804,14 +827,28 @@ func (r *Runner) planRelease(ctx context.Context, st *nsState, rel *release, cha
 		} else if rel.gitops {
 			rep.Reason = fmt.Sprintf("%s, never written by this command: apply the diff in the owning repository", rel.gitopsVia)
 		}
+		if rel.toolsOnly {
+			// On target values: only the rename waits for the owner.
+			rel.onTarget = true
+			if !rel.platform {
+				rep.Reason += fmt.Sprintf("; the diff renames the tool selectors of the connectors moved to %s", MovedConnectorsNamespace)
+			}
+			if rel.org && rel.gitops {
+				rep.Reason = fmt.Sprintf("in an organization namespace and %s, never written by this command: apply the diff, which renames the tool selectors of the connectors moved to %s, in the organization's repository", rel.gitopsVia, MovedConnectorsNamespace)
+			}
+		}
 		return rep
 	}
-	if !chartAvailable {
+	if !chartAvailable && !rel.toolsOnly {
 		rep.Action, rep.Reason = ActionPending, fmt.Sprintf("the registry has no version of the chart in %s yet; the values are rewritten once it exists (%d.x values under a %d.x chart would fail the render)", r.opts.TargetSemver, to, r.hop.from)
 		return rep
 	}
 	rep.Action = ActionRewritten
 	rel.onTarget, rel.write = true, true
+	if r.opts.DryRun && len(changes.ToolSelectors) > 0 {
+		// The renames are reviewed before the connectors move.
+		rep.Diff = manifestDiff(rel.obj, rewrittenHR)
+	}
 	return rep
 }
 
@@ -881,10 +918,11 @@ func (r *Runner) holdSiblings(st *nsState) {
 			switch a := rel.report.Action; {
 			case a == ActionFailed || a == ActionPending:
 				blockers = append(blockers, fmt.Sprintf("%s (%s)", rel.id(), a))
-			case a == ActionDiff && r.hop.to == 3:
+			case a == ActionDiff && r.hop.to == 3 && !rel.toolsOnly:
 				// On 2.x -> 3.x a sibling waiting for its diff keeps the
 				// source on 2.x, where no released chart takes `default`:
-				// its siblings' 3.x values would fail every upgrade.
+				// its siblings' 3.x values would fail every upgrade. One
+				// on 3.x values that waits for its rename only does not.
 				blockers = append(blockers, fmt.Sprintf("%s (%s)", rel.id(), a))
 			case rel.platform:
 				blockers = append(blockers, fmt.Sprintf("%s (%s)", rel.id(), OwnershipPlatform))
@@ -905,11 +943,12 @@ func (r *Runner) holdSiblings(st *nsState) {
 	}
 }
 
-// heldWrites are the releases of src planned for a write.
+// heldWrites are the releases of src planned for a write that a hold
+// applies to: a rename alone is written whatever the source does.
 func heldWrites(src *source) []*release {
 	var out []*release
 	for _, rel := range src.releases {
-		if rel.write {
+		if rel.write && !rel.toolsOnly {
 			out = append(out, rel)
 		}
 	}
@@ -945,7 +984,7 @@ func (r *Runner) holdUnmovable(st *nsState) {
 			continue
 		}
 		for _, rel := range src.releases {
-			if !rel.write {
+			if !rel.write || rel.toolsOnly {
 				continue
 			}
 			rel.write, rel.onTarget = false, false
@@ -959,10 +998,10 @@ func (r *Runner) holdUnmovable(st *nsState) {
 }
 
 // holdReleases turns the planned writes of a source's releases into pending
-// ones with reason.
+// ones with reason; a rename alone is not held.
 func holdReleases(src *source, reason string) {
 	for _, rel := range src.releases {
-		if !rel.write {
+		if !rel.write || rel.toolsOnly {
 			continue
 		}
 		rel.write, rel.onTarget = false, false
@@ -996,7 +1035,7 @@ func (r *Runner) writeRelease(ctx context.Context, st *nsState, dyn dynamic.Inte
 	}
 	rel.version = ReleaseVersion{UID: string(written.GetUID()), Generation: written.GetGeneration()}
 	st.report.Changed = true
-	r.log.Info("release rewritten", "release", rel.id(), "path", r.hop.String(), "removed", rep.Changes.Removed, "renamed", rep.Changes.Renamed, "skills", len(rep.Changes.Skills))
+	r.log.Info("release rewritten", "release", rel.id(), "path", r.hop.String(), "removed", rep.Changes.Removed, "renamed", rep.Changes.Renamed, "skills", len(rep.Changes.Skills), "toolSelectors", rep.Changes.ToolSelectors)
 }
 
 func nilIfEmpty(c *ValueChanges) *ValueChanges {
@@ -1147,6 +1186,10 @@ func (r *Runner) wait(ctx context.Context, st *nsState) {
 		case ActionPending, ActionFailed:
 			pending = append(pending, fmt.Sprintf("release %s: %s", rel.id(), rel.report.Reason))
 		case ActionDiff:
+			if rel.toolsOnly {
+				st.report.Warnings = append(st.report.Warnings, movedToolsDiffWarning(rel))
+				continue
+			}
 			if rel.platform {
 				pending = append(pending, fmt.Sprintf("release %s: ships with the Agent Platform; its rewrite (the diff in this report) comes with the platform release", rel.id()))
 				continue

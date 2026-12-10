@@ -2,7 +2,9 @@ package cmd
 
 import (
 	"errors"
+	"io"
 	"log/slog"
+	"path/filepath"
 	"regexp"
 	"testing"
 
@@ -39,13 +41,24 @@ func TestMigrateSharesServeFlags(t *testing.T) {
 		assert.Equal(t, s.DefValue, m.DefValue, "--%s default", name)
 		assert.Equal(t, envVar.FindStringSubmatch(s.Usage), envVar.FindStringSubmatch(m.Usage), "--%s environment variable", name)
 	}
-	for name, env := range map[string]string{"dry-run": "AGENT_MANAGER_MIGRATE_DRY_RUN", "report-configmap": "AGENT_MANAGER_MIGRATE_REPORT_CONFIGMAP", "gitops-namespaces": "AGENT_MANAGER_MIGRATE_GITOPS_NAMESPACES"} {
+	for name, env := range map[string]string{"dry-run": "AGENT_MANAGER_MIGRATE_DRY_RUN", "report-configmap": "AGENT_MANAGER_MIGRATE_REPORT_CONFIGMAP", "gitops-namespaces": "AGENT_MANAGER_MIGRATE_GITOPS_NAMESPACES", "moved-connectors": "AGENT_MANAGER_MIGRATE_MOVED_CONNECTORS"} {
 		m := migrate.Lookup(name)
 		require.NotNil(t, m, "migrate --%s", name)
 		assert.Equal(t, env, envVar.FindStringSubmatch(m.Usage)[1], "--%s environment variable", name)
 	}
 	assert.Equal(t, "agent-manager-migrate-report", migrate.Lookup("report-configmap").DefValue)
 	assert.Equal(t, "false", migrate.Lookup("dry-run").DefValue)
+	assert.Empty(t, migrate.Lookup("moved-connectors").DefValue, "without the input no tool selector is renamed")
+}
+
+// TestMigrateRefusesMalformedMovedConnectorsBeforeAnyRead: an invalid
+// --moved-connectors fails the run before it touches the cluster, here before
+// it even loads the kubeconfig, which does not exist.
+func TestMigrateRefusesMalformedMovedConnectorsBeforeAnyRead(t *testing.T) {
+	o := &migrateOptions{movedConnectors: "github,,pagerduty", kubeconfig: filepath.Join(t.TempDir(), "missing"), chartSemver: ">=3.0.0 <4.0.0"}
+	err := runMigrate(t.Context(), io.Discard, o)
+	require.ErrorContains(t, err, "--moved-connectors: entry 2 is empty")
+	require.ErrorContains(t, err, "nothing was read or changed")
 }
 
 // TestMigrateKagentVersionOnThe3xPath: chart 3.x renders the api.kagent.dev
