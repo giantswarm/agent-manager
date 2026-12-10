@@ -35,11 +35,15 @@ type ValueChanges struct {
 	// DriftIgnoreRemoved are the v1alpha2 driftDetection.ignore paths dropped
 	// from the HelmRelease.
 	DriftIgnoreRemoved []string `json:"driftIgnoreRemoved,omitempty"`
+	// ToolSelectors are the selectors of the moved connectors renamed, as
+	// "<tools|toolset>: old -> new", or dropped where the list carries the
+	// new name already (moved.go).
+	ToolSelectors []string `json:"toolSelectors,omitempty"`
 }
 
 // Empty is true when the rewrite changed nothing.
 func (c *ValueChanges) Empty() bool {
-	return c == nil || (len(c.Removed) == 0 && len(c.Renamed) == 0 && len(c.Set) == 0 && len(c.Skills) == 0 && len(c.DriftIgnoreRemoved) == 0)
+	return c == nil || (len(c.Removed) == 0 && len(c.Renamed) == 0 && len(c.Set) == 0 && len(c.Skills) == 0 && len(c.DriftIgnoreRemoved) == 0 && len(c.ToolSelectors) == 0)
 }
 
 // SkillPin is one skill reference and the pin it was written as.
