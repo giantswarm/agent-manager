@@ -630,7 +630,7 @@ func runServe(ctx context.Context, o *serveOptions) error {
 	if urlElicitations != nil {
 		mcpOptions = append(mcpOptions, api.WithURLElicitationRelay(urlElicitations, log))
 	} else if workspaceManager != nil || toolchainCatalog != nil {
-		log.Info("OAUTH_ENCRYPTION_KEY is not set: URL interactions requested by muster are answered as tool errors naming their URL, not relayed as URL elicitation")
+		log.Info("OAUTH_ENCRYPTION_KEY is not set: URL interactions requested by muster are answered as tool errors, not relayed as URL elicitation")
 	}
 	mcpSrv := api.NewMCPServer(svc, build.Version, mcpOptions...)
 	if principals != nil {
