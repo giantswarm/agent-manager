@@ -204,11 +204,7 @@ func (h *REST) validateAgent(w http.ResponseWriter, r *http.Request) {
 		upd.WriteOptions = req.WriteOptions
 		res, err = h.svc.ValidateUpdateAs(r.Context(), ToolUpdateAgent, upd, req.Approval)
 	} else {
-		if req.Approval != nil {
-			h.writeError(w, fmt.Errorf("%w: approval requires update", agents.ErrInvalid))
-			return
-		}
-		res, err = h.svc.ValidateCreate(r.Context(), req.Spec)
+		res, err = h.svc.ValidateCreateApproval(r.Context(), req.Spec, req.Approval)
 	}
 	if err != nil {
 		h.writeError(w, err)

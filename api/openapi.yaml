@@ -281,7 +281,7 @@ paths:
                     update: { type: boolean, description: Validate as an update of the existing agent }
                     approval:
                       type: object
-                      description: With update, preview the approval write on the proposed tool list.
+                      description: Preview the approval write on the proposed tool list.
                       additionalProperties: false
                       properties:
                         settings:
@@ -1219,6 +1219,7 @@ components:
       properties:
         valid: { type: boolean }
         mode: { type: string, enum: [create, update] }
+        approvalChecked: { type: boolean, description: The create preview checked the requested follow-up approval as the caller }
         dropped: { type: array, items: { $ref: "#/components/schemas/DroppedGrant" } }
         refused: { type: array, items: { type: string }, description: Reasons the proposed approval write was refused }
         errors: { type: array, items: { type: string } }

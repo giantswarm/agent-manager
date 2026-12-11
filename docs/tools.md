@@ -2208,7 +2208,7 @@ Checks the name, modelConfig (omitted: the default), egressPolicyRefs, connector
     },
     "approval": {
       "additionalProperties": false,
-      "description": "With update: settings and default for a subsequent set_agent_approval on the proposed tool list",
+      "description": "Settings and default for a subsequent set_agent_approval on the proposed tool list",
       "properties": {
         "default": {
           "enum": [

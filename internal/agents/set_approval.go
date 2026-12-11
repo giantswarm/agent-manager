@@ -211,7 +211,7 @@ func (s *Service) UpdateAs(ctx context.Context, tool string, upd Update) (*Updat
 	return s.Update(ctx, upd)
 }
 
-// ApprovalChange contains settings for the approval write following an update.
+// ApprovalChange contains the settings for a proposed set_agent_approval call.
 type ApprovalChange struct {
 	Settings map[string]string `json:"settings,omitempty"`
 	Default  *string           `json:"default,omitempty"`

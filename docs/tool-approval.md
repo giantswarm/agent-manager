@@ -96,6 +96,10 @@ never part of the agent's values, so a value written past agent-manager
   `approval` with the `settings` or `default` for a following
   `set_agent_approval` to validate it against the proposed list. A refused
   approval makes the preview invalid. The write checks the caller again.
+  For a new agent, pass its create arguments and the proposed `approval` to
+  `validate_agent`. Wait for both `valid` and `approvalChecked` before
+  creating the agent. The preview also checks permission to update its
+  HelmRelease. The create and approval writes are separate.
 - **Saving**: every live save keeps a grant only while its entry is `Allow` and
   the saver is admin of its connector, and re-records it. A call muster marks
   as an agent's (`X-Muster-Caller-Kind: agent`) keeps none; on

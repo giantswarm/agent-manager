@@ -355,6 +355,43 @@ func TestSetAgentApprovalGrantsForAConnectorAdmin(t *testing.T) {
 	}
 }
 
+func TestCreatePreviewChecksTheProposedExceptionBeforeCreating(t *testing.T) {
+	a := newApprovalFixture(t, nil)
+	ctx := dana(t)
+	spec := Spec{Name: "new-reviewer", ModelConfig: "default-model-config", Tools: ToolList{{Selector: "tool:x_github_merge_pull_request"}}}
+	change := &ApprovalChange{Settings: map[string]string{"tool:x_github_merge_pull_request": SettingAllow}}
+	preview, err := a.svc.ValidateCreateApproval(ctx, spec, change)
+	require.NoError(t, err)
+	require.False(t, preview.Valid)
+	require.False(t, preview.ApprovalChecked)
+	require.Len(t, preview.Refused, 1)
+	require.Contains(t, preview.Refused[0], "needs a connector admin")
+	a.admins["muster"] = true
+	preview, err = a.svc.ValidateCreateApproval(ctx, spec, change)
+	require.NoError(t, err)
+	require.True(t, preview.Valid, "%v", preview.Errors)
+	require.True(t, preview.ApprovalChecked)
+	a.typed.PrependReactor("create", "selfsubjectaccessreviews", func(action k8stesting.Action) (bool, runtime.Object, error) {
+		review := action.(k8stesting.CreateAction).GetObject().(*authorizationv1.SelfSubjectAccessReview)
+		attrs := review.Spec.ResourceAttributes
+		if attrs.Resource != "helmreleases" || attrs.Verb != verbUpdate {
+			return false, nil, nil
+		}
+		require.Equal(t, "kagent", attrs.Namespace)
+		require.Equal(t, spec.Name, attrs.Name)
+		review.Status.Allowed = false
+		return true, review, nil
+	})
+	preview, err = a.svc.ValidateCreateApproval(ctx, spec, change)
+	require.NoError(t, err)
+	require.False(t, preview.Valid)
+	require.False(t, preview.ApprovalChecked)
+	require.Len(t, preview.Refused, 1)
+	require.Contains(t, preview.Refused[0], "requires update access")
+	_, err = a.svc.Get(ctx, spec.Location, spec.Name)
+	require.ErrorIs(t, err, ErrNotFound)
+}
+
 func TestSetAgentApprovalRefusesWhoIsNoConnectorAdmin(t *testing.T) {
 	a := newApprovalFixture(t, nil)
 	change := &ApprovalChange{Settings: map[string]string{"tool:x_github_merge_pull_request": "Allow"}}

@@ -1207,6 +1207,10 @@ func (s *Service) leaveCoding(ctx context.Context, st *site, upd Update, before,
 // and checks it the same way, so a dry run for mode commit answers as the
 // commit would.
 func (s *Service) ValidateCreate(ctx context.Context, spec Spec) (*ValidateResult, error) {
+	return s.ValidateCreateApproval(ctx, spec, nil)
+}
+
+func (s *Service) ValidateCreateApproval(ctx context.Context, spec Spec, approval *ApprovalChange) (*ValidateResult, error) {
 	if err := rejectRemoved(spec.removed()...); err != nil {
 		return nil, err
 	}
@@ -1338,8 +1342,47 @@ func (s *Service) ValidateCreate(ctx context.Context, spec Spec) (*ValidateResul
 	res.Notes = append(res.Notes, check.notes...)
 	res.SchemaVersion, res.SchemaSource = check.schema.Version, check.schema.Source
 	res.Manifests = st.manifests(spec.Name, values)
+	if approval != nil && len(res.Errors) == 0 {
+		err := s.checkCreateApproval(ctx, st, spec, *approval, values, mode)
+		if err != nil {
+			if !isDomainError(err) && !errorsIs(err, ErrForbidden) {
+				return nil, err
+			}
+			res.Refused = []string{err.Error()}
+			res.addError(err)
+		} else {
+			res.ApprovalChecked = true
+		}
+	}
 	res.Valid = len(res.Errors) == 0
 	return res, nil
+}
+
+func (s *Service) checkCreateApproval(ctx context.Context, st *site, spec Spec, change ApprovalChange, values map[string]any, mode string) error {
+	hr := st.helmRelease(spec.Name, values)
+	input := SetApproval{Location: spec.Location, Name: spec.Name, Settings: change.Settings, Default: change.Default, WriteOptions: spec.WriteOptions}
+	proposed, err := s.approvalUpdate(ctx, input, hr, spec.Tools, spec.Default, mode)
+	if err != nil {
+		return err
+	}
+	if mode == ModeApply {
+		access := s.createAccess(hr.GetNamespace())
+		access.Verb, access.Name = verbUpdate, hr.GetName()
+		review := &authorizationv1.SelfSubjectAccessReview{Spec: authorizationv1.SelfSubjectAccessReviewSpec{ResourceAttributes: access}}
+		answer, err := st.fluxClient.Typed().AuthorizationV1().SelfSubjectAccessReviews().Create(ctx, review, metav1.CreateOptions{})
+		if err != nil {
+			return wrapKube(err, "review update access for the approval write")
+		}
+		if !answer.Status.Allowed {
+			return forbiddenf("setting approval after create requires update access to HelmRelease %s/%s", hr.GetNamespace(), hr.GetName())
+		}
+	}
+	after := runtime.DeepCopyJSON(values)
+	takes, version := s.sourceTakesTools(ctx, st)
+	if err := setToolListValues(after, *proposed.Tools, *proposed.Default, takes, version, s.sendsApproval()); err != nil {
+		return err
+	}
+	return s.requireValidValues(ctx, st, spec.Name, after)
 }
 
 // requireCreate fails with forbidden unless the caller may create a

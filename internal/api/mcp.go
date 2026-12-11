@@ -571,7 +571,7 @@ func NewMCPServer(svc *agents.Service, version string, opts ...Option) *mcpserve
 		defaultTCProp,
 		labelsProp,
 		annotationsProp,
-		mcp.WithObject("approval", mcp.Description("With update: settings and default for a subsequent set_agent_approval on the proposed tool list"),
+		mcp.WithObject("approval", mcp.Description("Settings and default for a subsequent set_agent_approval on the proposed tool list"),
 			mcp.Properties(map[string]any{
 				argSettings: map[string]any{"type": schemaObject, "additionalProperties": map[string]any{"type": schemaString, "enum": []string{agents.SettingAllow, agents.SettingAsk, agents.SettingBlock, ""}}},
 				argDefault:  map[string]any{"type": schemaString, "enum": []string{agents.SettingAllow, agents.SettingAsk, agents.SettingBlock, ""}},
@@ -1031,15 +1031,15 @@ func (t *tools) validateAgent(ctx context.Context, req mcp.CallToolRequest) (*mc
 		preview.Location = loc
 		res, err = t.svc.ValidateUpdateAs(ctx, ToolUpdateAgentAccess, preview.Update, preview.Approval)
 	} else {
-		if _, ok := req.GetArguments()["approval"]; ok {
-			return errResult(fmt.Errorf("%w: approval requires update", agents.ErrInvalid)), nil
+		var preview struct {
+			agents.Spec
+			Approval *agents.ApprovalChange `json:"approval"`
 		}
-		s, specErr := specFromArgs(req)
-		if specErr != nil {
-			return errResult(specErr), nil
+		if err := req.BindArguments(&preview); err != nil {
+			return errResult(fmt.Errorf("%w: %v", agents.ErrInvalid, err)), nil
 		}
-		s.Location = loc
-		res, err = t.svc.ValidateCreate(ctx, s)
+		preview.Location = loc
+		res, err = t.svc.ValidateCreateApproval(ctx, preview.Spec, preview.Approval)
 	}
 	if err != nil {
 		return errResult(err), nil
