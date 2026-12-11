@@ -13,6 +13,7 @@ import (
 
 	brandmcpgo "github.com/giantswarm/mcp-toolkit/brand/mcpgo"
 	"github.com/mark3labs/mcp-go/mcp"
+	"github.com/santhosh-tekuri/jsonschema/v6"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	authorizationv1 "k8s.io/api/authorization/v1"
@@ -725,6 +726,73 @@ func (toolApprovalChart) Schema(context.Context) chart.Schema {
 	properties["tools"] = map[string]any{"type": "array"}
 	properties["default"] = map[string]any{"type": "string"}
 	return approvalSchema
+}
+
+func TestValidateAgentOutputAcrossProtocolVersions(t *testing.T) {
+	for _, version := range mcp.ValidProtocolVersions {
+		t.Run(version, func(t *testing.T) {
+			fixture := newPublicFixture(t, in(ownModel(), "kagent"))
+			createSRE(t, fixture)
+			ctx := fixture.ctx
+			var params map[string]any
+			if version == mcp.ProtocolVersion20260728 {
+				params = modernMeta(false)
+			} else {
+				ctx = legacyContext(t, fixture, version, false)
+			}
+			listing := rawCall(t, ctx, fixture.srv, map[string]any{"jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": params})
+			var definition map[string]any
+			for _, item := range listing["result"].(map[string]any)["tools"].([]any) {
+				tool := item.(map[string]any)
+				if tool["name"] == ToolValidateAgent {
+					definition = tool
+					break
+				}
+			}
+			require.NotNil(t, definition)
+			var schema *jsonschema.Schema
+			if version >= mcp.ProtocolVersion20250618 {
+				compiler := jsonschema.NewCompiler()
+				require.NoError(t, compiler.AddResource("validation.json", definition["outputSchema"]))
+				var err error
+				schema, err = compiler.Compile("validation.json")
+				require.NoError(t, err)
+			} else {
+				require.NotContains(t, definition, "outputSchema")
+			}
+
+			for _, test := range []struct {
+				args  map[string]any
+				valid bool
+			}{
+				{map[string]any{"name": "example", "modelConfig": "own", "tools": []any{"preset:read-only"}}, true},
+				{map[string]any{"name": "example", "organization": "payments"}, false},
+				{map[string]any{"name": "sre", "organization": "payments", "update": true, "approval": map[string]any{"settings": map[string]any{"server:unknown": "Allow"}}}, false},
+				{map[string]any{"name": "sre", "organization": "payments", "public": true, "update": true, "description": "changed"}, true},
+			} {
+				args := test.args
+				response := rawCall(t, ctx, fixture.srv, toolCall(ToolValidateAgent, args, params))
+				var text map[string]any
+				require.NoError(t, json.Unmarshal([]byte(resultText(t, response)), &text))
+				require.Equal(t, args["organization"], text["organization"])
+				require.Equal(t, args["public"], text["public"])
+				require.Equal(t, test.valid, text["valid"], text)
+				if args["approval"] != nil {
+					require.NotEmpty(t, text["refused"])
+				}
+				result := response["result"].(map[string]any)
+				if schema == nil {
+					require.NotContains(t, result, "structuredContent")
+					continue
+				}
+				require.Equal(t, text, result["structuredContent"])
+				require.NoError(t, schema.Validate(result["structuredContent"]))
+			}
+			failure := rawCall(t, ctx, fixture.srv, toolCall(ToolValidateAgent, map[string]any{"name": "missing", "update": true}, params))
+			require.Contains(t, resultText(t, failure), "not_found")
+			require.Equal(t, true, failure["result"].(map[string]any)["isError"])
+		})
+	}
 }
 
 func TestValidateClearsToolDefaultWithoutSaving(t *testing.T) {

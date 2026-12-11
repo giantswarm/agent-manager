@@ -262,7 +262,8 @@ paths:
       description: |
         Composes and validates without writing; the manifests carry the skills
         as they would be pinned. With `update: true` the supplied fields
-        follow PATCH semantics, including empty values that clear a setting
+        follow the same rules as PATCH /api/v1/agents/{namespace}/{name},
+        including empty values that clear a setting
         (`refreshSkills` applies the same way). `mode` answers as the write
         would: an update of a release applied from git is `409 gitops_owned`
         in apply mode and validated with `mode: commit`, the change its pull

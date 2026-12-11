@@ -213,6 +213,7 @@ func NewMCPServer(svc *agents.Service, version string, opts ...Option) *mcpserve
 	// The principal gate refuses a principal's call before any other
 	// middleware works on it; the telemetry around it counts refusals too.
 	middleware := []mcpserver.ServerOption{
+		mcpserver.WithToolFilter(validationOutputSchemaForProtocol),
 		mcpserver.WithToolHandlerMiddleware(genAIToolName),
 		mcpserver.WithToolHandlerMiddleware(toolDuration(otel.Meter(tracerName))),
 		mcpserver.WithToolHandlerMiddleware(principalGate(o.principalTools, log)),
@@ -589,6 +590,7 @@ func NewMCPServer(svc *agents.Service, version string, opts ...Option) *mcpserve
 		mcp.WithIdempotentHintAnnotation(false),
 		mcp.WithOpenWorldHintAnnotation(true),
 		mcp.WithSchemaAdditionalProperties(false),
+		mcp.WithOutputSchema[validateAgentOutput](),
 	), t.validateAgent)
 
 	s.AddTool(mcp.NewTool(ToolListModelConfigs,
@@ -1015,6 +1017,28 @@ func (t *tools) getAgentStatus(ctx context.Context, req mcp.CallToolRequest) (*m
 	return jsonResultIn(st, org)
 }
 
+type validateAgentOutput struct {
+	agents.ValidateResult
+	Organization string `json:"organization,omitempty"`
+	Public       bool   `json:"public,omitempty"`
+}
+
+func supportsStructuredOutput(ctx context.Context) bool {
+	return mcpserver.RequestProtocolVersion(ctx) >= mcp.ProtocolVersion20250618
+}
+
+func validationOutputSchemaForProtocol(ctx context.Context, tools []mcp.Tool) []mcp.Tool {
+	if !supportsStructuredOutput(ctx) {
+		for i := range tools {
+			if tools[i].Name == ToolValidateAgent {
+				tools[i].OutputSchema = mcp.ToolOutputSchema{}
+				break
+			}
+		}
+	}
+	return tools
+}
+
 func (t *tools) validateAgent(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 	loc, org, err := t.place(ctx, req, true)
 	if err != nil {
@@ -1045,7 +1069,11 @@ func (t *tools) validateAgent(ctx context.Context, req mcp.CallToolRequest) (*mc
 	if err != nil {
 		return errResult(err), nil
 	}
-	return jsonResultIn(res, org)
+	output := org.result(res)
+	if supportsStructuredOutput(ctx) {
+		return mcp.NewToolResultStructuredOnly(output), nil
+	}
+	return jsonResult(output)
 }
 
 func (t *tools) listModelConfigs(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {

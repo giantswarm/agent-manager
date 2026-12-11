@@ -114,15 +114,19 @@ func (t *tools) place(ctx context.Context, req mcp.CallToolRequest, withCluster 
 // organization. A field the answer has already is left as it is, and so is
 // an answer that is not a JSON object.
 func jsonResultIn(v any, in addressed) (*mcp.CallToolResult, error) {
+	return jsonResult(in.result(v))
+}
+
+func (in addressed) result(v any) any {
 	if in.organization == "" {
-		return jsonResult(v)
+		return v
 	}
 	fields, ok := objectFields(v)
 	if !ok {
-		return jsonResult(v)
+		return v
 	}
 	in.addTo(fields)
-	return jsonResult(fields)
+	return fields
 }
 
 // addTo sets the organization field, and public when true, on fields where

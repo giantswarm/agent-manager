@@ -102,6 +102,9 @@ never part of the agent's values, so a value written past agent-manager
   the HelmRelease in apply mode. An edit preview reports the grants either
   write would drop, including a grant renewed later for future sessions. These
   grants govern the agent's tool calls. Connector OAuth credentials are separate.
+  With MCP 2025-06-18 and later, `validate_agent` declares its `outputSchema`
+  and returns the report in both `structuredContent` and JSON text. Earlier
+  versions receive the JSON text.
 - **Saving**: every live save keeps a grant only while its entry is `Allow` and
   the saver is admin of its connector, and re-records it. A call muster marks
   as an agent's (`X-Muster-Caller-Kind: agent`) keeps none; on
