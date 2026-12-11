@@ -4,7 +4,11 @@ import (
 	"context"
 	"encoding/json"
 	"regexp"
+	"slices"
 	"strings"
+
+	"github.com/Masterminds/semver/v3"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 )
 
 // A toolset is the list of selectors an agent declares — the chart's top-level
@@ -190,4 +194,60 @@ func stringSlice(v any) []string {
 		}
 	}
 	return out
+}
+
+// PlatformToolsPreset is the preset the agent chart composes into every
+// agent's tools from PlatformToolsChartMajor: the platform's managers, so an
+// agent can start subagents and work with Sessions.
+const PlatformToolsPreset = "preset:agent-platform"
+
+// PlatformToolsChartMajor is the first agent chart major that composes
+// PlatformToolsPreset into the tools it renders.
+const PlatformToolsChartMajor = 4
+
+// chartComposesPlatformTools reports whether the agent chart version (with or
+// without a leading v, a pre-release included) composes PlatformToolsPreset.
+// An unknown or unparsable version does not: the release keeps the
+// semantics agent-manager reads from its values.
+func chartComposesPlatformTools(version string) bool {
+	v, err := semver.NewVersion(strings.TrimPrefix(strings.TrimSpace(version), "v"))
+	return err == nil && v.Major() >= PlatformToolsChartMajor
+}
+
+// composePlatformTools is the selector list a release of the agent chart
+// version renders for the declared selectors (nil: neither tools nor toolset
+// set): from PlatformToolsChartMajor the declared ones followed by
+// PlatformToolsPreset unless they name it already or are exactly
+// [preset:none]; nil alone becomes [PlatformToolsPreset]. Before it, the
+// selectors as given. It never adds a setting. The result is a new slice.
+func composePlatformTools(selectors []string, chartVersion string) []string {
+	if !chartComposesPlatformTools(chartVersion) {
+		return selectors
+	}
+	if len(selectors) == 1 && selectors[0] == presetNone {
+		return selectors
+	}
+	if slices.Contains(selectors, PlatformToolsPreset) {
+		return selectors
+	}
+	out := make([]string, 0, len(selectors)+1)
+	out = append(out, selectors...)
+	return append(out, PlatformToolsPreset)
+}
+
+// releaseChartVersion is the agent chart version a HelmRelease runs: its last
+// history entry, else the last attempted revision; "" when neither is known.
+func releaseChartVersion(hr *unstructured.Unstructured) string {
+	if hr == nil {
+		return ""
+	}
+	if history, found, _ := unstructured.NestedSlice(hr.Object, "status", "history"); found && len(history) > 0 {
+		if entry, ok := history[0].(map[string]any); ok {
+			if v, _ := entry["chartVersion"].(string); v != "" {
+				return v
+			}
+		}
+	}
+	v, _, _ := unstructured.NestedString(hr.Object, "status", "lastAttemptedRevision")
+	return v
 }
