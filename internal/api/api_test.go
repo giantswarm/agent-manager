@@ -78,6 +78,11 @@ func newService(t *testing.T) (*agents.Service, *dynamicfake.FakeDynamicClient) 
 // newServiceAllowed answers every create-access review with allowed.
 func newServiceAllowed(t *testing.T, allowed bool) (*agents.Service, *dynamicfake.FakeDynamicClient) {
 	t.Helper()
+	return newServiceWithChart(t, allowed, embeddedChart{})
+}
+
+func newServiceWithChart(t *testing.T, allowed bool, source agents.ChartSource) (*agents.Service, *dynamicfake.FakeDynamicClient) {
+	t.Helper()
 	mc := &unstructured.Unstructured{Object: map[string]any{
 		"apiVersion": "api.kagent.dev/v1alpha3", "kind": "ModelConfig",
 		"metadata": map[string]any{"name": "default-model-config", "namespace": "kagent"},
@@ -100,7 +105,7 @@ func newServiceAllowed(t *testing.T, allowed bool) (*agents.Service, *dynamicfak
 		return true, review, nil
 	})
 	client := kube.FromInterfaces(dyn, typed, typed.Discovery())
-	svc := agents.New(kube.NewServiceAccountProvider(client), embeddedChart{}, nil, agents.InProcessPinner(pinner{}), agents.Config{DefaultNamespace: "kagent", Version: "test", Tags: tagstest.Rule()}, nil)
+	svc := agents.New(kube.NewServiceAccountProvider(client), source, nil, agents.InProcessPinner(pinner{}), agents.Config{DefaultNamespace: "kagent", Version: "test", Tags: tagstest.Rule()}, nil)
 	return svc, dyn
 }
 
@@ -709,6 +714,46 @@ func TestErrResultNamesTheMissingGrant(t *testing.T) {
 
 	_, code := statusFor(&agents.GrantRequiredError{App: "github", Reason: "grant it"})
 	require.Equal(t, "auth_required", code, "REST keeps answering auth_required")
+}
+
+type toolApprovalChart struct{ embeddedChart }
+
+func (toolApprovalChart) Schema(context.Context) chart.Schema {
+	approvalSchema := chart.EmbeddedSchema()
+	approvalSchema.Document = runtime.DeepCopyJSONValue(approvalSchema.Document)
+	properties := approvalSchema.Document.(map[string]any)["properties"].(map[string]any)
+	properties["tools"] = map[string]any{"type": "array"}
+	properties["default"] = map[string]any{"type": "string"}
+	return approvalSchema
+}
+
+func TestValidateClearsToolDefaultWithoutSaving(t *testing.T) {
+	service, cluster := newServiceWithChart(t, true, toolApprovalChart{})
+	router := http.NewServeMux()
+	NewREST(service, nil).Register(router)
+	code, result := do(t, router, http.MethodPost, Prefix+"/agents", map[string]any{"name": "sre", "modelConfig": "default-model-config", "tools": []string{"preset:read-only"}})
+	require.Equal(t, http.StatusCreated, code, result)
+	releases := cluster.Resource(hrGVR).Namespace("kagent")
+	release, err := releases.Get(t.Context(), "sre", metav1.GetOptions{})
+	require.NoError(t, err)
+	require.NoError(t, unstructured.SetNestedField(release.Object, "Ask", "spec", "values", "default"))
+	release, err = releases.Update(t.Context(), release, metav1.UpdateOptions{})
+	require.NoError(t, err)
+
+	proposal := map[string]any{"name": "sre", "update": true, "default": ""}
+	code, result = do(t, router, http.MethodPost, Prefix+"/agents/validate", proposal)
+	require.Equal(t, http.StatusOK, code, result)
+	require.Equal(t, true, result["valid"], result["errors"])
+	require.NotContains(t, result["manifests"].(map[string]any)["values"], "default")
+	text, isError := callTool(t, NewMCPServer(service, "test"), ToolValidateAgent, proposal)
+	require.False(t, isError, text)
+	var preview agents.ValidateResult
+	require.NoError(t, json.Unmarshal([]byte(text), &preview))
+	require.True(t, preview.Valid, preview.Errors)
+	require.NotContains(t, preview.Manifests.Values, "default")
+	stored, err := releases.Get(t.Context(), "sre", metav1.GetOptions{})
+	require.NoError(t, err)
+	require.Equal(t, release.Object, stored.Object)
 }
 
 func TestValidateRequestPreservesUpdateFields(t *testing.T) {
