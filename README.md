@@ -962,9 +962,9 @@ person must enter one, `set_organization_model` and
 `set_organization_egress_policy` open an operation in
 [credential-api](https://github.com/giantswarm/credential-api) and answer with an MCP URL elicitation of its page;
 `replace_organization_credential`, which takes the Secret and key and changes
-no object, does the same for a new value. A client without `elicitation.url`
-receives the result as `structuredContent` with a `resource_link` to the page
-and the link in `credentials[].next`. The person signs in there; the repeated
+no object, does the same for a new value. A client that omits `elicitation.url`
+receives a tool error without the page URL. With URL mode, the person signs
+in on the page and the repeated
 call writes the objects, or in commit mode opens one pull request with them
 and the encrypted Secret. A dry run opens no operation; without
 `credentials.apiURL` such a write is refused. Values enter no MCP

@@ -43,14 +43,15 @@ func (t *orgTools) runWrite(fn func(context.Context, mcp.CallToolRequest) (*orga
 		if t.svc == nil {
 			return errResult(errOrganizationsUnsupported), nil
 		}
+		resourceRequest := req
 		if value, present := req.GetArguments()[argRequestID]; present {
 			requestID, valid := value.(string)
 			if !valid || requestID == "" || len(requestID) > 128 {
 				return errResult(errCredentialBody), nil
 			}
-			bound := maps.Clone(req.GetArguments())
-			delete(bound, argRequestID)
-			req.Params.Arguments = bound
+			resourceArguments := maps.Clone(req.GetArguments())
+			delete(resourceArguments, argRequestID)
+			resourceRequest.Params.Arguments = resourceArguments
 		}
 		user := agents.User(ctx)
 		var answer *urlelicitationmcpgo.Result
@@ -76,7 +77,7 @@ func (t *orgTools) runWrite(fn func(context.Context, mcp.CallToolRequest) (*orga
 			clientID = user.ClientID
 		}
 		ctx = organizations.ContextWithCredentialRequest(ctx, req.Params.Name, string(arguments), clientID)
-		res, err := fn(ctx, req)
+		res, err := fn(ctx, resourceRequest)
 		if err != nil {
 			return errResult(err), nil
 		}

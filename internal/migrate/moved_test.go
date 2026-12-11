@@ -146,6 +146,66 @@ func TestMovedConnectorsToolSelectorFailsItsRelease(t *testing.T) {
 	require.Equal(t, movedRenamed("triage"), c.values(t, kagentNS, "triage"))
 }
 
+// A release that names the moved connectors' tools only by their names after
+// the move, under both names a tool can get, x_public-agents_<prefix>_<tool>
+// and x_public-agents_<prefix>_<prefix>_<tool>, is not refused: its server
+// selectors are renamed, and its tool selectors are kept as they are, with
+// their settings. The toolset takes no settings.
+func TestMovedConnectorsKeepToolSelectorsUnderTheNewNames(t *testing.T) {
+	tools := map[string]any{
+		"agent":       map[string]any{"name": "tools"},
+		"modelConfig": map[string]any{"name": "default-model-config"},
+		"tools": []any{
+			"server:github", map[string]any{"server:pagerduty": "Ask"},
+			"tool:x_public-agents_github_list_repos", "tool:x_public-agents_github_github_list_repos",
+			map[string]any{"tool:x_public-agents_github_delete_repo": "Block"}, map[string]any{"tool:x_public-agents_github_github_delete_repo": "Block"},
+			map[string]any{"tool:x_public-agents_pd_create_incident": "Ask"}, map[string]any{"tool:x_public-agents_pd_pd_create_incident": "Ask"},
+		},
+	}
+	toolset := map[string]any{
+		"agent":       map[string]any{"name": "toolset"},
+		"modelConfig": map[string]any{"name": "default-model-config"},
+		"toolset": []any{
+			"server:github", "server:pagerduty",
+			"tool:x_public-agents_github_list_repos", "tool:x_public-agents_github_github_list_repos",
+			"tool:x_public-agents_pd_list_incidents", "tool:x_public-agents_pd_pd_list_incidents",
+		},
+	}
+	c := newCluster(
+		ociRepository(kagentNS, v3Target),
+		helmRelease(kagentNS, "tools", tools, v3Latest),
+		helmRelease(kagentNS, "toolset", toolset, v3Latest),
+	)
+	res, err := c.runnerV3(t, Options{Namespaces: []string{kagentNS}, MovedConnectors: movedConnectors}, v3Latest).Run(t.Context())
+	require.NoError(t, err)
+	rels := byRelease(res.Reports[0])
+
+	rel := rels["kagent/tools"]
+	require.Equal(t, ActionRewritten, rel.Action, rel.Reason)
+	require.Equal(t, []string{
+		"tools: server:github -> server:public-agents/github",
+		"tools: server:pagerduty -> server:public-agents/pagerduty",
+	}, rel.Changes.ToolSelectors)
+	require.Equal(t, []any{
+		"server:public-agents/github", map[string]any{"server:public-agents/pagerduty": "Ask"},
+		"tool:x_public-agents_github_list_repos", "tool:x_public-agents_github_github_list_repos",
+		map[string]any{"tool:x_public-agents_github_delete_repo": "Block"}, map[string]any{"tool:x_public-agents_github_github_delete_repo": "Block"},
+		map[string]any{"tool:x_public-agents_pd_create_incident": "Ask"}, map[string]any{"tool:x_public-agents_pd_pd_create_incident": "Ask"},
+	}, c.values(t, kagentNS, "tools")["tools"])
+
+	rel = rels["kagent/toolset"]
+	require.Equal(t, ActionRewritten, rel.Action, rel.Reason)
+	require.Equal(t, []string{
+		"toolset: server:github -> server:public-agents/github",
+		"toolset: server:pagerduty -> server:public-agents/pagerduty",
+	}, rel.Changes.ToolSelectors)
+	require.Equal(t, []any{
+		"server:public-agents/github", "server:public-agents/pagerduty",
+		"tool:x_public-agents_github_list_repos", "tool:x_public-agents_github_github_list_repos",
+		"tool:x_public-agents_pd_list_incidents", "tool:x_public-agents_pd_pd_list_incidents",
+	}, c.values(t, kagentNS, "toolset")["toolset"])
+}
+
 // A release git owns is never written: its rename is the diff, in a dry run
 // and in a writing run. It holds neither its siblings, nor the phase, nor an
 // organization's ready mark: the release beside it is renamed although

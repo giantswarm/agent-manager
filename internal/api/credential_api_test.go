@@ -248,13 +248,17 @@ func TestACallerWhoMayNotCreateTheSecretIsRefused(t *testing.T) {
 // refused with conflict and writes nothing.
 func TestACancelledCredentialOperationWritesNothing(t *testing.T) {
 	fixture := newOrgFixture(t)
-	prepareModelOperation(t, fixture, nil)
+	firstAttempt := map[string]any{argRequestID: "first"}
+	first := prepareModelOperation(t, fixture, firstAttempt)
 	fixture.credentials.cancel(t)
-	text, failed := fixture.call(t, ToolSetOrganizationModel, modelArguments(nil))
+	text, failed := fixture.call(t, ToolSetOrganizationModel, modelArguments(firstAttempt))
 	require.True(t, failed, text)
 	require.True(t, strings.HasPrefix(text, "conflict:"), text)
 	require.Contains(t, text, "cancelled")
 	require.Nil(t, fixture.get(t, mcGVR, orgNS, "claude"))
+	next := prepareModelOperation(t, fixture, map[string]any{argRequestID: "second"})
+	require.NotEqual(t, first.ID, next.ID)
+	require.Len(t, fixture.credentials.operations, 2)
 }
 
 // Without credential-api a write that needs a person to enter a credential

@@ -39,10 +39,9 @@ answers pending, writing nothing:
   [2026-07-28](https://modelcontextprotocol.io/specification/2026-07-28/client/elicitation):
   `input_required`, whose URL mode params carry no `elicitationId`). No
   `notifications/elicitation/complete` is sent (a MAY in 2025-11-25, removed in
-  2026-07-28): the client repeats the call once the person is done. Any other gets the result, in which
-  `credentials[].elicitation` is the same URL mode elicitation
-  (`mode`, `elicitationId`, `url`, `message`), with the page as a
-  `resource_link` for the person and in `credentials[].next`.
+  2026-07-28). The client repeats the call after the person finishes. On
+  2026-07-28 it echoes the sealed `requestState` and sends `inputResponses`.
+  Clients without URL mode receive a tool error without the page URL.
 - The page signs the person in and accepts only the person who started the
   call. The link grants no authority. A delegated caller cannot open an
   operation. The operation is bound to the person (issuer and subject), the

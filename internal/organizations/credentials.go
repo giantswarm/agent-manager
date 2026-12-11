@@ -156,8 +156,7 @@ const ElicitationModeURL = "url"
 // Elicitation is an MCP URL mode elicitation, with the fields and names of
 // ElicitRequestURLParams (MCP 2025-11-25, client/elicitation): the page of a
 // credential-api operation, which signs the person in; the URL grants no
-// authority. A client without URL elicitation offers it to the person from
-// the tool result.
+// authority.
 type Elicitation struct {
 	Mode          string `json:"mode"`
 	ElicitationID string `json:"elicitationId"`
