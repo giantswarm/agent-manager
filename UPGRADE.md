@@ -7,6 +7,20 @@ A section is headed with the version that ships it (`## 4.1.0 — <title>`).
 A pull request that adds notes heads them `## Next — <title>`; the release
 renames each `Next` to its version.
 
+## Next — URL mode for credential-api entry
+
+When `credentials.apiURL` is set, clients must declare `elicitation.url` to
+open a pending credential page. Earlier agent-manager releases could return
+the page in `credentials[].elicitation` for clients without URL mode. They
+now receive a tool error without the page, and the advertised output schema
+no longer includes that field.
+
+On MCP 2026-07-28, handle the page in `inputRequests` and repeat the tool
+call with `requestState` and `inputResponses`. On 2025-11-25, handle the
+`-32042` error and repeat the call after saving. With `credentials.apiURL`
+empty, installations with `credentials.uiURL` configured keep the existing
+`credentialOperation` and `formUrl` flow.
+
 ## Next — one OAuth encryption key
 
 `oauth.encryptionKey.secretKeyRef` names agent-manager's own 32-byte key,

@@ -22,7 +22,7 @@ func withAgentTools(t *testing.T, f *orgFixture) {
 	svc := agents.New(f.provider, embeddedChart{}, nil, agents.InProcessPinner(pinner{}), agents.Config{
 		DefaultNamespace: "kagent", Version: "test", Tags: tagstest.Rule(), Tenants: f.cfg.Namespaces,
 	}, nil)
-	f.srv = NewMCPServer(svc, "test", WithOrganizations(f.orgs), WithLifecycle(t.Context()))
+	f.srv = NewMCPServer(svc, "test", WithOrganizations(f.orgs), WithLifecycle(t.Context()), WithURLElicitor(newElicitor(t), nil))
 }
 
 // ownModel is a ModelConfig of the organization payments.

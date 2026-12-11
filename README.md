@@ -985,18 +985,20 @@ Every write is dry-run as the caller first, all of a call's writes before any
 of them, so RBAC, schemas and admission refuse before anything changes; a
 refusal names the role that is missing and who can grant it. No tool takes or
 returns a secret value: a model's key, a connector's and an egress policy's
-credential are Secrets named by reference (`tenant-credential-…`). When a
-person must enter one, `set_organization_model` and
-`set_organization_egress_policy` open an operation in
-[credential-api](https://github.com/giantswarm/credential-api) and answer with an MCP URL elicitation of its page;
-`replace_organization_credential`, which takes the Secret and key and changes
-no object, does the same for a new value. A client without `elicitation.url`
-receives the result as `structuredContent` with a `resource_link` to the page
-and the link in `credentials[].next`. The person signs in there; the repeated
-call writes the objects, or in commit mode opens one pull request with them
-and the encrypted Secret. A dry run opens no operation; without
-`credentials.apiURL` such a write is refused. Values enter no MCP
-argument, result, log or trace. See
+credential are Secrets named by reference (`tenant-credential-…`). When
+`credentials.apiURL` is set, `set_organization_model` and
+`set_organization_egress_policy` open a credential-api operation if the person
+must enter a value. `replace_organization_credential` uses the same flow to
+replace a Secret value. Clients declaring `elicitation.url` receive the page
+through MCP URL mode elicitation. Other clients receive a tool error without
+the URL. After the person signs in and saves the credential, repeating the
+call writes the objects. In commit mode it opens one pull request containing
+the objects and encrypted Secret. A dry run opens no operation.
+
+With `credentials.apiURL` empty, `credentials.uiURL` selects the
+[4.x credential form](docs/organization-credentials-form.md). With neither
+configured, writes that require entering a value are refused. Credential
+values enter no MCP argument, result, log or trace. See
 [organization credentials](docs/organization-credentials.md).
 
 `start_session` reads workspace and toolchain information through Muster. See

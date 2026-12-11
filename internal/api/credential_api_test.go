@@ -34,14 +34,12 @@ func liveAPIKeySecret(t *testing.T, fixture *orgFixture, ns string) string {
 }
 
 // A new model's credential is entered on credential-api's page: the call
-// opens an operation for a new credential, writes nothing and answers
-// pending; the call repeated after the person's save writes the model naming
+// opens an operation for a new credential, writes nothing and answers a URL
+// elicitation of the operation's page; the call repeated after the person's save writes the model naming
 // the credential credential-api made.
 func TestANewCredentialIsEnteredOnCredentialAPIsPageThenTheObjectIsWritten(t *testing.T) {
 	fixture := newOrgFixture(t)
 	result := prepareModelOperation(t, fixture, nil)
-	require.True(t, result.Pending)
-	require.Equal(t, organizations.CredentialMissing, result.Credentials[0].State)
 	require.Nil(t, fixture.get(t, mcGVR, orgNS, "claude"))
 
 	require.Len(t, fixture.credentials.opened, 1)
@@ -57,18 +55,18 @@ func TestANewCredentialIsEnteredOnCredentialAPIsPageThenTheObjectIsWritten(t *te
 	require.Equal(t, "string", request.Fields.Properties["apiKey"].Type)
 	require.True(t, request.Fields.Properties["apiKey"].WriteOnly)
 	operation := fixture.credentials.pending(t)
-	require.Equal(t, operation.status.ID, pendingElicitation(t, result).ElicitationID)
-	require.Equal(t, operation.status.URL, result.Credentials[0].Elicitation.URL)
+	require.Equal(t, operation.status.ID, result.OperationID)
+	require.Equal(t, operation.status.URL, result.URL)
 
 	again := prepareModelOperation(t, fixture, nil)
-	require.Equal(t, pendingElicitation(t, result).ElicitationID, pendingElicitation(t, again).ElicitationID, "the repeated call finds the same operation")
+	require.Equal(t, result.OperationID, again.OperationID, "the repeated call finds the same operation")
+	require.Len(t, fixture.credentials.operations, 1)
 	require.Nil(t, fixture.get(t, mcGVR, orgNS, "claude"))
 
 	_, saved := saveAndRepeat(t, fixture, "synthetic-value", ToolSetOrganizationModel, modelArguments(nil))
 	require.Equal(t, newModelCredential, saved.Credentials[0].Secret)
 	require.Equal(t, organizations.CredentialPresent, saved.Credentials[0].State)
 	require.Empty(t, saved.Credentials[0].Next, "a saved credential asks nothing of the person")
-	require.Nil(t, saved.Credentials[0].Elicitation)
 	require.Equal(t, newModelCredential, liveAPIKeySecret(t, fixture, orgNS))
 }
 
@@ -100,7 +98,7 @@ func TestANewCredentialInCommitModeLandsInOnePullRequest(t *testing.T) {
 		require.NotContains(t, string(raw), "synthetic-value")
 	}
 	require.Contains(t, commitFiles(t, mustJSON(t, saved)), secretFile)
-	require.NotEmpty(t, pendingElicitation(t, result).ElicitationID)
+	require.Equal(t, operation.status.ID, result.OperationID)
 	require.Nil(t, fixture.get(t, mcGVR, orgNS, "claude"), "nothing live")
 	requireNoSecret(t, fixture, newModelCredential)
 }
@@ -195,7 +193,6 @@ func TestASecondObjectOnAnExistingCredentialAsksNothing(t *testing.T) {
 	require.False(t, result.Pending, text)
 	require.Equal(t, organizations.CredentialPresent, result.Credentials[0].State)
 	require.Empty(t, result.Credentials[0].Next)
-	require.Nil(t, result.Credentials[0].Elicitation)
 	require.Empty(t, fixture.credentials.opened)
 	gpt := fixture.get(t, mcGVR, orgNS, "gpt")
 	require.NotNil(t, gpt)
@@ -215,10 +212,11 @@ func TestASecondObjectOnAnExistingCredentialAsksNothing(t *testing.T) {
 func TestANewCredentialWithoutCredentialSecretIsANewSecret(t *testing.T) {
 	fixture := newOrgFixture(t)
 	seedSecret(t, fixture, sharedSecret, "apiKey")
-	result := prepareModelOperation(t, fixture, nil)
-	require.Equal(t, "tenant-credential-modelconfig-claude", result.Credentials[0].Secret)
+	prepareModelOperation(t, fixture, nil)
 	require.Len(t, fixture.credentials.opened, 1)
 	require.Equal(t, client.VerbCreate, fixture.credentials.opened[0].Verb)
+	require.Equal(t, "tenant-credential-modelconfig-claude-", fixture.credentials.opened[0].GenerateName)
+	require.Empty(t, fixture.credentials.opened[0].Name)
 }
 
 // A caller who may not create the credential Secret is refused by the
@@ -248,13 +246,17 @@ func TestACallerWhoMayNotCreateTheSecretIsRefused(t *testing.T) {
 // refused with conflict and writes nothing.
 func TestACancelledCredentialOperationWritesNothing(t *testing.T) {
 	fixture := newOrgFixture(t)
-	prepareModelOperation(t, fixture, nil)
+	firstAttempt := map[string]any{argRequestID: "first"}
+	first := prepareModelOperation(t, fixture, firstAttempt)
 	fixture.credentials.cancel(t)
-	text, failed := fixture.call(t, ToolSetOrganizationModel, modelArguments(nil))
+	text, failed := fixture.call(t, ToolSetOrganizationModel, modelArguments(firstAttempt))
 	require.True(t, failed, text)
 	require.True(t, strings.HasPrefix(text, "conflict:"), text)
 	require.Contains(t, text, "cancelled")
 	require.Nil(t, fixture.get(t, mcGVR, orgNS, "claude"))
+	next := prepareModelOperation(t, fixture, map[string]any{argRequestID: "second"})
+	require.NotEqual(t, first.OperationID, next.OperationID)
+	require.Len(t, fixture.credentials.operations, 2)
 }
 
 // Without credential-api the credential form takes the value: with neither

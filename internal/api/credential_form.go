@@ -7,6 +7,7 @@ import (
 	"maps"
 	"net/http"
 
+	urlelicitationmcpgo "github.com/giantswarm/mcp-toolkit/urlelicitation/mcpgo"
 	"github.com/mark3labs/mcp-go/mcp"
 	mcpserver "github.com/mark3labs/mcp-go/server"
 
@@ -25,12 +26,12 @@ func (t *orgTools) runWriteForm(fn func(context.Context, mcp.CallToolRequest) (*
 		}
 		arguments, err := json.Marshal(req.Params.Arguments)
 		if err != nil {
-			return errResult(errCredentialBody), nil
+			return errResult(errInvalidCredentialRequest), nil
 		}
 		if value, present := req.GetArguments()[argRequestID]; present {
 			requestID, valid := value.(string)
 			if !valid || requestID == "" || len(requestID) > 128 {
-				return errResult(errCredentialBody), nil
+				return errResult(errInvalidCredentialRequest), nil
 			}
 			bound := maps.Clone(req.GetArguments())
 			delete(bound, argRequestID)
@@ -54,7 +55,7 @@ func (t *orgTools) runWriteForm(fn func(context.Context, mcp.CallToolRequest) (*
 		if res.Pending {
 			if response, ok := req.Params.InputResponses[credentialInputPrefix+res.ElicitationID]; ok {
 				if response.DecodeFor(mcp.MethodElicitationCreate) != nil {
-					return errResult(errCredentialBody), nil
+					return errResult(errInvalidCredentialRequest), nil
 				}
 				if outcome, ends := credentialInputOutcome[elicitationAction(response.Elicitation)]; ends {
 					operation, err := t.svc.ReadCredentialOperation(ctx, res.CredentialOperation)
@@ -68,7 +69,7 @@ func (t *orgTools) runWriteForm(fn func(context.Context, mcp.CallToolRequest) (*
 				}
 			}
 		}
-		if res.DryRun || !clientSupportsURLElicitation(ctx) {
+		if res.DryRun || !urlelicitationmcpgo.SupportsURL(ctx) {
 			return credentialFormResult(ctx, res)
 		}
 		var elicitations []mcp.ElicitationParams
@@ -112,8 +113,8 @@ func credentialInputMessage(res *organizations.ResourceResult, c organizations.C
 	return fmt.Sprintf("Enter the value of key %s of Secret %s, which %s %s uses, in the credential UI.", c.Key, c.Secret, res.Kind, res.Name)
 }
 
-// credentialFormResult is credentialResult for the credential form: it a credential write as the tools' outputSchema
-// declares: the result as structuredContent and its JSON as text. From
+// credentialFormResult answers a credential form write as the tools'
+// outputSchema declares: the result as structuredContent and its JSON as text. From
 // protocol 2025-06-18, which defines resource_link, each credential waiting
 // on a value adds a link to the credential UI for a client without URL
 // elicitation to offer the person.
