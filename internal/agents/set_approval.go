@@ -60,19 +60,6 @@ func (s *Service) SetApproval(ctx context.Context, in SetApproval) (*SetApproval
 	if err := ValidateName(in.Name); err != nil {
 		return nil, err
 	}
-	if len(in.Settings) == 0 && in.Default == nil {
-		return nil, invalidf("set_agent_approval needs settings (per entry) or default")
-	}
-	for entry, setting := range in.Settings {
-		if setting != "" && !validSetting(setting) {
-			return nil, invalidf("settings[%q]: %q is not Allow, Ask, Block or \"\" (removes the setting)", entry, setting)
-		}
-	}
-	if in.Default != nil {
-		if err := ValidateDefault(*in.Default); err != nil {
-			return nil, err
-		}
-	}
 	mode, err := s.checkMode(in.WriteOptions)
 	if err != nil {
 		return nil, err
@@ -80,12 +67,6 @@ func (s *Service) SetApproval(ctx context.Context, in SetApproval) (*SetApproval
 	st, err := s.site(ctx, in.Location)
 	if err != nil {
 		return nil, err
-	}
-	if !s.chartTakesTools(ctx) {
-		return nil, fmt.Errorf("%w: the agent chart %s has no tool approval settings (tools, default); use a chart that has them", ErrUnsupported, orDefault(s.chartVersion(ctx), "in use"))
-	}
-	if !s.sendsApproval() {
-		return nil, errNoBinding
 	}
 	hr, _, err := s.writableHelmRelease(ctx, st, in.Name, in.Force, mode == ModeCommit)
 	if err != nil {
@@ -100,16 +81,62 @@ func (s *Service) SetApproval(ctx context.Context, in SetApproval) (*SetApproval
 		}
 	}
 	before, beforeDef := toolListFromValues(values)
-	if before == nil {
-		return nil, invalidf("agent %s has no tool list to set approvals on; give it one with update_agent_access", st.describe(in.Name))
+	upd, err := s.approvalUpdate(ctx, in, hr, before, beforeDef, mode)
+	if err != nil {
+		return nil, err
 	}
-	list := make(ToolList, len(before))
-	copy(list, before)
+	res, err := s.Update(ctx, upd)
+	if err != nil {
+		return nil, err
+	}
+	out := &SetApprovalResult{
+		Agent:   approvalgrants.Agent{UID: string(hr.GetUID()), Namespace: st.ns(), Name: in.Name},
+		Tools:   *upd.Tools,
+		Default: *upd.Default,
+		Before:  SetApprovalBefore{Tools: before, Default: beforeDef},
+		Grants:  res.Grants,
+		Dropped: res.Dropped,
+
+		SessionSync: res.SessionSync,
+
+		RequestedBy:  RequestedBy(ctx),
+		WriteOutcome: res.WriteOutcome,
+	}
+	if out.Grants == nil {
+		out.Grants = []GrantView{}
+	}
+	return out, nil
+}
+
+func (s *Service) approvalUpdate(ctx context.Context, in SetApproval, hr *unstructured.Unstructured, before ToolList, beforeDef, mode string) (Update, error) {
+	if !s.chartTakesTools(ctx) {
+		return Update{}, fmt.Errorf("%w: the agent chart %s has no tool approval settings (tools, default); use a chart that has them", ErrUnsupported, orDefault(s.chartVersion(ctx), "in use"))
+	}
+	if !s.sendsApproval() {
+		return Update{}, errNoBinding
+	}
+	if before == nil {
+		return Update{}, invalidf("agent %s has no tool list to set approvals on; give it one with update_agent_access", in.Name)
+	}
+	if len(in.Settings) == 0 && in.Default == nil {
+		return Update{}, invalidf("set_agent_approval needs settings (per entry) or default")
+	}
+	for entry, setting := range in.Settings {
+		if setting != "" && !validSetting(setting) {
+			return Update{}, invalidf("settings[%q]: %q is not Allow, Ask, Block or \"\" (removes the setting)", entry, setting)
+		}
+	}
+	if in.Default != nil {
+		if err := ValidateDefault(*in.Default); err != nil {
+			return Update{}, err
+		}
+	}
+	list := append(ToolList{}, before...)
 	named := map[string]bool{}
 	for _, entry := range sortedKeys(in.Settings) {
 		i := indexOfEntry(list, entry)
 		if i < 0 {
-			return nil, invalidf("set_agent_approval changes the settings of entries the agent lists; %q is not one of them: add it with update_agent_access", entry)
+			return Update{}, invalidf("set_agent_approval changes the settings of entries the agent lists; %q is not one of them: add it with update_agent_access", entry)
 		}
 		list[i].Setting = in.Settings[entry]
 		if list[i].Setting == SettingAllow {
@@ -124,40 +151,19 @@ func (s *Service) SetApproval(ctx context.Context, in SetApproval) (*SetApproval
 		}
 	}
 	if err := ValidateToolList(list, true); err != nil {
-		return nil, err
+		return Update{}, err
 	}
 	needs, err := s.grantNeeds(ctx, list, def, named)
 	if err != nil {
-		return nil, err
+		return Update{}, err
 	}
 	if len(needs) > 0 {
 		if err := s.requireGrantable(ctx, hr, mode, needs); err != nil {
-			return nil, err
+			return Update{}, err
 		}
 	}
-	upd := Update{Location: in.Location, Name: in.Name, ExpectedGeneration: in.ExpectedGeneration, Tools: &list, Default: &def, Force: in.Force, WriteOptions: in.WriteOptions,
-		tool: "set_agent_approval", approval: true, granted: needs, expectTools: &before, expectDefault: beforeDef}
-	res, err := s.Update(ctx, upd)
-	if err != nil {
-		return nil, err
-	}
-	out := &SetApprovalResult{
-		Agent:   approvalgrants.Agent{UID: string(hr.GetUID()), Namespace: st.ns(), Name: in.Name},
-		Tools:   list,
-		Default: def,
-		Before:  SetApprovalBefore{Tools: before, Default: beforeDef},
-		Grants:  res.Grants,
-		Dropped: res.Dropped,
-
-		SessionSync: res.SessionSync,
-
-		RequestedBy:  RequestedBy(ctx),
-		WriteOutcome: res.WriteOutcome,
-	}
-	if out.Grants == nil {
-		out.Grants = []GrantView{}
-	}
-	return out, nil
+	return Update{Location: in.Location, Name: in.Name, ExpectedGeneration: in.ExpectedGeneration, Tools: &list, Default: &def, Force: in.Force, WriteOptions: in.WriteOptions,
+		tool: "set_agent_approval", approval: true, granted: needs, expectTools: &before, expectDefault: beforeDef}, nil
 }
 
 // requireGrantable checks that the grants a save needs can be written: a
@@ -205,8 +211,14 @@ func (s *Service) UpdateAs(ctx context.Context, tool string, upd Update) (*Updat
 	return s.Update(ctx, upd)
 }
 
+// ApprovalChange contains settings for the approval write following an update.
+type ApprovalChange struct {
+	Settings map[string]string `json:"settings,omitempty"`
+	Default  *string           `json:"default,omitempty"`
+}
+
 // ValidateUpdateAs is ValidateUpdate for a save through the named tool.
-func (s *Service) ValidateUpdateAs(ctx context.Context, tool string, upd Update) (*ValidateResult, error) {
+func (s *Service) ValidateUpdateAs(ctx context.Context, tool string, upd Update, approval *ApprovalChange) (*ValidateResult, error) {
 	upd.tool = tool
-	return s.ValidateUpdate(ctx, upd)
+	return s.validateUpdate(ctx, upd, approval)
 }

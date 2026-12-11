@@ -571,6 +571,11 @@ func NewMCPServer(svc *agents.Service, version string, opts ...Option) *mcpserve
 		defaultTCProp,
 		labelsProp,
 		annotationsProp,
+		mcp.WithObject("approval", mcp.Description("With update: settings and default for a subsequent set_agent_approval on the proposed tool list"),
+			mcp.Properties(map[string]any{
+				argSettings: map[string]any{"type": schemaObject, "additionalProperties": map[string]any{"type": schemaString, "enum": []string{agents.SettingAllow, agents.SettingAsk, agents.SettingBlock, ""}}},
+				argDefault:  map[string]any{"type": schemaString, "enum": []string{agents.SettingAllow, agents.SettingAsk, agents.SettingBlock, ""}},
+			}), mcp.AdditionalProperties(false)),
 		mcp.WithBoolean(argUpdate, mcp.Description("Validate as an update of the existing agent instead of a create (default false)")),
 		mcp.WithBoolean(argForce, mcp.Description("With update: validate a change to a suspended HelmRelease anyway (default false). A GitOps-owned release is never written live: use mode commit")),
 		nsProp,
@@ -1016,13 +1021,19 @@ func (t *tools) validateAgent(ctx context.Context, req mcp.CallToolRequest) (*mc
 	}
 	var res *agents.ValidateResult
 	if req.GetBool(argUpdate, false) {
-		var upd agents.Update
-		if err := req.BindArguments(&upd); err != nil {
+		var preview struct {
+			agents.Update
+			Approval *agents.ApprovalChange `json:"approval"`
+		}
+		if err := req.BindArguments(&preview); err != nil {
 			return errResult(fmt.Errorf("%w: %v", agents.ErrInvalid, err)), nil
 		}
-		upd.Location = loc
-		res, err = t.svc.ValidateUpdateAs(ctx, ToolUpdateAgentAccess, upd)
+		preview.Location = loc
+		res, err = t.svc.ValidateUpdateAs(ctx, ToolUpdateAgentAccess, preview.Update, preview.Approval)
 	} else {
+		if _, ok := req.GetArguments()["approval"]; ok {
+			return errResult(fmt.Errorf("%w: approval requires update", agents.ErrInvalid)), nil
+		}
 		s, specErr := specFromArgs(req)
 		if specErr != nil {
 			return errResult(specErr), nil

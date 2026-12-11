@@ -2206,6 +2206,34 @@ Checks the name, modelConfig (omitted: the default), egressPolicyRefs, connector
       "properties": {},
       "type": "object"
     },
+    "approval": {
+      "additionalProperties": false,
+      "description": "With update: settings and default for a subsequent set_agent_approval on the proposed tool list",
+      "properties": {
+        "default": {
+          "enum": [
+            "Allow",
+            "Ask",
+            "Block",
+            ""
+          ],
+          "type": "string"
+        },
+        "settings": {
+          "additionalProperties": {
+            "enum": [
+              "Allow",
+              "Ask",
+              "Block",
+              ""
+            ],
+            "type": "string"
+          },
+          "type": "object"
+        }
+      },
+      "type": "object"
+    },
     "cluster": {
       "description": "With organization: the workload cluster the agent runs on; its HelmRelease stays on the installation. namespace is on the cluster.",
       "type": "string"

@@ -279,6 +279,15 @@ paths:
                 - type: object
                   properties:
                     update: { type: boolean, description: Validate as an update of the existing agent }
+                    approval:
+                      type: object
+                      description: With update, preview the approval write on the proposed tool list.
+                      additionalProperties: false
+                      properties:
+                        settings:
+                          type: object
+                          additionalProperties: { type: string, enum: [Allow, Ask, Block, ""] }
+                        default: { type: string, enum: [Allow, Ask, Block, ""] }
                     force: { type: boolean, description: With update, validate a change to a suspended release anyway; a GitOps-owned one is never written live }
                     refreshSkills: { type: boolean, description: With update, re-pin every git skill to its default-branch head }
       responses:
@@ -1210,6 +1219,8 @@ components:
       properties:
         valid: { type: boolean }
         mode: { type: string, enum: [create, update] }
+        dropped: { type: array, items: { $ref: "#/components/schemas/DroppedGrant" } }
+        refused: { type: array, items: { type: string }, description: Reasons the proposed approval write was refused }
         errors: { type: array, items: { type: string } }
         notes: { type: array, items: { type: string }, description: "Checks the dry run could not make, such as the name check for a caller who may not read the namespace's HelmReleases, and a ModelConfig that is not ResolvedRefs=True" }
         modelConfig: { type: string, description: The ModelConfig a create would write }

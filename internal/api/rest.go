@@ -82,9 +82,10 @@ type errorDetail struct {
 // The spec's write options carry `mode`, checked as the write checks it.
 type validateRequest struct {
 	agents.Spec
-	Update        bool `json:"update,omitempty"`
-	Force         bool `json:"force,omitempty"`
-	RefreshSkills bool `json:"refreshSkills,omitempty"`
+	Approval      *agents.ApprovalChange `json:"approval,omitempty"`
+	Update        bool                   `json:"update,omitempty"`
+	Force         bool                   `json:"force,omitempty"`
+	RefreshSkills bool                   `json:"refreshSkills,omitempty"`
 }
 
 func (h *REST) getInfo(w http.ResponseWriter, r *http.Request) {
@@ -201,8 +202,12 @@ func (h *REST) validateAgent(w http.ResponseWriter, r *http.Request) {
 		upd.Force = req.Force
 		upd.RefreshSkills = req.RefreshSkills
 		upd.WriteOptions = req.WriteOptions
-		res, err = h.svc.ValidateUpdate(r.Context(), upd)
+		res, err = h.svc.ValidateUpdateAs(r.Context(), ToolUpdateAgent, upd, req.Approval)
 	} else {
+		if req.Approval != nil {
+			h.writeError(w, fmt.Errorf("%w: approval requires update", agents.ErrInvalid))
+			return
+		}
 		res, err = h.svc.ValidateCreate(r.Context(), req.Spec)
 	}
 	if err != nil {

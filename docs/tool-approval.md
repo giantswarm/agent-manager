@@ -91,6 +91,11 @@ never part of the agent's values, so a value written past agent-manager
 - **Generation**: a grant holds only for the HelmRelease `metadata.generation`
   its save wrote. Any spec change (a chart bump, `suspend`) moves it and drops
   the grant at the next bind or save.
+- **Preview**: `validate_agent` with `update: true` reports existing exceptions
+  the proposed save drops, including the entry, connector and reason. Pass
+  `approval` with the `settings` or `default` for a following
+  `set_agent_approval` to validate it against the proposed list. A refused
+  approval makes the preview invalid. The write checks the caller again.
 - **Saving**: every live save keeps a grant only while its entry is `Allow` and
   the saver is admin of its connector, and re-records it. A call muster marks
   as an agent's (`X-Muster-Caller-Kind: agent`) keeps none; on

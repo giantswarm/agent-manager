@@ -783,7 +783,9 @@ type Manifests struct {
 
 // ValidateResult is a dry run: nothing was written.
 type ValidateResult struct {
-	Valid bool `json:"valid"`
+	Refused []string       `json:"refused,omitempty"`
+	Dropped []DroppedGrant `json:"dropped,omitempty"`
+	Valid   bool           `json:"valid"`
 	// Mode is create or update.
 	Mode string `json:"mode"`
 	// Errors lists every schema violation and precondition failure.

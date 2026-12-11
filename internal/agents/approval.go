@@ -491,7 +491,7 @@ func (s *Service) liveGrants(ctx context.Context, tool string, agent approvalgra
 // release's current generation) and whether the chart takes approval
 // settings. A store that cannot be read leaves the grants out, logged: the
 // listing is not refused for it.
-func (s *Service) attachGrants(ctx context.Context, namespace string, list []Agent) {
+func (s *Service) attachGrants(ctx context.Context, namespace string, list []Agent, syncPending bool) {
 	// Settings are reported as taken only where the chart takes them and
 	// this installation binds them to sessions.
 	sends := s.sendsApproval()
@@ -540,7 +540,9 @@ func (s *Service) attachGrants(ctx context.Context, namespace string, list []Age
 	if len(list) == 1 {
 		live = map[string]bool{list[0].releaseUID: true}
 	}
-	s.resendPendingIn(ctx, "read", records, live)
+	if syncPending {
+		s.resendPendingIn(ctx, "read", records, live)
+	}
 	for i := range list {
 		a := &list[i]
 		if a.releaseUID == "" {
@@ -558,8 +560,17 @@ func (s *Service) attachGrants(ctx context.Context, namespace string, list []Age
 // follow the values the save wrote (after) and who saved them; a save to git
 // keeps none. The result carries the grants left and the ones dropped.
 func (s *Service) settleSave(ctx context.Context, st *site, upd Update, hr *unstructured.Unstructured, after map[string]any, res *UpdateResult, commit bool) error {
+	kept, dropped, sync, err := s.settleGrants(ctx, grantsForUpdate(st, upd, hr, after, commit))
+	if err != nil {
+		return fmt.Errorf("the agent was saved, but its approval grants could not be settled: %w", err)
+	}
+	res.Grants, res.Dropped, res.SessionSync = kept, dropped, sync
+	return nil
+}
+
+func grantsForUpdate(st *site, upd Update, hr *unstructured.Unstructured, after map[string]any, commit bool) grantSave {
 	list, def := toolListFromValues(after)
-	kept, dropped, sync, err := s.settleGrants(ctx, grantSave{
+	return grantSave{
 		tool:       upd.tool,
 		agent:      approvalgrants.Agent{UID: string(hr.GetUID()), Namespace: st.ns(), Name: upd.Name},
 		generation: hr.GetGeneration(),
@@ -567,12 +578,19 @@ func (s *Service) settleSave(ctx context.Context, st *site, upd Update, hr *unst
 		def:        def,
 		commit:     commit,
 		granted:    upd.granted,
-	})
-	if err != nil {
-		return fmt.Errorf("the agent was saved, but its approval grants could not be settled: %w", err)
 	}
-	res.Grants, res.Dropped, res.SessionSync = kept, dropped, sync
-	return nil
+}
+
+func (s *Service) previewGrants(ctx context.Context, save grantSave) ([]GrantView, []DroppedGrant, error) {
+	if s.cfg.Grants == nil {
+		return nil, nil, nil
+	}
+	record, err := s.cfg.Grants.Get(ctx, save.agent)
+	if err != nil {
+		return nil, nil, err
+	}
+	_, kept, dropped, err := s.nextGrants(ctx, save, record.Grants)
+	return kept, dropped, err
 }
 
 // accessValues are the fields of an agent's values that widen its reach, as
