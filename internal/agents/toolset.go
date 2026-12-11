@@ -3,6 +3,7 @@ package agents
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"regexp"
 	"slices"
 	"strings"
@@ -233,6 +234,47 @@ func composePlatformTools(selectors []string, chartVersion string) []string {
 	out := make([]string, 0, len(selectors)+1)
 	out = append(out, selectors...)
 	return append(out, PlatformToolsPreset)
+}
+
+// Muster's limits of an inline selector list (its X-Muster-Toolset header
+// and a Session binding): the agent chart refuses a list above them.
+const (
+	MaxInlineSelectors     = 128
+	MaxInlineSelectorBytes = 8192
+)
+
+// checkInlineLimits refuses selectors above muster's inline limits; composed
+// says the list includes PlatformToolsPreset that its chart added.
+func checkInlineLimits(selectors []string, composed bool) error {
+	how := ""
+	if composed {
+		how = " with " + PlatformToolsPreset + " composed in (agent chart 4.0)"
+	}
+	if n := len(selectors); n > MaxInlineSelectors {
+		return invalidf("the tool list has %d selectors%s, above muster's limit of %d: define a preset (muster toolsetPresets) for some of them and select it with preset:<name>", n, how, MaxInlineSelectors)
+	}
+	if n := len(strings.Join(selectors, ",")); n > MaxInlineSelectorBytes {
+		return invalidf("the tool list encodes to %d bytes%s, above muster's limit of %d: define a preset (muster toolsetPresets) for some of them and select it with preset:<name>", n, how, MaxInlineSelectorBytes)
+	}
+	return nil
+}
+
+// PlatformToolsOverLimit is why a release with these chart values cannot move
+// to agent chart PlatformToolsChartMajor: its tool list, with
+// PlatformToolsPreset composed in, is above muster's inline limits, so the
+// 4.x chart refuses to render it. "" when it fits or has no muster binding.
+func PlatformToolsOverLimit(values map[string]any) string {
+	if PlatformToolsOnUpgrade(values) != PlatformToolsGained {
+		return ""
+	}
+	list, _ := toolListFromValues(values)
+	if list == nil {
+		return ""
+	}
+	if err := checkInlineLimits(composePlatformTools(list.Selectors(), fmt.Sprintf("%d.0.0", PlatformToolsChartMajor)), true); err != nil {
+		return strings.TrimPrefix(err.Error(), ErrInvalid.Error()+": ")
+	}
+	return ""
 }
 
 // releaseChartVersion is the agent chart version a HelmRelease runs: its last

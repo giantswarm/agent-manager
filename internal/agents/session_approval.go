@@ -141,7 +141,13 @@ func (s *Service) sessionApproval(ctx context.Context, ref kagent.Ref, liveTools
 	if inline && list != nil {
 		// The release's own list, as its chart renders it: from agent chart
 		// 4.0 with the platform's tools composed in (never with a setting).
-		toolset = composePlatformTools(list.Selectors(), releaseChartVersion(hr))
+		declared := list.Selectors()
+		toolset = composePlatformTools(declared, releaseChartVersion(hr))
+		// The chart refuses such a list, but a release it failed to upgrade
+		// still carries it: never bind what muster would reject.
+		if err := checkInlineLimits(toolset, len(toolset) > len(declared)); err != nil {
+			return nil, nil, err
+		}
 	}
 	agent := approvalgrants.Agent{UID: string(hr.GetUID()), Namespace: ref.Namespace, Name: ref.Name}
 	if def == "" && requireApprovalBinds(values) {

@@ -1,6 +1,8 @@
 package agents
 
 import (
+	"fmt"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -134,4 +136,59 @@ func TestPlatformToolsOnUpgrade(t *testing.T) {
 			require.Equal(t, tc.want, PlatformToolsOnUpgrade(tc.values))
 		})
 	}
+}
+
+// selectorList is n distinct tool selectors.
+func selectorList(n int) []any {
+	out := make([]any, 0, n)
+	for i := range n {
+		out = append(out, fmt.Sprintf("tool:t%d", i))
+	}
+	return out
+}
+
+// muster refuses more than 128 selectors or 8192 bytes: the limits apply to
+// the list chart 4.0 renders, preset:agent-platform included.
+func TestPlatformToolsOverLimit(t *testing.T) {
+	long := "tool:" + strings.Repeat("x", MaxInlineSelectorBytes-len("tool:"))
+	fits := "tool:" + strings.Repeat("x", MaxInlineSelectorBytes-len("tool:")-len(",preset:agent-platform"))
+	for name, tc := range map[string]struct {
+		values map[string]any
+		want   string
+	}{
+		"127 selectors fit":         {map[string]any{"toolset": selectorList(127)}, ""},
+		"128 selectors overflow":    {map[string]any{"toolset": selectorList(128)}, "129 selectors with preset:agent-platform composed in"},
+		"128 naming the preset fit": {map[string]any{"toolset": append(selectorList(127), "preset:agent-platform")}, ""},
+		"8192 bytes overflow":       {map[string]any{"toolset": []any{long}}, "8214 bytes with preset:agent-platform composed in"},
+		"8170 bytes fit":            {map[string]any{"toolset": []any{fits}}, ""},
+		"unset":                     {map[string]any{}, ""},
+		"chat-only":                 {map[string]any{"tools": []any{"preset:none"}}, ""},
+		"muster off":                {map[string]any{"muster": map[string]any{"enabled": false}, "toolset": selectorList(128)}, ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			got := PlatformToolsOverLimit(tc.values)
+			if tc.want == "" {
+				require.Empty(t, got)
+				return
+			}
+			require.Contains(t, got, tc.want)
+		})
+	}
+}
+
+// A release whose 4.x upgrade failed still carries a list the chart refuses:
+// a Session never binds what muster would reject.
+func TestASessionRefusesAComposedListOverMusterLimits(t *testing.T) {
+	a := newApprovalFixture(t, nil)
+	tools := []any{map[string]any{"tool:" + strings.Repeat("x", MaxInlineSelectorBytes-len("tool:")): "Ask"}}
+	values := map[string]any{"modelConfig": map[string]any{"name": "default-model-config"}, "tools": tools}
+	a.renderedBy(t, "agent-platform", "alert-review", values, func(hr *unstructured.Unstructured) {
+		_ = unstructured.SetNestedField(hr.Object, "kagent", "spec", "targetNamespace")
+		_ = unstructured.SetNestedField(hr.Object, "alert-review", "spec", "releaseName")
+		_ = unstructured.SetNestedSlice(hr.Object, []any{map[string]any{"chartVersion": "4.0.0"}}, "status", "history")
+	})
+	a.listed("agent-platform", "alert-review")
+	err := a.startErr(t)
+	require.ErrorIs(t, err, ErrInvalid)
+	require.ErrorContains(t, err, "8214 bytes with preset:agent-platform composed in")
 }

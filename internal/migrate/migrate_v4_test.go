@@ -2,6 +2,7 @@ package migrate
 
 import (
 	"context"
+	"fmt"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -147,4 +148,26 @@ func TestV4OrganizationNamespaceIsMarkedReadyFor4(t *testing.T) {
 	ready, ok := c.reportReady(t, "org-acme")
 	require.True(t, ok)
 	require.Equal(t, "4", ready, "every release there takes 4.x as it is: the operator may move the source")
+}
+
+// A list at muster's limits fails the 4.x render once preset:agent-platform
+// is composed in: the release is held, and so is its chart source.
+func TestV4HoldsAReleaseOverMusterLimits(t *testing.T) {
+	full := make([]any, 0, 128)
+	for i := range 128 {
+		full = append(full, fmt.Sprintf("tool:t%d", i))
+	}
+	values := v3Values(nil)
+	values["toolset"] = full
+	c := newCluster(ociRepository(kagentNS, v3Target), helmRelease(kagentNS, "full", values, "3.0.0"))
+
+	res, err := c.runnerV4(t, Options{Namespaces: []string{kagentNS}}, v4Latest).Run(t.Context())
+	require.NoError(t, err)
+	rep := res.Reports[0]
+	rel := byRelease(rep)["kagent/full"]
+	require.Equal(t, ActionFailed, rel.Action)
+	require.Contains(t, rel.Reason, "129 selectors with preset:agent-platform composed in")
+	require.Equal(t, agents.PlatformToolsGained, rel.PlatformTools)
+	require.Equal(t, SourceNotMoved, bySource(rep)["kagent/agent"].Action)
+	require.Equal(t, v3Target, c.semver(t, kagentNS, "agent"))
 }
