@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"os"
 	"os/signal"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -103,6 +104,8 @@ type serveOptions struct {
 	skillsGitAuth      string
 	skillsGitAuthPrev  string
 	skillsGitAuthMint  bool
+	sharedSkillsSecret string
+	sharedSkillsRepos  string
 	defaultModelAgent  string
 	skillsCacheTTL     time.Duration
 	skillManagerURL    string
@@ -206,6 +209,8 @@ environment variable named next to it; flags win over the environment.`,
 	f.StringVar(&o.skillsGitAuth, "skills-git-auth-secret-name", envOr("AGENT_MANAGER_SKILLS_GIT_AUTH_SECRET_NAME", ""), "Secret (key token) in the agent's namespace every agent with a git skill fetches its skills with, unless the agent names its own gitAuthSecretName; composed as the chart value skillsGitAuthSecretRef.name. Empty: such agents fetch anonymously (AGENT_MANAGER_SKILLS_GIT_AUTH_SECRET_NAME)")
 	f.StringVar(&o.skillsGitAuthPrev, "skills-git-auth-previous-secret-names", envOr("AGENT_MANAGER_SKILLS_GIT_AUTH_PREVIOUS_SECRET_NAMES", ""), "Comma-separated earlier names of the --skills-git-auth-secret-name Secret: an agent that names one is composed with the current name on its next update (agent-manager migrate moves the rest), and with --skills-git-auth-mint their Secrets are kept filled too until no agent names them (AGENT_MANAGER_SKILLS_GIT_AUTH_PREVIOUS_SECRET_NAMES)")
 	f.BoolVar(&o.skillsGitAuthMint, "skills-git-auth-mint", envBool("AGENT_MANAGER_SKILLS_GIT_AUTH_MINT", false), "Keep the Secret --skills-git-auth-secret-name names filled with the skills GitHub App's installation token in every managed namespace, refreshed before it expires; the Secret must exist (the chart renders it) and the ServiceAccount may update it. Needs the skills GitHub App (AGENT_MANAGER_SKILLS_GIT_AUTH_MINT)")
+	f.StringVar(&o.sharedSkillsSecret, "skills-shared-secret-name", envOr("AGENT_MANAGER_SKILLS_SHARED_SECRET_NAME", ""), "The shared skills credential: a Secret (key token) agent-manager creates and keeps filled in every organization namespace with a token of the skills GitHub App that reads only --skills-shared-repositories, read-only; composed as skillsGitAuthSecretRef for an organization's agent whose git skills and plugins all come from those repositories. Needs the skills GitHub App and --multi-tenant. Empty: off (AGENT_MANAGER_SKILLS_SHARED_SECRET_NAME)")
+	f.StringVar(&o.sharedSkillsRepos, "skills-shared-repositories", envOr("AGENT_MANAGER_SKILLS_SHARED_REPOSITORIES", ""), "Comma-separated https://github.com/<owner>/<repository> URLs of the installation's skill sources the shared skills credential reads, all of the skills GitHub App installation's account (AGENT_MANAGER_SKILLS_SHARED_REPOSITORIES)")
 	f.StringVar(&o.defaultModelAgent, "default-model-agent", envOr("AGENT_MANAGER_DEFAULT_MODEL_AGENT", ""), "Agent in --kagent-namespace whose empty modelConfig is filled with the namespace's default model, never changed once set; checked at start and every 30s as the ServiceAccount (get and patch on that Agent, list on ModelConfigs); empty: off (AGENT_MANAGER_DEFAULT_MODEL_AGENT)")
 	f.StringVar(&o.skillManagerURL, "skill-manager-url", envOr("AGENT_MANAGER_SKILL_MANAGER_URL", ""), "Base URL of skill-manager (http://skill-manager.agent-platform.svc:8080): skills and plugins are pinned through its POST /v1/resolve and list_skills proxies its GET /v1/skills, as the caller; --skills-repositories is then unused. Empty: skills are discovered and pinned in process, deprecated (AGENT_MANAGER_SKILL_MANAGER_URL)")
 	f.DurationVar(&o.skillsCacheTTL, "skills-cache-ttl", envDuration("AGENT_MANAGER_SKILLS_CACHE_TTL", 5*time.Minute), "How long a repository's discovered skills are reused (AGENT_MANAGER_SKILLS_CACHE_TTL)")
@@ -402,6 +407,25 @@ func runServe(ctx context.Context, o *serveOptions) error {
 	// What agent-manager does without a caller, each with the
 	// ServiceAccount's narrow permission: the boot Secret of private git
 	// skills, and the default agent's model (--default-model-agent).
+	sharedSources, sharedRepos, err := sharedSkillsRepositories(o.sharedSkillsSecret, o.sharedSkillsRepos)
+	if err != nil {
+		return err
+	}
+	var sharedTokens *skills.ScopedApp
+	if o.sharedSkillsSecret != "" {
+		if app == nil {
+			return fmt.Errorf("--skills-shared-secret-name needs the skills GitHub App (--skills-github-app-id): the shared skills credential is one of its installation tokens")
+		}
+		if !o.multiTenant {
+			return fmt.Errorf("--skills-shared-secret-name needs --multi-tenant: the shared skills credential is kept in the organization namespaces")
+		}
+		if o.sharedSkillsSecret == o.skillsGitAuth || slices.Contains(splitList(o.skillsGitAuthPrev), o.sharedSkillsSecret) || strings.HasPrefix(o.sharedSkillsSecret, agents.TenantCredentialPrefix) {
+			return fmt.Errorf("--skills-shared-secret-name %q must differ from the installation's skills credential and carry no %s prefix", o.sharedSkillsSecret, agents.TenantCredentialPrefix)
+		}
+		if sharedTokens, err = app.Scoped(sharedRepos); err != nil {
+			return err
+		}
+	}
 	var bootSecret *skills.BootSecret
 	if o.skillsGitAuthMint {
 		bootSecret = skills.NewBootSecret(app, clients.Typed(), o.skillsGitAuth, splitList(o.skillsGitAuthPrev), agents.ManagedNamespaces(o.kagentNamespace, splitList(o.managedNamespaces)), log)
@@ -548,6 +572,10 @@ func runServe(ctx context.Context, o *serveOptions) error {
 		toolchainCatalog = client
 	}
 
+	var sharedSecret *skills.SharedSecret
+	if sharedTokens != nil {
+		sharedSecret = skills.NewSharedSecret(sharedTokens, clients.Typed(), o.sharedSkillsSecret, orgNamespaces.Names, log)
+	}
 	svc := agents.New(provider, resolver, discoverer, pinner, agents.Config{
 		Tags:              tagRule,
 		DefaultNamespace:  o.kagentNamespace,
@@ -567,28 +595,31 @@ func runServe(ctx context.Context, o *serveOptions) error {
 			HarnessName:                      o.harnessName,
 			SkillsGitAuthSecretName:          o.skillsGitAuth,
 			SkillsGitAuthPreviousSecretNames: splitList(o.skillsGitAuthPrev),
+			SharedSkillsSecretName:           o.sharedSkillsSecret,
+			SharedSkillsSources:              sharedSources,
 		},
-		SkillsBootSecret:  bootSecret,
-		KagentAPIVersion:  kagentVersion,
-		Version:           build.Version,
-		GitHub:            gitHubRemote(resolveGitHub != nil, o.githubAPIURL),
-		GitHubUser:        resolveGitHub,
-		Sessions:          sessions,
-		Bindings:          bindings,
-		Workspaces:        workspaceManager,
-		ToolchainCatalog:  toolchainCatalog,
-		ToolsetBound:      o.musterActorBearer,
-		HarnessEgress:     harnessEgress,
-		Toolchains:        toolchains,
-		Tenants:           tenantSetOrNil(orgNamespaces),
-		SkillManager:      skillManager,
-		Installation:      o.installation,
-		Approvals:         approvals,
-		Grants:            grants,
-		ApprovalReader:    approvalReader,
-		PlatformAgents:    platformAgents,
-		PlatformReleases:  platformReleases,
-		ReleaseNamespaces: splitList(o.approvalReleaseNamespaces),
+		SkillsBootSecret:   bootSecret,
+		SharedSkillsSecret: sharedSecret,
+		KagentAPIVersion:   kagentVersion,
+		Version:            build.Version,
+		GitHub:             gitHubRemote(resolveGitHub != nil, o.githubAPIURL),
+		GitHubUser:         resolveGitHub,
+		Sessions:           sessions,
+		Bindings:           bindings,
+		Workspaces:         workspaceManager,
+		ToolchainCatalog:   toolchainCatalog,
+		ToolsetBound:       o.musterActorBearer,
+		HarnessEgress:      harnessEgress,
+		Toolchains:         toolchains,
+		Tenants:            tenantSetOrNil(orgNamespaces),
+		SkillManager:       skillManager,
+		Installation:       o.installation,
+		Approvals:          approvals,
+		Grants:             grants,
+		ApprovalReader:     approvalReader,
+		PlatformAgents:     platformAgents,
+		PlatformReleases:   platformReleases,
+		ReleaseNamespaces:  splitList(o.approvalReleaseNamespaces),
 		// Every listing reports the default agent: read it once per
 		// caller and quarter minute, not per call.
 		DefaultAgentTTL: 15 * time.Second,
@@ -645,6 +676,9 @@ func runServe(ctx context.Context, o *serveOptions) error {
 
 	if bootSecret != nil {
 		go bootSecret.Run(ctx)
+	}
+	if sharedSecret != nil {
+		go sharedSecret.Run(ctx)
 	}
 	if o.defaultModelAgent != "" {
 		go agents.NewDefaultModelFollower(clients.Dynamic(), kagentVersion, o.kagentNamespace, o.defaultModelAgent, log).Run(ctx)
@@ -875,4 +909,38 @@ func urlElicitor(log *slog.Logger) (*api.URLElicitor, error) {
 		return nil, nil
 	}
 	return urlelicitationmcpgo.New(sealer, urlelicitationmcpgo.WithLogger(log))
+}
+
+// sharedSkillsRepositories reads --skills-shared-repositories: the sources
+// as composition compares them (agents.NormalizeSkillSourceURL) and the
+// repository names the App's scoped token takes, all of one account.
+func sharedSkillsRepositories(secret, list string) (sources, names []string, err error) {
+	urls := splitList(list)
+	if secret == "" {
+		if len(urls) > 0 {
+			return nil, nil, fmt.Errorf("--skills-shared-repositories needs --skills-shared-secret-name")
+		}
+		return nil, nil, nil
+	}
+	if len(urls) == 0 {
+		return nil, nil, fmt.Errorf("--skills-shared-secret-name needs --skills-shared-repositories: the shared skills credential reads only listed repositories")
+	}
+	owner := ""
+	for _, raw := range urls {
+		u := agents.NormalizeSkillSourceURL(raw)
+		rest, ok := strings.CutPrefix(u, "https://github.com/")
+		parts := strings.Split(rest, "/")
+		if !ok || len(parts) != 2 || parts[0] == "" || parts[1] == "" {
+			return nil, nil, fmt.Errorf("--skills-shared-repositories: %q is not https://github.com/<owner>/<repository>", raw)
+		}
+		if owner != "" && parts[0] != owner {
+			return nil, nil, fmt.Errorf("--skills-shared-repositories: %q is not of %s: one installation token reads the repositories of one account", raw, owner)
+		}
+		owner = parts[0]
+		if !slices.Contains(sources, u) {
+			sources = append(sources, u)
+			names = append(names, parts[1])
+		}
+	}
+	return sources, names, nil
 }
