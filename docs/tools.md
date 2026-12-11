@@ -132,10 +132,11 @@ name is the DNS-1123 name the person chose, never derived from displayName. mode
       "type": "array"
     },
     "default": {
-      "description": "Setting of every listed tool without its own",
+      "description": "Setting of every listed tool without its own. An empty string selects no default.",
       "enum": [
         "Ask",
-        "Block"
+        "Block",
+        ""
       ],
       "type": "string"
     },
@@ -2246,10 +2247,11 @@ Checks the name, modelConfig (omitted: the default), egressPolicyRefs, connector
       "type": "array"
     },
     "default": {
-      "description": "Setting of every listed tool without its own",
+      "description": "Setting of every listed tool without its own. An empty string selects no default.",
       "enum": [
         "Ask",
-        "Block"
+        "Block",
+        ""
       ],
       "type": "string"
     },

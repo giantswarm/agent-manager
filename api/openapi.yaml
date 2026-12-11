@@ -1050,7 +1050,7 @@ components:
         connectors: { $ref: "#/components/schemas/Connectors" }
         gitAuthSecretName: { type: string, description: "Secret (key token) in the agent's namespace its git skills and plugins are fetched with (chart skillsGitAuthSecretRef.name); omitted, the installation's (GET /info skillsGitAuthSecretName)" }
         tools: { $ref: "#/components/schemas/ToolList", description: "The agent's tool list (tools or the deprecated toolset is required, not both); an Allow that selects a tool whose connector asks is refused (granted only with set_agent_approval)" }
-        default: { type: string, enum: [Ask, Block], description: "Approval setting of every listed tool without its own; Allow is refused here (set_agent_approval)" }
+        default: { type: string, enum: [Ask, Block, ""], description: "Approval setting of every listed tool without its own. An empty string selects no default. Use set_agent_approval for Allow." }
         toolset: { $ref: "#/components/schemas/Toolset", description: "Deprecated: tools without settings" }
         labels: { type: object, additionalProperties: { type: string } }
         annotations: { type: object, additionalProperties: { type: string } }

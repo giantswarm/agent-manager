@@ -576,7 +576,7 @@ func TestMCPToolsMirrorREST(t *testing.T) {
 	assert.Contains(t, text, `"commit":"`+mainHead+`"`)
 
 	text, isErr = callTool(t, srv, ToolValidateAgent, map[string]any{
-		"name": "sre", "update": true, "tools": []string{"server:github"}, "toolset": []string{"preset:read-only"},
+		"name": "sre", "update": true, "tools": []string{"server:github"}, "toolset": []string{"preset:read-only"}, "default": "",
 		"approval": map[string]any{"settings": map[string]string{"server:github": "Ask"}},
 	})
 	require.True(t, isErr, text)

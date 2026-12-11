@@ -270,7 +270,7 @@ func NewMCPServer(svc *agents.Service, version string, opts ...Option) *mcpserve
 	toolsDesc := "Tool list: " + toolsShape + ". Unlisted tools are invisible; strictest setting wins"
 	toolsProp := mcp.WithArray(argTools, mcp.Description(toolsDesc), mcp.Items(toolEntry), mcp.MaxItems(agents.MaxToolEntries))
 	toolsReplaceProp := mcp.WithArray(argTools, mcp.Description("Replaces the tool list: "+toolsShape+"; [] is refused (preset:none)"), mcp.Items(toolEntry), mcp.MaxItems(agents.MaxToolEntries))
-	defaultProp := mcp.WithString(argDefault, mcp.Enum(agents.SettingAsk, agents.SettingBlock), mcp.Description("Setting of every listed tool without its own"))
+	defaultProp := mcp.WithString(argDefault, mcp.Enum(agents.SettingAsk, agents.SettingBlock, ""), mcp.Description("Setting of every listed tool without its own. An empty string selects no default."))
 	deprecatedToolset := "Deprecated, use tools. "
 	toolsetProp := mcp.WithArray(argToolset, slices.Concat(toolsetOptions, []mcp.PropertyOption{mcp.Description(deprecatedToolset + "Selectors without settings; preset:none: no tools")})...)
 	toolsetReplaceProp := mcp.WithArray(argToolset, slices.Concat(toolsetOptions, []mcp.PropertyOption{mcp.Description(deprecatedToolset + "Replaces the tool list with selectors without settings; [] is refused (preset:none)")})...)
