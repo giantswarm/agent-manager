@@ -23,8 +23,6 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	dynamicfake "k8s.io/client-go/dynamic/fake"
 	k8stesting "k8s.io/client-go/testing"
-
-	"github.com/giantswarm/agent-manager/internal/organizations"
 )
 
 // fakeOperation is one operation the fake credential-api holds.
@@ -287,17 +285,4 @@ func egressPolicy(name string, destinations ...any) *unstructured.Unstructured {
 		"metadata": map[string]any{"name": name, "namespace": orgNS},
 		"spec":     map[string]any{"destinations": destinations},
 	}}
-}
-
-// pendingElicitation is the elicitation of result's credential that waits for
-// a person; it fails the test when none does.
-func pendingElicitation(t *testing.T, result organizations.ResourceResult) *organizations.Elicitation {
-	t.Helper()
-	for _, credential := range result.Credentials {
-		if credential.Elicitation != nil {
-			return credential.Elicitation
-		}
-	}
-	require.Fail(t, "no credential waits for a person")
-	return nil
 }

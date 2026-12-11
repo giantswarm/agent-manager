@@ -41,9 +41,8 @@ type Credential struct {
 	Key    string `json:"key"`
 	// Committed means a pull request exists, without asserting a live value.
 	State string `json:"state"`
-	// Elicitation is the URL mode elicitation of the open credential-api
-	// operation, while the write is pending.
-	Elicitation *Elicitation `json:"elicitation,omitempty"`
+	// InputPage is delivered through MCP URL mode elicitation.
+	InputPage *CredentialInputPage `json:"-"`
 	// Next tells the person what to do when the value is missing or to be
 	// replaced.
 	Next string `json:"next,omitempty"`
@@ -150,23 +149,16 @@ func credentialSecretWrite(ns, name, op string, data map[string]any) write {
 	return write{gvr: secretGVR, kind: kindSecret, op: op, obj: secret.Object, ns: ns, name: name, what: "credential Secret " + ns + "/" + name, reason: wayOrganizationAdmin(ns)}
 }
 
-// ElicitationModeURL is the mode of a URL mode elicitation.
-const ElicitationModeURL = "url"
-
-// Elicitation is an MCP URL mode elicitation, with the fields and names of
-// ElicitRequestURLParams (MCP 2025-11-25, client/elicitation): the page of a
-// credential-api operation, which signs the person in; the URL grants no
-// authority. A client without URL elicitation offers it to the person from
-// the tool result.
-type Elicitation struct {
-	Mode          string `json:"mode"`
-	ElicitationID string `json:"elicitationId"`
-	URL           string `json:"url"`
-	Message       string `json:"message"`
+// CredentialInputPage describes where the person enters a value for a
+// credential-api operation. The page authenticates the person separately.
+type CredentialInputPage struct {
+	OperationID string
+	URL         string
+	Message     string
 }
 
 // NeedsInput reports whether a person has to act on credential-api's page
 // of an open operation.
 func (c Credential) NeedsInput() bool {
-	return c.Elicitation != nil && (c.State == CredentialMissing || c.State == CredentialReplace)
+	return c.InputPage != nil && (c.State == CredentialMissing || c.State == CredentialReplace)
 }

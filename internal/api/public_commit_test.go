@@ -19,7 +19,6 @@ import (
 	k8stesting "k8s.io/client-go/testing"
 
 	"github.com/giantswarm/agent-manager/internal/agents"
-	"github.com/giantswarm/agent-manager/internal/organizations"
 	"github.com/giantswarm/agent-manager/internal/tags/tagstest"
 )
 
@@ -53,7 +52,7 @@ func publicCommitFixture(t *testing.T, base map[string][]byte, objs ...runtime.O
 		GitHub:              func(string) (agents.GitHubRemote, error) { return fake, nil },
 		GitHubUser:          f.cfg.Commit.User,
 	}, nil)
-	f.srv = NewMCPServer(svc, "test", WithOrganizations(f.orgs), WithLifecycle(t.Context()))
+	f.srv = NewMCPServer(svc, "test", WithOrganizations(f.orgs), WithLifecycle(t.Context()), WithURLElicitor(newElicitor(t), nil))
 	return f, fake
 }
 
@@ -219,9 +218,7 @@ func TestEveryPublicWriteInCommitModeLandsInThePublicPath(t *testing.T) {
 				return
 			}
 			if tc.save {
-				var prepared organizations.ResourceResult
-				require.NoError(t, json.Unmarshal([]byte(text), &prepared))
-				require.True(t, prepared.Pending, text)
+				pendingOf(t, text)
 				f.credentials.save(t, f.dyn, "synthetic-credential")
 				text, isErr = f.call(t, tc.tool, args)
 				require.False(t, isErr, text)

@@ -1,7 +1,6 @@
 package api
 
 import (
-	"encoding/json"
 	"strings"
 	"testing"
 
@@ -12,8 +11,6 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	k8stesting "k8s.io/client-go/testing"
-
-	"github.com/giantswarm/agent-manager/internal/organizations"
 )
 
 // createOnlySubject is a set tool that takes create, with an object of it
@@ -169,9 +166,7 @@ func TestSetEgressCreateRefusesAnObjectMadeWhileTheCredentialWasEntered(t *testi
 	fixture := newOrgFixture(t)
 	text, failed := subject.call(t, fixture, nil)
 	require.False(t, failed, text)
-	var result organizations.ResourceResult
-	require.NoError(t, json.Unmarshal([]byte(text), &result))
-	require.True(t, result.Pending, text)
+	pendingOf(t, text)
 	_, err := fixture.dyn.Resource(subject.gvr).Namespace(orgNS).Create(t.Context(), subject.existing(), metav1.CreateOptions{})
 	require.NoError(t, err)
 	before := subject.spec(t, fixture)

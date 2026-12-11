@@ -53,7 +53,7 @@ func moveFixtureWith(t *testing.T, wrap func(agents.SessionClient) agents.Sessio
 		DefaultNamespace: "kagent", Version: "test", Tags: tagstest.Rule(), Tenants: f.cfg.Namespaces,
 		Sessions: sessions, Bindings: sendingBinder{}, Grants: grants,
 	}, nil)
-	f.srv = NewMCPServer(svc, "test", WithOrganizations(f.orgs), WithLifecycle(t.Context()))
+	f.srv = NewMCPServer(svc, "test", WithOrganizations(f.orgs), WithLifecycle(t.Context()), WithURLElicitor(newElicitor(t), nil))
 	f.ctx = idtoken.ContextWith(f.ctx, "id-token-of-alice")
 	return f, ctrl, grants
 }
