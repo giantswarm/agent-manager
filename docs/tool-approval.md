@@ -91,6 +91,20 @@ never part of the agent's values, so a value written past agent-manager
 - **Generation**: a grant holds only for the HelmRelease `metadata.generation`
   its save wrote. Any spec change (a chart bump, `suspend`) moves it and drops
   the grant at the next bind or save.
+- **Preview**: `validate_agent` with `update: true` reports existing exceptions
+  the proposed save drops, including the entry, connector and reason. Pass
+  `approval` with the `settings` or `default` for a following
+  `set_agent_approval` to validate it against the proposed list. A refused
+  approval makes the preview invalid. The write checks the caller again.
+  For either a create or an edit with a subsequent approval write, require
+  both `valid: true` and `approvalChecked: true`. The latter confirms the
+  proposed approval passed the caller's checks, including permission to update
+  the HelmRelease in apply mode. An edit preview reports the grants either
+  write would drop, including a grant renewed later for future sessions. These
+  grants govern the agent's tool calls. Connector OAuth credentials are separate.
+  With MCP 2025-06-18 and later, `validate_agent` declares its `outputSchema`
+  and returns the report in both `structuredContent` and JSON text. Earlier
+  versions receive the JSON text.
 - **Saving**: every live save keeps a grant only while its entry is `Allow` and
   the saver is admin of its connector, and re-records it. A call muster marks
   as an agent's (`X-Muster-Caller-Kind: agent`) keeps none; on

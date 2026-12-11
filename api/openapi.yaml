@@ -261,8 +261,9 @@ paths:
       summary: Dry run of create (or update)
       description: |
         Composes and validates without writing; the manifests carry the skills
-        as they would be pinned. With `update: true` the non-empty fields of
-        the body are validated as a change to the existing agent's values
+        as they would be pinned. With `update: true` the supplied fields
+        follow the same rules as PATCH /api/v1/agents/{namespace}/{name},
+        including empty values that clear a setting
         (`refreshSkills` applies the same way). `mode` answers as the write
         would: an update of a release applied from git is `409 gitops_owned`
         in apply mode and validated with `mode: commit`, the change its pull
@@ -274,13 +275,31 @@ paths:
         content:
           application/json:
             schema:
-              allOf:
-                - $ref: "#/components/schemas/Spec"
-                - type: object
+              type: object
+              required: [name]
+              properties:
+                name: { $ref: "#/components/schemas/Spec/properties/name" }
+                namespace: { $ref: "#/components/schemas/Spec/properties/namespace" }
+                organization: { $ref: "#/components/schemas/Spec/properties/organization" }
+                cluster: { $ref: "#/components/schemas/Spec/properties/cluster" }
+                update: { type: boolean, default: false, description: Validate an edit of the named agent }
+                approval:
+                  type: object
+                  description: Preview the approval write on the proposed tool list.
+                  additionalProperties: false
                   properties:
-                    update: { type: boolean, description: Validate as an update of the existing agent }
-                    force: { type: boolean, description: With update, validate a change to a suspended release anyway; a GitOps-owned one is never written live }
-                    refreshSkills: { type: boolean, description: With update, re-pin every git skill to its default-branch head }
+                    settings:
+                      type: object
+                      additionalProperties: { type: string, enum: [Allow, Ask, Block, ""] }
+                    default: { type: string, enum: [Allow, Ask, Block, ""] }
+              oneOf:
+                - $ref: "#/components/schemas/Spec"
+                  properties:
+                    update: { const: false }
+                - $ref: "#/components/schemas/Update"
+                  required: [update]
+                  properties:
+                    update: { const: true }
       responses:
         "200":
           description: the verdict (valid may be false)
@@ -1040,7 +1059,7 @@ components:
         connectors: { $ref: "#/components/schemas/Connectors" }
         gitAuthSecretName: { type: string, description: "Secret (key token) in the agent's namespace its git skills and plugins are fetched with (chart skillsGitAuthSecretRef.name); omitted, the installation's (GET /info skillsGitAuthSecretName)" }
         tools: { $ref: "#/components/schemas/ToolList", description: "The agent's tool list (tools or the deprecated toolset is required, not both); an Allow that selects a tool whose connector asks is refused (granted only with set_agent_approval)" }
-        default: { type: string, enum: [Ask, Block], description: "Approval setting of every listed tool without its own; Allow is refused here (set_agent_approval)" }
+        default: { type: string, enum: [Ask, Block, ""], description: "Approval setting of every listed tool without its own. An empty string selects no default. Use set_agent_approval for Allow." }
         toolset: { $ref: "#/components/schemas/Toolset", description: "Deprecated: tools without settings" }
         labels: { type: object, additionalProperties: { type: string } }
         annotations: { type: object, additionalProperties: { type: string } }
@@ -1210,6 +1229,9 @@ components:
       properties:
         valid: { type: boolean }
         mode: { type: string, enum: [create, update] }
+        approvalChecked: { type: boolean, description: The requested follow-up approval passed validation as the caller }
+        dropped: { type: array, items: { $ref: "#/components/schemas/DroppedGrant" } }
+        refused: { type: array, items: { type: string }, description: Reasons the proposed approval write was refused }
         errors: { type: array, items: { type: string } }
         notes: { type: array, items: { type: string }, description: "Checks the dry run could not make, such as the name check for a caller who may not read the namespace's HelmReleases, and a ModelConfig that is not ResolvedRefs=True" }
         modelConfig: { type: string, description: The ModelConfig a create would write }

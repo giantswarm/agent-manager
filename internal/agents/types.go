@@ -419,6 +419,15 @@ type Update struct {
 	expectDefault string
 }
 
+// An explicit assignment still counts as a save when its value is unchanged.
+func (u Update) hasValueFields() bool {
+	return u.DisplayName != nil || u.Description != nil || u.SystemMessage != nil || u.ModelConfig != nil ||
+		u.Tags != nil || u.Harness != nil || u.IconURL != nil || u.Skills != nil || u.Plugins != nil ||
+		u.Egress != nil || u.EgressPolicyRefs != nil || u.Connectors != nil || u.GitAuthSecretName != nil ||
+		u.Toolset != nil || u.Tools != nil || u.Default != nil || u.DefaultWorkspace != nil ||
+		u.DefaultToolchains != nil || u.Labels != nil || u.Annotations != nil || u.RefreshSkills
+}
+
 // Condition is a Kubernetes-style status condition, flattened.
 type Condition struct {
 	Type               string `json:"type"`
@@ -783,7 +792,10 @@ type Manifests struct {
 
 // ValidateResult is a dry run: nothing was written.
 type ValidateResult struct {
-	Valid bool `json:"valid"`
+	ApprovalChecked bool           `json:"approvalChecked,omitempty"`
+	Refused         []string       `json:"refused,omitempty"`
+	Dropped         []DroppedGrant `json:"dropped,omitempty"`
+	Valid           bool           `json:"valid"`
 	// Mode is create or update.
 	Mode string `json:"mode"`
 	// Errors lists every schema violation and precondition failure.
