@@ -3,6 +3,7 @@ package migrate
 import (
 	"context"
 	"fmt"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -170,4 +171,27 @@ func TestV4HoldsAReleaseOverMusterLimits(t *testing.T) {
 	require.Equal(t, agents.PlatformToolsGained, rel.PlatformTools)
 	require.Equal(t, SourceNotMoved, bySource(rep)["kagent/agent"].Action)
 	require.Equal(t, v3Target, c.semver(t, kagentNS, "agent"))
+}
+
+func TestV4HoldsAReleaseOverMusterLimitsOnceItsConnectorsAreRenamed(t *testing.T) {
+	// 8170 bytes declared, 8192 with the preset: it fits as it is, but
+	// renaming server:github to server:public-agents/github adds 14 bytes.
+	values := v3Values(nil)
+	values["toolset"] = []any{"server:github", "tool:" + strings.Repeat("x", 8151)}
+	c := newCluster(ociRepository(kagentNS, v3Target), helmRelease(kagentNS, "long", values, "3.0.0"))
+
+	res, err := c.runnerV4(t, Options{Namespaces: []string{kagentNS}}, v4Latest).Run(t.Context())
+	require.NoError(t, err)
+	require.NotEqual(t, ActionFailed, byRelease(res.Reports[0])["kagent/long"].Action, "without the rename it fits")
+
+	c = newCluster(ociRepository(kagentNS, v3Target), helmRelease(kagentNS, "long", values, "3.0.0"))
+	res, err = c.runnerV4(t, Options{Namespaces: []string{kagentNS}, MovedConnectors: movedConnectors}, v4Latest).Run(t.Context())
+	require.NoError(t, err)
+	rep := res.Reports[0]
+	rel := byRelease(rep)["kagent/long"]
+	require.Equal(t, ActionFailed, rel.Action)
+	require.Contains(t, rel.Reason, "8206 bytes with preset:agent-platform composed in")
+	require.Equal(t, SourceNotMoved, bySource(rep)["kagent/agent"].Action)
+	require.Equal(t, v3Target, c.semver(t, kagentNS, "agent"))
+	require.Equal(t, values["toolset"], c.values(t, kagentNS, "long")["toolset"])
 }

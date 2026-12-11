@@ -770,12 +770,6 @@ func (r *Runner) planRelease(ctx context.Context, st *nsState, rel *release, cha
 		if len(from) > 0 {
 			rep.Warnings = append(rep.Warnings, "takes values from spec.valuesFrom, which this command does not read: platformTools reads spec.values only")
 		}
-		if reason := agents.PlatformToolsOverLimit(values); reason != "" {
-			// The 4.x chart would refuse the release: hold it, and with it
-			// its chart source, until its list fits.
-			rep.Action, rep.Reason = ActionFailed, reason+"; the release is left as it is"
-			return rep
-		}
 	}
 	if w := movedToolsUnread(r.opts.MovedConnectors, r.hop.to != 3); len(from) > 0 && w != "" {
 		// The 2.x -> 3.x path writes no such release; the other paths
@@ -807,6 +801,17 @@ func (r *Runner) planRelease(ctx context.Context, st *nsState, rel *release, cha
 	if err := renameMovedTools(rewritten, r.opts.MovedConnectors, changes); err != nil {
 		rep.Action, rep.Reason = ActionFailed, err.Error()
 		return rep
+	}
+	if to == 4 {
+		// The 4.x chart would refuse a list that is over muster's limits once
+		// the platform's preset is composed in: hold the release, and with it
+		// its chart source, until its list fits. Checked after every selector
+		// rewrite, so a renamed connector counts with its new name.
+		if reason := agents.PlatformToolsOverLimit(rewritten); reason != "" {
+			rep.Changes = nilIfEmpty(changes)
+			rep.Action, rep.Reason = ActionFailed, reason+"; the release is left as it is"
+			return rep
+		}
 	}
 	rel.values, rel.rewritten = values, rewritten
 	rewrittenHR := &unstructured.Unstructured{Object: runtime.DeepCopyJSON(rel.obj.Object)}
