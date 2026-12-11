@@ -491,7 +491,7 @@ func (s *Service) liveGrants(ctx context.Context, tool string, agent approvalgra
 // release's current generation) and whether the chart takes approval
 // settings. A store that cannot be read leaves the grants out, logged: the
 // listing is not refused for it.
-func (s *Service) attachGrants(ctx context.Context, namespace string, list []Agent, syncPending bool) {
+func (s *Service) attachGrants(ctx context.Context, namespace string, list []Agent, resendPendingSessionSync bool) {
 	// Settings are reported as taken only where the chart takes them and
 	// this installation binds them to sessions.
 	sends := s.sendsApproval()
@@ -540,7 +540,7 @@ func (s *Service) attachGrants(ctx context.Context, namespace string, list []Age
 	if len(list) == 1 {
 		live = map[string]bool{list[0].releaseUID: true}
 	}
-	if syncPending {
+	if resendPendingSessionSync {
 		s.resendPendingIn(ctx, "read", records, live)
 	}
 	for i := range list {
@@ -560,7 +560,7 @@ func (s *Service) attachGrants(ctx context.Context, namespace string, list []Age
 // follow the values the save wrote (after) and who saved them; a save to git
 // keeps none. The result carries the grants left and the ones dropped.
 func (s *Service) settleSave(ctx context.Context, st *site, upd Update, hr *unstructured.Unstructured, after map[string]any, res *UpdateResult, commit bool) error {
-	kept, dropped, sync, err := s.settleGrants(ctx, grantsForUpdate(st, upd, hr, after, commit))
+	kept, dropped, sync, err := s.settleGrants(ctx, grantSaveForUpdate(st, upd, hr, after, commit))
 	if err != nil {
 		return fmt.Errorf("the agent was saved, but its approval grants could not be settled: %w", err)
 	}
@@ -568,7 +568,7 @@ func (s *Service) settleSave(ctx context.Context, st *site, upd Update, hr *unst
 	return nil
 }
 
-func grantsForUpdate(st *site, upd Update, hr *unstructured.Unstructured, after map[string]any, commit bool) grantSave {
+func grantSaveForUpdate(st *site, upd Update, hr *unstructured.Unstructured, after map[string]any, commit bool) grantSave {
 	list, def := toolListFromValues(after)
 	return grantSave{
 		tool:       upd.tool,

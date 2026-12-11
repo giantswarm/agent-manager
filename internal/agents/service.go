@@ -688,15 +688,15 @@ func (s *Service) Get(ctx context.Context, loc Location, name string) (*Agent, e
 }
 
 // get reads an agent for a write, which needs its HelmRelease.
-func (s *Service) get(ctx context.Context, st *site, name string, syncPending bool) (*Agent, error) {
+func (s *Service) get(ctx context.Context, st *site, name string, resendPendingSessionSync bool) (*Agent, error) {
 	obj, hr, err := s.agentObjects(ctx, st, name)
 	if err != nil {
 		return nil, err
 	}
-	return s.agentOf(ctx, st, name, obj, hr, "", syncPending)
+	return s.agentOf(ctx, st, name, obj, hr, "", resendPendingSessionSync)
 }
 
-func (s *Service) agentOf(ctx context.Context, st *site, name string, obj, hr *unstructured.Unstructured, withheld string, syncPending bool) (*Agent, error) {
+func (s *Service) agentOf(ctx context.Context, st *site, name string, obj, hr *unstructured.Unstructured, withheld string, resendPendingSessionSync bool) (*Agent, error) {
 	var a Agent
 	if obj != nil {
 		server, err := s.getMCPServer(ctx, st.agent, st.ns(), name)
@@ -715,7 +715,7 @@ func (s *Service) agentOf(ctx context.Context, st *site, name string, obj, hr *u
 		withholdRelease(&a, withheld)
 	}
 	list := []Agent{a}
-	s.attachGrants(ctx, st.ns(), list, syncPending)
+	s.attachGrants(ctx, st.ns(), list, resendPendingSessionSync)
 	a = list[0]
 	s.markToolsetBound(&a)
 	s.effectiveDefaultToolchains(&a)
@@ -1207,10 +1207,10 @@ func (s *Service) leaveCoding(ctx context.Context, st *site, upd Update, before,
 // and checks it the same way, so a dry run for mode commit answers as the
 // commit would.
 func (s *Service) ValidateCreate(ctx context.Context, spec Spec) (*ValidateResult, error) {
-	return s.ValidateCreateApproval(ctx, spec, nil)
+	return s.ValidateCreateWithApproval(ctx, spec, nil)
 }
 
-func (s *Service) ValidateCreateApproval(ctx context.Context, spec Spec, approval *ApprovalChange) (*ValidateResult, error) {
+func (s *Service) ValidateCreateWithApproval(ctx context.Context, spec Spec, approval *ApprovalChange) (*ValidateResult, error) {
 	if err := rejectRemoved(spec.removed()...); err != nil {
 		return nil, err
 	}
@@ -1343,7 +1343,7 @@ func (s *Service) ValidateCreateApproval(ctx context.Context, spec Spec, approva
 	res.SchemaVersion, res.SchemaSource = check.schema.Version, check.schema.Source
 	res.Manifests = st.manifests(spec.Name, values)
 	if approval != nil && len(res.Errors) == 0 {
-		err := s.checkCreateApproval(ctx, st, spec, *approval, values, mode)
+		err := s.validateApprovalForProposedAgent(ctx, st, spec, *approval, values, mode)
 		if err != nil {
 			if !isDomainError(err) && !errorsIs(err, ErrForbidden) {
 				return nil, err
@@ -1358,10 +1358,10 @@ func (s *Service) ValidateCreateApproval(ctx context.Context, spec Spec, approva
 	return res, nil
 }
 
-func (s *Service) checkCreateApproval(ctx context.Context, st *site, spec Spec, change ApprovalChange, values map[string]any, mode string) error {
+func (s *Service) validateApprovalForProposedAgent(ctx context.Context, st *site, spec Spec, change ApprovalChange, values map[string]any, mode string) error {
 	hr := st.helmRelease(spec.Name, values)
 	input := SetApproval{Location: spec.Location, Name: spec.Name, Settings: change.Settings, Default: change.Default, WriteOptions: spec.WriteOptions}
-	proposed, err := s.approvalUpdate(ctx, input, hr, spec.Tools, spec.Default, mode)
+	proposed, err := s.prepareApprovalUpdate(ctx, input, hr, spec.Tools, spec.Default, mode)
 	if err != nil {
 		return err
 	}
@@ -1595,12 +1595,12 @@ func (s *Service) validateUpdate(ctx context.Context, upd Update, approval *Appr
 	var updateSave *grantSave
 	if approval != nil && len(res.Errors) == 0 {
 		if upd.hasValueFields() {
-			save := grantsForUpdate(st, upd, hr, values, upd.Mode == ModeCommit)
+			save := grantSaveForUpdate(st, upd, hr, values, upd.Mode == ModeCommit)
 			updateSave = &save
 		}
 		list, def := toolListFromValues(values)
 		change := SetApproval{Location: upd.Location, Name: upd.Name, Settings: approval.Settings, Default: approval.Default, WriteOptions: upd.WriteOptions}
-		proposed, err := s.approvalUpdate(ctx, change, hr, list, def, upd.Mode)
+		proposed, err := s.prepareApprovalUpdate(ctx, change, hr, list, def, upd.Mode)
 		if err == nil && upd.Mode == ModeApply {
 			err = s.requireHelmReleaseUpdate(ctx, st, hr)
 		}
@@ -1628,7 +1628,7 @@ func (s *Service) validateUpdate(ctx context.Context, upd Update, approval *Appr
 	res.Manifests = st.manifests(upd.Name, values)
 	res.Valid = len(res.Errors) == 0
 	if res.Valid {
-		save := grantsForUpdate(st, upd, hr, values, upd.Mode == ModeCommit)
+		save := grantSaveForUpdate(st, upd, hr, values, upd.Mode == ModeCommit)
 		_, res.Dropped, err = s.previewGrants(ctx, save, updateSave)
 		if err != nil {
 			return nil, err
@@ -2211,7 +2211,7 @@ func (s *Service) update(ctx context.Context, st *site, upd Update) (*UpdateResu
 	res := &UpdateResult{Before: before, After: after, Changed: changed, RequestedBy: RequestedBy(ctx), WriteOutcome: WriteOutcome{Mode: upd.Mode, DryRun: upd.DryRun}}
 	res.Manifests = st.manifests(upd.Name, after)
 	if upd.DryRun {
-		res.Grants, res.Dropped, err = s.previewGrants(ctx, grantsForUpdate(st, upd, hr, after, upd.Mode == ModeCommit), nil)
+		res.Grants, res.Dropped, err = s.previewGrants(ctx, grantSaveForUpdate(st, upd, hr, after, upd.Mode == ModeCommit), nil)
 		if err != nil {
 			return nil, err
 		}

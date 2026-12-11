@@ -5,12 +5,26 @@ import (
 	"strconv"
 	"testing"
 
+	"github.com/santhosh-tekuri/jsonschema/v6"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"sigs.k8s.io/yaml"
 
 	contract "github.com/giantswarm/agent-manager/api"
 )
+
+func TestValidateRequestSchema(t *testing.T) {
+	var document map[string]any
+	require.NoError(t, yaml.Unmarshal(contract.OpenAPI, &document))
+	compiler := jsonschema.NewCompiler()
+	require.NoError(t, compiler.AddResource("openapi.json", document))
+	request, err := compiler.Compile("openapi.json#/paths/~1api~1v1~1agents~1validate/post/requestBody/content/application~1json/schema")
+	require.NoError(t, err)
+	require.NoError(t, request.Validate(map[string]any{"name": "sre"}))
+	require.NoError(t, request.Validate(map[string]any{"name": "sre", "update": true, "default": "", "tags": []any{}}))
+	require.Error(t, request.Validate(map[string]any{"update": true}))
+	require.Error(t, request.Validate(map[string]any{"name": "sre", "update": true, "default": "unknown"}))
+}
 
 type contractOperation struct {
 	OperationID string                    `json:"operationId"`

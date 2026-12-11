@@ -99,8 +99,9 @@ never part of the agent's values, so a value written past agent-manager
   For either a create or an edit with a subsequent approval write, require
   both `valid: true` and `approvalChecked: true`. The latter confirms the
   proposed approval passed the caller's checks, including permission to update
-  the HelmRelease in apply mode. An edit reports grants dropped during either
-  write, including a grant renewed later for future sessions.
+  the HelmRelease in apply mode. An edit preview reports the grants either
+  write would drop, including a grant renewed later for future sessions. These
+  grants govern the agent's tool calls. Connector OAuth credentials are separate.
 - **Saving**: every live save keeps a grant only while its entry is `Allow` and
   the saver is admin of its connector, and re-records it. A call muster marks
   as an agent's (`X-Muster-Caller-Kind: agent`) keeps none; on

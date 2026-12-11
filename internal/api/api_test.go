@@ -257,6 +257,8 @@ func TestRESTLifecycle(t *testing.T) {
 	})
 	require.Equal(t, http.StatusBadRequest, code, body)
 	require.Contains(t, errorMessage(body), "pass tools or the deprecated toolset")
+	code, body = do(t, mux, http.MethodPost, Prefix+"/agents/validate", map[string]any{"name": "sre", "update": true, "default": ""})
+	require.Equal(t, http.StatusOK, code, body)
 	// The dry run takes mode and checks it as the write does.
 	code, body = do(t, mux, http.MethodPost, Prefix+"/agents/validate", map[string]any{"name": "sre", "update": true, "description": "helps", "mode": "push"})
 	assert.Equal(t, http.StatusBadRequest, code, body)

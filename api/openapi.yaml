@@ -274,23 +274,31 @@ paths:
         content:
           application/json:
             schema:
-              allOf:
-                - $ref: "#/components/schemas/Spec"
-                - type: object
+              type: object
+              required: [name]
+              properties:
+                name: { $ref: "#/components/schemas/Spec/properties/name" }
+                namespace: { $ref: "#/components/schemas/Spec/properties/namespace" }
+                organization: { $ref: "#/components/schemas/Spec/properties/organization" }
+                cluster: { $ref: "#/components/schemas/Spec/properties/cluster" }
+                update: { type: boolean, default: false, description: Validate an edit of the named agent }
+                approval:
+                  type: object
+                  description: Preview the approval write on the proposed tool list.
+                  additionalProperties: false
                   properties:
-                    update: { type: boolean, description: Validate as an update of the existing agent }
-                    expectedGeneration: { type: integer, description: "With update, return a conflict if the HelmRelease generation has changed" }
-                    approval:
+                    settings:
                       type: object
-                      description: Preview the approval write on the proposed tool list.
-                      additionalProperties: false
-                      properties:
-                        settings:
-                          type: object
-                          additionalProperties: { type: string, enum: [Allow, Ask, Block, ""] }
-                        default: { type: string, enum: [Allow, Ask, Block, ""] }
-                    force: { type: boolean, description: With update, validate a change to a suspended release anyway; a GitOps-owned one is never written live }
-                    refreshSkills: { type: boolean, description: With update, re-pin every git skill to its default-branch head }
+                      additionalProperties: { type: string, enum: [Allow, Ask, Block, ""] }
+                    default: { type: string, enum: [Allow, Ask, Block, ""] }
+              oneOf:
+                - $ref: "#/components/schemas/Spec"
+                  properties:
+                    update: { const: false }
+                - $ref: "#/components/schemas/Update"
+                  required: [update]
+                  properties:
+                    update: { const: true }
       responses:
         "200":
           description: the verdict (valid may be false)

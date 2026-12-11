@@ -1347,7 +1347,7 @@ settings names entries of the agent's tools ({"tool:x": "Allow"}; "" removes a s
     },
     "expectedGeneration": {
       "description": "The generation get_agent reported: the write is refused with conflict when the agent changed since (omit to write regardless)",
-      "type": "number"
+      "type": "integer"
     },
     "force": {
       "description": "Write even when the HelmRelease is suspended (default false)",
@@ -1810,7 +1810,7 @@ Change what an agent is: name, description, prompt, model, tags, labels, annotat
     },
     "expectedGeneration": {
       "description": "The generation get_agent reported: the write is refused with conflict when the agent changed since (omit to write regardless)",
-      "type": "number"
+      "type": "integer"
     },
     "force": {
       "description": "Write even when the HelmRelease is suspended (default false). A GitOps-owned release is never written live: use mode commit",
@@ -1941,7 +1941,7 @@ Only fields passed change; a list replaces the whole value. Presets: preset:read
     },
     "expectedGeneration": {
       "description": "The generation get_agent reported: the write is refused with conflict when the agent changed since (omit to write regardless)",
-      "type": "number"
+      "type": "integer"
     },
     "force": {
       "description": "Write even when the HelmRelease is suspended (default false). A GitOps-owned release is never written live: use mode commit",
@@ -2290,7 +2290,7 @@ Checks the name, modelConfig (omitted: the default), egressPolicyRefs, connector
     },
     "expectedGeneration": {
       "description": "The generation get_agent reported: the write is refused with conflict when the agent changed since (omit to write regardless)",
-      "type": "number"
+      "type": "integer"
     },
     "force": {
       "description": "With update: validate a change to a suspended HelmRelease anyway (default false). A GitOps-owned release is never written live: use mode commit",

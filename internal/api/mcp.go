@@ -411,7 +411,7 @@ func NewMCPServer(svc *agents.Service, version string, opts ...Option) *mcpserve
 		mcp.WithOpenWorldHintAnnotation(true),
 	), t.createAgent)
 
-	expectedGenProp := mcp.WithNumber(argExpectedGen, mcp.Description("The generation get_agent reported: the write is refused with conflict when the agent changed since (omit to write regardless)"))
+	expectedGenProp := mcp.WithInteger(argExpectedGen, mcp.Description("The generation get_agent reported: the write is refused with conflict when the agent changed since (omit to write regardless)"))
 	addStrict(s, mcp.NewTool(ToolUpdateAgent,
 		tooldescmcpgo.Describe("Change what an agent is: name, description, prompt, model, tags, labels, annotations; only fields passed change.",
 			"\"\" clears a text field to the chart default; tags, labels, annotations replace the whole value. Reach changes with update_agent_access, approval settings with set_agent_approval. Returns values before and after. A suspended release needs force; GitOps-owned mode commit; platform is refused. Saving drops approval grants of connectors you are not connector admin of."),
@@ -1040,7 +1040,7 @@ func (t *tools) validateAgent(ctx context.Context, req mcp.CallToolRequest) (*mc
 			return errResult(fmt.Errorf("%w: %v", agents.ErrInvalid, err)), nil
 		}
 		preview.Location = loc
-		res, err = t.svc.ValidateCreateApproval(ctx, preview.Spec, preview.Approval)
+		res, err = t.svc.ValidateCreateWithApproval(ctx, preview.Spec, preview.Approval)
 	}
 	if err != nil {
 		return errResult(err), nil

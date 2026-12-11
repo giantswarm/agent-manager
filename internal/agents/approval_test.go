@@ -360,14 +360,14 @@ func TestCreatePreviewChecksTheProposedExceptionBeforeCreating(t *testing.T) {
 	ctx := dana(t)
 	spec := Spec{Name: "new-reviewer", ModelConfig: "default-model-config", Tools: ToolList{{Selector: "tool:x_github_merge_pull_request"}}}
 	change := &ApprovalChange{Settings: map[string]string{"tool:x_github_merge_pull_request": SettingAllow}}
-	preview, err := a.svc.ValidateCreateApproval(ctx, spec, change)
+	preview, err := a.svc.ValidateCreateWithApproval(ctx, spec, change)
 	require.NoError(t, err)
 	require.False(t, preview.Valid)
 	require.False(t, preview.ApprovalChecked)
 	require.Len(t, preview.Refused, 1)
 	require.Contains(t, preview.Refused[0], "needs a connector admin")
 	a.admins["muster"] = true
-	preview, err = a.svc.ValidateCreateApproval(ctx, spec, change)
+	preview, err = a.svc.ValidateCreateWithApproval(ctx, spec, change)
 	require.NoError(t, err)
 	require.True(t, preview.Valid, "%v", preview.Errors)
 	require.True(t, preview.ApprovalChecked)
@@ -382,7 +382,7 @@ func TestCreatePreviewChecksTheProposedExceptionBeforeCreating(t *testing.T) {
 		review.Status.Allowed = false
 		return true, review, nil
 	})
-	preview, err = a.svc.ValidateCreateApproval(ctx, spec, change)
+	preview, err = a.svc.ValidateCreateWithApproval(ctx, spec, change)
 	require.NoError(t, err)
 	require.False(t, preview.Valid)
 	require.False(t, preview.ApprovalChecked)

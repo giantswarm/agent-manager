@@ -232,7 +232,7 @@ func (h *REST) validateAgent(w http.ResponseWriter, r *http.Request) {
 	if req.update != nil {
 		res, err = h.svc.ValidateUpdateAs(r.Context(), ToolUpdateAgent, *req.update, req.approval)
 	} else {
-		res, err = h.svc.ValidateCreateApproval(r.Context(), req.spec, req.approval)
+		res, err = h.svc.ValidateCreateWithApproval(r.Context(), req.spec, req.approval)
 	}
 	if err != nil {
 		h.writeError(w, err)
