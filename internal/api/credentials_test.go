@@ -205,6 +205,7 @@ func TestAMissingCredentialIsAURLElicitation(t *testing.T) {
 			operation := fixture.credentials.pending(t)
 			require.Equal(t, operation.status.URL, elicitation["url"])
 			if modern {
+				require.Contains(t, response["result"].(map[string]any)["inputRequests"], credentialInputPrefix+operation.status.ID)
 				require.NotContains(t, elicitation, "elicitationId", "2026-07-28 removed elicitationId from URL mode params")
 			} else {
 				require.NotEmpty(t, elicitation["elicitationId"])
@@ -425,10 +426,10 @@ func outputSchema(t *testing.T, fixture *orgFixture, name string) *jsonschema.Sc
 // pendingInput is the URL elicitation a credential write waits on, as a
 // 2026-07-28 client that declares URL elicitation receives it.
 type pendingInput struct {
-	Key     string
-	ID      string
-	URL     string
-	Message string
+	Key         string
+	OperationID string
+	URL         string
+	Message     string
 }
 
 // pendingCall calls tool with arguments as a client that declares URL
@@ -460,7 +461,7 @@ func pendingOf(t *testing.T, text string) pendingInput {
 	for key, request := range result.InputRequests {
 		require.Equal(t, "url", request.Params.Mode, text)
 		require.True(t, strings.HasPrefix(key, credentialInputPrefix), key)
-		return pendingInput{Key: key, ID: strings.TrimPrefix(key, credentialInputPrefix), URL: request.Params.URL, Message: request.Params.Message}
+		return pendingInput{Key: key, OperationID: strings.TrimPrefix(key, credentialInputPrefix), URL: request.Params.URL, Message: request.Params.Message}
 	}
 	return pendingInput{}
 }

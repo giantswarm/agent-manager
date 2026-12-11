@@ -47,7 +47,7 @@ func (t *orgTools) runWrite(fn func(context.Context, mcp.CallToolRequest) (*orga
 		if value, present := req.GetArguments()[argRequestID]; present {
 			requestID, valid := value.(string)
 			if !valid || requestID == "" || len(requestID) > 128 {
-				return errResult(errCredentialBody), nil
+				return errResult(errInvalidCredentialRequest), nil
 			}
 			resourceArguments := maps.Clone(req.GetArguments())
 			delete(resourceArguments, argRequestID)
@@ -70,7 +70,7 @@ func (t *orgTools) runWrite(fn func(context.Context, mcp.CallToolRequest) (*orga
 		}
 		arguments, err := json.Marshal(req.Params.Arguments)
 		if err != nil {
-			return errResult(errCredentialBody), nil
+			return errResult(errInvalidCredentialRequest), nil
 		}
 		clientID := ""
 		if user != nil {
@@ -81,7 +81,7 @@ func (t *orgTools) runWrite(fn func(context.Context, mcp.CallToolRequest) (*orga
 		if err != nil {
 			return errResult(err), nil
 		}
-		pending := waitingElicitation(res)
+		pending := pendingCredentialInputPage(res)
 		if pending == nil || res.DryRun {
 			return structuredResult(res)
 		}
@@ -90,7 +90,7 @@ func (t *orgTools) runWrite(fn func(context.Context, mcp.CallToolRequest) (*orga
 		}
 		// An accepted elicitation whose value is still pending is asked again:
 		// accept means the person agreed to open the page, not that they saved.
-		answered, err := t.elicitor.Elicit(ctx, req, user, urlelicitation.URLParams{Key: credentialInputPrefix + pending.ElicitationID, Message: pending.Message, URL: pending.URL}, nil)
+		answered, err := t.elicitor.Elicit(ctx, req, user, urlelicitation.URLParams{Key: credentialInputPrefix + pending.OperationID, Message: pending.Message, URL: pending.URL}, nil)
 		if err != nil {
 			if _, required := errors.AsType[mcp.URLElicitationRequiredError](err); required {
 				return nil, err
@@ -106,12 +106,10 @@ func (t *orgTools) runWrite(fn func(context.Context, mcp.CallToolRequest) (*orga
 	}
 }
 
-// waitingElicitation is the first elicitation res waits on, nil when it
-// waits on none.
-func waitingElicitation(res *organizations.ResourceResult) *organizations.Elicitation {
+func pendingCredentialInputPage(res *organizations.ResourceResult) *organizations.CredentialInputPage {
 	for _, c := range res.Credentials {
 		if c.NeedsInput() {
-			return c.Elicitation
+			return c.InputPage
 		}
 	}
 	return nil
@@ -128,7 +126,7 @@ func structuredResult(res *organizations.ResourceResult) (*mcp.CallToolResult, e
 }
 
 var (
-	errCredentialBody        = fmt.Errorf("%w: invalid credential request", agents.ErrInvalid)
-	errNoURLElicitor         = fmt.Errorf("%w: no requestState key is configured to ask for the credential's page; set oauth.encryptionKey", agents.ErrUnsupported)
-	errCredentialElicitation = errors.New("the credential's page cannot be offered")
+	errInvalidCredentialRequest = fmt.Errorf("%w: invalid credential request", agents.ErrInvalid)
+	errNoURLElicitor            = fmt.Errorf("%w: no requestState key is configured to ask for the credential's page; set oauth.encryptionKey", agents.ErrUnsupported)
+	errCredentialElicitation    = errors.New("the credential's page cannot be offered")
 )

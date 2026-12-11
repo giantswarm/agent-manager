@@ -439,14 +439,14 @@ func (s *Service) openCredential(ctx context.Context, w *contentWriter, credenti
 }
 
 // credentialPending reports whether the person has yet to save status's
-// operation, giving credential its elicitation; an operation that ended
+// operation, giving the credential its input page; an operation that ended
 // without a save is the error.
 func credentialPending(status client.Status, result *ResourceResult, credential *Credential) (bool, error) {
 	switch operationOutcome(status) {
 	case outcomeComplete:
 		return false, nil
 	case outcomeOpen:
-		credential.Elicitation = &Elicitation{Mode: ElicitationModeURL, ElicitationID: status.ID, URL: status.URL, Message: elicitationMessage(result, *credential)}
+		credential.InputPage = &CredentialInputPage{Mode: ElicitationModeURL, OperationID: status.ID, URL: status.URL, Message: credentialInputMessage(result, *credential)}
 		credential.Next = credentialNext(*credential, status.URL)
 		return true, nil
 	case outcomeDenied:
@@ -620,9 +620,7 @@ func credentialAPIError(err error) error {
 	return fmt.Errorf("credential-api is unavailable: %w", refusal)
 }
 
-// elicitationMessage is the message of credential's elicitation: what the
-// person does on credential-api's page for the write of result.
-func elicitationMessage(result *ResourceResult, credential Credential) string {
+func credentialInputMessage(result *ResourceResult, credential Credential) string {
 	if result.Kind == KindCredential {
 		return fmt.Sprintf("Enter a new value of credential %s on credential-api's page, which lists every object that uses it.", credential.Secret)
 	}

@@ -55,11 +55,11 @@ func TestANewCredentialIsEnteredOnCredentialAPIsPageThenTheObjectIsWritten(t *te
 	require.Equal(t, "string", request.Fields.Properties["apiKey"].Type)
 	require.True(t, request.Fields.Properties["apiKey"].WriteOnly)
 	operation := fixture.credentials.pending(t)
-	require.Equal(t, operation.status.ID, result.ID)
+	require.Equal(t, operation.status.ID, result.OperationID)
 	require.Equal(t, operation.status.URL, result.URL)
 
 	again := prepareModelOperation(t, fixture, nil)
-	require.Equal(t, result.ID, again.ID, "the repeated call finds the same operation")
+	require.Equal(t, result.OperationID, again.OperationID, "the repeated call finds the same operation")
 	require.Len(t, fixture.credentials.operations, 1)
 	require.Nil(t, fixture.get(t, mcGVR, orgNS, "claude"))
 
@@ -67,7 +67,7 @@ func TestANewCredentialIsEnteredOnCredentialAPIsPageThenTheObjectIsWritten(t *te
 	require.Equal(t, newModelCredential, saved.Credentials[0].Secret)
 	require.Equal(t, organizations.CredentialPresent, saved.Credentials[0].State)
 	require.Empty(t, saved.Credentials[0].Next, "a saved credential asks nothing of the person")
-	require.Nil(t, saved.Credentials[0].Elicitation)
+	require.Nil(t, saved.Credentials[0].InputPage)
 	require.Equal(t, newModelCredential, liveAPIKeySecret(t, fixture, orgNS))
 }
 
@@ -99,7 +99,7 @@ func TestANewCredentialInCommitModeLandsInOnePullRequest(t *testing.T) {
 		require.NotContains(t, string(raw), "synthetic-value")
 	}
 	require.Contains(t, commitFiles(t, mustJSON(t, saved)), secretFile)
-	require.Equal(t, operation.status.ID, result.ID)
+	require.Equal(t, operation.status.ID, result.OperationID)
 	require.Nil(t, fixture.get(t, mcGVR, orgNS, "claude"), "nothing live")
 	requireNoSecret(t, fixture, newModelCredential)
 }
@@ -194,7 +194,7 @@ func TestASecondObjectOnAnExistingCredentialAsksNothing(t *testing.T) {
 	require.False(t, result.Pending, text)
 	require.Equal(t, organizations.CredentialPresent, result.Credentials[0].State)
 	require.Empty(t, result.Credentials[0].Next)
-	require.Nil(t, result.Credentials[0].Elicitation)
+	require.Nil(t, result.Credentials[0].InputPage)
 	require.Empty(t, fixture.credentials.opened)
 	gpt := fixture.get(t, mcGVR, orgNS, "gpt")
 	require.NotNil(t, gpt)
@@ -257,7 +257,7 @@ func TestACancelledCredentialOperationWritesNothing(t *testing.T) {
 	require.Contains(t, text, "cancelled")
 	require.Nil(t, fixture.get(t, mcGVR, orgNS, "claude"))
 	next := prepareModelOperation(t, fixture, map[string]any{argRequestID: "second"})
-	require.NotEqual(t, first.ID, next.ID)
+	require.NotEqual(t, first.OperationID, next.OperationID)
 	require.Len(t, fixture.credentials.operations, 2)
 }
 
