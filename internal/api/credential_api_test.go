@@ -67,7 +67,6 @@ func TestANewCredentialIsEnteredOnCredentialAPIsPageThenTheObjectIsWritten(t *te
 	require.Equal(t, newModelCredential, saved.Credentials[0].Secret)
 	require.Equal(t, organizations.CredentialPresent, saved.Credentials[0].State)
 	require.Empty(t, saved.Credentials[0].Next, "a saved credential asks nothing of the person")
-	require.Nil(t, saved.Credentials[0].InputPage)
 	require.Equal(t, newModelCredential, liveAPIKeySecret(t, fixture, orgNS))
 }
 
@@ -194,7 +193,6 @@ func TestASecondObjectOnAnExistingCredentialAsksNothing(t *testing.T) {
 	require.False(t, result.Pending, text)
 	require.Equal(t, organizations.CredentialPresent, result.Credentials[0].State)
 	require.Empty(t, result.Credentials[0].Next)
-	require.Nil(t, result.Credentials[0].InputPage)
 	require.Empty(t, fixture.credentials.opened)
 	gpt := fixture.get(t, mcGVR, orgNS, "gpt")
 	require.NotNil(t, gpt)

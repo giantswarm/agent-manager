@@ -481,6 +481,16 @@ func modelArguments(extra map[string]any) map[string]any {
 	return arguments
 }
 
+func TestCredentialInputPageStaysOutOfResourceJSON(t *testing.T) {
+	credential := organizations.Credential{
+		Secret:    "example",
+		Key:       "token",
+		State:     organizations.CredentialMissing,
+		InputPage: &organizations.CredentialInputPage{OperationID: "operation", URL: "https://example.com/input", Message: "Enter the value"},
+	}
+	require.JSONEq(t, `{"secret":"example","key":"token","state":"missing"}`, mustJSON(t, credential))
+}
+
 func TestCredentialWriteToolsDeclareTheirOutputSchema(t *testing.T) {
 	fixture := newOrgFixture(t)
 	response := rawCall(t, fixture.ctx, fixture.srv, map[string]any{"jsonrpc": "2.0", "id": 1, "method": "tools/list"})
@@ -488,11 +498,17 @@ func TestCredentialWriteToolsDeclareTheirOutputSchema(t *testing.T) {
 	for _, tool := range response["result"].(map[string]any)["tools"].([]any) {
 		tool := tool.(map[string]any)
 		if schema, ok := tool["outputSchema"].(map[string]any); ok {
-			_, hasCredentials := schema["properties"].(map[string]any)["credentials"]
+			credentialList, hasCredentials := schema["properties"].(map[string]any)["credentials"]
+			if hasCredentials {
+				items := credentialList.(map[string]any)["items"].(map[string]any)
+				properties := items["properties"].(map[string]any)
+				require.Contains(t, properties, "state")
+				require.NotContains(t, properties, "elicitation", tool["name"])
+			}
 			declared[tool["name"].(string)] = hasCredentials
 		}
 	}
-	for _, name := range []string{ToolSetOrganizationModel, ToolSetOrganizationConnector, ToolSetOrganizationEgress} {
+	for _, name := range []string{ToolSetOrganizationModel, ToolSetOrganizationConnector, ToolSetOrganizationEgress, ToolReplaceOrganizationCredential} {
 		require.True(t, declared[name], name)
 	}
 }
