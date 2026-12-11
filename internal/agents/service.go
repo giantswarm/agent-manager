@@ -663,7 +663,7 @@ func (s *Service) List(ctx context.Context, loc Location, filter tags.Filter) ([
 		}
 	}
 	def := s.defaultAgentAt(ctx, st)
-	s.attachGrants(ctx, st.ns(), out)
+	s.attachGrants(ctx, st.ns(), out, true)
 	for i := range out {
 		s.markToolsetBound(&out[i])
 		s.effectiveDefaultToolchains(&out[i])
@@ -684,19 +684,19 @@ func (s *Service) Get(ctx context.Context, loc Location, name string) (*Agent, e
 	if err != nil {
 		return nil, err
 	}
-	return s.agentOf(ctx, st, name, obj, hr, withheld)
+	return s.agentOf(ctx, st, name, obj, hr, withheld, true)
 }
 
 // get reads an agent for a write, which needs its HelmRelease.
-func (s *Service) get(ctx context.Context, st *site, name string) (*Agent, error) {
+func (s *Service) get(ctx context.Context, st *site, name string, resendPendingSessionSync bool) (*Agent, error) {
 	obj, hr, err := s.agentObjects(ctx, st, name)
 	if err != nil {
 		return nil, err
 	}
-	return s.agentOf(ctx, st, name, obj, hr, "")
+	return s.agentOf(ctx, st, name, obj, hr, "", resendPendingSessionSync)
 }
 
-func (s *Service) agentOf(ctx context.Context, st *site, name string, obj, hr *unstructured.Unstructured, withheld string) (*Agent, error) {
+func (s *Service) agentOf(ctx context.Context, st *site, name string, obj, hr *unstructured.Unstructured, withheld string, resendPendingSessionSync bool) (*Agent, error) {
 	var a Agent
 	if obj != nil {
 		server, err := s.getMCPServer(ctx, st.agent, st.ns(), name)
@@ -715,7 +715,7 @@ func (s *Service) agentOf(ctx context.Context, st *site, name string, obj, hr *u
 		withholdRelease(&a, withheld)
 	}
 	list := []Agent{a}
-	s.attachGrants(ctx, st.ns(), list)
+	s.attachGrants(ctx, st.ns(), list, resendPendingSessionSync)
 	a = list[0]
 	s.markToolsetBound(&a)
 	s.effectiveDefaultToolchains(&a)
@@ -1207,6 +1207,10 @@ func (s *Service) leaveCoding(ctx context.Context, st *site, upd Update, before,
 // and checks it the same way, so a dry run for mode commit answers as the
 // commit would.
 func (s *Service) ValidateCreate(ctx context.Context, spec Spec) (*ValidateResult, error) {
+	return s.ValidateCreateWithApproval(ctx, spec, nil)
+}
+
+func (s *Service) ValidateCreateWithApproval(ctx context.Context, spec Spec, approval *ApprovalChange) (*ValidateResult, error) {
 	if err := rejectRemoved(spec.removed()...); err != nil {
 		return nil, err
 	}
@@ -1338,8 +1342,54 @@ func (s *Service) ValidateCreate(ctx context.Context, spec Spec) (*ValidateResul
 	res.Notes = append(res.Notes, check.notes...)
 	res.SchemaVersion, res.SchemaSource = check.schema.Version, check.schema.Source
 	res.Manifests = st.manifests(spec.Name, values)
+	if approval != nil && len(res.Errors) == 0 {
+		err := s.validateApprovalForProposedAgent(ctx, st, spec, *approval, values, mode)
+		if err != nil {
+			if !isDomainError(err) && !errorsIs(err, ErrForbidden) {
+				return nil, err
+			}
+			res.Refused = []string{err.Error()}
+			res.addError(err)
+		} else {
+			res.ApprovalChecked = true
+		}
+	}
 	res.Valid = len(res.Errors) == 0
 	return res, nil
+}
+
+func (s *Service) validateApprovalForProposedAgent(ctx context.Context, st *site, spec Spec, change ApprovalChange, values map[string]any, mode string) error {
+	hr := st.helmRelease(spec.Name, values)
+	input := SetApproval{Location: spec.Location, Name: spec.Name, Settings: change.Settings, Default: change.Default, WriteOptions: spec.WriteOptions}
+	proposed, err := s.prepareApprovalUpdate(ctx, input, hr, spec.Tools, spec.Default, mode)
+	if err != nil {
+		return err
+	}
+	if mode == ModeApply {
+		if err := s.requireHelmReleaseUpdate(ctx, st, hr); err != nil {
+			return err
+		}
+	}
+	after := runtime.DeepCopyJSON(values)
+	takes, version := s.sourceTakesTools(ctx, st)
+	if err := setToolListValues(after, *proposed.Tools, *proposed.Default, takes, version, s.sendsApproval()); err != nil {
+		return err
+	}
+	return s.requireValidValues(ctx, st, spec.Name, after)
+}
+
+func (s *Service) requireHelmReleaseUpdate(ctx context.Context, st *site, hr *unstructured.Unstructured) error {
+	access := s.createAccess(hr.GetNamespace())
+	access.Verb, access.Name = verbUpdate, hr.GetName()
+	review := &authorizationv1.SelfSubjectAccessReview{Spec: authorizationv1.SelfSubjectAccessReviewSpec{ResourceAttributes: access}}
+	answer, err := st.fluxClient.Typed().AuthorizationV1().SelfSubjectAccessReviews().Create(ctx, review, metav1.CreateOptions{})
+	if err != nil {
+		return wrapKube(err, "review update access to HelmRelease")
+	}
+	if !answer.Status.Allowed {
+		return forbiddenf("saving approval settings requires update access to HelmRelease %s/%s", hr.GetNamespace(), hr.GetName())
+	}
+	return nil
 }
 
 // requireCreate fails with forbidden unless the caller may create a
@@ -1489,6 +1539,10 @@ func (s *Service) requireTargetMuster(st *site) error {
 // and so are the values of that file, which the write starts from in mode
 // commit: this validates the change on the live release's values.
 func (s *Service) ValidateUpdate(ctx context.Context, upd Update) (*ValidateResult, error) {
+	return s.validateUpdate(ctx, upd, nil)
+}
+
+func (s *Service) validateUpdate(ctx context.Context, upd Update, approval *ApprovalChange) (*ValidateResult, error) {
 	if err := rejectRemoved(upd.removed()...); err != nil {
 		return nil, err
 	}
@@ -1538,6 +1592,32 @@ func (s *Service) ValidateUpdate(ctx context.Context, upd Update) (*ValidateResu
 			res.addError(e)
 		}
 	}
+	var updateSave *grantSave
+	if approval != nil && len(res.Errors) == 0 {
+		if upd.hasValueFields() {
+			save := grantSaveForUpdate(st, upd, hr, values, upd.Mode == ModeCommit)
+			updateSave = &save
+		}
+		list, def := toolListFromValues(values)
+		change := SetApproval{Location: upd.Location, Name: upd.Name, Settings: approval.Settings, Default: approval.Default, WriteOptions: upd.WriteOptions}
+		proposed, err := s.prepareApprovalUpdate(ctx, change, hr, list, def, upd.Mode)
+		if err == nil && upd.Mode == ModeApply {
+			err = s.requireHelmReleaseUpdate(ctx, st, hr)
+		}
+		if err == nil {
+			takes, version := s.releaseTakesTools(ctx, hr, values)
+			err = setToolListValues(values, *proposed.Tools, *proposed.Default, takes, version, s.sendsApproval())
+		}
+		if err != nil {
+			if !isDomainError(err) && !errorsIs(err, ErrForbidden) {
+				return nil, err
+			}
+			res.Refused = []string{err.Error()}
+			res.addError(err)
+		}
+		res.ApprovalChecked = err == nil
+		upd.granted = proposed.granted
+	}
 	check, err := s.checkValues(ctx, st, upd.Name, values)
 	if err != nil {
 		return nil, err
@@ -1547,6 +1627,13 @@ func (s *Service) ValidateUpdate(ctx context.Context, upd Update) (*ValidateResu
 	res.SchemaVersion, res.SchemaSource = check.schema.Version, check.schema.Source
 	res.Manifests = st.manifests(upd.Name, values)
 	res.Valid = len(res.Errors) == 0
+	if res.Valid {
+		save := grantSaveForUpdate(st, upd, hr, values, upd.Mode == ModeCommit)
+		_, res.Dropped, err = s.previewGrants(ctx, save, updateSave)
+		if err != nil {
+			return nil, err
+		}
+	}
 	return res, nil
 }
 
@@ -1709,7 +1796,7 @@ func (s *Service) Create(ctx context.Context, spec Spec) (*CreateResult, error) 
 	agent := Agent{Name: spec.Name, Namespace: ns, Target: spec.Target, Managed: ManagedHelmRelease}
 	applyHelmRelease(&agent, created, s.ownership(ctx, st, created), s.cfg.Tags)
 	attached := []Agent{agent}
-	s.attachGrants(ctx, ns, attached)
+	s.attachGrants(ctx, ns, attached, !spec.DryRun)
 	res.Agent = attached[0]
 	if status, err := s.status(ctx, st, spec.Name); err == nil {
 		res.Status = status
@@ -2123,11 +2210,17 @@ func (s *Service) update(ctx context.Context, st *site, upd Update) (*UpdateResu
 	}
 	res := &UpdateResult{Before: before, After: after, Changed: changed, RequestedBy: RequestedBy(ctx), WriteOutcome: WriteOutcome{Mode: upd.Mode, DryRun: upd.DryRun}}
 	res.Manifests = st.manifests(upd.Name, after)
+	if upd.DryRun {
+		res.Grants, res.Dropped, err = s.previewGrants(ctx, grantSaveForUpdate(st, upd, hr, after, upd.Mode == ModeCommit), nil)
+		if err != nil {
+			return nil, err
+		}
+	}
 	if upd.Mode == ModeCommit {
 		return s.updateCommit(ctx, st, upd, hr, c, file, res)
 	}
 	if upd.DryRun {
-		agent, err := s.get(ctx, st, upd.Name)
+		agent, err := s.get(ctx, st, upd.Name, !upd.DryRun)
 		if err != nil {
 			return nil, err
 		}
@@ -2135,11 +2228,15 @@ func (s *Service) update(ctx context.Context, st *site, upd Update) (*UpdateResu
 		return res, nil
 	}
 	if len(changed) == 0 {
-		// Still a save: the grants follow who saved it.
+		if s.cfg.Grants != nil {
+			if err := s.requireHelmReleaseUpdate(ctx, st, hr); err != nil {
+				return nil, err
+			}
+		}
 		if err := s.settleSave(ctx, st, upd, hr, after, res, false); err != nil {
 			return nil, err
 		}
-		agent, err := s.get(ctx, st, upd.Name)
+		agent, err := s.get(ctx, st, upd.Name, !upd.DryRun)
 		if err != nil {
 			return nil, err
 		}
@@ -2161,7 +2258,7 @@ func (s *Service) update(ctx context.Context, st *site, upd Update) (*UpdateResu
 	if err := s.settleSave(ctx, st, upd, updated, after, res, false); err != nil {
 		return nil, err
 	}
-	agent, err := s.get(ctx, st, upd.Name)
+	agent, err := s.get(ctx, st, upd.Name, !upd.DryRun)
 	if err != nil {
 		agent = &Agent{Name: upd.Name, Namespace: ns, Target: st.loc.Target, Managed: ManagedHelmRelease}
 		applyHelmRelease(agent, updated, s.ownership(ctx, st, updated), s.cfg.Tags)
@@ -2188,7 +2285,7 @@ func (s *Service) updateCommit(ctx context.Context, st *site, upd Update, hr *un
 			return nil, err
 		}
 	}
-	agent, err := s.get(ctx, st, upd.Name)
+	agent, err := s.get(ctx, st, upd.Name, !upd.DryRun)
 	if err != nil {
 		return nil, err
 	}
