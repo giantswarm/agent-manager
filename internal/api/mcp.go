@@ -217,6 +217,7 @@ func NewMCPServer(svc *agents.Service, version string, opts ...Option) *mcpserve
 	// The principal gate refuses a principal's call before any other
 	// middleware works on it; the telemetry around it counts refusals too.
 	middleware := []mcpserver.ServerOption{
+		mcpserver.WithToolFilter(validationOutputSchemaForProtocol),
 		mcpserver.WithToolHandlerMiddleware(genAIToolName),
 		mcpserver.WithToolHandlerMiddleware(toolDuration(otel.Meter(tracerName))),
 		mcpserver.WithToolHandlerMiddleware(principalGate(o.principalTools, log)),
@@ -274,7 +275,7 @@ func NewMCPServer(svc *agents.Service, version string, opts ...Option) *mcpserve
 	toolsDesc := "Tool list: " + toolsShape + ". Unlisted tools are invisible; strictest setting wins"
 	toolsProp := mcp.WithArray(argTools, mcp.Description(toolsDesc), mcp.Items(toolEntry), mcp.MaxItems(agents.MaxToolEntries))
 	toolsReplaceProp := mcp.WithArray(argTools, mcp.Description("Replaces the tool list: "+toolsShape+"; [] is refused (preset:none)"), mcp.Items(toolEntry), mcp.MaxItems(agents.MaxToolEntries))
-	defaultProp := mcp.WithString(argDefault, mcp.Enum(agents.SettingAsk, agents.SettingBlock), mcp.Description("Setting of every listed tool without its own"))
+	defaultProp := mcp.WithString(argDefault, mcp.Enum(agents.SettingAsk, agents.SettingBlock, ""), mcp.Description("Setting of every listed tool without its own. An empty string selects no default."))
 	deprecatedToolset := "Deprecated, use tools. "
 	toolsetProp := mcp.WithArray(argToolset, slices.Concat(toolsetOptions, []mcp.PropertyOption{mcp.Description(deprecatedToolset + "Selectors without settings; preset:none: no tools")})...)
 	toolsetReplaceProp := mcp.WithArray(argToolset, slices.Concat(toolsetOptions, []mcp.PropertyOption{mcp.Description(deprecatedToolset + "Replaces the tool list with selectors without settings; [] is refused (preset:none)")})...)
@@ -415,7 +416,7 @@ func NewMCPServer(svc *agents.Service, version string, opts ...Option) *mcpserve
 		mcp.WithOpenWorldHintAnnotation(true),
 	), t.createAgent)
 
-	expectedGenProp := mcp.WithNumber(argExpectedGen, mcp.Description("The generation get_agent reported: the write is refused with conflict when the agent changed since (omit to write regardless)"))
+	expectedGenProp := mcp.WithInteger(argExpectedGen, mcp.Description("The generation get_agent reported: the write is refused with conflict when the agent changed since (omit to write regardless)"))
 	addStrict(s, mcp.NewTool(ToolUpdateAgent,
 		tooldescmcpgo.Describe("Change what an agent is: name, description, prompt, model, tags, labels, annotations; only fields passed change.",
 			"\"\" clears a text field to the chart default; tags, labels, annotations replace the whole value. Reach changes with update_agent_access, approval settings with set_agent_approval. Returns values before and after. A suspended release needs force; GitOps-owned mode commit; platform is refused. Saving drops approval grants of connectors you are not connector admin of."),
@@ -575,6 +576,12 @@ func NewMCPServer(svc *agents.Service, version string, opts ...Option) *mcpserve
 		defaultTCProp,
 		labelsProp,
 		annotationsProp,
+		mcp.WithObject("approval", mcp.Description("Settings and default for a subsequent set_agent_approval on the proposed tool list. Require valid and approvalChecked before writing."),
+			mcp.Properties(map[string]any{
+				argSettings: map[string]any{"type": schemaObject, "additionalProperties": map[string]any{"type": schemaString, "enum": []string{agents.SettingAllow, agents.SettingAsk, agents.SettingBlock, ""}}},
+				argDefault:  map[string]any{"type": schemaString, "enum": []string{agents.SettingAllow, agents.SettingAsk, agents.SettingBlock, ""}},
+			}), mcp.AdditionalProperties(false)),
+		expectedGenProp,
 		mcp.WithBoolean(argUpdate, mcp.Description("Validate as an update of the existing agent instead of a create (default false)")),
 		mcp.WithBoolean(argForce, mcp.Description("With update: validate a change to a suspended HelmRelease anyway (default false). A GitOps-owned release is never written live: use mode commit")),
 		nsProp,
@@ -587,6 +594,7 @@ func NewMCPServer(svc *agents.Service, version string, opts ...Option) *mcpserve
 		mcp.WithIdempotentHintAnnotation(false),
 		mcp.WithOpenWorldHintAnnotation(true),
 		mcp.WithSchemaAdditionalProperties(false),
+		mcp.WithOutputSchema[validateAgentOutput](),
 	), t.validateAgent)
 
 	s.AddTool(mcp.NewTool(ToolListModelConfigs,
@@ -1013,6 +1021,28 @@ func (t *tools) getAgentStatus(ctx context.Context, req mcp.CallToolRequest) (*m
 	return jsonResultIn(st, org)
 }
 
+type validateAgentOutput struct {
+	agents.ValidateResult
+	Organization string `json:"organization,omitempty"`
+	Public       bool   `json:"public,omitempty"`
+}
+
+func supportsStructuredOutput(ctx context.Context) bool {
+	return mcpserver.RequestProtocolVersion(ctx) >= mcp.ProtocolVersion20250618
+}
+
+func validationOutputSchemaForProtocol(ctx context.Context, tools []mcp.Tool) []mcp.Tool {
+	if !supportsStructuredOutput(ctx) {
+		for i := range tools {
+			if tools[i].Name == ToolValidateAgent {
+				tools[i].OutputSchema = mcp.ToolOutputSchema{}
+				break
+			}
+		}
+	}
+	return tools
+}
+
 func (t *tools) validateAgent(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 	loc, org, err := t.place(ctx, req, true)
 	if err != nil {
@@ -1020,24 +1050,34 @@ func (t *tools) validateAgent(ctx context.Context, req mcp.CallToolRequest) (*mc
 	}
 	var res *agents.ValidateResult
 	if req.GetBool(argUpdate, false) {
-		var upd agents.Update
-		if err := req.BindArguments(&upd); err != nil {
+		var preview struct {
+			agents.Update
+			Approval *agents.ApprovalChange `json:"approval"`
+		}
+		if err := req.BindArguments(&preview); err != nil {
 			return errResult(fmt.Errorf("%w: %v", agents.ErrInvalid, err)), nil
 		}
-		upd.Location = loc
-		res, err = t.svc.ValidateUpdateAs(ctx, ToolUpdateAgentAccess, upd)
+		preview.Location = loc
+		res, err = t.svc.ValidateUpdateAs(ctx, ToolUpdateAgentAccess, preview.Update, preview.Approval)
 	} else {
-		s, specErr := specFromArgs(req)
-		if specErr != nil {
-			return errResult(specErr), nil
+		var preview struct {
+			agents.Spec
+			Approval *agents.ApprovalChange `json:"approval"`
 		}
-		s.Location = loc
-		res, err = t.svc.ValidateCreate(ctx, s)
+		if err := req.BindArguments(&preview); err != nil {
+			return errResult(fmt.Errorf("%w: %v", agents.ErrInvalid, err)), nil
+		}
+		preview.Location = loc
+		res, err = t.svc.ValidateCreateWithApproval(ctx, preview.Spec, preview.Approval)
 	}
 	if err != nil {
 		return errResult(err), nil
 	}
-	return jsonResultIn(res, org)
+	output := org.result(res)
+	if supportsStructuredOutput(ctx) {
+		return mcp.NewToolResultStructuredOnly(output), nil
+	}
+	return jsonResult(output)
 }
 
 func (t *tools) listModelConfigs(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {

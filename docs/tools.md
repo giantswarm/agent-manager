@@ -132,10 +132,11 @@ name is the DNS-1123 name the person chose, never derived from displayName. mode
       "type": "array"
     },
     "default": {
-      "description": "Setting of every listed tool without its own",
+      "description": "Setting of every listed tool without its own. An empty string selects no default.",
       "enum": [
         "Ask",
-        "Block"
+        "Block",
+        ""
       ],
       "type": "string"
     },
@@ -1346,7 +1347,7 @@ settings names entries of the agent's tools ({"tool:x": "Allow"}; "" removes a s
     },
     "expectedGeneration": {
       "description": "The generation get_agent reported: the write is refused with conflict when the agent changed since (omit to write regardless)",
-      "type": "number"
+      "type": "integer"
     },
     "force": {
       "description": "Write even when the HelmRelease is suspended (default false)",
@@ -1809,7 +1810,7 @@ Change what an agent is: name, description, prompt, model, tags, labels, annotat
     },
     "expectedGeneration": {
       "description": "The generation get_agent reported: the write is refused with conflict when the agent changed since (omit to write regardless)",
-      "type": "number"
+      "type": "integer"
     },
     "force": {
       "description": "Write even when the HelmRelease is suspended (default false). A GitOps-owned release is never written live: use mode commit",
@@ -1940,7 +1941,7 @@ Only fields passed change; a list replaces the whole value. Presets: preset:read
     },
     "expectedGeneration": {
       "description": "The generation get_agent reported: the write is refused with conflict when the agent changed since (omit to write regardless)",
-      "type": "number"
+      "type": "integer"
     },
     "force": {
       "description": "Write even when the HelmRelease is suspended (default false). A GitOps-owned release is never written live: use mode commit",
@@ -2206,6 +2207,34 @@ Checks the name, modelConfig (omitted: the default), egressPolicyRefs, connector
       "properties": {},
       "type": "object"
     },
+    "approval": {
+      "additionalProperties": false,
+      "description": "Settings and default for a subsequent set_agent_approval on the proposed tool list. Require valid and approvalChecked before writing.",
+      "properties": {
+        "default": {
+          "enum": [
+            "Allow",
+            "Ask",
+            "Block",
+            ""
+          ],
+          "type": "string"
+        },
+        "settings": {
+          "additionalProperties": {
+            "enum": [
+              "Allow",
+              "Ask",
+              "Block",
+              ""
+            ],
+            "type": "string"
+          },
+          "type": "object"
+        }
+      },
+      "type": "object"
+    },
     "cluster": {
       "description": "With organization: the workload cluster the agent runs on; its HelmRelease stays on the installation. namespace is on the cluster.",
       "type": "string"
@@ -2218,10 +2247,11 @@ Checks the name, modelConfig (omitted: the default), egressPolicyRefs, connector
       "type": "array"
     },
     "default": {
-      "description": "Setting of every listed tool without its own",
+      "description": "Setting of every listed tool without its own. An empty string selects no default.",
       "enum": [
         "Ask",
-        "Block"
+        "Block",
+        ""
       ],
       "type": "string"
     },
@@ -2257,6 +2287,10 @@ Checks the name, modelConfig (omitted: the default), egressPolicyRefs, connector
         "type": "string"
       },
       "type": "array"
+    },
+    "expectedGeneration": {
+      "description": "The generation get_agent reported: the write is refused with conflict when the agent changed since (omit to write regardless)",
+      "type": "integer"
     },
     "force": {
       "description": "With update: validate a change to a suspended HelmRelease anyway (default false). A GitOps-owned release is never written live: use mode commit",

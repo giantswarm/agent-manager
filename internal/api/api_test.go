@@ -13,6 +13,7 @@ import (
 
 	brandmcpgo "github.com/giantswarm/mcp-toolkit/brand/mcpgo"
 	"github.com/mark3labs/mcp-go/mcp"
+	"github.com/santhosh-tekuri/jsonschema/v6"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	authorizationv1 "k8s.io/api/authorization/v1"
@@ -78,6 +79,11 @@ func newService(t *testing.T) (*agents.Service, *dynamicfake.FakeDynamicClient) 
 // newServiceAllowed answers every create-access review with allowed.
 func newServiceAllowed(t *testing.T, allowed bool) (*agents.Service, *dynamicfake.FakeDynamicClient) {
 	t.Helper()
+	return newServiceWithChart(t, allowed, embeddedChart{})
+}
+
+func newServiceWithChart(t *testing.T, allowed bool, source agents.ChartSource) (*agents.Service, *dynamicfake.FakeDynamicClient) {
+	t.Helper()
 	mc := &unstructured.Unstructured{Object: map[string]any{
 		"apiVersion": "api.kagent.dev/v1alpha3", "kind": "ModelConfig",
 		"metadata": map[string]any{"name": "default-model-config", "namespace": "kagent"},
@@ -99,7 +105,7 @@ func newServiceAllowed(t *testing.T, allowed bool) (*agents.Service, *dynamicfak
 		return true, review, nil
 	})
 	client := kube.FromInterfaces(dyn, typed, typed.Discovery())
-	svc := agents.New(kube.NewServiceAccountProvider(client), embeddedChart{}, nil, agents.InProcessPinner(pinner{}), agents.Config{DefaultNamespace: "kagent", Version: "test", Tags: tagstest.Rule()}, nil)
+	svc := agents.New(kube.NewServiceAccountProvider(client), source, nil, agents.InProcessPinner(pinner{}), agents.Config{DefaultNamespace: "kagent", Version: "test", Tags: tagstest.Rule()}, nil)
 	return svc, dyn
 }
 
@@ -250,6 +256,14 @@ func TestRESTLifecycle(t *testing.T) {
 	assert.Contains(t, errorMessage(body), "preset:none")
 	code, body = do(t, mux, http.MethodPost, Prefix+"/agents/validate", map[string]any{"name": "sre", "update": true, "toolNames": []string{"x"}})
 	assert.Equal(t, http.StatusBadRequest, code, body)
+	code, body = do(t, mux, http.MethodPost, Prefix+"/agents/validate", map[string]any{
+		"name": "sre", "update": true, "tools": []string{"server:github"}, "toolset": readOnly,
+		"approval": map[string]any{"settings": map[string]string{"server:github": "Ask"}},
+	})
+	require.Equal(t, http.StatusBadRequest, code, body)
+	require.Contains(t, errorMessage(body), "pass tools or the deprecated toolset")
+	code, body = do(t, mux, http.MethodPost, Prefix+"/agents/validate", map[string]any{"name": "sre", "update": true, "default": ""})
+	require.Equal(t, http.StatusOK, code, body)
 	// The dry run takes mode and checks it as the write does.
 	code, body = do(t, mux, http.MethodPost, Prefix+"/agents/validate", map[string]any{"name": "sre", "update": true, "description": "helps", "mode": "push"})
 	assert.Equal(t, http.StatusBadRequest, code, body)
@@ -568,6 +582,12 @@ func TestMCPToolsMirrorREST(t *testing.T) {
 	assert.Contains(t, text, `"toolset":["preset:none"]`)
 	assert.Contains(t, text, `"commit":"`+mainHead+`"`)
 
+	text, isErr = callTool(t, srv, ToolValidateAgent, map[string]any{
+		"name": "sre", "update": true, "tools": []string{"server:github"}, "toolset": []string{"preset:read-only"}, "default": "",
+		"approval": map[string]any{"settings": map[string]string{"server:github": "Ask"}},
+	})
+	require.True(t, isErr, text)
+	require.Contains(t, text, "pass tools or the deprecated toolset")
 	text, isErr = callTool(t, srv, ToolValidateAgent, map[string]any{"name": "sre", "update": true, "runtime": "rust"})
 	assert.True(t, isErr)
 	assert.Contains(t, text, "runtime is gone")
@@ -696,21 +716,124 @@ func TestErrResultNamesTheMissingGrant(t *testing.T) {
 	require.Equal(t, "auth_required", code, "REST keeps answering auth_required")
 }
 
-func TestSpecToUpdateTags(t *testing.T) {
-	tests := []struct {
-		name string
-		tags []string
-		want *[]string
-	}{
-		{name: "absent leaves them", tags: nil, want: nil},
-		{name: "empty clears", tags: []string{}, want: &[]string{}},
-		{name: "replaced", tags: []string{"util"}, want: &[]string{"util"}},
-	}
-	for _, tc := range tests {
-		t.Run(tc.name, func(t *testing.T) {
-			assert.Equal(t, tc.want, SpecToUpdate(agents.Spec{Name: "sre", Tags: tc.tags}).Tags)
+type toolApprovalChart struct{ embeddedChart }
+
+func (toolApprovalChart) Schema(context.Context) chart.Schema {
+	approvalSchema := chart.EmbeddedSchema()
+	approvalSchema.Document = runtime.DeepCopyJSONValue(approvalSchema.Document)
+	properties := approvalSchema.Document.(map[string]any)["properties"].(map[string]any)
+	properties["tools"] = map[string]any{"type": "array"}
+	properties["default"] = map[string]any{"type": "string"}
+	return approvalSchema
+}
+
+func TestValidateAgentOutputAcrossProtocolVersions(t *testing.T) {
+	for _, version := range mcp.ValidProtocolVersions {
+		t.Run(version, func(t *testing.T) {
+			fixture := newPublicFixture(t, in(ownModel(), "kagent"))
+			createSRE(t, fixture)
+			ctx := fixture.ctx
+			var params map[string]any
+			if version == mcp.ProtocolVersion20260728 {
+				params = modernMeta(false)
+			} else {
+				ctx = legacyContext(t, fixture, version, false)
+			}
+			listing := rawCall(t, ctx, fixture.srv, map[string]any{"jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": params})
+			var definition map[string]any
+			for _, item := range listing["result"].(map[string]any)["tools"].([]any) {
+				tool := item.(map[string]any)
+				if tool["name"] == ToolValidateAgent {
+					definition = tool
+					break
+				}
+			}
+			require.NotNil(t, definition)
+			var schema *jsonschema.Schema
+			if version >= mcp.ProtocolVersion20250618 {
+				compiler := jsonschema.NewCompiler()
+				require.NoError(t, compiler.AddResource("validation.json", definition["outputSchema"]))
+				var err error
+				schema, err = compiler.Compile("validation.json")
+				require.NoError(t, err)
+			} else {
+				require.NotContains(t, definition, "outputSchema")
+			}
+
+			for _, test := range []struct {
+				args  map[string]any
+				valid bool
+			}{
+				{map[string]any{"name": "example", "modelConfig": "own", "tools": []any{"preset:read-only"}}, true},
+				{map[string]any{"name": "example", "organization": "payments"}, false},
+				{map[string]any{"name": "sre", "organization": "payments", "update": true, "approval": map[string]any{"settings": map[string]any{"server:unknown": "Allow"}}}, false},
+				{map[string]any{"name": "sre", "organization": "payments", "public": true, "update": true, "description": "changed"}, true},
+			} {
+				args := test.args
+				response := rawCall(t, ctx, fixture.srv, toolCall(ToolValidateAgent, args, params))
+				var text map[string]any
+				require.NoError(t, json.Unmarshal([]byte(resultText(t, response)), &text))
+				require.Equal(t, args["organization"], text["organization"])
+				require.Equal(t, args["public"], text["public"])
+				require.Equal(t, test.valid, text["valid"], text)
+				if args["approval"] != nil {
+					require.NotEmpty(t, text["refused"])
+				}
+				result := response["result"].(map[string]any)
+				if schema == nil {
+					require.NotContains(t, result, "structuredContent")
+					continue
+				}
+				require.Equal(t, text, result["structuredContent"])
+				require.NoError(t, schema.Validate(result["structuredContent"]))
+			}
+			failure := rawCall(t, ctx, fixture.srv, toolCall(ToolValidateAgent, map[string]any{"name": "missing", "update": true}, params))
+			require.Contains(t, resultText(t, failure), "not_found")
+			require.Equal(t, true, failure["result"].(map[string]any)["isError"])
 		})
 	}
+}
+
+func TestValidateClearsToolDefaultWithoutSaving(t *testing.T) {
+	service, cluster := newServiceWithChart(t, true, toolApprovalChart{})
+	router := http.NewServeMux()
+	NewREST(service, nil).Register(router)
+	code, result := do(t, router, http.MethodPost, Prefix+"/agents", map[string]any{"name": "sre", "modelConfig": "default-model-config", "tools": []string{"preset:read-only"}})
+	require.Equal(t, http.StatusCreated, code, result)
+	releases := cluster.Resource(hrGVR).Namespace("kagent")
+	release, err := releases.Get(t.Context(), "sre", metav1.GetOptions{})
+	require.NoError(t, err)
+	require.NoError(t, unstructured.SetNestedField(release.Object, "Ask", "spec", "values", "default"))
+	release, err = releases.Update(t.Context(), release, metav1.UpdateOptions{})
+	require.NoError(t, err)
+
+	proposal := map[string]any{"name": "sre", "update": true, "default": ""}
+	code, result = do(t, router, http.MethodPost, Prefix+"/agents/validate", proposal)
+	require.Equal(t, http.StatusOK, code, result)
+	require.Equal(t, true, result["valid"], result["errors"])
+	require.NotContains(t, result["manifests"].(map[string]any)["values"], "default")
+	text, isError := callTool(t, NewMCPServer(service, "test"), ToolValidateAgent, proposal)
+	require.False(t, isError, text)
+	var preview agents.ValidateResult
+	require.NoError(t, json.Unmarshal([]byte(text), &preview))
+	require.True(t, preview.Valid, preview.Errors)
+	require.NotContains(t, preview.Manifests.Values, "default")
+	stored, err := releases.Get(t.Context(), "sre", metav1.GetOptions{})
+	require.NoError(t, err)
+	require.Equal(t, release.Object, stored.Object)
+}
+
+func TestValidateRequestPreservesUpdateFields(t *testing.T) {
+	var request validateRequest
+	require.NoError(t, json.Unmarshal([]byte(`{"name":"sre","update":true,"tags":[],"tools":["server:github"],"default":"","approval":{"settings":{"server:github":"Ask"}}}`), &request))
+	require.NotNil(t, request.update)
+	require.Nil(t, request.update.Egress)
+	require.NotNil(t, request.update.Tags)
+	require.Empty(t, *request.update.Tags)
+	require.Equal(t, &agents.ToolList{{Selector: "server:github"}}, request.update.Tools)
+	require.NotNil(t, request.update.Default)
+	require.Empty(t, *request.update.Default)
+	require.Equal(t, &agents.ApprovalChange{Settings: map[string]string{"server:github": "Ask"}}, request.approval)
 }
 
 func TestTagsArgRefusesWhatIsNotAString(t *testing.T) {
