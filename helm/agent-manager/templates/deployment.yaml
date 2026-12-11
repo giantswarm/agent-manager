@@ -143,6 +143,16 @@ spec:
             {{- if .Values.skills.mintGitAuthSecret }}
             - --skills-git-auth-mint=true
             {{- end }}
+            {{- with .Values.skills.sharedCredential.secretName }}
+            {{- if not $.Values.skills.github.app.secretName }}
+            {{- fail "skills.sharedCredential needs skills.github.app.secretName: the shared skills credential is an installation token of the skills GitHub App" }}
+            {{- end }}
+            {{- if not $.Values.tenants.enabled }}
+            {{- fail "skills.sharedCredential needs tenants.enabled: the shared skills credential is kept in the organization namespaces" }}
+            {{- end }}
+            - --skills-shared-secret-name={{ . }}
+            - --skills-shared-repositories={{ required "skills.sharedCredential.repositories is required with skills.sharedCredential.secretName" (join "," $.Values.skills.sharedCredential.repositories | default "") }}
+            {{- end }}
             {{- with .Values.defaultAgentModel.agent }}
             - --default-model-agent={{ . }}
             {{- end }}

@@ -234,6 +234,25 @@ skills:
   # dropped from this list; without, the old Secret stays the operator's
   # until no agent names it.
   previousGitAuthSecretNames: []  # @schema item: string
+  # -- The shared skills credential (needs `github.app.secretName` and
+  # `tenants.enabled`): agent-manager creates the Secret `secretName` in
+  # every organization namespace and keeps it filled with a token of the
+  # skills GitHub App that reads only `repositories`, `contents: read`,
+  # renewed before its one-hour expiry; a token written for an earlier list
+  # is revoked. An organization's agent whose git skills and plugins all
+  # come from those repositories is composed with it as
+  # `skillsGitAuthSecretRef`. The Agent Platform chart's admission admits it
+  # there only as such a source's git credential and lets only agent-manager
+  # write it. Everyone who may write or run an agent in any organization
+  # namespace can read those repositories through it. `get_info` reports it
+  # as `sharedSkills`.
+  sharedCredential:
+    # -- The Secret's name; never under the `tenant-credential-` prefix and
+    # never the installation's skills credential. Empty: off.
+    secretName: ""
+    # -- `https://github.com/<owner>/<repository>` URLs, all of the skills
+    # GitHub App installation's account and installed there.
+    repositories: []  # @schema item: string
   # -- How long a repository's discovered skills are reused.
   cacheTTL: 5m
 
