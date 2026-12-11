@@ -45,9 +45,8 @@ type Credential struct {
 	Key    string `json:"key"`
 	// Committed means a pull request exists, without asserting a live value.
 	State string `json:"state"`
-	// Elicitation is the URL mode elicitation of the open credential-api
-	// operation, while the write is pending.
-	Elicitation *Elicitation `json:"elicitation,omitempty"`
+	// InputPage points the person to the pending credential operation.
+	InputPage *CredentialInputPage `json:"elicitation,omitempty"`
 	// FormURL is the credential form's link (without credential-api); it
 	// grants no authority, the form authenticates ownership separately.
 	FormURL string `json:"formUrl,omitempty"`
@@ -162,21 +161,21 @@ func credentialSecretWrite(ns, name, op string, data map[string]any) write {
 // ElicitationModeURL is the mode of a URL mode elicitation.
 const ElicitationModeURL = "url"
 
-// Elicitation is an MCP URL mode elicitation, with the fields and names of
-// ElicitRequestURLParams (MCP 2025-11-25, client/elicitation): the page of a
-// credential-api operation, which signs the person in; the URL grants no
-// authority.
-type Elicitation struct {
-	Mode          string `json:"mode"`
-	ElicitationID string `json:"elicitationId"`
-	URL           string `json:"url"`
-	Message       string `json:"message"`
+// CredentialInputPage describes where the person enters a value for a
+// credential-api operation. The page authenticates the person separately.
+type CredentialInputPage struct {
+	Mode string `json:"mode"`
+	// OperationID identifies the credential-api operation. The tool's
+	// credential result schema exposes this field as elicitationId.
+	OperationID string `json:"elicitationId"`
+	URL         string `json:"url"`
+	Message     string `json:"message"`
 }
 
 // NeedsInput reports whether a person has to act on credential-api's page
 // of an open operation, or on the credential form.
 func (c Credential) NeedsInput() bool {
-	return (c.Elicitation != nil || c.FormURL != "") && (c.State == CredentialMissing || c.State == CredentialReplace)
+	return (c.InputPage != nil || c.FormURL != "") && (c.State == CredentialMissing || c.State == CredentialReplace)
 }
 
 // formNext sets c.Next for the credential form, without credential-api;

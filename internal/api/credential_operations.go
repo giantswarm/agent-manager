@@ -40,19 +40,19 @@ func (h *REST) saveCredentialOperation(w http.ResponseWriter, r *http.Request) {
 	}
 	mediaType, _, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
 	if err != nil || mediaType != "application/json" {
-		h.writeError(w, errCredentialBody)
+		h.writeError(w, errInvalidCredentialRequest)
 		return
 	}
 	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxCredentialBodyBytes))
 	if err != nil {
-		h.writeError(w, errCredentialBody)
+		h.writeError(w, errInvalidCredentialRequest)
 		return
 	}
 	var input credentialOperationSave
 	decoder := json.NewDecoder(bytes.NewReader(body))
 	decoder.DisallowUnknownFields()
 	if decoder.Decode(&input) != nil || decoder.Decode(new(any)) != io.EOF {
-		h.writeError(w, errCredentialBody)
+		h.writeError(w, errInvalidCredentialRequest)
 		return
 	}
 	version, err := operationVersion(r)
@@ -96,7 +96,7 @@ func operationVersion(request *http.Request) (string, error) {
 		return "", errIfMatchRequired
 	}
 	if len(value) < 3 || value[0] != '"' || value[len(value)-1] != '"' {
-		return "", errCredentialBody
+		return "", errInvalidCredentialRequest
 	}
 	return value[1 : len(value)-1], nil
 }

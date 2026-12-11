@@ -1,21 +1,25 @@
-# URL elicitation through Muster
+# URL mode elicitation
 
-The manager relays URL interactions requested by Muster, including sign-in,
-consent and credential setup. It preserves the producer's message and URL;
-a URL elicitation alone does not identify an authentication challenge.
+agent-manager uses MCP URL mode elicitation for its own credential entry
+pages when `credentials.apiURL` is set. It also relays URL interactions that
+Muster requests for sign-in, consent and credential setup, preserving the
+producer's message and URL.
 
-A client declaring URL mode elicitation gets an `input_required` result on
-MCP 2026-07-28, or JSON-RPC error `-32042` on 2025-11-25. Other clients get a
-tool error with the message and without the URL, because a tool result reaches
-the model. With `credentials.apiURL` set, agent-manager's own credential pages
-follow the same rule; the credential form, used when it is empty, answers as
-before.
+A client declaring the `elicitation.url` capability gets an `input_required`
+result on MCP 2026-07-28 or JSON-RPC error `-32042` on 2025-11-25.
+Other clients get a tool error with the message. agent-manager withholds
+the page URL from ordinary tool results because they reach the model. With
+`credentials.apiURL` empty and `credentials.uiURL` configured, the
+[4.x credential form](organization-credentials-form.md) handles entry.
 
-A modern continuation is sealed for the validated issuer, subject, OAuth
-client, original tool and arguments. Accept retries the same Muster call
-with Muster's own state. It means consent to open the URL, not completion of
-the browser interaction. Decline and cancel run nothing. Invalid state or a
-sealing failure fails the call; it never falls back to an unsealed continuation.
+On 2026-07-28, `requestState` is bound to the validated identity and OAuth
+client, the original tool and its arguments. An `accept` response means the
+person agreed to open the page. For a credential entry page, agent-manager
+checks the operation again and proceeds with the resource write once the
+credential is ready. For a relayed page, it retries the original Muster call
+with the producer's own state. A `decline` or `cancel` bound to valid state
+ends the call. Missing or expired state starts a fresh call. Invalid state
+or a failure to seal new state returns an error.
 
 agent-manager seals requestState with a key mcp-oauth derives from its
 encryption key, mounted as `OAUTH_ENCRYPTION_KEY_FILE`. With `oauth.enabled`,

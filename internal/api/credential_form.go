@@ -26,12 +26,12 @@ func (t *orgTools) runWriteForm(fn func(context.Context, mcp.CallToolRequest) (*
 		}
 		arguments, err := json.Marshal(req.Params.Arguments)
 		if err != nil {
-			return errResult(errCredentialBody), nil
+			return errResult(errInvalidCredentialRequest), nil
 		}
 		if value, present := req.GetArguments()[argRequestID]; present {
 			requestID, valid := value.(string)
 			if !valid || requestID == "" || len(requestID) > 128 {
-				return errResult(errCredentialBody), nil
+				return errResult(errInvalidCredentialRequest), nil
 			}
 			bound := maps.Clone(req.GetArguments())
 			delete(bound, argRequestID)
@@ -55,7 +55,7 @@ func (t *orgTools) runWriteForm(fn func(context.Context, mcp.CallToolRequest) (*
 		if res.Pending {
 			if response, ok := req.Params.InputResponses[credentialInputPrefix+res.ElicitationID]; ok {
 				if response.DecodeFor(mcp.MethodElicitationCreate) != nil {
-					return errResult(errCredentialBody), nil
+					return errResult(errInvalidCredentialRequest), nil
 				}
 				if outcome, ends := credentialInputOutcome[elicitationAction(response.Elicitation)]; ends {
 					operation, err := t.svc.ReadCredentialOperation(ctx, res.CredentialOperation)
