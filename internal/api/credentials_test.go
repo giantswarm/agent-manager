@@ -172,7 +172,7 @@ func resultText(t *testing.T, res map[string]any) string {
 // credential-api: a -32042 error before protocol 2026-07-28, an
 // input_required result from it. No shape carries a value.
 func TestAMissingCredentialIsAURLElicitation(t *testing.T) {
-	arguments := map[string]any{"organization": "payments", "name": "claude", "provider": "Anthropic", "model": "claude-sonnet-4-6"}
+	arguments := modelArguments(map[string]any{argRequestID: "rotation"})
 	for _, modern := range []bool{false, true} {
 		t.Run(fmt.Sprintf("modern=%v", modern), func(t *testing.T) {
 			fixture := newOrgFixture(t)
@@ -210,14 +210,22 @@ func TestAMissingCredentialIsAURLElicitation(t *testing.T) {
 				require.NotEmpty(t, elicitation["elicitationId"])
 			}
 			require.Nil(t, fixture.get(t, mcGVR, orgNS, "claude"))
+			retryParams := extra
 			if modern {
 				accepted := modernMeta(true)
 				accepted["inputResponses"] = map[string]any{credentialInputPrefix + operation.status.ID: map[string]any{"action": "accept"}}
+				accepted["requestState"] = response["result"].(map[string]any)["requestState"]
+				changed := modelArguments(map[string]any{argRequestID: "another-rotation"})
+				refused := rawCall(t, ctx, fixture.srv, toolCall(ToolSetOrganizationModel, changed, accepted))
+				require.EqualValues(t, mcp.INVALID_PARAMS, refused["error"].(map[string]any)["code"])
 				retry := rawCall(t, ctx, fixture.srv, toolCall(ToolSetOrganizationModel, arguments, accepted))
+				require.Nil(t, retry["error"], retry)
 				require.Equal(t, "input_required", retry["result"].(map[string]any)["resultType"], "accepting navigation does not save a credential")
+				accepted["requestState"] = retry["result"].(map[string]any)["requestState"]
+				retryParams = accepted
 			}
 			fixture.credentials.save(t, fixture.dyn, "synthetic-value")
-			retry := rawCall(t, ctx, fixture.srv, toolCall(ToolSetOrganizationModel, arguments, extra))
+			retry := rawCall(t, ctx, fixture.srv, toolCall(ToolSetOrganizationModel, arguments, retryParams))
 			require.Nil(t, retry["error"], retry)
 			require.Contains(t, resultText(t, retry), `"state":"present"`)
 			require.Equal(t, "tenant-credential-modelconfig-claude-x7k2q", fixture.get(t, mcGVR, orgNS, "claude").Object["spec"].(map[string]any)["apiKeySecret"])
@@ -253,7 +261,7 @@ func TestCredentialInputCanBeCancelledWithoutWriting(t *testing.T) {
 // when the person saved the value meanwhile.
 func TestDeclinedCredentialInputWritesNothingAfterASave(t *testing.T) {
 	fixture := newOrgFixture(t)
-	arguments := modelArguments(nil)
+	arguments := modelArguments(map[string]any{argRequestID: "rotation"})
 	response := rawCall(t, fixture.ctx, fixture.srv, toolCall(ToolSetOrganizationModel, arguments, modernMeta(true)))
 	result := response["result"].(map[string]any)
 	pending := pendingOf(t, mustJSON(t, result))
