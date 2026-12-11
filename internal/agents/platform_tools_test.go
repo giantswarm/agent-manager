@@ -115,3 +115,23 @@ func TestTheReportedToolsetFollowsTheReleaseChart(t *testing.T) {
 		})
 	}
 }
+
+func TestPlatformToolsOnUpgrade(t *testing.T) {
+	for name, tc := range map[string]struct {
+		values map[string]any
+		want   string
+	}{
+		"unset":           {map[string]any{}, PlatformToolsGained},
+		"custom tools":    {map[string]any{"tools": []any{"server:github"}}, PlatformToolsGained},
+		"deprecated":      {map[string]any{"toolset": []any{"preset:full"}}, PlatformToolsGained},
+		"opt-out":         {map[string]any{"tools": []any{"server:github", map[string]any{"preset:agent-platform": "Block"}}}, PlatformToolsBlocked},
+		"listed with Ask": {map[string]any{"tools": []any{map[string]any{"preset:agent-platform": "Ask"}}}, PlatformToolsListed},
+		"listed plain":    {map[string]any{"toolset": []any{"preset:agent-platform"}}, PlatformToolsListed},
+		"chat-only":       {map[string]any{"tools": []any{"preset:none"}}, PlatformToolsNone},
+		"muster off":      {map[string]any{"muster": map[string]any{"enabled": false}, "tools": []any{"server:github"}}, PlatformToolsNone},
+	} {
+		t.Run(name, func(t *testing.T) {
+			require.Equal(t, tc.want, PlatformToolsOnUpgrade(tc.values))
+		})
+	}
+}

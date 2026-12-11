@@ -251,3 +251,40 @@ func releaseChartVersion(hr *unstructured.Unstructured) string {
 	v, _, _ := unstructured.NestedString(hr.Object, "status", "lastAttemptedRevision")
 	return v
 }
+
+// What agent chart 4.0's composition does to a release (PlatformToolsOnUpgrade).
+const (
+	// PlatformToolsGained: the release's tools gain PlatformToolsPreset.
+	PlatformToolsGained = "gained"
+	// PlatformToolsListed: the list names PlatformToolsPreset already, without Block.
+	PlatformToolsListed = "listed"
+	// PlatformToolsBlocked: the list names PlatformToolsPreset with Block (the opt-out).
+	PlatformToolsBlocked = "blocked"
+	// PlatformToolsNone: no muster binding (muster.enabled false or exactly [preset:none]).
+	PlatformToolsNone = "none"
+)
+
+// PlatformToolsOnUpgrade says what moving a release with these chart values
+// to agent chart PlatformToolsChartMajor does to its tools, as the chart
+// composes them (composePlatformTools): the inventory migrate reports on the
+// 3.x -> 4.x hop. A tool list that does not parse reads as unset, as the
+// chart's schema would refuse it either way.
+func PlatformToolsOnUpgrade(values map[string]any) string {
+	if muster, ok := values["muster"].(map[string]any); ok {
+		if enabled, set := muster["enabled"].(bool); set && !enabled {
+			return PlatformToolsNone
+		}
+	}
+	list, _ := toolListFromValues(values)
+	selectors := list.Selectors()
+	if len(selectors) == 1 && selectors[0] == presetNone {
+		return PlatformToolsNone
+	}
+	if setting, listed := list.Setting(PlatformToolsPreset); listed {
+		if setting == SettingBlock {
+			return PlatformToolsBlocked
+		}
+		return PlatformToolsListed
+	}
+	return PlatformToolsGained
+}

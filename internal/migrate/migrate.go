@@ -1,6 +1,6 @@
 // Package migrate is the `agent-manager migrate` command: the expand–contract
 // migration of an installation's agents from one Generic chart major to the
-// next. Three hops exist, and the target range (Options.TargetSemver) picks
+// next. Four hops exist, and the target range (Options.TargetSemver) picks
 // one, because a cluster serves one kagent line at a time and a namespace's
 // releases share one chart source:
 //
@@ -17,6 +17,9 @@
 //   - 2.x -> 3.x: the same api.kagent.dev Agent; muster.requireApproval
 //     (removed in 3.0) becomes `default: Ask`, an unset modelConfig.name is
 //     written as the 2.x default. Nothing of the old line is left to delete.
+//   - 3.x -> 4.x: the same Agent from the same values; chart 4.0 composes
+//     the platform's tools into every tool list. Nothing is rewritten; each
+//     release's report says what it gains (platformTools).
 //
 // A release deployed from a chart older than the hop's source major is
 // reported, never rewritten. The command runs once per installation as a Job
@@ -762,6 +765,12 @@ func (r *Runner) planRelease(ctx context.Context, st *nsState, rel *release, cha
 	values, _, _ := unstructured.NestedMap(rel.obj.Object, "spec", "values")
 	values = orEmpty(values)
 	from, _, _ := unstructured.NestedSlice(rel.obj.Object, "spec", "valuesFrom")
+	if to == 4 {
+		rep.PlatformTools = agents.PlatformToolsOnUpgrade(values)
+		if len(from) > 0 {
+			rep.Warnings = append(rep.Warnings, "takes values from spec.valuesFrom, which this command does not read: platformTools reads spec.values only")
+		}
+	}
 	if w := movedToolsUnread(r.opts.MovedConnectors, r.hop.to != 3); len(from) > 0 && w != "" {
 		// The 2.x -> 3.x path writes no such release; the other paths
 		// rename its spec.values.
