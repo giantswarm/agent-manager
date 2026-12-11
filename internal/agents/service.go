@@ -1366,15 +1366,8 @@ func (s *Service) checkCreateApproval(ctx context.Context, st *site, spec Spec, 
 		return err
 	}
 	if mode == ModeApply {
-		access := s.createAccess(hr.GetNamespace())
-		access.Verb, access.Name = verbUpdate, hr.GetName()
-		review := &authorizationv1.SelfSubjectAccessReview{Spec: authorizationv1.SelfSubjectAccessReviewSpec{ResourceAttributes: access}}
-		answer, err := st.fluxClient.Typed().AuthorizationV1().SelfSubjectAccessReviews().Create(ctx, review, metav1.CreateOptions{})
-		if err != nil {
-			return wrapKube(err, "review update access for the approval write")
-		}
-		if !answer.Status.Allowed {
-			return forbiddenf("setting approval after create requires update access to HelmRelease %s/%s", hr.GetNamespace(), hr.GetName())
+		if err := s.requireHelmReleaseUpdate(ctx, st, hr); err != nil {
+			return err
 		}
 	}
 	after := runtime.DeepCopyJSON(values)
@@ -1383,6 +1376,20 @@ func (s *Service) checkCreateApproval(ctx context.Context, st *site, spec Spec, 
 		return err
 	}
 	return s.requireValidValues(ctx, st, spec.Name, after)
+}
+
+func (s *Service) requireHelmReleaseUpdate(ctx context.Context, st *site, hr *unstructured.Unstructured) error {
+	access := s.createAccess(hr.GetNamespace())
+	access.Verb, access.Name = verbUpdate, hr.GetName()
+	review := &authorizationv1.SelfSubjectAccessReview{Spec: authorizationv1.SelfSubjectAccessReviewSpec{ResourceAttributes: access}}
+	answer, err := st.fluxClient.Typed().AuthorizationV1().SelfSubjectAccessReviews().Create(ctx, review, metav1.CreateOptions{})
+	if err != nil {
+		return wrapKube(err, "review update access to HelmRelease")
+	}
+	if !answer.Status.Allowed {
+		return forbiddenf("saving approval settings requires update access to HelmRelease %s/%s", hr.GetNamespace(), hr.GetName())
+	}
+	return nil
 }
 
 // requireCreate fails with forbidden unless the caller may create a
@@ -1585,10 +1592,18 @@ func (s *Service) validateUpdate(ctx context.Context, upd Update, approval *Appr
 			res.addError(e)
 		}
 	}
+	var updateSave *grantSave
 	if approval != nil && len(res.Errors) == 0 {
+		if upd.hasValueFields() {
+			save := grantsForUpdate(st, upd, hr, values, upd.Mode == ModeCommit)
+			updateSave = &save
+		}
 		list, def := toolListFromValues(values)
 		change := SetApproval{Location: upd.Location, Name: upd.Name, Settings: approval.Settings, Default: approval.Default, WriteOptions: upd.WriteOptions}
 		proposed, err := s.approvalUpdate(ctx, change, hr, list, def, upd.Mode)
+		if err == nil && upd.Mode == ModeApply {
+			err = s.requireHelmReleaseUpdate(ctx, st, hr)
+		}
 		if err == nil {
 			takes, version := s.releaseTakesTools(ctx, hr, values)
 			err = setToolListValues(values, *proposed.Tools, *proposed.Default, takes, version, s.sendsApproval())
@@ -1600,6 +1615,7 @@ func (s *Service) validateUpdate(ctx context.Context, upd Update, approval *Appr
 			res.Refused = []string{err.Error()}
 			res.addError(err)
 		}
+		res.ApprovalChecked = err == nil
 		upd.granted = proposed.granted
 	}
 	check, err := s.checkValues(ctx, st, upd.Name, values)
@@ -1613,7 +1629,7 @@ func (s *Service) validateUpdate(ctx context.Context, upd Update, approval *Appr
 	res.Valid = len(res.Errors) == 0
 	if res.Valid {
 		save := grantsForUpdate(st, upd, hr, values, upd.Mode == ModeCommit)
-		_, res.Dropped, err = s.previewGrants(ctx, save)
+		_, res.Dropped, err = s.previewGrants(ctx, save, updateSave)
 		if err != nil {
 			return nil, err
 		}
@@ -2195,7 +2211,7 @@ func (s *Service) update(ctx context.Context, st *site, upd Update) (*UpdateResu
 	res := &UpdateResult{Before: before, After: after, Changed: changed, RequestedBy: RequestedBy(ctx), WriteOutcome: WriteOutcome{Mode: upd.Mode, DryRun: upd.DryRun}}
 	res.Manifests = st.manifests(upd.Name, after)
 	if upd.DryRun {
-		res.Grants, res.Dropped, err = s.previewGrants(ctx, grantsForUpdate(st, upd, hr, after, upd.Mode == ModeCommit))
+		res.Grants, res.Dropped, err = s.previewGrants(ctx, grantsForUpdate(st, upd, hr, after, upd.Mode == ModeCommit), nil)
 		if err != nil {
 			return nil, err
 		}
@@ -2212,7 +2228,11 @@ func (s *Service) update(ctx context.Context, st *site, upd Update) (*UpdateResu
 		return res, nil
 	}
 	if len(changed) == 0 {
-		// Still a save: the grants follow who saved it.
+		if s.cfg.Grants != nil {
+			if err := s.requireHelmReleaseUpdate(ctx, st, hr); err != nil {
+				return nil, err
+			}
+		}
 		if err := s.settleSave(ctx, st, upd, hr, after, res, false); err != nil {
 			return nil, err
 		}

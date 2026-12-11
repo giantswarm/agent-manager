@@ -261,8 +261,8 @@ paths:
       summary: Dry run of create (or update)
       description: |
         Composes and validates without writing; the manifests carry the skills
-        as they would be pinned. With `update: true` the non-empty fields of
-        the body are validated as a change to the existing agent's values
+        as they would be pinned. With `update: true` the supplied fields
+        follow PATCH semantics, including empty values that clear a setting
         (`refreshSkills` applies the same way). `mode` answers as the write
         would: an update of a release applied from git is `409 gitops_owned`
         in apply mode and validated with `mode: commit`, the change its pull
@@ -279,6 +279,7 @@ paths:
                 - type: object
                   properties:
                     update: { type: boolean, description: Validate as an update of the existing agent }
+                    expectedGeneration: { type: integer, description: "With update, return a conflict if the HelmRelease generation has changed" }
                     approval:
                       type: object
                       description: Preview the approval write on the proposed tool list.
@@ -1219,7 +1220,7 @@ components:
       properties:
         valid: { type: boolean }
         mode: { type: string, enum: [create, update] }
-        approvalChecked: { type: boolean, description: The create preview checked the requested follow-up approval as the caller }
+        approvalChecked: { type: boolean, description: The requested follow-up approval passed validation as the caller }
         dropped: { type: array, items: { $ref: "#/components/schemas/DroppedGrant" } }
         refused: { type: array, items: { type: string }, description: Reasons the proposed approval write was refused }
         errors: { type: array, items: { type: string } }

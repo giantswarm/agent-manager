@@ -4,6 +4,7 @@
 package api
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -77,15 +78,46 @@ type errorDetail struct {
 	Message string `json:"message"`
 }
 
-// validateRequest is the body of POST /agents/validate: a create spec, or an
-// update when `update` is true (the spec's non-empty fields become the change).
-// The spec's write options carry `mode`, checked as the write checks it.
+// validateRequest decodes updates with the same field-presence semantics as PATCH.
 type validateRequest struct {
-	agents.Spec
-	Approval      *agents.ApprovalChange `json:"approval,omitempty"`
-	Update        bool                   `json:"update,omitempty"`
-	Force         bool                   `json:"force,omitempty"`
-	RefreshSkills bool                   `json:"refreshSkills,omitempty"`
+	spec     agents.Spec
+	update   *agents.Update
+	approval *agents.ApprovalChange
+}
+
+func (v *validateRequest) UnmarshalJSON(data []byte) error {
+	var kind struct {
+		Update bool `json:"update"`
+	}
+	if err := json.Unmarshal(data, &kind); err != nil {
+		return err
+	}
+	decoder := json.NewDecoder(bytes.NewReader(data))
+	decoder.DisallowUnknownFields()
+	if kind.Update {
+		var body struct {
+			agents.Update
+			IsUpdate bool                   `json:"update"`
+			Approval *agents.ApprovalChange `json:"approval"`
+		}
+		if err := decoder.Decode(&body); err != nil {
+			return err
+		}
+		v.update, v.approval = &body.Update, body.Approval
+		return nil
+	}
+	var body struct {
+		agents.Spec
+		IsUpdate      bool                   `json:"update"`
+		Force         bool                   `json:"force"`
+		RefreshSkills bool                   `json:"refreshSkills"`
+		Approval      *agents.ApprovalChange `json:"approval"`
+	}
+	if err := decoder.Decode(&body); err != nil {
+		return err
+	}
+	v.spec, v.approval = body.Spec, body.Approval
+	return nil
 }
 
 func (h *REST) getInfo(w http.ResponseWriter, r *http.Request) {
@@ -197,14 +229,10 @@ func (h *REST) validateAgent(w http.ResponseWriter, r *http.Request) {
 		res *agents.ValidateResult
 		err error
 	)
-	if req.Update {
-		upd := SpecToUpdate(req.Spec)
-		upd.Force = req.Force
-		upd.RefreshSkills = req.RefreshSkills
-		upd.WriteOptions = req.WriteOptions
-		res, err = h.svc.ValidateUpdateAs(r.Context(), ToolUpdateAgent, upd, req.Approval)
+	if req.update != nil {
+		res, err = h.svc.ValidateUpdateAs(r.Context(), ToolUpdateAgent, *req.update, req.approval)
 	} else {
-		res, err = h.svc.ValidateCreateApproval(r.Context(), req.Spec, req.Approval)
+		res, err = h.svc.ValidateCreateApproval(r.Context(), req.spec, req.approval)
 	}
 	if err != nil {
 		h.writeError(w, err)
@@ -460,57 +488,6 @@ func (h *REST) deleteSession(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, res)
-}
-
-// SpecToUpdate turns a full spec into a partial update: every non-empty field
-// becomes a change, empty ones stay untouched. Used by validate (update mode)
-// and by the MCP update tool, whose arguments are flat.
-func SpecToUpdate(s agents.Spec) agents.Update {
-	upd := agents.Update{Location: s.Location, Name: s.Name}
-	str := func(v string) *string {
-		if strings.TrimSpace(v) == "" {
-			return nil
-		}
-		return &v
-	}
-	upd.DisplayName = str(s.DisplayName)
-	upd.Description = str(s.Description)
-	upd.SystemMessage = str(s.SystemMessage)
-	upd.ModelConfig = str(s.ModelConfig)
-	upd.Harness = str(s.Harness)
-	upd.IconURL = str(s.IconURL)
-	upd.DefaultWorkspace = str(s.DefaultWorkspace)
-	if s.Tags != nil {
-		tags := s.Tags
-		upd.Tags = &tags
-	}
-	if s.DefaultToolchains != nil {
-		toolchains := s.DefaultToolchains
-		upd.DefaultToolchains = &toolchains
-	}
-	if s.Skills != nil {
-		skills := s.Skills
-		upd.Skills = &skills
-	}
-	if s.Toolset != nil {
-		toolset := s.Toolset
-		upd.Toolset = &toolset
-	}
-	if s.Connectors != nil {
-		connectors := s.Connectors
-		upd.Connectors = &connectors
-	}
-	upd.RemovedToolNames = s.RemovedToolNames
-	upd.RemovedRuntime = s.RemovedRuntime
-	if s.Labels != nil {
-		labels := s.Labels
-		upd.Labels = &labels
-	}
-	if s.Annotations != nil {
-		annotations := s.Annotations
-		upd.Annotations = &annotations
-	}
-	return upd
 }
 
 func (h *REST) decode(w http.ResponseWriter, r *http.Request, into any) bool {

@@ -251,6 +251,12 @@ func TestRESTLifecycle(t *testing.T) {
 	assert.Contains(t, errorMessage(body), "preset:none")
 	code, body = do(t, mux, http.MethodPost, Prefix+"/agents/validate", map[string]any{"name": "sre", "update": true, "toolNames": []string{"x"}})
 	assert.Equal(t, http.StatusBadRequest, code, body)
+	code, body = do(t, mux, http.MethodPost, Prefix+"/agents/validate", map[string]any{
+		"name": "sre", "update": true, "tools": []string{"server:github"}, "toolset": readOnly,
+		"approval": map[string]any{"settings": map[string]string{"server:github": "Ask"}},
+	})
+	require.Equal(t, http.StatusBadRequest, code, body)
+	require.Contains(t, errorMessage(body), "pass tools or the deprecated toolset")
 	// The dry run takes mode and checks it as the write does.
 	code, body = do(t, mux, http.MethodPost, Prefix+"/agents/validate", map[string]any{"name": "sre", "update": true, "description": "helps", "mode": "push"})
 	assert.Equal(t, http.StatusBadRequest, code, body)
@@ -569,6 +575,12 @@ func TestMCPToolsMirrorREST(t *testing.T) {
 	assert.Contains(t, text, `"toolset":["preset:none"]`)
 	assert.Contains(t, text, `"commit":"`+mainHead+`"`)
 
+	text, isErr = callTool(t, srv, ToolValidateAgent, map[string]any{
+		"name": "sre", "update": true, "tools": []string{"server:github"}, "toolset": []string{"preset:read-only"},
+		"approval": map[string]any{"settings": map[string]string{"server:github": "Ask"}},
+	})
+	require.True(t, isErr, text)
+	require.Contains(t, text, "pass tools or the deprecated toolset")
 	text, isErr = callTool(t, srv, ToolValidateAgent, map[string]any{"name": "sre", "update": true, "runtime": "rust"})
 	assert.True(t, isErr)
 	assert.Contains(t, text, "runtime is gone")
@@ -697,21 +709,17 @@ func TestErrResultNamesTheMissingGrant(t *testing.T) {
 	require.Equal(t, "auth_required", code, "REST keeps answering auth_required")
 }
 
-func TestSpecToUpdateTags(t *testing.T) {
-	tests := []struct {
-		name string
-		tags []string
-		want *[]string
-	}{
-		{name: "absent leaves them", tags: nil, want: nil},
-		{name: "empty clears", tags: []string{}, want: &[]string{}},
-		{name: "replaced", tags: []string{"util"}, want: &[]string{"util"}},
-	}
-	for _, tc := range tests {
-		t.Run(tc.name, func(t *testing.T) {
-			assert.Equal(t, tc.want, SpecToUpdate(agents.Spec{Name: "sre", Tags: tc.tags}).Tags)
-		})
-	}
+func TestValidateRequestPreservesUpdateFields(t *testing.T) {
+	var request validateRequest
+	require.NoError(t, json.Unmarshal([]byte(`{"name":"sre","update":true,"tags":[],"tools":["server:github"],"default":"","approval":{"settings":{"server:github":"Ask"}}}`), &request))
+	require.NotNil(t, request.update)
+	require.Nil(t, request.update.Egress)
+	require.NotNil(t, request.update.Tags)
+	require.Empty(t, *request.update.Tags)
+	require.Equal(t, &agents.ToolList{{Selector: "server:github"}}, request.update.Tools)
+	require.NotNil(t, request.update.Default)
+	require.Empty(t, *request.update.Default)
+	require.Equal(t, &agents.ApprovalChange{Settings: map[string]string{"server:github": "Ask"}}, request.approval)
 }
 
 func TestTagsArgRefusesWhatIsNotAString(t *testing.T) {

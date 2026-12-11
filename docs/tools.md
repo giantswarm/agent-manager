@@ -2208,7 +2208,7 @@ Checks the name, modelConfig (omitted: the default), egressPolicyRefs, connector
     },
     "approval": {
       "additionalProperties": false,
-      "description": "Settings and default for a subsequent set_agent_approval on the proposed tool list",
+      "description": "Settings and default for a subsequent set_agent_approval on the proposed tool list. Require valid and approvalChecked before writing.",
       "properties": {
         "default": {
           "enum": [
@@ -2285,6 +2285,10 @@ Checks the name, modelConfig (omitted: the default), egressPolicyRefs, connector
         "type": "string"
       },
       "type": "array"
+    },
+    "expectedGeneration": {
+      "description": "The generation get_agent reported: the write is refused with conflict when the agent changed since (omit to write regardless)",
+      "type": "number"
     },
     "force": {
       "description": "With update: validate a change to a suspended HelmRelease anyway (default false). A GitOps-owned release is never written live: use mode commit",

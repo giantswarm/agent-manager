@@ -581,7 +581,7 @@ func grantsForUpdate(st *site, upd Update, hr *unstructured.Unstructured, after 
 	}
 }
 
-func (s *Service) previewGrants(ctx context.Context, save grantSave) ([]GrantView, []DroppedGrant, error) {
+func (s *Service) previewGrants(ctx context.Context, save grantSave, preceding *grantSave) ([]GrantView, []DroppedGrant, error) {
 	if s.cfg.Grants == nil {
 		return nil, nil, nil
 	}
@@ -589,8 +589,16 @@ func (s *Service) previewGrants(ctx context.Context, save grantSave) ([]GrantVie
 	if err != nil {
 		return nil, nil, err
 	}
-	_, kept, dropped, err := s.nextGrants(ctx, save, record.Grants)
-	return kept, dropped, err
+	current := record.Grants
+	var earlier []DroppedGrant
+	if preceding != nil {
+		current, _, earlier, err = s.nextGrants(ctx, *preceding, current)
+		if err != nil {
+			return nil, nil, err
+		}
+	}
+	_, kept, dropped, err := s.nextGrants(ctx, save, current)
+	return kept, append(earlier, dropped...), err
 }
 
 // accessValues are the fields of an agent's values that widen its reach, as

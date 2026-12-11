@@ -392,6 +392,34 @@ func TestCreatePreviewChecksTheProposedExceptionBeforeCreating(t *testing.T) {
 	require.ErrorIs(t, err, ErrNotFound)
 }
 
+func TestApprovalRequiresUpdateAccessEvenWhenSettingsAreUnchanged(t *testing.T) {
+	a := newApprovalFixture(t, nil)
+	a.admins["muster"] = true
+	a.grantMerge()
+	a.typed.PrependReactor("create", "selfsubjectaccessreviews", func(action k8stesting.Action) (bool, runtime.Object, error) {
+		review := action.(k8stesting.CreateAction).GetObject().(*authorizationv1.SelfSubjectAccessReview)
+		attrs := review.Spec.ResourceAttributes
+		if attrs.Resource != "helmreleases" || attrs.Verb != verbUpdate {
+			return false, nil, nil
+		}
+		require.Equal(t, alertAgent.Name, attrs.Name)
+		require.Equal(t, alertAgent.Namespace, attrs.Namespace)
+		review.Status.Allowed = false
+		return true, review, nil
+	})
+	ctx := dana(t)
+	change := ApprovalChange{Settings: map[string]string{"tool:x_github_merge_pull_request": SettingAllow}}
+	preview, err := a.svc.ValidateUpdateAs(ctx, "update_agent", Update{Name: alertAgent.Name}, &change)
+	require.NoError(t, err)
+	require.False(t, preview.Valid)
+	require.False(t, preview.ApprovalChecked)
+	require.Len(t, preview.Refused, 1)
+	_, err = a.svc.SetApproval(ctx, SetApproval{Name: alertAgent.Name, Settings: change.Settings})
+	require.ErrorIs(t, err, ErrForbidden)
+	require.Empty(t, a.bindings.drops)
+	require.Len(t, a.stored(t), 1)
+}
+
 func TestSetAgentApprovalRefusesWhoIsNoConnectorAdmin(t *testing.T) {
 	a := newApprovalFixture(t, nil)
 	change := &ApprovalChange{Settings: map[string]string{"tool:x_github_merge_pull_request": "Allow"}}
@@ -499,9 +527,18 @@ func TestAnAgentsSaveKeepsNoGrant(t *testing.T) {
 	a.grantMerge()
 	a.admins["muster"] = true
 	ctx := ContextWithAgentCaller(dana(t))
-	res, err := a.svc.UpdateAs(ctx, "update_agent", Update{Name: "alert-review", Description: new("reviews alerts")})
+	update := Update{Name: "alert-review", Description: new("reviews alerts")}
+	change := ApprovalChange{Settings: map[string]string{"tool:x_github_merge_pull_request": SettingAllow}}
+	preview, err := a.svc.ValidateUpdateAs(ctx, "update_agent", update, &change)
+	require.NoError(t, err)
+	require.True(t, preview.Valid)
+	require.True(t, preview.ApprovalChecked)
+	require.Len(t, a.stored(t), 1)
+	require.Empty(t, a.bindings.drops)
+	res, err := a.svc.UpdateAs(ctx, "update_agent", update)
 	require.NoError(t, err)
 	require.Len(t, res.Dropped, 1)
+	require.Equal(t, res.Dropped, preview.Dropped)
 	assert.Equal(t, "saved by an agent", res.Dropped[0].Reason)
 	assert.Contains(t, a.logs.String(), `"callerKind":"agent"`)
 

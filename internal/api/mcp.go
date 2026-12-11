@@ -571,11 +571,12 @@ func NewMCPServer(svc *agents.Service, version string, opts ...Option) *mcpserve
 		defaultTCProp,
 		labelsProp,
 		annotationsProp,
-		mcp.WithObject("approval", mcp.Description("Settings and default for a subsequent set_agent_approval on the proposed tool list"),
+		mcp.WithObject("approval", mcp.Description("Settings and default for a subsequent set_agent_approval on the proposed tool list. Require valid and approvalChecked before writing."),
 			mcp.Properties(map[string]any{
 				argSettings: map[string]any{"type": schemaObject, "additionalProperties": map[string]any{"type": schemaString, "enum": []string{agents.SettingAllow, agents.SettingAsk, agents.SettingBlock, ""}}},
 				argDefault:  map[string]any{"type": schemaString, "enum": []string{agents.SettingAllow, agents.SettingAsk, agents.SettingBlock, ""}},
 			}), mcp.AdditionalProperties(false)),
+		expectedGenProp,
 		mcp.WithBoolean(argUpdate, mcp.Description("Validate as an update of the existing agent instead of a create (default false)")),
 		mcp.WithBoolean(argForce, mcp.Description("With update: validate a change to a suspended HelmRelease anyway (default false). A GitOps-owned release is never written live: use mode commit")),
 		nsProp,
