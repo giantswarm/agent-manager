@@ -41,8 +41,8 @@ type Credential struct {
 	Key    string `json:"key"`
 	// Committed means a pull request exists, without asserting a live value.
 	State string `json:"state"`
-	// InputPage points the person to the pending credential operation.
-	InputPage *CredentialInputPage `json:"elicitation,omitempty"`
+	// InputPage is delivered through MCP URL mode elicitation.
+	InputPage *CredentialInputPage `json:"-"`
 	// Next tells the person what to do when the value is missing or to be
 	// replaced.
 	Next string `json:"next,omitempty"`
@@ -149,18 +149,12 @@ func credentialSecretWrite(ns, name, op string, data map[string]any) write {
 	return write{gvr: secretGVR, kind: kindSecret, op: op, obj: secret.Object, ns: ns, name: name, what: "credential Secret " + ns + "/" + name, reason: wayOrganizationAdmin(ns)}
 }
 
-// ElicitationModeURL is the mode of a URL mode elicitation.
-const ElicitationModeURL = "url"
-
 // CredentialInputPage describes where the person enters a value for a
 // credential-api operation. The page authenticates the person separately.
 type CredentialInputPage struct {
-	Mode string `json:"mode"`
-	// OperationID identifies the credential-api operation. The tool's
-	// credential result schema exposes this field as elicitationId.
-	OperationID string `json:"elicitationId"`
-	URL         string `json:"url"`
-	Message     string `json:"message"`
+	OperationID string
+	URL         string
+	Message     string
 }
 
 // NeedsInput reports whether a person has to act on credential-api's page

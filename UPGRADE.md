@@ -24,13 +24,17 @@ caller calls the tool again.
 credential-api and a developer portal that opens credential-api's page, not
 through a version range.
 
-- **Pending credential answers follow MCP's URL elicitation.** A pending
-  credential carries `credentials[].elicitation` (`mode`, `elicitationId`,
-  `url`, `message`, as MCP's URL mode elicitation) in place of
-  `credentials[].formUrl`, the top-level `credentialOperation` and
-  `elicitationId`, and `credentials[].inputFormat`. The error code
-  `credential_operation_other_login` is gone: credential-api's page refuses
-  another person.
+- **Declare MCP URL mode elicitation to enter credentials.** On MCP
+  2026-07-28, handle the page in `inputRequests` and repeat the tool call
+  with `requestState` and `inputResponses`. On 2025-11-25, handle the
+  `-32042` error and repeat the call after saving. Clients that omit
+  `elicitation.url` receive a tool error without the page. Clients migrating
+  from the 4.x form must replace their `credentialOperation` and `formUrl`
+  flow. credential-api authenticates the person on its page.
+  Earlier agent-manager releases could return `credentials[].elicitation` in
+  ordinary tool results for clients without URL mode. That field has been
+  removed from the advertised output schema. Update clients that read it to
+  handle the MCP interaction above.
 - **A Vertex AI model's project changes like any setting.** agent-manager no
   longer checks a key against a project, so a project change keeps the
   model's credential and a new Vertex AI model may name any existing one;

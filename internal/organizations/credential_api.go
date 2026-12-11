@@ -229,7 +229,7 @@ func (s *Service) landResource(ctx context.Context, w *contentWriter, writes []w
 			return err
 		}
 		if result.DryRun {
-			credential.Next = credentialNext(*credential, "")
+			credential.Next = fmt.Sprintf("A person must enter the value of key %s of credential %s on credential-api's page. Call again without dryRun using a client that supports URL mode elicitation.", credential.Key, credential.Secret)
 			continue
 		}
 		uses := append(usesOf(admitted, credential.Secret), usesOf(others, credential.Secret)...)
@@ -446,8 +446,11 @@ func credentialPending(status client.Status, result *ResourceResult, credential 
 	case outcomeComplete:
 		return false, nil
 	case outcomeOpen:
-		credential.InputPage = &CredentialInputPage{Mode: ElicitationModeURL, OperationID: status.ID, URL: status.URL, Message: credentialInputMessage(result, *credential)}
-		credential.Next = credentialNext(*credential, status.URL)
+		credential.InputPage = &CredentialInputPage{
+			OperationID: status.ID,
+			URL:         status.URL,
+			Message:     credentialInputMessage(result, *credential),
+		}
 		return true, nil
 	case outcomeDenied:
 		return false, fmt.Errorf("%w: entering credential %s was cancelled; nothing was written. Call again with another requestId to start over", agents.ErrConflict, credential.Secret)
@@ -625,16 +628,6 @@ func credentialInputMessage(result *ResourceResult, credential Credential) strin
 		return fmt.Sprintf("Enter a new value of credential %s on credential-api's page, which lists every object that uses it.", credential.Secret)
 	}
 	return fmt.Sprintf("Enter the credential that %s %s uses on credential-api's page.", result.Kind, result.Name)
-}
-
-// credentialNext tells the person what to do about credential, with link
-// when an operation is open.
-func credentialNext(credential Credential, link string) string {
-	what := fmt.Sprintf("enter the value of key %s of credential %s", credential.Key, credential.Secret)
-	if link == "" {
-		return "A person must " + what + " on credential-api's page; call again without dryRun for the link."
-	}
-	return "Open " + link + " signed in as yourself and " + what + ", then call again with the same arguments. Never send a value to a tool or a chat."
 }
 
 // admit dry-runs writes as the caller and returns the objects as the API
