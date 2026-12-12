@@ -366,6 +366,20 @@ Two credentials are involved, neither of them a person's token:
   name holds its token, waiting up to `--skills-git-auth-wait` for agent-manager's
   rollout to create and fill it (a GitOps-owned release gets the diff), and while minting the old Secrets are rendered and filled too,
   so an agent not yet moved keeps booting.
+- **Shared skills credential** (organization namespaces): the installation's
+  credential is refused there, so with `--skills-shared-secret-name` and
+  `--skills-shared-repositories` (chart `skills.sharedCredential`, needs the
+  skills GitHub App and `--multi-tenant`) agent-manager creates that Secret in
+  every organization namespace and keeps it filled with an installation token
+  limited to the listed repositories, `contents: read`. When the list
+  changes, the token written for the old list is revoked. An organization's
+  agent whose git skills and plugins all come from those repositories, and
+  that names no Secret of its own, is composed with it on create and update.
+  An agent with any other git source gets none and boots anonymously.
+  Admission (the Agent Platform chart) admits it only as the git credential
+  of a listed repository and lets only agent-manager write it. Listing a
+  repository shares it with everyone who may write or run an agent in any
+  organization namespace. `get_info` reports it as `sharedSkills`.
 
 A private repository is only for the people who can read it themselves:
 `list_skills` shows it only to a caller whose GitHub login has read access
