@@ -8,6 +8,7 @@ import (
 	"strconv"
 
 	"github.com/Masterminds/semver/v3"
+	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 
 	"github.com/giantswarm/agent-manager/internal/agents"
@@ -80,8 +81,18 @@ func hopFor(to uint64, kagentAPIVersion string) (*hop, error) {
 			rendered:     schema.GroupVersionResource{Group: agents.KagentAPIGroup, Version: kagentAPIVersion, Resource: "agents"},
 			renderedKind: "api.kagent.dev Agent",
 		}, nil
+	case 4:
+		// 3.x and 4.x render the same Agent from the same values: chart 4.0
+		// composes the platform's tools (preset:agent-platform) into every
+		// tool list. Nothing is rewritten; the report says what each
+		// release gains (ReleaseReport.PlatformTools).
+		return &hop{
+			from: 3, to: 4, rewrite: rewriteValuesV4,
+			rendered:     schema.GroupVersionResource{Group: agents.KagentAPIGroup, Version: kagentAPIVersion, Resource: "agents"},
+			renderedKind: "api.kagent.dev Agent",
+		}, nil
 	}
-	return nil, fmt.Errorf("no migration path to Generic chart %d.x: migrate moves releases from 0.x to 1.x, from 1.x to 2.x and from 2.x to 3.x", to)
+	return nil, fmt.Errorf("no migration path to Generic chart %d.x: migrate moves releases from 0.x to 1.x, from 1.x to 2.x, from 2.x to 3.x and from 3.x to 4.x", to)
 }
 
 // hasLeftover is true when the source line renders an object the target
@@ -92,7 +103,7 @@ func (h *hop) hasLeftover() bool { return h.leftover.Resource != "" }
 func (h *hop) String() string { return fmt.Sprintf("%d.x -> %d.x", h.from, h.to) }
 
 // TargetMajor is the one chart major the range admits; the migration path
-// follows from it (1: 0.x to 1.x, 2: 1.x to 2.x, 3: 2.x to 3.x). A range that admits no
+// follows from it (1: 0.x to 1.x, 2: 1.x to 2.x, 3: 2.x to 3.x, 4: 3.x to 4.x). A range that admits no
 // version or versions of two majors is refused. majorsOf reads every
 // alternative of a `||` range, as the agent-platform chart's guard reads it
 // (agent-platform.agentChart.majors).
@@ -231,4 +242,14 @@ func chartMajor(version string) (uint64, bool) {
 		return 0, false
 	}
 	return v.Major(), true
+}
+
+// rewriteValuesV4 is the 3.x -> 4.x rewrite: 4.0 takes the 3.x values as
+// they are. The returned map is a copy; values is never modified.
+func rewriteValuesV4(_ context.Context, values map[string]any, _ string, _ agents.SkillPinner) (map[string]any, *ValueChanges, error) {
+	out := runtime.DeepCopyJSON(values)
+	if out == nil {
+		out = map[string]any{}
+	}
+	return out, &ValueChanges{}, nil
 }

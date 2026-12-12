@@ -71,7 +71,9 @@ func (s *Service) sendsApproval() bool {
 // managed agent whose release is gone or unreadable (agentRelease resolves
 // the release that renders the agent, wherever it lives). With settings, the toolset bound is
 // the release's own list, not the live Agent and RemoteMCPServer: an
-// edit of those objects never widens what a grant covers. An agent without
+// edit of those objects never widens what a grant covers. From agent chart
+// 4.0 that list carries the platform's tools the chart composes in
+// (composePlatformTools), so a Session binds what the release renders. An agent without
 // a release (a bare Agent) carries none.
 func (s *Service) sessionApproval(ctx context.Context, ref kagent.Ref, liveToolset []string) ([]string, *boundApproval, error) {
 	sends := s.sendsApproval()
@@ -137,7 +139,15 @@ func (s *Service) sessionApproval(ctx context.Context, ref kagent.Ref, liveTools
 	}
 	toolset := liveToolset
 	if inline && list != nil {
-		toolset = list.Selectors()
+		// The release's own list, as its chart renders it: from agent chart
+		// 4.0 with the platform's tools composed in (never with a setting).
+		declared := list.Selectors()
+		toolset = composePlatformTools(declared, releaseChartVersion(hr))
+		// The chart refuses such a list, but a release it failed to upgrade
+		// still carries it: never bind what muster would reject.
+		if err := checkInlineLimits(toolset, len(toolset) > len(declared)); err != nil {
+			return nil, nil, err
+		}
 	}
 	agent := approvalgrants.Agent{UID: string(hr.GetUID()), Namespace: ref.Namespace, Name: ref.Name}
 	if def == "" && requireApprovalBinds(values) {
