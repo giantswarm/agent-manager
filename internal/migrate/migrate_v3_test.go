@@ -322,8 +322,8 @@ func TestTargetMajorPicksTheV3Hop(t *testing.T) {
 	h, err := hopFor(major, "v1alpha3")
 	require.NoError(t, err)
 	require.Equal(t, "2.x -> 3.x", h.String())
-	_, err = hopFor(4, "v1alpha3")
-	require.ErrorContains(t, err, "no migration path to Generic chart 4.x")
+	_, err = hopFor(5, "v1alpha3")
+	require.ErrorContains(t, err, "no migration path to Generic chart 5.x")
 }
 
 // valuesFromRelease is a release whose values also come from a ConfigMap.

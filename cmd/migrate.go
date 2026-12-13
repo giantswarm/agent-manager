@@ -52,7 +52,7 @@ type migrateOptions struct {
 
 	reportConfigMap string
 	dryRun          bool
-	// organizations is "auto" (on the 2.x -> 3.x path, every namespace
+	// organizations is "auto" (from the 2.x -> 3.x path on, every namespace
 	// labelled as an organization's), "none", or a comma-separated list.
 	organizations string
 	// movedConnectors lists the connectors moved to public-agents
@@ -64,7 +64,7 @@ func newMigrateCmd() *cobra.Command {
 	o := &migrateOptions{}
 	cmd := &cobra.Command{
 		Use:   "migrate",
-		Short: "Migrate the managed namespaces' agents to the next Generic chart major: 2.x to 3.x (muster.requireApproval to default: Ask), 1.x to 2.x (api.kagent.dev Agent), or 0.x to 1.x (kagent.dev AgentTemplate)",
+		Short: "Migrate the managed namespaces' agents to the next Generic chart major: 3.x to 4.x (the platform's tools in every agent), 2.x to 3.x (muster.requireApproval to default: Ask), 1.x to 2.x (api.kagent.dev Agent), or 0.x to 1.x (kagent.dev AgentTemplate)",
 		Long: `Expand–contract migration of an installation's agents, run once per
 installation as a Job of the connectivity chart or by hand with a kubeconfig.
 Every phase is idempotent and gated on the previous one; re-running is safe.
@@ -73,6 +73,11 @@ The target range (--agent-chart-semver) picks the path by its major, because a
 cluster serves one kagent line at a time and a namespace's releases share one
 chart source:
 
+  4.x       3.x to 4.x: the same api.kagent.dev Agent and values; only the
+            chart sources move. Chart 4.0 adds preset:agent-platform to every
+            agent's tools: the report's platformTools says per release whether
+            it gains them, lists them already, Blocks them or has no muster
+            binding.
   3.x       2.x to 3.x: the same api.kagent.dev Agent; only values move.
             muster.requireApproval: true becomes default: Ask (muster asks a
             person before every tool call, where kagent's flag paused the
@@ -120,8 +125,8 @@ writing run after it renames; a second run changes nothing. A renamed
 release loses its approval grants (a write raises its generation): a
 connector admin sets them again. Without the flag no selector is renamed.
 Give it the installation's own target range and namespace flags:
---organization-namespaces auto reads the organization namespaces on the
-2.x -> 3.x path only.
+--organization-namespaces auto reads the organization namespaces from the
+2.x -> 3.x path on.
 
   expand    every Generic-chart HelmRelease rendering into a managed namespace
             gets the target major's values, validated against the target
@@ -169,7 +174,7 @@ variable named next to it; flags win.`,
 	f.StringVar(&o.helmReleaseAPI, "flux-helmrelease-api-version", envOr("FLUX_HELMRELEASE_API_VERSION", "auto"), "helm.toolkit.fluxcd.io API version composed into HelmReleases; auto discovers it (FLUX_HELMRELEASE_API_VERSION)")
 	f.StringVar(&o.ociRepositoryAPI, "flux-ocirepository-api-version", envOr("FLUX_OCIREPOSITORY_API_VERSION", "auto"), "source.toolkit.fluxcd.io API version composed into OCIRepositories; auto discovers it (FLUX_OCIREPOSITORY_API_VERSION)")
 	f.StringVar(&o.chartOCIURL, "agent-chart-oci-url", envOr("AGENT_CHART_OCI_URL", agents.DefaultChartOCIURL), "OCI URL of the agent chart every agent renders from (AGENT_CHART_OCI_URL)")
-	f.StringVar(&o.chartSemver, "agent-chart-semver", envOr("AGENT_CHART_SEMVER", agents.DefaultChartSemver), "Semver range the agent-chart OCIRepositories move to; its major picks the path: 3.x migrates 2.x releases (muster.requireApproval to default: Ask), 2.x migrates 1.x releases (kagent.dev AgentTemplate) to 2.x (api.kagent.dev Agent), 1.x migrates 0.x releases to 1.x. 2.x follows every 2.x release of the Generic chart and never a pre-release (AGENT_CHART_SEMVER)")
+	f.StringVar(&o.chartSemver, "agent-chart-semver", envOr("AGENT_CHART_SEMVER", agents.DefaultChartSemver), "Semver range the agent-chart OCIRepositories move to; its major picks the path: 4.x moves 3.x releases (values unchanged; the report names each release's platform tools), 3.x migrates 2.x releases (muster.requireApproval to default: Ask), 2.x migrates 1.x releases (kagent.dev AgentTemplate) to 2.x (api.kagent.dev Agent), 1.x migrates 0.x releases to 1.x. 2.x follows every 2.x release of the Generic chart and never a pre-release (AGENT_CHART_SEMVER)")
 	f.StringVar(&o.chartSemverFilter, "agent-chart-semver-filter", envOr("AGENT_CHART_SEMVER_FILTER", ""), "Regular expression the agent chart's tags must match before the range is evaluated, as the OCIRepository's ref.semverFilter; empty filters nothing; unset, each source keeps its own, set empty removes it (AGENT_CHART_SEMVER_FILTER)")
 	f.StringVar(&o.skillsGitHubAPI, "skills-github-api", envOr("AGENT_MANAGER_SKILLS_GITHUB_API", "https://api.github.com"), "GitHub API base URL for skill discovery and for resolving a skill's branch or tag to its head commit (AGENT_MANAGER_SKILLS_GITHUB_API)")
 	f.StringVar(&o.skillsToken, "skills-github-token", envOr("GITHUB_TOKEN", ""), "GitHub token for private skill repositories and a higher rate limit; prefer the environment (GITHUB_TOKEN)")
@@ -179,7 +184,7 @@ variable named next to it; flags win.`,
 	f.StringVar(&o.skillsGitAuthPrev, "skills-git-auth-previous-secret-names", envOr("AGENT_MANAGER_SKILLS_GIT_AUTH_PREVIOUS_SECRET_NAMES", ""), "Comma-separated earlier names of the installation's skills credential Secret; empty moves no release (AGENT_MANAGER_SKILLS_GIT_AUTH_PREVIOUS_SECRET_NAMES)")
 	f.DurationVar(&o.skillsGitAuthWait, "skills-git-auth-wait", envDuration("AGENT_MANAGER_SKILLS_GIT_AUTH_WAIT", 10*time.Minute), "How long the run waits, all in all, for the --skills-git-auth-secret-name Secret to appear where a release still names a previous name (agent-manager's rollout may trail the run); then such a release keeps the previous name until a later run (AGENT_MANAGER_SKILLS_GIT_AUTH_WAIT)")
 	f.StringVar(&o.reportConfigMap, "report-configmap", envOr("AGENT_MANAGER_MIGRATE_REPORT_CONFIGMAP", migrate.DefaultReportConfigMap), "Name of the report ConfigMap written in every managed namespace (AGENT_MANAGER_MIGRATE_REPORT_CONFIGMAP)")
-	f.StringVar(&o.organizations, "organization-namespaces", envOr("AGENT_MANAGER_MIGRATE_ORGANIZATION_NAMESPACES", "auto"), "Organization namespaces migrated like the managed ones, their chart sources excepted: those are the agent-platform-operator's, which moves one across a major only once the namespace's report carries agent-platform.giantswarm.io/agent-chart-ready-major (every release there on the target major's values). Releases agent-manager owns are rewritten, GitOps-owned ones get their diff; one not on target values keeps the run pending. auto: on the 2.x -> 3.x path every namespace labelled agent-platform.giantswarm.io/organization (an unreadable list fails the run), none on the others; none: skip; or a comma-separated list (AGENT_MANAGER_MIGRATE_ORGANIZATION_NAMESPACES)")
+	f.StringVar(&o.organizations, "organization-namespaces", envOr("AGENT_MANAGER_MIGRATE_ORGANIZATION_NAMESPACES", "auto"), "Organization namespaces migrated like the managed ones, their chart sources excepted: those are the agent-platform-operator's, which moves one across a major only once the namespace's report carries agent-platform.giantswarm.io/agent-chart-ready-major (every release there on the target major's values). Releases agent-manager owns are rewritten, GitOps-owned ones get their diff; one not on target values keeps the run pending. auto: from the 2.x -> 3.x path on (a target major of 3 or more) every namespace labelled agent-platform.giantswarm.io/organization (an unreadable list fails the run), none before; none: skip; or a comma-separated list (AGENT_MANAGER_MIGRATE_ORGANIZATION_NAMESPACES)")
 	f.StringVar(&o.movedConnectors, "moved-connectors", envOr("AGENT_MANAGER_MIGRATE_MOVED_CONNECTORS", ""), "Comma-separated connectors (muster MCPServers) moved from muster's namespace to "+migrate.MovedConnectorsNamespace+", each <name>, or <name>=<toolPrefix> where its spec.toolPrefix is not its name: the tools and toolset selectors server:<name> of one become server:"+migrate.MovedConnectorsNamespace+"/<name> in every release, a GitOps-owned or external release gets the diff. A release with a tool:x_<prefix>_<tool> selector of one, whose name after the move cannot be known, fails and is not written; so does one with a tool of a server that stays and whose prefix starts with a moved connector's prefix and _. A renamed release loses its approval grants. Empty renames nothing; an empty or malformed entry fails the run before it reads anything (AGENT_MANAGER_MIGRATE_MOVED_CONNECTORS)")
 	f.BoolVar(&o.dryRun, "dry-run", envBool("AGENT_MANAGER_MIGRATE_DRY_RUN", false), "Print the report and the diffs; write nothing, not even the report (AGENT_MANAGER_MIGRATE_DRY_RUN)")
 	return cmd

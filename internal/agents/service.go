@@ -2775,15 +2775,18 @@ func applyHelmRelease(a *Agent, hr *unstructured.Unstructured, own releaseOwners
 	a.DefaultToolchains = defaultToolchainsOf(values)
 	a.Connectors = connectorsFromValues(values)
 	// The HelmRelease values are the declaration: a declared toolset is
-	// reported as such, a release without one is implicit full access — even
-	// while the Agent has not been rendered yet.
+	// reported as such, a release without one is implicit full access before
+	// agent chart 4.0 — even while the Agent has not been rendered yet.
 	if values != nil {
 		a.ToolSettings, a.DefaultSetting = toolListFromValues(values)
+		var declared []string
 		if a.ToolSettings != nil {
-			a.Toolset, a.ImplicitFullAccess = a.ToolSettings.Selectors(), false
-		} else {
-			a.Toolset, a.ImplicitFullAccess = nil, true
+			declared = a.ToolSettings.Selectors()
 		}
+		// What the release's chart renders: from agent chart 4.0 the
+		// platform's tools composed in, and never implicit full access.
+		a.Toolset = composePlatformTools(declared, ref.ChartVersion)
+		a.ImplicitFullAccess = a.Toolset == nil
 	}
 	// The values hold the person's prompt. The Agent's rendered prompt adds
 	// the chart's egress note, and is the chart default when the values set

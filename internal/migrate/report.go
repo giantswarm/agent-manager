@@ -234,6 +234,10 @@ type ReleaseReport struct {
 	// Warnings are what the rewrite cannot settle and the write does not
 	// wait for (a sub-agent binding to a template that does not exist).
 	Warnings []string `json:"warnings,omitempty"`
+	// PlatformTools is, on the 3.x -> 4.x hop, what chart 4.0's composition
+	// does to the release's tools (agents.PlatformToolsOnUpgrade): gained,
+	// listed, blocked (the opt-out) or none (no muster binding).
+	PlatformTools string `json:"platformTools,omitempty"`
 	// Template is the object the release renders on the target line (a
 	// kagent.dev AgentTemplate on 1.x, an api.kagent.dev Agent on 2.x), as
 	// the wait phase saw it.

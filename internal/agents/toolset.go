@@ -3,8 +3,13 @@ package agents
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"regexp"
+	"slices"
 	"strings"
+
+	"github.com/Masterminds/semver/v3"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 )
 
 // A toolset is the list of selectors an agent declares — the chart's top-level
@@ -190,4 +195,138 @@ func stringSlice(v any) []string {
 		}
 	}
 	return out
+}
+
+// PlatformToolsPreset is the preset the agent chart composes into every
+// agent's tools from PlatformToolsChartMajor: the platform's managers, so an
+// agent can start subagents and work with Sessions.
+const PlatformToolsPreset = "preset:agent-platform"
+
+// PlatformToolsChartMajor is the first agent chart major that composes
+// PlatformToolsPreset into the tools it renders.
+const PlatformToolsChartMajor = 4
+
+// chartComposesPlatformTools reports whether the agent chart version (with or
+// without a leading v, a pre-release included) composes PlatformToolsPreset.
+// An unknown or unparsable version does not: the release keeps the
+// semantics agent-manager reads from its values.
+func chartComposesPlatformTools(version string) bool {
+	v, err := semver.NewVersion(strings.TrimPrefix(strings.TrimSpace(version), "v"))
+	return err == nil && v.Major() >= PlatformToolsChartMajor
+}
+
+// composePlatformTools is the selector list a release of the agent chart
+// version renders for the declared selectors (nil: neither tools nor toolset
+// set): from PlatformToolsChartMajor the declared ones followed by
+// PlatformToolsPreset unless they name it already or are exactly
+// [preset:none]; nil alone becomes [PlatformToolsPreset]. Before it, the
+// selectors as given. It never adds a setting. The result is a new slice.
+func composePlatformTools(selectors []string, chartVersion string) []string {
+	if !chartComposesPlatformTools(chartVersion) {
+		return selectors
+	}
+	if len(selectors) == 1 && selectors[0] == presetNone {
+		return selectors
+	}
+	if slices.Contains(selectors, PlatformToolsPreset) {
+		return selectors
+	}
+	out := make([]string, 0, len(selectors)+1)
+	out = append(out, selectors...)
+	return append(out, PlatformToolsPreset)
+}
+
+// Muster's limits of an inline selector list (its X-Muster-Toolset header
+// and a Session binding): the agent chart refuses a list above them.
+const (
+	MaxInlineSelectors     = 128
+	MaxInlineSelectorBytes = 8192
+)
+
+// checkInlineLimits refuses selectors above muster's inline limits; composed
+// says the list includes PlatformToolsPreset that its chart added.
+func checkInlineLimits(selectors []string, composed bool) error {
+	how := ""
+	if composed {
+		how = " with " + PlatformToolsPreset + " composed in (agent chart 4.0)"
+	}
+	if n := len(selectors); n > MaxInlineSelectors {
+		return invalidf("the tool list has %d selectors%s, above muster's limit of %d: define a preset (muster toolsetPresets) for some of them and select it with preset:<name>", n, how, MaxInlineSelectors)
+	}
+	if n := len(strings.Join(selectors, ",")); n > MaxInlineSelectorBytes {
+		return invalidf("the tool list encodes to %d bytes%s, above muster's limit of %d: define a preset (muster toolsetPresets) for some of them and select it with preset:<name>", n, how, MaxInlineSelectorBytes)
+	}
+	return nil
+}
+
+// PlatformToolsOverLimit is why a release with these chart values cannot move
+// to agent chart PlatformToolsChartMajor: its tool list, with
+// PlatformToolsPreset composed in, is above muster's inline limits, so the
+// 4.x chart refuses to render it. "" when it fits or has no muster binding.
+func PlatformToolsOverLimit(values map[string]any) string {
+	if PlatformToolsOnUpgrade(values) != PlatformToolsGained {
+		return ""
+	}
+	list, _ := toolListFromValues(values)
+	if list == nil {
+		return ""
+	}
+	if err := checkInlineLimits(composePlatformTools(list.Selectors(), fmt.Sprintf("%d.0.0", PlatformToolsChartMajor)), true); err != nil {
+		return strings.TrimPrefix(err.Error(), ErrInvalid.Error()+": ")
+	}
+	return ""
+}
+
+// releaseChartVersion is the agent chart version a HelmRelease runs: its last
+// history entry, else the last attempted revision; "" when neither is known.
+func releaseChartVersion(hr *unstructured.Unstructured) string {
+	if hr == nil {
+		return ""
+	}
+	if history, found, _ := unstructured.NestedSlice(hr.Object, "status", "history"); found && len(history) > 0 {
+		if entry, ok := history[0].(map[string]any); ok {
+			if v, _ := entry["chartVersion"].(string); v != "" {
+				return v
+			}
+		}
+	}
+	v, _, _ := unstructured.NestedString(hr.Object, "status", "lastAttemptedRevision")
+	return v
+}
+
+// What agent chart 4.0's composition does to a release (PlatformToolsOnUpgrade).
+const (
+	// PlatformToolsGained: the release's tools gain PlatformToolsPreset.
+	PlatformToolsGained = "gained"
+	// PlatformToolsListed: the list names PlatformToolsPreset already, without Block.
+	PlatformToolsListed = "listed"
+	// PlatformToolsBlocked: the list names PlatformToolsPreset with Block (the opt-out).
+	PlatformToolsBlocked = "blocked"
+	// PlatformToolsNone: no muster binding (muster.enabled false or exactly [preset:none]).
+	PlatformToolsNone = "none"
+)
+
+// PlatformToolsOnUpgrade says what moving a release with these chart values
+// to agent chart PlatformToolsChartMajor does to its tools, as the chart
+// composes them (composePlatformTools): the inventory migrate reports on the
+// 3.x -> 4.x hop. A tool list that does not parse reads as unset, as the
+// chart's schema would refuse it either way.
+func PlatformToolsOnUpgrade(values map[string]any) string {
+	if muster, ok := values["muster"].(map[string]any); ok {
+		if enabled, set := muster["enabled"].(bool); set && !enabled {
+			return PlatformToolsNone
+		}
+	}
+	list, _ := toolListFromValues(values)
+	selectors := list.Selectors()
+	if len(selectors) == 1 && selectors[0] == presetNone {
+		return PlatformToolsNone
+	}
+	if setting, listed := list.Setting(PlatformToolsPreset); listed {
+		if setting == SettingBlock {
+			return PlatformToolsBlocked
+		}
+		return PlatformToolsListed
+	}
+	return PlatformToolsGained
 }
