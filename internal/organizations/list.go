@@ -54,8 +54,8 @@ type Listed struct {
 	Orphaned        *Condition `json:"orphaned,omitempty"`
 	Deleting        bool       `json:"deleting,omitempty"`
 	// Member: a RoleBinding in its organization namespace names the
-	// caller's user or one of their groups, as the API server authenticates
-	// them: one of the caller's own organizations, where Permissions may come
+	// caller's user, one of their groups or their ServiceAccount, as the API
+	// server authenticates them: one of the caller's own organizations, where Permissions may come
 	// from wider rights. Nil, and left out, when that could not be read: not
 	// known. It grants and refuses nothing.
 	Member *bool `json:"member,omitempty"`

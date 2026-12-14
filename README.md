@@ -956,7 +956,9 @@ The organization tools (every name holds `organization`):
   `member` says whether the organization is one of the caller's own, which
   matters for a caller with cluster-wide rights whose `permissions` are the
   same everywhere: true when a RoleBinding in its namespace names the
-  caller's user or one of their groups, whatever role it binds. It is read as
+  caller's user, one of their groups or their ServiceAccount, as RBAC matches
+  subjects, whatever role it binds: wider than the roles
+  `list_organization_members` lists. It is read as
   the caller: a SelfSubjectReview (`authentication.k8s.io/v1`) says who the
   API server authenticates them as, and the namespace's RoleBindings where
   they are bound. When either read fails or is refused, or the organization

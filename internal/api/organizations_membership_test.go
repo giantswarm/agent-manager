@@ -64,7 +64,7 @@ func membersOf(t *testing.T, f *orgFixture) map[string]any {
 // A caller who reaches every organization (cluster-wide rights) gets all of
 // them listed, and member true only where a RoleBinding in the organization
 // namespace names their user or one of their groups, whatever role it binds.
-// A ServiceAccount subject is not the caller.
+// A ServiceAccount that only shares the user's name is not the caller.
 func TestListOrganizationsSaysWhereTheCallerIsAMember(t *testing.T) {
 	f := newOrgFixture(t,
 		organizationIn("billing", billingNS),
@@ -78,6 +78,19 @@ func TestListOrganizationsSaysWhereTheCallerIsAMember(t *testing.T) {
 	f.answerWhoAmI("oidc:alice", []string{"team-a", "system:authenticated"}, nil)
 
 	require.Equal(t, map[string]any{"payments": true, "billing": true, "treasury": false, "robots": false}, membersOf(t, f))
+}
+
+// A ServiceAccount caller is a member where a RoleBinding names it, as RBAC
+// matches it: by system:serviceaccount:<ns>:<name>.
+func TestListOrganizationsServiceAccountMember(t *testing.T) {
+	f := newOrgFixture(t,
+		organizationIn("treasury", treasuryNS),
+		orgRoleBinding(treasuryNS, "automation", "view",
+			map[string]any{"kind": "ServiceAccount", "name": "bot", "namespace": "automation"}),
+	)
+	f.answerWhoAmI("system:serviceaccount:automation:bot", []string{"system:serviceaccounts"}, nil)
+
+	require.Equal(t, map[string]any{"payments": false, "treasury": true}, membersOf(t, f))
 }
 
 // An organization the operator has not reported a namespace for yet has no
