@@ -113,8 +113,9 @@ func TestMovedConnectorsRenameTheServerSelectors(t *testing.T) {
 // A release with a tool selector of a moved connector, or of a kept server
 // whose prefix starts with a moved one's, fails and is not written, its
 // server selectors neither, in a dry run and in a writing run, also when git
-// owns it; its report names each such selector. The release beside it on the
-// same chart source is renamed.
+// owns it, and while muster's platformNamespaces leave public-agents out; its
+// report names each such selector. The release beside it on the same chart
+// source is renamed.
 func TestMovedConnectorsToolSelectorFailsItsRelease(t *testing.T) {
 	ctx := t.Context()
 	git := gitOpsLabeled(helmRelease(kagentNS, "git", toolValues("git"), v3Latest))
@@ -127,7 +128,9 @@ func TestMovedConnectorsToolSelectorFailsItsRelease(t *testing.T) {
 	opts := Options{Namespaces: []string{kagentNS}, MovedConnectors: movedConnectors}
 	dry := opts
 	dry.DryRun = true
-	for _, o := range []Options{dry, opts} {
+	otherPlatform := dry
+	otherPlatform.PlatformNamespaces = []string{"platform"}
+	for _, o := range []Options{dry, otherPlatform, opts} {
 		res, err := c.runnerV3(t, o, v3Latest).Run(ctx)
 		require.NoError(t, err)
 		rels := byRelease(res.Reports[0])
@@ -144,6 +147,33 @@ func TestMovedConnectorsToolSelectorFailsItsRelease(t *testing.T) {
 		require.Equal(t, ActionRewritten, rels["kagent/triage"].Action, rels["kagent/triage"].Reason)
 	}
 	require.Equal(t, movedRenamed("triage"), c.values(t, kagentNS, "triage"))
+}
+
+// Where muster lists public-agents in its platformNamespaces, the move renames
+// no tool: a release with tool selectors of the moved connectors, and of kept
+// github_enterprise, is renamed in its server selectors alone, and every tool
+// selector stays with its setting. A release with spec.valuesFrom is told to
+// rename its server selectors only.
+func TestMovedConnectorsKeepToolSelectorsWhereMusterKeepsTheirNames(t *testing.T) {
+	vf := valuesFromRelease(kagentNS, "vf", movedValues("vf"))
+	vf.Object["status"].(map[string]any)["history"] = []any{map[string]any{"chartVersion": v3Latest, "status": "deployed"}}
+	c := newCluster(ociRepository(kagentNS, v3Target), helmRelease(kagentNS, "tooled", toolValues("tooled"), v3Latest), vf)
+	opts := Options{Namespaces: []string{kagentNS}, MovedConnectors: movedConnectors, PlatformNamespaces: []string{"platform", MovedConnectorsNamespace}}
+	res, err := c.runnerV3(t, opts, v3Latest).Run(t.Context())
+	require.NoError(t, err)
+	rels := byRelease(res.Reports[0])
+
+	rel := rels["kagent/tooled"]
+	require.Equal(t, ActionRewritten, rel.Action, rel.Reason)
+	require.Equal(t, []string{"tools: server:github -> server:public-agents/github"}, rel.Changes.ToolSelectors)
+	require.Equal(t, []any{
+		"server:public-agents/github", map[string]any{"tool:x_github_delete_repo": "Block"}, map[string]any{"tool:x_github_": "Block"},
+		map[string]any{"tool:x_pd_create_incident": "Ask"}, "tool:x_github_enterprise_list",
+	}, c.values(t, kagentNS, "tooled")["tools"])
+
+	warnings := strings.Join(rels["kagent/vf"].Warnings, "\n")
+	require.Contains(t, warnings, "rename server:<name> to server:public-agents/<name> by hand")
+	require.NotContains(t, warnings, "x_public-agents_")
 }
 
 // A release that names the moved connectors' tools only by their names after
@@ -332,6 +362,27 @@ func TestMovedConnectorsRenameOverTheInlineLimitIsRefused(t *testing.T) {
 	require.Equal(t, ActionFailed, rel.Action)
 	require.Contains(t, rel.Reason, "toolset encodes to 8206 bytes")
 	require.Equal(t, values, c.values(t, kagentNS, "big"))
+}
+
+func TestParsePlatformNamespaces(t *testing.T) {
+	for in, want := range map[string][]string{
+		"":                           nil,
+		"  ":                         nil,
+		" public-agents , platform ": {"public-agents", "platform"},
+	} {
+		got, err := ParsePlatformNamespaces(in)
+		require.NoError(t, err, in)
+		require.Equal(t, want, got, in)
+	}
+	for in, msg := range map[string]string{
+		"public-agents,,platform": "entry 2 is empty",
+		"public-agents,":          "entry 2 is empty",
+		"Public-Agents":           "is not a namespace name",
+		"public.agents":           "is not a namespace name",
+	} {
+		_, err := ParsePlatformNamespaces(in)
+		require.ErrorContains(t, err, msg, in)
+	}
 }
 
 func TestParseMovedConnectors(t *testing.T) {

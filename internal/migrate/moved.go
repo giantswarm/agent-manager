@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"reflect"
 	"regexp"
+	"slices"
 	"strings"
 
 	"k8s.io/apimachinery/pkg/util/validation"
@@ -12,8 +13,9 @@ import (
 )
 
 // Moving a connector (a muster MCPServer) from muster's namespace to the
-// platform public namespace renames it and its tools: muster keys a server
-// outside its namespace <namespace>/<name> and exposes its tools as
+// platform public namespace renames it: muster keys a server outside its
+// namespace <namespace>/<name>. Unless muster lists that namespace in its
+// platformNamespaces, it renames the server's tools too: it exposes them as
 // x_<namespace>_<toolPrefix or name>_<tool>, with no alias for the old names.
 // Given the moved connectors, a run renames the server: selectors that name
 // one in the `tools` and `toolset` of every release it reads, so the agents
@@ -21,18 +23,27 @@ import (
 //
 //	server:<name>  ->  server:public-agents/<name>
 //
-// It renames no tool: selector. muster does not repeat a server's prefix in
-// front of a tool whose own name starts with it, so before the move
-// x_<prefix>_<tool> names the connector's tool <tool> or its tool
-// <prefix>_<tool>; after it the prefix is public-agents_<prefix>, and the two
-// get two names. The old name does not tell which one it meant, and a guess
-// can drop a Block or add an Allow. A release with a tool: selector of a moved
-// connector, one whose name starts with x_<prefix>_, is not written at all
-// (fail closed: after the move its old names match nothing), and the report
-// names each such selector for the move change to fix by hand. A server that
-// stays in muster's namespace and whose prefix starts with a moved one's and
-// _ (github and github_enterprise) cannot be told apart from it and is
-// reported too.
+// What happens to a tool: selector depends on whether muster lists
+// MovedConnectorsNamespace in its platformNamespaces (giantswarm/muster#2142),
+// which the run takes as its PlatformNamespaces:
+//
+//   - Listed: muster exposes the tools of a server there as x_<prefix>_<tool>,
+//     without the namespace segment, so a move renames no tool. Every tool:
+//     selector stays as it is, with its setting; only the server: selectors
+//     are renamed.
+//   - Not listed: the run renames no tool: selector either. muster does not
+//     repeat a server's prefix in front of a tool whose own name starts with
+//     it, so before the move x_<prefix>_<tool> names the connector's tool
+//     <tool> or its tool <prefix>_<tool>; after it the prefix is
+//     public-agents_<prefix>, and the two get two names. The old name does not
+//     tell which one it meant, and a guess can drop a Block or add an Allow. A
+//     release with a tool: selector of a moved connector, one whose name
+//     starts with x_<prefix>_, is not written at all (fail closed: after the
+//     move its old names match nothing), and the report names each such
+//     selector for the move change to fix by hand. A server that stays in
+//     muster's namespace and whose prefix starts with a moved one's and _
+//     (github and github_enterprise) cannot be told apart from it and is
+//     reported too.
 //
 // The new server: selectors render alike under every chart major, so a
 // release whose values are on the target major already is renamed whatever
@@ -99,15 +110,46 @@ func ParseMovedConnectors(s string) ([]MovedConnector, error) {
 	return out, nil
 }
 
+// ParsePlatformNamespaces reads, from comma-separated namespace names, the
+// namespaces whose servers muster exposes without the namespace segment (its
+// platformNamespaces). A blank value lists none; an empty entry or a name
+// that is not a DNS-1123 label is an error.
+func ParsePlatformNamespaces(s string) ([]string, error) {
+	if strings.TrimSpace(s) == "" {
+		return nil, nil
+	}
+	var out []string
+	for i, entry := range strings.Split(s, ",") {
+		entry = strings.TrimSpace(entry)
+		if entry == "" {
+			return nil, fmt.Errorf("entry %d is empty: list each namespace by its name, separated by commas", i+1)
+		}
+		if msgs := validation.IsDNS1123Label(entry); len(msgs) > 0 {
+			return nil, fmt.Errorf("entry %q is not a namespace name (%s)", entry, strings.Join(msgs, "; "))
+		}
+		out = append(out, entry)
+	}
+	return out, nil
+}
+
+// keepsToolNames reports whether muster exposes the tools of the moved
+// connectors under the names they had before the move: platformNamespaces
+// lists MovedConnectorsNamespace.
+func keepsToolNames(platformNamespaces []string) bool {
+	return slices.Contains(platformNamespaces, MovedConnectorsNamespace)
+}
+
 // renameMovedTools renames, in values, the server: selectors of `tools` and
-// `toolset` that name a moved connector, and records each rename in ch. A
-// tool: selector of a moved connector refuses the release, naming each one:
-// its name after the move cannot be known. A renamed selector the list
+// `toolset` that name a moved connector, and records each rename in ch. When
+// the move renames the tools (!keepToolNames), a tool: selector of a moved
+// connector refuses the release, naming each one: its name after the move
+// cannot be known. When it does not, every tool: selector is kept as it is,
+// with its setting. In both, a renamed selector the list
 // carries already is dropped when both have the same setting; with two
 // settings the release is refused, since either choice changes what the
 // agent runs unasked. A list the rename takes over the chart's inline limit
 // is refused too: the chart would not render it.
-func renameMovedTools(values map[string]any, moved []MovedConnector, ch *ValueChanges) error {
+func renameMovedTools(values map[string]any, moved []MovedConnector, keepToolNames bool, ch *ValueChanges) error {
 	if len(moved) == 0 {
 		return nil
 	}
@@ -116,14 +158,14 @@ func renameMovedTools(values map[string]any, moved []MovedConnector, ch *ValueCh
 	for _, key := range keys {
 		items, _ := values[key].([]any)
 		for _, item := range items {
-			if sel, _, ok := toolEntry(item); ok && movedTool(sel, moved) {
+			if sel, _, ok := toolEntry(item); ok && !keepToolNames && movedTool(sel, moved) {
 				tools = append(tools, key+": "+sel)
 			}
 		}
 	}
 	if len(tools) > 0 {
 		ns := MovedConnectorsNamespace
-		return fmt.Errorf("names tools of connectors moved to %s by their names before the move (%s), and muster's names after it cannot be known from those: x_<prefix>_<tool> is the connector's tool <tool>, x_%s_<prefix>_<tool> after the move, or its tool <prefix>_<tool>, x_%s_<prefix>_<prefix>_<tool> after it. The release is not written, its server: selectors neither: rename these selectors by hand in the move change, or replace them with server: or preset: selectors, then run again. A tool selector of a server that stays in muster's namespace and whose prefix starts with a moved connector's prefix and _ is named here too: replace it the same way", ns, strings.Join(tools, ", "), ns, ns)
+		return fmt.Errorf("names tools of connectors moved to %s by their names before the move (%s), and muster's names after it cannot be known from those: x_<prefix>_<tool> is the connector's tool <tool>, x_%s_<prefix>_<tool> after the move, or its tool <prefix>_<tool>, x_%s_<prefix>_<prefix>_<tool> after it. The release is not written, its server: selectors neither: rename these selectors by hand in the move change, or replace them with server: or preset: selectors, then run again. A tool selector of a server that stays in muster's namespace and whose prefix starts with a moved connector's prefix and _ is named here too: replace it the same way. Where muster lists %s in its platformNamespaces, the move renames no tool: give the run --platform-namespaces=%s and these selectors stay as they are", ns, strings.Join(tools, ", "), ns, ns, ns, ns)
 	}
 	for _, key := range keys {
 		items, ok := values[key].([]any)
@@ -259,8 +301,9 @@ func describeSetting(setting any) string {
 // movedToolsUnread is the warning of a release whose values come from
 // spec.valuesFrom too, which this command does not read: the selectors
 // there are left as they are, and those of spec.values too unless
-// valuesRenamed. "" without moved connectors.
-func movedToolsUnread(moved []MovedConnector, valuesRenamed bool) string {
+// valuesRenamed. With keepToolNames it names the server selectors alone: the
+// move renames no tool. "" without moved connectors.
+func movedToolsUnread(moved []MovedConnector, valuesRenamed, keepToolNames bool) string {
 	if len(moved) == 0 {
 		return ""
 	}
@@ -273,6 +316,9 @@ func movedToolsUnread(moved []MovedConnector, valuesRenamed bool) string {
 		which = "the tool selectors there are not renamed, only the server selectors of spec.values"
 	}
 	ns := MovedConnectorsNamespace
+	if keepToolNames {
+		return fmt.Sprintf("takes values from spec.valuesFrom, which this command does not read: %s; for the moved connectors (%s), rename server:<name> to server:%s/<name> by hand; their tool:x_<prefix>_<tool> selectors keep their names, since muster lists %s in its platformNamespaces", which, join(names), ns, ns)
+	}
 	return fmt.Sprintf("takes values from spec.valuesFrom, which this command does not read: %s; for the moved connectors (%s), rename server:<name> to server:%s/<name> by hand, and each tool:x_<prefix>_<tool> to the tool's name after the move: x_%s_<prefix>_<tool> for its tool <tool>, x_%s_<prefix>_<prefix>_<tool> for its tool <prefix>_<tool>", which, join(names), ns, ns, ns)
 }
 
