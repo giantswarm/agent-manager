@@ -222,8 +222,7 @@ after that runs as the caller, so Kubernetes RBAC and kagent decide it.
 
 `list_organizations`, its `listAgents` and `createAgents` permissions and
 `member` ask about the organization namespace only: a person who may not
-list its agents there is not listed, though every person may list the Agents
-of every public namespace.
+list its agents is not listed, though every person may list the Agents of every public namespace.
 `list_organizations` and `get_organization` answer `publicNamespace` beside
 `namespace`, to the callers they list or answer by those rules. What a
 delete erases names the

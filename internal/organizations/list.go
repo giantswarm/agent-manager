@@ -53,10 +53,10 @@ type Listed struct {
 	PublicNamespace string     `json:"publicNamespace,omitempty"`
 	Orphaned        *Condition `json:"orphaned,omitempty"`
 	Deleting        bool       `json:"deleting,omitempty"`
-	// Member: a binding to one of its organization roles (what
-	// list_organization_members lists) names the caller, as the API server
-	// authenticates them: one of the caller's own organizations, where
-	// Permissions may come from wider rights. Nil, and left out, when that could not be read: not
+	// Member: a RoleBinding in its organization namespace names the
+	// caller's user or one of their groups, as the API server authenticates
+	// them: one of the caller's own organizations, where Permissions may come
+	// from wider rights. Nil, and left out, when that could not be read: not
 	// known. It grants and refuses nothing.
 	Member *bool `json:"member,omitempty"`
 	// Permissions is what the caller may do with it.
