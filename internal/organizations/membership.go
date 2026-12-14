@@ -2,10 +2,12 @@ package organizations
 
 import (
 	"context"
+	"fmt"
 
+	"golang.org/x/sync/errgroup"
 	authenticationv1 "k8s.io/api/authentication/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/client-go/dynamic"
 
 	orgv1alpha1 "github.com/giantswarm/organization-operator/api/v1alpha1"
 
@@ -13,32 +15,20 @@ import (
 	"github.com/giantswarm/agent-manager/internal/kube"
 )
 
-// Membership is how the caller is bound in an organization's role bindings:
-// the role, and the subject that names them. It says which organizations are
-// the caller's own, not what the caller may do there: a caller with
-// cluster-wide rights reaches organizations they are not bound in, and those
-// are listed without it.
-type Membership struct {
-	// Role is admin, editor or user, the highest the caller is bound to.
-	Role string `json:"role"`
-	// Via is user or group: what kind of subject names the caller.
-	Via string `json:"via"`
-	// Subject is the user or group the binding names.
-	Subject string `json:"subject"`
-}
-
-// roleRank orders the roles for "highest role wins".
+// roleRank orders the organization roles: the caller's membership is the
+// member entry with the highest.
 var roleRank = map[string]int{"user": 1, "editor": 2, roleAdminShort: 3}
 
-// identity is the caller as the API server authenticates them.
+// identity is the caller as the API server authenticates them: the user and
+// groups RBAC matches binding subjects against.
 type identity struct {
 	user   string
 	groups map[string]bool
 }
 
-// whoAmI asks the API server who the caller is (a SelfSubjectReview with the
-// caller's own token): the same user and groups RBAC matches bindings
-// against. ok is false when it gave no answer.
+// whoAmI is the caller's identity from a SelfSubjectReview with their own
+// token (authentication.k8s.io/v1, what kubectl auth whoami asks); ok is
+// false when it names no user.
 func whoAmI(ctx context.Context, c kube.Client) (identity, bool, error) {
 	review, err := c.Typed().AuthenticationV1().SelfSubjectReviews().Create(ctx, &authenticationv1.SelfSubjectReview{}, metav1.CreateOptions{})
 	if err != nil {
@@ -55,79 +45,100 @@ func whoAmI(ctx context.Context, c kube.Client) (identity, bool, error) {
 	return identity{user: info.Username, groups: groups}, true, nil
 }
 
-// membershipIn is the caller's membership in organization namespace ns, read
-// from its role bindings with dyn, the ServiceAccount's client: a member role
-// does not always hold list on RoleBindings. nil when the caller is not
-// bound there.
-func membershipIn(ctx context.Context, dyn dynamic.Interface, ns string, who identity) (*Membership, error) {
-	bindings, err := memberBindings(ctx, dyn, ns)
-	if err != nil {
-		return nil, err
+// names says whether the binding subject of m names who, as RBAC matches
+// subjects: a User or a Group by name, a ServiceAccount by the username
+// the API server gives it (system:serviceaccount:<namespace>:<name>).
+func (who identity) names(m Member) bool {
+	switch m.Kind {
+	case "User":
+		return m.Name == who.user
+	case "Group":
+		return who.groups[m.Name]
+	case "ServiceAccount":
+		return fmt.Sprintf("system:serviceaccount:%s:%s", m.Namespace, m.Name) == who.user
 	}
-	var best *Membership
-	for _, b := range bindings {
-		best = bestOf(b.role, bindingSubjects(&b.obj), who, best)
-	}
-	return best, nil
+	return false
 }
 
-// bestOf is best, or the membership of role through the first of subjects
-// that names who when that role ranks higher. Users and groups match by
-// name, as RBAC matches them; ServiceAccount subjects are not people and are
-// skipped.
-func bestOf(role string, subjects []Subject, who identity, best *Membership) *Membership {
-	for _, sub := range subjects {
-		var m *Membership
-		switch {
-		case sub.Kind == "User" && sub.Name == who.user:
-			m = &Membership{Role: role, Via: "user", Subject: sub.Name}
-		case sub.Kind == "Group" && who.groups[sub.Name]:
-			m = &Membership{Role: role, Via: "group", Subject: sub.Name}
-		default:
-			continue
-		}
-		if best == nil || roleRank[m.Role] > roleRank[best.Role] {
-			best = m
+// callerMember is the entry of members that names who with the highest
+// role, the first of equals; nil when none names them.
+func callerMember(members []Member, who identity) *Member {
+	var best *Member
+	for i := range members {
+		if who.names(members[i]) && (best == nil || roleRank[members[i].Role] > roleRank[best.Role]) {
+			best = &members[i]
 		}
 	}
-	return best
+	if best == nil {
+		return nil
+	}
+	m := *best
+	return &m
 }
 
-// memberships fills in the caller's membership of every listed organization,
-// objects[i] being the Organization of listed[i]. One with its namespace
-// reads it from the namespace's role bindings. One without (just created,
-// the operator has not reported it yet) reads it from spec.admins, the
-// subjects the operator binds to the admin role there. A failed
-// SelfSubjectReview or binding read leaves membership out and is logged: it
-// groups the listing and decides nothing.
-func (s *Service) memberships(ctx context.Context, c kube.Client, listed []Listed, objects []*orgv1alpha1.Organization) {
-	if s.cfg.Namespaces == nil || len(listed) == 0 {
-		return
+// memberships sets the caller's Membership on every listed organization,
+// objects[i] being the Organization of listed[i], and answers whether every
+// one is known. It reads as the caller: a SelfSubjectReview, then each
+// organization namespace's role bindings, which every organization role may
+// list (wayMemberRead), so a refused read means the caller holds no role
+// there. One the caller is no member of (permissions.member, which every
+// organization role grants) holds none either. One without its namespace
+// yet has its spec.admins, which agent-platform-operator binds to the admin
+// role. Any other failure is logged and answers false: membership groups
+// the listing and decides nothing.
+func (s *Service) memberships(ctx context.Context, c kube.Client, listed []Listed, objects []*orgv1alpha1.Organization) bool {
+	if len(listed) == 0 {
+		return true
 	}
 	who, ok, err := whoAmI(ctx, c)
 	if err != nil || !ok {
 		s.log.Debug("no caller identity for organization membership", agents.UserAttr(ctx), "error", err)
-		return
+		return false
 	}
+	known := make([]bool, len(listed))
+	var g errgroup.Group
+	g.SetLimit(8)
 	for i := range listed {
 		ns := listed[i].Namespace
-		if ns == "" {
-			listed[i].Membership = adminIn(objects[i], who)
-			continue
+		switch {
+		case ns == "":
+			listed[i].Membership = callerMember(adminMembers(objects[i]), who)
+			known[i] = true
+		case !listed[i].Permissions.Member:
+			known[i] = true
+		default:
+			g.Go(func() error {
+				bindings, err := memberBindings(ctx, c.Dynamic(), ns)
+				switch {
+				case apierrors.IsForbidden(err):
+					known[i] = true
+				case err != nil:
+					s.log.Debug("organization membership not read", agents.UserAttr(ctx), "namespace", ns, "error", err)
+				default:
+					listed[i].Membership = callerMember(members(bindings), who)
+					known[i] = true
+				}
+				return nil
+			})
 		}
-		m, err := membershipIn(ctx, s.cfg.Namespaces.dyn, ns, who)
-		if err != nil {
-			s.log.Debug("organization membership not read", agents.UserAttr(ctx), "namespace", ns, "error", err)
-			continue
-		}
-		listed[i].Membership = m
 	}
+	_ = g.Wait()
+	for _, k := range known {
+		if !k {
+			return false
+		}
+	}
+	return true
 }
 
-// adminIn is the caller's membership as one of the Organization's
-// spec.admins, matched as membershipIn matches binding subjects.
-func adminIn(org *orgv1alpha1.Organization, who identity) *Membership {
-	return bestOf(roleAdminShort, adminSubjects(org), who, nil)
+// adminMembers are the Organization's spec.admins as the members
+// agent-platform-operator binds them to: the admin role, in organization-admins.
+func adminMembers(org *orgv1alpha1.Organization) []Member {
+	out := make([]Member, 0, len(org.Spec.Admins))
+	for _, a := range adminSubjects(org) {
+		out = append(out, Member{Kind: a.Kind, Name: a.Name, Role: roleAdminShort, Binding: adminsBinding, From: adminsFrom})
+	}
+	return out
 }
 
 func adminSubjects(org *orgv1alpha1.Organization) []Subject {

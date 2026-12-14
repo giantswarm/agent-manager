@@ -53,9 +53,13 @@ type Listed struct {
 	PublicNamespace string     `json:"publicNamespace,omitempty"`
 	Orphaned        *Condition `json:"orphaned,omitempty"`
 	Deleting        bool       `json:"deleting,omitempty"`
-	// Membership is how the caller is bound in its role bindings; absent
-	// when they reach it otherwise (cluster-wide rights) or it was not read.
-	Membership *Membership `json:"membership,omitempty"`
+	// Membership is the caller's entry among the organization's members
+	// (list_organization_members), the one with the highest role: the
+	// caller's own organization. Absent where no role binding names the
+	// caller or one of their groups, such as an organization they reach
+	// through cluster-wide rights, and while MembershipKnown is false.
+	// It grants and refuses nothing.
+	Membership *Member `json:"membership,omitempty"`
 	// Permissions is what the caller may do with it.
 	Permissions Permissions `json:"permissions"`
 	// Organization is the summary get_organization answers, for a caller
@@ -66,6 +70,10 @@ type Listed struct {
 // Listing is list_organizations's answer.
 type Listing struct {
 	Organizations []Listed `json:"organizations"`
+	// MembershipKnown: every organization's Membership was read, so one
+	// without it is not the caller's own. False when the caller's identity
+	// or a namespace's role bindings could not be read.
+	MembershipKnown bool `json:"membershipKnown,omitempty"`
 	// None tells a caller who manages and belongs to no organization who can
 	// add them.
 	None string `json:"none,omitempty"`
@@ -81,8 +89,8 @@ type Listing struct {
 // a refused token fails the call. Whether Flux applies an organization the
 // caller manages from git (gitops, gitOpsUnconfirmed) is update_organization's
 // rule (organizationGate).
-// Membership, read after the listing, says in which organizations the
-// caller is bound; it never changes what is listed.
+// Membership, read as the caller after the listing, says which
+// organizations are the caller's own; it never changes what is listed.
 func (s *Service) List(ctx context.Context) (*Listing, error) {
 	if s.cfg.Namespaces == nil {
 		if s.cfg.PlatformNamespace == "" {
@@ -167,7 +175,7 @@ func (s *Service) List(ctx context.Context) (*Listing, error) {
 		out.Organizations = append(out.Organizations, listed)
 		listedObjects = append(listedObjects, &objects[i])
 	}
-	s.memberships(ctx, c, out.Organizations, listedObjects)
+	out.MembershipKnown = s.memberships(ctx, c, out.Organizations, listedObjects)
 	slices.SortFunc(out.Organizations, func(a, b Listed) int {
 		return strings.Compare(a.Name, b.Name)
 	})

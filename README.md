@@ -952,6 +952,18 @@ The organization tools (every name holds `organization`):
   a missing `createAgents` means not known. A failed review for `manage` or
   `member` answers false, because those two decide whether the organization
   is listed at all, and a missing one could not say whether to list it.
+  `membership` marks the caller's own organizations, which matters for a
+  caller with cluster-wide rights who reaches them all: it is the caller's
+  entry of `list_organization_members` (`kind`, `name`, `role`, `binding`),
+  the one with the highest role, where a role binding to an organization role
+  names the caller's user, one of their groups or their ServiceAccount. It is
+  read as the caller: a SelfSubjectReview (`authentication.k8s.io/v1`) says
+  who they are, and the organization namespace's RoleBindings, which every
+  organization role may list, say where they are bound; an organization
+  without its namespace yet reads its `spec.admins`. `membershipKnown` is true
+  when every listed organization's membership was read, so one without it is
+  not the caller's own; when the identity or a namespace's bindings cannot be
+  read it is left out. Membership grants and refuses nothing.
 
 Every write is dry-run as the caller first, all of a call's writes before any
 of them, so RBAC, schemas and admission refuse before anything changes; a

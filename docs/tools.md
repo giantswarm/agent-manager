@@ -1035,7 +1035,7 @@ Read as you; every member role (user, editor or admin) may read them, from agent
 ```text
 List the organizations (Organizations with the Agent Platform) you manage or belong to.
 
-Each with its namespace, Orphaned condition, deleting, permissions (manage, member, createAgents: what create_agent needs; missing: not known), asked as you, and membership (role, via, subject) where its role bindings name you or your group: yours, not your rights. Where you manage it, organization is its summary (admins, harnesses, workers, Ready, DefaultModelConfigured, lastAppliedRevision, in mode commit lastAppliedRevisionUrl, lastAppliedFile, lastAppliedFileUrl). none says who can add you.
+Each with namespace, Orphaned, deleting, permissions (manage, member, createAgents: what create_agent needs; missing: not known) asked as you, and membership: your highest list_organization_members entry, where a binding names you (membershipKnown: none then means not yours). Where you manage it, organization is its summary (admins, harnesses, workers, Ready, DefaultModelConfigured, lastAppliedRevision; in mode commit lastAppliedRevisionUrl, lastAppliedFile, lastAppliedFileUrl). none says who can add you.
 ```
 
 ```json
