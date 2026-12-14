@@ -319,7 +319,7 @@ func movedToolsUnread(moved []MovedConnector, valuesRenamed, keepToolNames bool)
 	if keepToolNames {
 		return fmt.Sprintf("takes values from spec.valuesFrom, which this command does not read: %s; for the moved connectors (%s), rename server:<name> to server:%s/<name> by hand; their tool:x_<prefix>_<tool> selectors keep their names, since muster lists %s in its platformNamespaces", which, join(names), ns, ns)
 	}
-	return fmt.Sprintf("takes values from spec.valuesFrom, which this command does not read: %s; for the moved connectors (%s), rename server:<name> to server:%s/<name> by hand, and each tool:x_<prefix>_<tool> to the tool's name after the move: x_%s_<prefix>_<tool> for its tool <tool>, x_%s_<prefix>_<prefix>_<tool> for its tool <prefix>_<tool>", which, join(names), ns, ns, ns)
+	return fmt.Sprintf("takes values from spec.valuesFrom, which this command does not read: %s; for the moved connectors (%s), rename server:<name> to server:%s/<name> by hand, and each tool:x_<prefix>_<tool> to the tool's name after the move: x_%s_<prefix>_<tool> for its tool <tool>, x_%s_<prefix>_<prefix>_<tool> for its tool <prefix>_<tool>. Where muster lists %s in its platformNamespaces, the move renames no tool: keep the tool selectors as they are, and give the run --platform-namespaces=%s", which, join(names), ns, ns, ns, ns, ns)
 }
 
 // movedToolsDiffWarning is the warning of a release whose only change is the

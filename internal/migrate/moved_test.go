@@ -98,6 +98,8 @@ func TestMovedConnectorsRenameTheServerSelectors(t *testing.T) {
 	vfRel := rels["kagent/vf"]
 	require.Equal(t, ActionUnchanged, vfRel.Action)
 	require.Contains(t, strings.Join(vfRel.Warnings, "\n"), "its tool selectors are not renamed")
+	require.Contains(t, strings.Join(vfRel.Warnings, "\n"), "the move renames no tool: keep the tool selectors as they are, and give the run --platform-namespaces=public-agents",
+		"the warning names the mode where muster keeps the tool names too")
 	require.Equal(t, movedValues("vf"), c.values(t, kagentNS, "vf"))
 	require.Equal(t, ActionRewritten, byRelease(res.Reports[1])["org-acme/hand"].Action)
 	require.Equal(t, movedRenamed("hand"), c.values(t, "org-acme", "hand"))
@@ -153,11 +155,19 @@ func TestMovedConnectorsToolSelectorFailsItsRelease(t *testing.T) {
 // no tool: a release with tool selectors of the moved connectors, and of kept
 // github_enterprise, is renamed in its server selectors alone, and every tool
 // selector stays with its setting. A release with spec.valuesFrom is told to
-// rename its server selectors only.
+// rename its server selectors only. A rename that would list a server twice
+// with two settings is refused here too.
 func TestMovedConnectorsKeepToolSelectorsWhereMusterKeepsTheirNames(t *testing.T) {
 	vf := valuesFromRelease(kagentNS, "vf", movedValues("vf"))
 	vf.Object["status"].(map[string]any)["history"] = []any{map[string]any{"chartVersion": v3Latest, "status": "deployed"}}
-	c := newCluster(ociRepository(kagentNS, v3Target), helmRelease(kagentNS, "tooled", toolValues("tooled"), v3Latest), vf)
+	twice := toolValues("twice")
+	twice["tools"] = append([]any{map[string]any{"server:public-agents/github": "Allow"}}, twice["tools"].([]any)...)
+	c := newCluster(
+		ociRepository(kagentNS, v3Target),
+		helmRelease(kagentNS, "tooled", toolValues("tooled"), v3Latest),
+		helmRelease(kagentNS, "twice", twice, v3Latest),
+		vf,
+	)
 	opts := Options{Namespaces: []string{kagentNS}, MovedConnectors: movedConnectors, PlatformNamespaces: []string{"platform", MovedConnectorsNamespace}}
 	res, err := c.runnerV3(t, opts, v3Latest).Run(t.Context())
 	require.NoError(t, err)
@@ -170,6 +180,11 @@ func TestMovedConnectorsKeepToolSelectorsWhereMusterKeepsTheirNames(t *testing.T
 		"server:public-agents/github", map[string]any{"tool:x_github_delete_repo": "Block"}, map[string]any{"tool:x_github_": "Block"},
 		map[string]any{"tool:x_pd_create_incident": "Ask"}, "tool:x_github_enterprise_list",
 	}, c.values(t, kagentNS, "tooled")["tools"])
+
+	rel = rels["kagent/twice"]
+	require.Equal(t, ActionFailed, rel.Action)
+	require.Contains(t, rel.Reason, "would list server:public-agents/github twice")
+	require.Equal(t, twice, c.values(t, kagentNS, "twice"))
 
 	warnings := strings.Join(rels["kagent/vf"].Warnings, "\n")
 	require.Contains(t, warnings, "rename server:<name> to server:public-agents/<name> by hand")
