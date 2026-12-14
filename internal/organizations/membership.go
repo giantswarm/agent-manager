@@ -7,6 +7,8 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/dynamic"
 
+	orgv1alpha1 "github.com/giantswarm/organization-operator/api/v1alpha1"
+
 	"github.com/giantswarm/agent-manager/internal/agents"
 	"github.com/giantswarm/agent-manager/internal/kube"
 )
@@ -55,9 +57,8 @@ func whoAmI(ctx context.Context, c kube.Client) (identity, bool, error) {
 
 // membershipIn is the caller's membership in organization namespace ns, read
 // from its role bindings with dyn, the ServiceAccount's client: a member role
-// does not always hold list on RoleBindings. Users and groups match by name,
-// as RBAC matches them; ServiceAccount subjects are not people and are
-// skipped. nil when the caller is not bound there.
+// does not always hold list on RoleBindings. nil when the caller is not
+// bound there.
 func membershipIn(ctx context.Context, dyn dynamic.Interface, ns string, who identity) (*Membership, error) {
 	bindings, err := memberBindings(ctx, dyn, ns)
 	if err != nil {
@@ -65,28 +66,41 @@ func membershipIn(ctx context.Context, dyn dynamic.Interface, ns string, who ide
 	}
 	var best *Membership
 	for _, b := range bindings {
-		for _, sub := range bindingSubjects(&b.obj) {
-			var m *Membership
-			switch {
-			case sub.Kind == "User" && sub.Name == who.user:
-				m = &Membership{Role: b.role, Via: "user", Subject: sub.Name}
-			case sub.Kind == "Group" && who.groups[sub.Name]:
-				m = &Membership{Role: b.role, Via: "group", Subject: sub.Name}
-			default:
-				continue
-			}
-			if best == nil || roleRank[m.Role] > roleRank[best.Role] {
-				best = m
-			}
-		}
+		best = bestOf(b.role, bindingSubjects(&b.obj), who, best)
 	}
 	return best, nil
 }
 
-// memberships fills in the caller's membership of every listed organization
-// that has a namespace. A failed SelfSubjectReview or binding read leaves
-// membership out and is logged: it groups the listing and decides nothing.
-func (s *Service) memberships(ctx context.Context, c kube.Client, listed []Listed) {
+// bestOf is best, or the membership of role through the first of subjects
+// that names who when that role ranks higher. Users and groups match by
+// name, as RBAC matches them; ServiceAccount subjects are not people and are
+// skipped.
+func bestOf(role string, subjects []Subject, who identity, best *Membership) *Membership {
+	for _, sub := range subjects {
+		var m *Membership
+		switch {
+		case sub.Kind == "User" && sub.Name == who.user:
+			m = &Membership{Role: role, Via: "user", Subject: sub.Name}
+		case sub.Kind == "Group" && who.groups[sub.Name]:
+			m = &Membership{Role: role, Via: "group", Subject: sub.Name}
+		default:
+			continue
+		}
+		if best == nil || roleRank[m.Role] > roleRank[best.Role] {
+			best = m
+		}
+	}
+	return best
+}
+
+// memberships fills in the caller's membership of every listed organization,
+// objects[i] being the Organization of listed[i]. One with its namespace
+// reads it from the namespace's role bindings. One without (just created,
+// the operator has not reported it yet) reads it from spec.admins, the
+// subjects the operator binds to the admin role there. A failed
+// SelfSubjectReview or binding read leaves membership out and is logged: it
+// groups the listing and decides nothing.
+func (s *Service) memberships(ctx context.Context, c kube.Client, listed []Listed, objects []*orgv1alpha1.Organization) {
 	if s.cfg.Namespaces == nil || len(listed) == 0 {
 		return
 	}
@@ -98,6 +112,7 @@ func (s *Service) memberships(ctx context.Context, c kube.Client, listed []Liste
 	for i := range listed {
 		ns := listed[i].Namespace
 		if ns == "" {
+			listed[i].Membership = adminIn(objects[i], who)
 			continue
 		}
 		m, err := membershipIn(ctx, s.cfg.Namespaces.dyn, ns, who)
@@ -107,4 +122,18 @@ func (s *Service) memberships(ctx context.Context, c kube.Client, listed []Liste
 		}
 		listed[i].Membership = m
 	}
+}
+
+// adminIn is the caller's membership as one of the Organization's
+// spec.admins, matched as membershipIn matches binding subjects.
+func adminIn(org *orgv1alpha1.Organization, who identity) *Membership {
+	return bestOf(roleAdminShort, adminSubjects(org), who, nil)
+}
+
+func adminSubjects(org *orgv1alpha1.Organization) []Subject {
+	out := make([]Subject, 0, len(org.Spec.Admins))
+	for _, a := range org.Spec.Admins {
+		out = append(out, Subject{Kind: a.Kind, Name: a.Name})
+	}
+	return out
 }

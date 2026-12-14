@@ -81,6 +81,24 @@ func TestListOrganizationsSaysWhereTheCallerIsBound(t *testing.T) {
 	}, membershipsOf(t, f))
 }
 
+// An organization the operator has not reported a namespace for yet, just
+// after create_organization, has no role bindings to read: its spec.admins,
+// which the operator binds to the admin role, say whether the caller is one.
+func TestListOrganizationsReadsAPendingOrganizationsAdminsFromItsSpec(t *testing.T) {
+	pending := organization("payments", nil)
+	delete(pending.Object, "status")
+	other := organization("billing", nil)
+	delete(other.Object, "status")
+	_ = unstructured.SetNestedSlice(other.Object, []any{map[string]any{"kind": "Group", "name": "billing-leads"}}, "spec", "admins")
+	f := newOrgFixture(t, pending, other)
+	f.answerWhoAmI("oidc:alice", []string{"payments-leads"}, nil)
+
+	require.Equal(t, map[string]any{
+		"payments": map[string]any{"role": "admin", "via": "group", "subject": "payments-leads"},
+		"billing":  nil,
+	}, membershipsOf(t, f))
+}
+
 // Membership groups the listing and decides nothing: when the API server
 // does not say who the caller is, or a namespace's bindings cannot be read,
 // the organizations are listed as before, without membership.

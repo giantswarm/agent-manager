@@ -177,9 +177,7 @@ func (s *Service) summary(org *orgv1alpha1.Organization, flux fluxState) Organiz
 	if flux.listed {
 		out.GitOps = org.Labels[agents.KustomizationNameLabel]
 	}
-	for _, a := range org.Spec.Admins {
-		out.Admins = append(out.Admins, Subject{Kind: a.Kind, Name: a.Name})
-	}
+	out.Admins = append(out.Admins, adminSubjects(org)...)
 	if s.cfg.Commit != nil {
 		repository := s.cfg.Commit.Objects.Repository
 		out.LastAppliedRevisionURL = commitURL(repository, status.LastAppliedRevision)

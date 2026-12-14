@@ -6,6 +6,7 @@ import (
 	"slices"
 	"strings"
 
+	orgv1alpha1 "github.com/giantswarm/organization-operator/api/v1alpha1"
 	"golang.org/x/sync/errgroup"
 	authorizationv1 "k8s.io/api/authorization/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -144,6 +145,7 @@ func (s *Service) List(ctx context.Context) (*Listing, error) {
 	// caller and, in the organizations' Flux namespace, as agent-manager's
 	// ServiceAccount, for every organization it reports gitops of.
 	gate := s.organizationGate(c)
+	var listedObjects []*orgv1alpha1.Organization
 	for i := range objects {
 		p := permissions[i]
 		if !p.Manage && !p.Member {
@@ -163,8 +165,9 @@ func (s *Service) List(ctx context.Context) (*Listing, error) {
 			listed.Organization = &summary
 		}
 		out.Organizations = append(out.Organizations, listed)
+		listedObjects = append(listedObjects, &objects[i])
 	}
-	s.memberships(ctx, c, out.Organizations)
+	s.memberships(ctx, c, out.Organizations, listedObjects)
 	slices.SortFunc(out.Organizations, func(a, b Listed) int {
 		return strings.Compare(a.Name, b.Name)
 	})
