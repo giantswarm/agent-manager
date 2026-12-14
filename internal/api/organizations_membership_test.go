@@ -93,6 +93,18 @@ func TestListOrganizationsServiceAccountMember(t *testing.T) {
 	require.Equal(t, map[string]any{"payments": false, "treasury": true}, membersOf(t, f))
 }
 
+// A ServiceAccount subject that names no namespace is one of the binding's
+// namespace, as RBAC reads it.
+func TestListOrganizationsServiceAccountOfTheBindingsNamespace(t *testing.T) {
+	f := newOrgFixture(t,
+		organizationIn("treasury", treasuryNS),
+		orgRoleBinding(treasuryNS, "automation", "view", map[string]any{"kind": "ServiceAccount", "name": "bot"}),
+	)
+	f.answerWhoAmI("system:serviceaccount:"+treasuryNS+":bot", nil, nil)
+
+	require.Equal(t, map[string]any{"payments": false, "treasury": true}, membersOf(t, f))
+}
+
 // An organization the operator has not reported a namespace for yet has no
 // role bindings to read: member is left out, not known.
 func TestListOrganizationsLeavesAPendingOrganizationsMemberOut(t *testing.T) {

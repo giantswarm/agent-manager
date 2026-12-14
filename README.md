@@ -936,8 +936,7 @@ The organization tools (every name holds `organization`):
 - for everyone: `list_organizations`, the organizations the caller can
   access. agent-manager's ServiceAccount lists the Organizations and keeps
   those with the Agent Platform enabled; SelfSubjectAccessReviews as the
-  caller decide each one's `permissions`, each named after the review it
-  asks: `updateOrganization` (update the Organization), `listAgents` (list
+  caller decide each one's `permissions`, each named after what it allows: `updateOrganization` (update the Organization), `listAgents` (list
   the Agents of its namespace, which every organization role grants) and
   `createAgents` (create on Flux HelmReleases in its namespace, the review
   `create_agent` and `get_info` `namespaces.managed` ask, because

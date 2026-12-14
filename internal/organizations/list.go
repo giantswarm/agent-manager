@@ -55,8 +55,8 @@ type Listed struct {
 	Deleting        bool       `json:"deleting,omitempty"`
 	// Member: a RoleBinding in its organization namespace names the
 	// caller's user, one of their groups or their ServiceAccount, as the API
-	// server authenticates them: one of the caller's own organizations, where Permissions may come
-	// from wider rights. Nil, and left out, when that could not be read: not
+	// server authenticates them: one of the caller's own organizations, where
+	// Permissions may come from wider rights. Nil, and left out, when that could not be read: not
 	// known. It grants and refuses nothing.
 	Member *bool `json:"member,omitempty"`
 	// Permissions is what the caller may do with it.
@@ -78,9 +78,10 @@ type Listing struct {
 // enabled, that the caller may update or list the agents of. agent-manager's
 // ServiceAccount reads the Organizations; for each, up to three
 // SelfSubjectAccessReviews with the caller's own token, run concurrently,
-// decide its Permissions, whether it is listed (updateOrganization or listAgents) and what of
-// it: the API server decides on the caller's identity. A review that fails
-// answers no for updateOrganization and listAgents, and leaves createAgents out (not known);
+// decide its Permissions, whether it is listed (updateOrganization or
+// listAgents) and what of it: the API server decides on the caller's
+// identity. A review that fails answers no for updateOrganization and
+// listAgents, and leaves createAgents out (not known);
 // a refused token fails the call. Whether Flux applies an organization the
 // caller manages from git (gitops, gitOpsUnconfirmed) is update_organization's
 // rule (organizationGate).
@@ -168,7 +169,7 @@ func (s *Service) List(ctx context.Context) (*Listing, error) {
 		}
 		out.Organizations = append(out.Organizations, listed)
 	}
-	s.members(ctx, c, out.Organizations)
+	s.setMember(ctx, c, out.Organizations)
 	slices.SortFunc(out.Organizations, func(a, b Listed) int {
 		return strings.Compare(a.Name, b.Name)
 	})
