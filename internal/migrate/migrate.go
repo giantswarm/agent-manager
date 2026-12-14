@@ -139,9 +139,14 @@ type Options struct {
 	// rollout may trail the run. Zero does not wait.
 	SkillsGitAuthWait time.Duration
 	// MovedConnectors are the connectors moved from muster's namespace to
-	// MovedConnectorsNamespace: the tool selectors that name one are renamed
-	// in every release (moved.go). Empty renames nothing.
+	// MovedConnectorsNamespace: the server selectors that name one are
+	// renamed in every release (moved.go). Empty renames nothing.
 	MovedConnectors []MovedConnector
+	// PlatformNamespaces are the namespaces whose servers muster exposes
+	// without the namespace segment (its platformNamespaces). When they list
+	// MovedConnectorsNamespace, a move renames no tool, and a release with a
+	// tool selector of a moved connector is renamed rather than refused.
+	PlatformNamespaces []string
 }
 
 // StatusReader is the verdict on the object a release on the target chart
@@ -762,7 +767,7 @@ func (r *Runner) planRelease(ctx context.Context, st *nsState, rel *release, cha
 	values, _, _ := unstructured.NestedMap(rel.obj.Object, "spec", "values")
 	values = orEmpty(values)
 	from, _, _ := unstructured.NestedSlice(rel.obj.Object, "spec", "valuesFrom")
-	if w := movedToolsUnread(r.opts.MovedConnectors, r.hop.to != 3); len(from) > 0 && w != "" {
+	if w := movedToolsUnread(r.opts.MovedConnectors, r.hop.to != 3, keepsToolNames(r.opts.PlatformNamespaces)); len(from) > 0 && w != "" {
 		// The 2.x -> 3.x path writes no such release; the other paths
 		// rename its spec.values.
 		rep.Warnings = append(rep.Warnings, w)
@@ -789,7 +794,7 @@ func (r *Runner) planRelease(ctx context.Context, st *nsState, rel *release, cha
 	}
 	renameWarning := r.renameSkillsGitAuth(ctx, rel, rewritten, changes)
 	onTargetValues := changes.Empty() && reflect.DeepEqual(values, rewritten)
-	if err := renameMovedTools(rewritten, r.opts.MovedConnectors, changes); err != nil {
+	if err := renameMovedTools(rewritten, r.opts.MovedConnectors, keepsToolNames(r.opts.PlatformNamespaces), changes); err != nil {
 		rep.Action, rep.Reason = ActionFailed, err.Error()
 		return rep
 	}
