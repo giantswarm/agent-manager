@@ -933,37 +933,35 @@ The organization tools (every name holds `organization`):
   `set_organization_egress_policy`; `delete_organization_object`; and
   `replace_organization_credential` (a new value for one key of a credential
   Secret, for every object that reads it, writing the Secret only).
-- for everyone: `list_organizations`, the organizations the caller manages
-  or belongs to. agent-manager's ServiceAccount lists the Organizations and
-  keeps those with the Agent Platform enabled; SelfSubjectAccessReviews as
-  the caller decide each one's `permissions`: `manage` (update the
-  Organization), `member`
-  (list the Agents of its namespace, which every organization role grants)
-  and `createAgents` (create on Flux HelmReleases in its namespace, the
-  review `create_agent` and `get_info` `namespaces.managed` ask, because
+- for everyone: `list_organizations`, the organizations the caller can
+  access. agent-manager's ServiceAccount lists the Organizations and keeps
+  those with the Agent Platform enabled; SelfSubjectAccessReviews as the
+  caller decide each one's `permissions`, each named after the review it
+  asks: `updateOrganization` (update the Organization), `listAgents` (list
+  the Agents of its namespace, which every organization role grants) and
+  `createAgents` (create on Flux HelmReleases in its namespace, the review
+  `create_agent` and `get_info` `namespaces.managed` ask, because
   `create_agent` writes the HelmRelease as the caller and helm-controller
   writes the Agent; `agent-platform:editor` and `agent-platform:admin` grant
   it and `agent-platform:user` does not; false while it has no namespace). An
-  organization with neither `manage` nor `member` is not listed; one the
-  caller only belongs to carries its status alone (namespace, `orphaned`,
-  `deleting`), and one the caller manages also its summary (`organization`).
-  A New agent can be created where `createAgents` is true. When the review
-  for `createAgents` fails (an error, not a denial), the field is left out:
-  a missing `createAgents` means not known. A failed review for `manage` or
-  `member` answers false, because those two decide whether the organization
-  is listed at all, and a missing one could not say whether to list it.
-  `membership` marks the caller's own organizations, which matters for a
-  caller with cluster-wide rights who reaches them all: it is the caller's
-  entry of `list_organization_members` (`kind`, `name`, `role`, `binding`),
-  the one with the highest role, where a role binding to an organization role
-  names the caller's user, one of their groups or their ServiceAccount. It is
-  read as the caller: a SelfSubjectReview (`authentication.k8s.io/v1`) says
-  who they are, and the organization namespace's RoleBindings, which every
-  organization role may list, say where they are bound; an organization
-  without its namespace yet reads its `spec.admins`. `membershipKnown` is true
-  when every listed organization's membership was read, so one without it is
-  not the caller's own; when the identity or a namespace's bindings cannot be
-  read it is left out. Membership grants and refuses nothing.
+  organization with neither `updateOrganization` nor `listAgents` is not
+  listed; one the caller may only list the agents of carries its status
+  alone (namespace, `orphaned`, `deleting`), and one the caller may update
+  also its summary (`organization`). A New agent can be created where
+  `createAgents` is true. When the review for `createAgents` fails (an error,
+  not a denial), the field is left out: a missing `createAgents` means not
+  known. A failed review for `updateOrganization` or `listAgents` answers
+  false, because those two decide whether the organization is listed at all,
+  and a missing one could not say whether to list it.
+  `member` says whether the organization is one of the caller's own, which
+  matters for a caller with cluster-wide rights whose `permissions` are the
+  same everywhere: true when a RoleBinding in its namespace names the
+  caller's user or one of their groups, whatever role it binds. It is read as
+  the caller: a SelfSubjectReview (`authentication.k8s.io/v1`) says who the
+  API server authenticates them as, and the namespace's RoleBindings where
+  they are bound. When either read fails or is refused, or the organization
+  has no namespace yet, `member` is left out: not known. It grants and
+  refuses nothing.
 
 Every write is dry-run as the caller first, all of a call's writes before any
 of them, so RBAC, schemas and admission refuse before anything changes; a

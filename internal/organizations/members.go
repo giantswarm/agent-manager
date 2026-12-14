@@ -9,7 +9,6 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
-	"k8s.io/client-go/dynamic"
 
 	"github.com/giantswarm/agent-manager/internal/agents"
 	"github.com/giantswarm/agent-manager/internal/kube"
@@ -74,7 +73,16 @@ func (s *Service) ListMembers(ctx context.Context, organization string) (*Member
 	if err != nil {
 		return nil, err
 	}
-	out := &Members{Organization: org.Organization, Namespace: ns, Members: members(bindings)}
+	out := &Members{Organization: org.Organization, Namespace: ns, Members: []Member{}}
+	for _, b := range bindings {
+		for _, sub := range bindingSubjects(&b.obj) {
+			m := Member{Kind: sub.Kind, Name: sub.Name, Namespace: sub.Namespace, Role: b.role, Binding: b.obj.GetName()}
+			if b.role == roleAdminShort && b.obj.GetName() == adminsBinding {
+				m.From = adminsFrom
+			}
+			out.Members = append(out.Members, m)
+		}
+	}
 	slices.SortStableFunc(out.Members, func(a, b Member) int {
 		if a.Kind != b.Kind {
 			return kindOrder(a.Kind) - kindOrder(b.Kind)
@@ -82,21 +90,6 @@ func (s *Service) ListMembers(ctx context.Context, organization string) (*Member
 		return strings.Compare(a.Name+a.Role, b.Name+b.Role)
 	})
 	return out, nil
-}
-
-// members are the subjects bindings bind, one Member each.
-func members(bindings []roleBindingOf) []Member {
-	out := []Member{}
-	for _, b := range bindings {
-		for _, sub := range bindingSubjects(&b.obj) {
-			m := Member{Kind: sub.Kind, Name: sub.Name, Namespace: sub.Namespace, Role: b.role, Binding: b.obj.GetName()}
-			if b.role == roleAdminShort && b.obj.GetName() == adminsBinding {
-				m.From = adminsFrom
-			}
-			out = append(out, m)
-		}
-	}
-	return out
 }
 
 func kindOrder(kind string) int {
@@ -125,19 +118,9 @@ func wayMemberRead(ns string) string {
 // roleBindings are the RoleBindings of ns to the organization's roles; way
 // is the way out of a refused read.
 func (s *Service) roleBindings(ctx context.Context, c kube.Client, ns, way string) ([]roleBindingOf, error) {
-	out, err := memberBindings(ctx, c.Dynamic(), ns)
+	list, err := c.Dynamic().Resource(rbacGVR).Namespace(ns).List(ctx, metav1.ListOptions{})
 	if err != nil {
 		return nil, kubeErr(err, "list RoleBindings in "+ns, way)
-	}
-	return out, nil
-}
-
-// memberBindings are the RoleBindings of ns to the organization's roles, read
-// with dyn; the error is the API server's, unwrapped.
-func memberBindings(ctx context.Context, dyn dynamic.Interface, ns string) ([]roleBindingOf, error) {
-	list, err := dyn.Resource(rbacGVR).Namespace(ns).List(ctx, metav1.ListOptions{})
-	if err != nil {
-		return nil, err
 	}
 	var out []roleBindingOf
 	for _, item := range list.Items {
