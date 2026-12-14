@@ -193,7 +193,7 @@ func addOrganizationTools(s *mcpserver.MCPServer, orgs *organizations.Service, e
 
 	t.addTool(s, mcp.NewTool(ToolListOrganizations,
 		tooldescmcpgo.Describe("List the organizations (Organizations with the Agent Platform) you can access.",
-			"Each with namespace, Orphaned, deleting, permissions asked as you (updateOrganization, listAgents, createAgents: what create_agent needs; missing: not known), and member: a RoleBinding there names you or your group, your own organization, not your rights (missing: not known). Where you may update it, organization is its summary (admins, harnesses, workers, Ready, DefaultModelConfigured, lastAppliedRevision; in mode commit lastAppliedRevisionUrl, lastAppliedFile, lastAppliedFileUrl). none says who can add you."),
+			"Each with namespace, Orphaned, deleting, permissions asked as you (updateOrganization, listAgents, createAgents: what create_agent needs; missing: not known), and member: you or your group hold one of its roles: your own organization, not your rights (missing: not known). Where you may update it, organization is its summary (admins, harnesses, workers, Ready, DefaultModelConfigured, lastAppliedRevision; in mode commit lastAppliedRevisionUrl, lastAppliedFile, lastAppliedFileUrl). none says who can add you."),
 		mcp.WithReadOnlyHintAnnotation(true),
 		mcp.WithDestructiveHintAnnotation(false),
 		mcp.WithIdempotentHintAnnotation(false),
