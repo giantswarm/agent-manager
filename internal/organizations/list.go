@@ -52,6 +52,9 @@ type Listed struct {
 	PublicNamespace string     `json:"publicNamespace,omitempty"`
 	Orphaned        *Condition `json:"orphaned,omitempty"`
 	Deleting        bool       `json:"deleting,omitempty"`
+	// Membership is how the caller is bound in its role bindings; absent
+	// when they reach it otherwise (cluster-wide rights) or it was not read.
+	Membership *Membership `json:"membership,omitempty"`
 	// Permissions is what the caller may do with it.
 	Permissions Permissions `json:"permissions"`
 	// Organization is the summary get_organization answers, for a caller
@@ -77,6 +80,8 @@ type Listing struct {
 // a refused token fails the call. Whether Flux applies an organization the
 // caller manages from git (gitops, gitOpsUnconfirmed) is update_organization's
 // rule (organizationGate).
+// Membership, read after the listing, says in which organizations the
+// caller is bound; it never changes what is listed.
 func (s *Service) List(ctx context.Context) (*Listing, error) {
 	if s.cfg.Namespaces == nil {
 		if s.cfg.PlatformNamespace == "" {
@@ -159,6 +164,7 @@ func (s *Service) List(ctx context.Context) (*Listing, error) {
 		}
 		out.Organizations = append(out.Organizations, listed)
 	}
+	s.memberships(ctx, c, out.Organizations)
 	slices.SortFunc(out.Organizations, func(a, b Listed) int {
 		return strings.Compare(a.Name, b.Name)
 	})

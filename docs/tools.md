@@ -1035,7 +1035,7 @@ Read as you; every member role (user, editor or admin) may read them, from agent
 ```text
 List the organizations (Organizations with the Agent Platform) you manage or belong to.
 
-Each with its namespace, Orphaned condition, deleting, and permissions (manage, member, createAgents: create on HelmReleases there, what create_agent needs), asked as you; a missing createAgents is not known. Where you manage it, organization is its summary (admins, harnesses, workers, Ready, DefaultModelConfigured, the last revision Flux applied (lastAppliedRevision) and in mode commit its commit and file (lastAppliedRevisionUrl, lastAppliedFile, lastAppliedFileUrl)). none says who can add you.
+Each with its namespace, Orphaned condition, deleting, permissions (manage, member, createAgents: what create_agent needs; missing: not known), asked as you, and membership (role, via, subject) where its role bindings name you or your group: yours, not your rights. Where you manage it, organization is its summary (admins, harnesses, workers, Ready, DefaultModelConfigured, lastAppliedRevision, in mode commit lastAppliedRevisionUrl, lastAppliedFile, lastAppliedFileUrl). none says who can add you.
 ```
 
 ```json

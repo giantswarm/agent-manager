@@ -9,6 +9,7 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/client-go/dynamic"
 
 	"github.com/giantswarm/agent-manager/internal/agents"
 	"github.com/giantswarm/agent-manager/internal/kube"
@@ -118,9 +119,19 @@ func wayMemberRead(ns string) string {
 // roleBindings are the RoleBindings of ns to the organization's roles; way
 // is the way out of a refused read.
 func (s *Service) roleBindings(ctx context.Context, c kube.Client, ns, way string) ([]roleBindingOf, error) {
-	list, err := c.Dynamic().Resource(rbacGVR).Namespace(ns).List(ctx, metav1.ListOptions{})
+	out, err := memberBindings(ctx, c.Dynamic(), ns)
 	if err != nil {
 		return nil, kubeErr(err, "list RoleBindings in "+ns, way)
+	}
+	return out, nil
+}
+
+// memberBindings are the RoleBindings of ns to the organization's roles, read
+// with dyn.
+func memberBindings(ctx context.Context, dyn dynamic.Interface, ns string) ([]roleBindingOf, error) {
+	list, err := dyn.Resource(rbacGVR).Namespace(ns).List(ctx, metav1.ListOptions{})
+	if err != nil {
+		return nil, err
 	}
 	var out []roleBindingOf
 	for _, item := range list.Items {
