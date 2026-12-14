@@ -326,7 +326,7 @@ func NewMCPServer(svc *agents.Service, version string, opts ...Option) *mcpserve
 	connectorsReplaceProp := mcp.WithArray(argConnectors, mcp.Description("Replaces the connectors ([] removes them): "+connectorsShape+"."), mcp.Items(stringSchema))
 	harnessDesc := "Harness that runs the agent; omit for the platform Harness. A coding Harness (claude, codex, …) fixes egress, refuses extra bindings."
 	maxBytesProp := mcp.WithNumber(argMaxBytes, mcp.Description(fmt.Sprintf("Max answer size in bytes, %d-%d, default %d", agents.MinSessionMaxBytes, agents.MaxSessionMaxBytes, agents.DefaultSessionMaxBytes)))
-	nsProp := mcp.WithString(argNamespace, mcp.Description("Installation platform namespace (default kagent); with cluster, the namespace on the workload cluster. Never an organization's: use organization."))
+	nsProp := mcp.WithString(argNamespace, mcp.Description("Installation platform namespace (default: get_info's namespaces.default); with cluster, on that cluster. Never an organization's: use organization."))
 	orgProp := mcp.WithString(argOrganization, mcp.Description("The organization's name (list_organizations): its agents, in the namespace agent-manager finds. With cluster: on that workload cluster of it."))
 	clusterProp := mcp.WithString(argCluster, mcp.Description("With organization: the workload cluster the agent runs on; its HelmRelease stays on the installation. namespace is on the cluster."))
 	sessionOrgProp := mcp.WithString(argOrganization, mcp.Description("The organization's name (list_organizations) whose agent it is; omit for the installation's own agents."))
