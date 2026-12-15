@@ -34,6 +34,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/apiserver/pkg/authorization/authorizer"
 	"k8s.io/client-go/dynamic"
 
 	toolkitk8s "github.com/giantswarm/mcp-toolkit/k8s"
@@ -259,11 +260,34 @@ func requireAccess(ctx context.Context, c kube.Client, way string, checks ...acc
 // namespace asks for the right in every namespace, which only a
 // ClusterRoleBinding gives.
 func reviewAccess(ctx context.Context, c kube.Client, a access) (bool, error) {
-	allowed, err := toolkitk8s.ReviewAccess(ctx, c.Typed(), authorizationv1.ResourceAttributes{Namespace: a.namespace, Verb: a.verb, Group: a.group, Resource: a.resource, Name: a.name})
+	allowed, err := decide(ctx, c, authorizationv1.ResourceAttributes{Namespace: a.namespace, Verb: a.verb, Group: a.group, Resource: a.resource, Name: a.name})
 	if err != nil {
 		return false, kubeErr(err, "access review for "+a.String(), "")
 	}
 	return allowed, nil
+}
+
+// callerAuthorizer decides as the identity c authenticates as, through
+// mcp-toolkit's SelfSubjectAccessReview authorizer.
+func callerAuthorizer(c kube.Client) authorizer.UnconditionalAuthorizer {
+	return (&toolkitk8s.Clients{Clientset: c.Typed()}).Authorizer()
+}
+
+// decide reports whether the caller may make the request attributes name, as
+// toolkitk8s.RequireAllowed decides it: a refusal is false, a failed review
+// an error that keeps the API server's.
+func decide(ctx context.Context, c kube.Client, attributes authorizationv1.ResourceAttributes) (bool, error) {
+	err := toolkitk8s.RequireAllowed(ctx, callerAuthorizer(c), authorizer.AttributesRecord{
+		Namespace: attributes.Namespace, Verb: attributes.Verb, APIGroup: attributes.Group, Resource: attributes.Resource, Name: attributes.Name, ResourceRequest: true,
+	})
+	switch {
+	case err == nil:
+		return true, nil
+	case apierrors.IsForbidden(err):
+		return false, nil
+	default:
+		return false, err
+	}
 }
 
 var dryRunAll = []string{metav1.DryRunAll}

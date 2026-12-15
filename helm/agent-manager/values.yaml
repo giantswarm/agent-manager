@@ -786,7 +786,12 @@ tenants:
   # check. The check needs this value. With it, the ServiceAccount also reads
   # the Kustomization that an `Organization`'s labels name (the
   # installation's, which an organizations-admin may not read), in this
-  # namespace only; empty, it reads none for an `Organization`.
+  # namespace only; empty, it reads none for an `Organization`. A new agent
+  # of an organization namespace goes to the directory of the Kustomization
+  # here whose `spec.targetNamespace` is that namespace, which the
+  # ServiceAccount lists here only (`list` on Kustomizations and `get` on
+  # GitRepositories in this namespace); a directory other than the content
+  # path (`commit.contentPrefix`) is a conflict.
   fluxNamespace: ""
   commit:
     # -- The installation's repository (`owner/name`) the organization
