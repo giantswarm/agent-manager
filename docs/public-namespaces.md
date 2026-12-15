@@ -220,9 +220,9 @@ list Agents in the namespace the call goes to: the public one with
 `not_found`, as for an organization that does not exist. Every read and write
 after that runs as the caller, so Kubernetes RBAC and kagent decide it.
 
-`list_organizations`, and its `member` and `createAgents` permissions, ask
-about the organization namespace only: a person who is no member is not
-listed, though every person may list the Agents of every public namespace.
+`list_organizations`, its `listAgents` and `createAgents` permissions and
+`member` ask about the organization namespace only: a person who may not
+list its agents is not listed, though every person may list the Agents of every public namespace.
 `list_organizations` and `get_organization` answer `publicNamespace` beside
 `namespace`, to the callers they list or answer by those rules. What a
 delete erases names the
