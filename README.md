@@ -1058,7 +1058,8 @@ and without the caller's token a session operation is `401 unauthenticated`.
   `get_session_turn` show as the turn's `input` (questions, tool calls to
   approve, a URL to open). `decision` answers it, `answers`, `approvals` or
   `urlElicitation`, sent to the paused task with the decision in the
-  message's metadata under the extension's URI; kagent checks that it answers
+  message's metadata under the extension's URI and, since A2A refuses a
+  message without parts, a text part that says it in words; kagent checks that it answers
   the request and refuses it otherwise (`400`). Text alone answers only a URL
   elicitation, which kagent declines with the text as the reason; on a
   question or an approval it is refused, naming the decision field. `message`

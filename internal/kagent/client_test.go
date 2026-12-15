@@ -276,7 +276,7 @@ func TestSendMessageAnswersAPausedTaskWithADecision(t *testing.T) {
 	s := ctrl.AddSession("kagent", "sre", paused)
 
 	decision := map[string]any{"type": "ask_user_response", "id": "ask-1", "answers": []any{map[string]any{"answer": []any{"staging"}}}}
-	first, err := c.SendMessage(t.Context(), token, sre, kagent.Message{ContextID: s.GetContextId(), MessageID: "msg-2", TaskID: "task-1", HITL: decision})
+	first, err := c.SendMessage(t.Context(), token, sre, kagent.Message{ContextID: s.GetContextId(), MessageID: "msg-2", TaskID: "task-1", Text: "Answered: staging", HITL: decision})
 	require.NoError(t, err)
 	assert.Equal(t, "task-1", first.GetTask().GetId(), "the paused task resumes")
 
@@ -286,7 +286,8 @@ func TestSendMessageAnswersAPausedTaskWithADecision(t *testing.T) {
 	assert.Equal(t, "msg-2", msg.GetMessageId())
 	assert.Equal(t, []string{"https://kagent.dev/extensions/hitl/v1"}, msg.GetExtensions(), "the message declares the HITL extension")
 	assert.Equal(t, decision, msg.GetMetadata().AsMap()["https://kagent.dev/extensions/hitl/v1"])
-	assert.Empty(t, msg.GetParts(), "a decision without text carries no text part")
+	require.Len(t, msg.GetParts(), 1)
+	assert.Equal(t, "Answered: staging", msg.GetParts()[0].GetText(), "the decision's text rides along")
 }
 
 func TestCreateSessionRefusedWithoutAReadyRevision(t *testing.T) {

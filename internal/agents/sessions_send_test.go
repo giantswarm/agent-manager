@@ -108,7 +108,8 @@ func TestSendMessageAnswersAQuestionWithADecision(t *testing.T) {
 	assert.Equal(t, []string{hitlURI}, msg.GetExtensions())
 	assert.Equal(t, map[string]any{"type": "ask_user_response", "id": "ask-1", "answers": []any{map[string]any{"answer": []any{"staging"}}}},
 		msg.GetMetadata().AsMap()[hitlURI])
-	assert.Empty(t, msg.GetParts(), "no text was given")
+	require.Len(t, msg.GetParts(), 1, "a2a-go refuses a message without parts")
+	assert.Equal(t, "Answered: staging", msg.GetParts()[0].GetText(), "the decision in words, for the transcript")
 	assert.Len(t, ctrl.Tasks(s.GetContextId()), 1, "no new turn")
 }
 
@@ -223,4 +224,60 @@ func TestAPausedTurnShowsWhatItWaitsFor(t *testing.T) {
 	turn, err := svc.GetSessionTurn(ctx, TurnQuery{SessionID: s.GetId(), Turn: "last"})
 	require.NoError(t, err)
 	assert.JSONEq(t, want, string(turn.Input))
+}
+
+func TestADecisionCarriesItsSummaryAsText(t *testing.T) {
+	approval := map[string]any{"type": "tool_approval_request", "tools": []any{
+		map[string]any{"id": "c1", "name": "x_github_merge_pull_request"},
+		map[string]any{"id": "c2", "name": "x_github_delete_branch"},
+	}}
+	for name, tc := range map[string]struct {
+		request  map[string]any
+		state    a2apb.TaskState
+		decision *Decision
+		want     string
+	}{
+		"answers": {askWhere, a2apb.TaskState_TASK_STATE_INPUT_REQUIRED,
+			&Decision{Answers: &AskUserAnswers{ID: "ask-1", Answers: [][]string{{"staging", "dev"}, {"yes"}}}}, "Answered: staging, dev; yes"},
+		"approvals": {approval, a2apb.TaskState_TASK_STATE_INPUT_REQUIRED,
+			&Decision{Approvals: []ToolDecision{{ID: "c1", Approved: true}, {ID: "c2", RejectionReason: "keep it"}}},
+			"Approved x_github_merge_pull_request. Rejected x_github_delete_branch: keep it."},
+		"url elicitation": {map[string]any{"type": "url_elicitation_request", "id": "e-1"}, a2apb.TaskState_TASK_STATE_AUTH_REQUIRED,
+			&Decision{URLElicitation: &URLElicitationAnswer{ID: "e-1", Action: URLElicitationAccept}}, "Sign-in completed."},
+	} {
+		svc, ctrl := newSessionFixture(t)
+		ctx := idtoken.ContextWith(t.Context(), callerToken)
+		s := ctrl.AddSession("kagent", "sre", pausedOn("task-0", tc.state, tc.request))
+		_, err := svc.SendMessage(ctx, SendMessage{SessionID: s.GetId(), Decision: tc.decision})
+		require.NoError(t, err, name)
+		msg := methodCalls(ctrl, "SendStreamingMessage")[0].(*a2apb.SendMessageRequest).GetMessage()
+		require.Len(t, msg.GetParts(), 1, name)
+		assert.Equal(t, tc.want, msg.GetParts()[0].GetText(), name)
+	}
+}
+
+func TestSendMessageRetryWhileTheTurnRunsSendsOnce(t *testing.T) {
+	svc, ctrl := newSessionFixture(t)
+	ctx := idtoken.ContextWith(t.Context(), callerToken)
+	ctrl.LongTurns = true
+	done := ctrl.AddSession("kagent", "sre", taskOf("task-0", a2apb.TaskState_TASK_STATE_COMPLETED, "done"))
+	paused := ctrl.AddSession("kagent", "sre", pausedOn("task-p", a2apb.TaskState_TASK_STATE_INPUT_REQUIRED, askWhere))
+	answer := &Decision{Answers: &AskUserAnswers{ID: "ask-1", Answers: [][]string{{"staging"}}}}
+
+	for name, in := range map[string]SendMessage{
+		"follow-up": {SessionID: done.GetId(), Message: "next", RequestID: "req-1"},
+		"decision":  {SessionID: paused.GetId(), Decision: answer, RequestID: "req-1"},
+	} {
+		first, err := svc.SendMessage(ctx, in)
+		require.NoError(t, err, name)
+		again, err := svc.SendMessage(ctx, in)
+		require.NoError(t, err, "%s: the retry answers the running turn, not conflict", name)
+		firstID, firstState := sentTurn(t, first)
+		againID, againState := sentTurn(t, again)
+		assert.Equal(t, firstID, againID, name)
+		assert.Equal(t, firstState, againState, "%s: the turn still runs", name)
+		assert.Equal(t, first.Resumed, again.Resumed, name)
+		assert.NotContains(t, string(again.Turn), `"message"`, "%s: without the conversation", name)
+	}
+	assert.Len(t, methodCalls(ctrl, "SendStreamingMessage"), 2, "each message was sent once")
 }

@@ -1,9 +1,11 @@
 package agents
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
 	"unicode/utf8"
 
@@ -126,6 +128,54 @@ type MessageSent struct {
 	Resumed bool `json:"resumed,omitempty"`
 }
 
+// summary is the decision in words, its tool calls named as the paused
+// turn's request names them.
+func (d *Decision) summary(paused *a2apb.Task) string {
+	switch {
+	case len(d.Approvals) > 0:
+		names := map[string]string{}
+		for _, tool := range kagent.HITLRequest(paused).GetFields()["tools"].GetListValue().GetValues() {
+			fields := tool.GetStructValue().GetFields()
+			names[fields["id"].GetStringValue()] = fields["name"].GetStringValue()
+		}
+		var approved, rejected []string
+		for _, a := range d.Approvals {
+			name := cmp.Or(names[a.ID], a.ID)
+			switch {
+			case a.Approved:
+				approved = append(approved, name)
+			case a.RejectionReason != "":
+				rejected = append(rejected, name+": "+a.RejectionReason)
+			default:
+				rejected = append(rejected, name)
+			}
+		}
+		var out []string
+		if len(approved) > 0 {
+			out = append(out, "Approved "+strings.Join(approved, ", ")+".")
+		}
+		if len(rejected) > 0 {
+			out = append(out, "Rejected "+strings.Join(rejected, "; ")+".")
+		}
+		return strings.Join(out, " ")
+	case d.Answers != nil:
+		answers := make([]string, 0, len(d.Answers.Answers))
+		for _, a := range d.Answers.Answers {
+			answers = append(answers, strings.Join(a, ", "))
+		}
+		return "Answered: " + strings.Join(answers, "; ")
+	default:
+		switch d.URLElicitation.Action {
+		case URLElicitationAccept:
+			return "Sign-in completed."
+		case URLElicitationDecline:
+			return "Sign-in declined."
+		default:
+			return "Sign-in canceled."
+		}
+	}
+}
+
 // decisionFields name the decision field that answers a HITL request type.
 // A url_elicitation_request is absent: text answers it, as kagent declines it
 // with the text as the reason.
@@ -207,6 +257,11 @@ func (s *Service) SendMessage(ctx context.Context, in SendMessage) (*MessageSent
 	if paused != nil {
 		msg.TaskID = paused.GetId()
 	}
+	if decision != nil {
+		// A2A refuses a message without parts; kagent hands the runtime the
+		// decision and keeps this text in the transcript.
+		msg.Text = in.Decision.summary(paused)
+	}
 	turn, err := s.cfg.Sessions.SendMessage(ctx, sc.token, sc.agent, msg)
 	if err != nil {
 		return nil, kagentError(err, fmt.Sprintf("session %s", in.SessionID))
@@ -226,20 +281,24 @@ func (s *Service) messageSent(ctx context.Context, sc *sessionRef, sessionID str
 	return out, nil
 }
 
-// sentTurn is the task taskID, in its latest state without its history and
+// sentTurn is the task taskID, in its latest state without its messages and
 // artifacts, when it carries the message messageID (a retry of a send whose
-// answer was lost), nil otherwise. resumed says the message answered the
-// task rather than starting it.
+// answer was lost), nil otherwise. A resumed task holds a decision as its
+// status message until its status changes, then in its history. resumed
+// says the message answered the task rather than starting it.
 func (s *Service) sentTurn(ctx context.Context, sc *sessionRef, taskID, messageID string) (*a2apb.Task, bool, error) {
 	task, err := s.cfg.Sessions.GetSessionTask(ctx, sc.token, sc.agent, taskID)
 	if err != nil {
 		return nil, false, err
 	}
-	for i, m := range task.GetHistory() {
-		if m.GetMessageId() == messageID {
-			task.History, task.Artifacts = nil, nil
-			return task, i > 0, nil
-		}
+	index := slices.IndexFunc(task.GetHistory(), func(m *a2apb.Message) bool { return m.GetMessageId() == messageID })
+	inStatus := task.GetStatus().GetMessage().GetMessageId() == messageID
+	if index < 0 && !inStatus {
+		return nil, false, nil
 	}
-	return nil, false, nil
+	task.History, task.Artifacts = nil, nil
+	if task.Status != nil {
+		task.Status.Message = nil
+	}
+	return task, index != 0, nil
 }
