@@ -6,7 +6,6 @@ import (
 	"slices"
 	"strings"
 
-	orgv1alpha1 "github.com/giantswarm/organization-operator/api/v1alpha1"
 	"golang.org/x/sync/errgroup"
 	authorizationv1 "k8s.io/api/authorization/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
