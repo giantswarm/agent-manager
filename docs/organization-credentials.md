@@ -95,8 +95,10 @@ credential and that git does not apply is refused. The credential's state
 
 Native `AnthropicVertexAI` and `GeminiVertexAI` take nonsecret `projectID` and
 `location`; their credential key defaults to `GOOGLE_APPLICATION_CREDENTIALS`,
-and the page asks for a Google service account key file, which credential-api
-checks only for being JSON; the provider checks the key when the model uses it. `location` is `global`, `us`, `eu` or a Google
+and the page asks for a Google service account key file. credential-api
+refuses a file that is not one (`client.GoogleServiceAccountKey`'s
+`contentSchema`, credential-api 0.9 or later); whether Google accepts the key
+is known when the model uses it. `location` is `global`, `us`, `eu` or a Google
 region such as `europe-west1`; `projectID` is a Google project ID. Vertex AI calls go from the
 agent to Google directly: the LLM gateway's metering, rate limits and spend
 reporting do not apply to them. Model deletion keeps its Secret.

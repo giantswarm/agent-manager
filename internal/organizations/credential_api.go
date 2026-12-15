@@ -547,22 +547,19 @@ func committedFile(request client.Request, status client.Status, secret string) 
 }
 
 // credentialFields asks for every key the uses read, key at least: for a
-// Vertex AI model a Google service account key, a JSON document the person
-// uploads (a string with contentMediaType, JSON Schema 2020-12), a text value
-// otherwise.
-// credential-api checks only that the key file is JSON; the model's provider
-// checks the key when it is used.
+// Vertex AI model a Google service account key file, whose contentSchema
+// credential-api checks before saving, a text value otherwise. Whether Google
+// accepts the key is known only when the model uses it.
 func credentialFields(key string, uses []credentialUse) client.Fields {
 	fields := client.Fields{Type: "object", Properties: map[string]client.Field{}}
 	add := func(name string, keyFile bool) {
 		field := fields.Properties[name]
-		field.WriteOnly = true
 		if keyFile {
-			field.Type, field.Title, field.MaxLength = "string", "Google service account key", 64*1024
-			field.ContentMediaType = client.MediaTypeJSON
+			field = client.GoogleServiceAccountKey()
 		} else if field.Type == "" {
 			field.Type, field.Title = "string", name
 		}
+		field.WriteOnly = true
 		fields.Properties[name] = field
 		if !slices.Contains(fields.Required, name) {
 			fields.Required = append(fields.Required, name)
