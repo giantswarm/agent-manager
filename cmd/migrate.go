@@ -47,6 +47,7 @@ type migrateOptions struct {
 	skillsGitAuth     string
 	skillsGitAuthPrev string
 	skillsGitAuthWait time.Duration
+	musterActorJWTAud string
 	skillManagerURL   string
 	skillManagerToken string
 
@@ -178,6 +179,7 @@ variable named next to it; flags win.`,
 	f.StringVar(&o.skillsGitAuth, "skills-git-auth-secret-name", envOr("AGENT_MANAGER_SKILLS_GIT_AUTH_SECRET_NAME", ""), "The installation's skills credential Secret, as serve takes it: every release whose skillsGitAuthSecretRef names one of --skills-git-auth-previous-secret-names is moved to it (AGENT_MANAGER_SKILLS_GIT_AUTH_SECRET_NAME)")
 	f.StringVar(&o.skillsGitAuthPrev, "skills-git-auth-previous-secret-names", envOr("AGENT_MANAGER_SKILLS_GIT_AUTH_PREVIOUS_SECRET_NAMES", ""), "Comma-separated earlier names of the installation's skills credential Secret; empty moves no release (AGENT_MANAGER_SKILLS_GIT_AUTH_PREVIOUS_SECRET_NAMES)")
 	f.DurationVar(&o.skillsGitAuthWait, "skills-git-auth-wait", envDuration("AGENT_MANAGER_SKILLS_GIT_AUTH_WAIT", 10*time.Minute), "How long the run waits, all in all, for the --skills-git-auth-secret-name Secret to appear where a release still names a previous name (agent-manager's rollout may trail the run); then such a release keeps the previous name until a later run (AGENT_MANAGER_SKILLS_GIT_AUTH_WAIT)")
+	f.StringVar(&o.musterActorJWTAud, "muster-actor-jwt-audience", envOr("AGENT_MANAGER_MUSTER_ACTOR_JWT_AUDIENCE", ""), "muster's audience for the Actor's JWT, as serve takes it: every release gets muster.actorJwt.audiences, also when its values are on the target major already. Empty changes nothing (AGENT_MANAGER_MUSTER_ACTOR_JWT_AUDIENCE)")
 	f.StringVar(&o.reportConfigMap, "report-configmap", envOr("AGENT_MANAGER_MIGRATE_REPORT_CONFIGMAP", migrate.DefaultReportConfigMap), "Name of the report ConfigMap written in every managed namespace (AGENT_MANAGER_MIGRATE_REPORT_CONFIGMAP)")
 	f.StringVar(&o.organizations, "organization-namespaces", envOr("AGENT_MANAGER_MIGRATE_ORGANIZATION_NAMESPACES", "auto"), "Organization namespaces migrated like the managed ones, their chart sources excepted: those are the agent-platform-operator's, which moves one across a major only once the namespace's report carries agent-platform.giantswarm.io/agent-chart-ready-major (every release there on the target major's values). Releases agent-manager owns are rewritten, GitOps-owned ones get their diff; one not on target values keeps the run pending. auto: on the 2.x -> 3.x path every namespace labelled agent-platform.giantswarm.io/organization (an unreadable list fails the run), none on the others; none: skip; or a comma-separated list (AGENT_MANAGER_MIGRATE_ORGANIZATION_NAMESPACES)")
 	f.StringVar(&o.movedConnectors, "moved-connectors", envOr("AGENT_MANAGER_MIGRATE_MOVED_CONNECTORS", ""), "Comma-separated connectors (muster MCPServers) moved from muster's namespace to "+migrate.MovedConnectorsNamespace+", each <name>, or <name>=<toolPrefix> where its spec.toolPrefix is not its name: the tools and toolset selectors server:<name> of one become server:"+migrate.MovedConnectorsNamespace+"/<name> in every release, a GitOps-owned or external release gets the diff. A release with a tool:x_<prefix>_<tool> selector of one, whose name after the move cannot be known, fails and is not written; so does one with a tool of a server that stays and whose prefix starts with a moved connector's prefix and _. A renamed release loses its approval grants. Empty renames nothing; an empty or malformed entry fails the run before it reads anything (AGENT_MANAGER_MIGRATE_MOVED_CONNECTORS)")
@@ -263,6 +265,8 @@ func runMigrate(ctx context.Context, out io.Writer, o *migrateOptions) error {
 		SkillsGitAuthSecretName:          o.skillsGitAuth,
 		SkillsGitAuthPreviousSecretNames: splitList(o.skillsGitAuthPrev),
 		SkillsGitAuthWait:                o.skillsGitAuthWait,
+
+		MusterActorJWTAudience: o.musterActorJWTAud,
 
 		MovedConnectors: moved,
 	}, log)
