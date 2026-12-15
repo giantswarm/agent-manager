@@ -143,15 +143,6 @@ func publicNamespaceOf(org *orgv1alpha1.Organization) string {
 	return status.PublicNamespace
 }
 
-// namespaceIn is org's namespace of space as its status reports it, empty
-// until the operator did.
-func namespaceIn(org *orgv1alpha1.Organization, space Space) string {
-	if space == Public {
-		return publicNamespaceOf(org)
-	}
-	return namespaceOf(org)
-}
-
 // erasureStepOf is the erasure step the operator is on, the reason of org's
 // condition AgentPlatformErasing while it is True; empty otherwise.
 func erasureStepOf(org *orgv1alpha1.Organization) string {

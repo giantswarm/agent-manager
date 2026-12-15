@@ -15,7 +15,10 @@ namespace in `status.capabilities.agentPlatform.publicNamespace`. It labels
 both with the organization's name (`agent-platform.giantswarm.io/organization`)
 and UID (`agent-platform.giantswarm.io/organization-uid`), and the public one
 also with `agent-platform.giantswarm.io/space: public`. A namespace is public
-only with that label.
+only with that label. agent-manager finds the namespace with mcp-toolkit's
+`k8s/organization` resolver: a reported namespace that is missing, being
+deleted, or does not carry all of these labels, the UID included, is not
+ready, and the call is refused with nothing written.
 
 ## The `public` argument
 
