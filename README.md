@@ -1153,8 +1153,10 @@ from the server on `agents` (`--kagent-api-version auto`, fallback
 workload clusters reach (see "Agents on a workload cluster").
 `--muster-actor-jwt-audience` (`AGENT_MANAGER_MUSTER_ACTOR_JWT_AUDIENCE`)
 composes muster's audience as `muster.actorJwt.audiences`: on kagent 2.0 the
-egress gateway adds the Actor's JWT to the agent's calls to muster. `migrate`
-takes the same flag and writes it into every existing release.
+egress gateway adds the Actor's JWT to the agent's calls to muster. The agent
+chart takes the key from 2.7.0 on the 2.x line and 3.1.0 on 3.x; an earlier
+release refuses it. `migrate` takes the same flag and writes it into every
+existing release, and reports a release whose chart refuses it as failed.
 
 ### Tracing
 
