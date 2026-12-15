@@ -214,7 +214,7 @@ name is the DNS-1123 name the person chose, never derived from displayName. mode
       "type": "string"
     },
     "namespace": {
-      "description": "Installation platform namespace (default kagent); with cluster, the namespace on the workload cluster. Never an organization's: use organization.",
+      "description": "Installation platform namespace (default: get_info's namespaces.default); with cluster, on that cluster. Never an organization's: use organization.",
       "type": "string"
     },
     "organization": {
@@ -480,7 +480,7 @@ The chart's shared OCIRepository goes too when nothing else in the namespace use
       "type": "string"
     },
     "namespace": {
-      "description": "Installation platform namespace (default kagent); with cluster, the namespace on the workload cluster. Never an organization's: use organization.",
+      "description": "Installation platform namespace (default: get_info's namespaces.default); with cluster, on that cluster. Never an organization's: use organization.",
       "type": "string"
     },
     "organization": {
@@ -645,7 +645,7 @@ default: true is the installation's default agent, to preselect when starting a 
       "type": "string"
     },
     "namespace": {
-      "description": "Installation platform namespace (default kagent); with cluster, the namespace on the workload cluster. Never an organization's: use organization.",
+      "description": "Installation platform namespace (default: get_info's namespaces.default); with cluster, on that cluster. Never an organization's: use organization.",
       "type": "string"
     },
     "organization": {
@@ -684,7 +684,7 @@ From the Agent's conditions and warnings, the HelmRelease's conditions and histo
       "type": "string"
     },
     "namespace": {
-      "description": "Installation platform namespace (default kagent); with cluster, the namespace on the workload cluster. Never an organization's: use organization.",
+      "description": "Installation platform namespace (default: get_info's namespaces.default); with cluster, on that cluster. Never an organization's: use organization.",
       "type": "string"
     },
     "organization": {
@@ -853,7 +853,7 @@ managed: helmrelease is writable; gitops, and unconfirmed (Flux labels unconfirm
       "type": "boolean"
     },
     "namespace": {
-      "description": "Installation platform namespace (default kagent); with cluster, the namespace on the workload cluster. Never an organization's: use organization.",
+      "description": "Installation platform namespace (default: get_info's namespaces.default); with cluster, on that cluster. Never an organization's: use organization.",
       "type": "string"
     },
     "organization": {
@@ -926,7 +926,7 @@ Each with its origins and, where the egress gateway adds a credential, credentia
       "type": "string"
     },
     "namespace": {
-      "description": "Installation platform namespace (default kagent); with cluster, the namespace on the workload cluster. Never an organization's: use organization.",
+      "description": "Installation platform namespace (default: get_info's namespaces.default); with cluster, on that cluster. Never an organization's: use organization.",
       "type": "string"
     },
     "organization": {
@@ -959,7 +959,7 @@ Each with provider, model, its Accepted and ResolvedRefs conditions, who manages
       "type": "string"
     },
     "namespace": {
-      "description": "Installation platform namespace (default kagent); with cluster, the namespace on the workload cluster. Never an organization's: use organization.",
+      "description": "Installation platform namespace (default: get_info's namespaces.default); with cluster, on that cluster. Never an organization's: use organization.",
       "type": "string"
     },
     "organization": {
@@ -1066,7 +1066,7 @@ Read through agentgateway as you. allCreators includes every person's sessions, 
       "type": "string"
     },
     "namespace": {
-      "description": "Installation platform namespace (default kagent); with cluster, the namespace on the workload cluster. Never an organization's: use organization.",
+      "description": "Installation platform namespace (default: get_info's namespaces.default); with cluster, on that cluster. Never an organization's: use organization.",
       "type": "string"
     },
     "organization": {
@@ -1366,7 +1366,7 @@ settings names entries of the agent's tools ({"tool:x": "Allow"}; "" removes a s
       "type": "string"
     },
     "namespace": {
-      "description": "Installation platform namespace (default kagent); with cluster, the namespace on the workload cluster. Never an organization's: use organization.",
+      "description": "Installation platform namespace (default: get_info's namespaces.default); with cluster, on that cluster. Never an organization's: use organization.",
       "type": "string"
     },
     "organization": {
@@ -1695,7 +1695,7 @@ Refused with conflict while the agent has no ready revision (get_agent_status). 
       "type": "string"
     },
     "namespace": {
-      "description": "Installation platform namespace (default kagent); with cluster, the namespace on the workload cluster. Never an organization's: use organization.",
+      "description": "Installation platform namespace (default: get_info's namespaces.default); with cluster, on that cluster. Never an organization's: use organization.",
       "type": "string"
     },
     "noToolchains": {
@@ -1845,7 +1845,7 @@ Change what an agent is: name, description, prompt, model, tags, labels, annotat
       "type": "string"
     },
     "namespace": {
-      "description": "Installation platform namespace (default kagent); with cluster, the namespace on the workload cluster. Never an organization's: use organization.",
+      "description": "Installation platform namespace (default: get_info's namespaces.default); with cluster, on that cluster. Never an organization's: use organization.",
       "type": "string"
     },
     "organization": {
@@ -1968,7 +1968,7 @@ Only fields passed change; a list replaces the whole value. Presets: preset:read
       "type": "string"
     },
     "namespace": {
-      "description": "Installation platform namespace (default kagent); with cluster, the namespace on the workload cluster. Never an organization's: use organization.",
+      "description": "Installation platform namespace (default: get_info's namespaces.default); with cluster, on that cluster. Never an organization's: use organization.",
       "type": "string"
     },
     "organization": {
@@ -2333,7 +2333,7 @@ Checks the name, modelConfig (omitted: the default), egressPolicyRefs, connector
       "type": "string"
     },
     "namespace": {
-      "description": "Installation platform namespace (default kagent); with cluster, the namespace on the workload cluster. Never an organization's: use organization.",
+      "description": "Installation platform namespace (default: get_info's namespaces.default); with cluster, on that cluster. Never an organization's: use organization.",
       "type": "string"
     },
     "organization": {
