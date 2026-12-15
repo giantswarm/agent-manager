@@ -424,3 +424,42 @@ func TestListSessionsContinuesPastItsBound(t *testing.T) {
 		assert.Equal(t, http.StatusBadRequest, code, body)
 	})
 }
+
+func TestSendMessageOverMCP(t *testing.T) {
+	svc, ctrl := newSessionService(t)
+	srv := NewMCPServer(svc, "test")
+	ctx := idtoken.ContextWith(t.Context(), callerToken)
+
+	text, isErr := callToolCtx(t, ctx, srv, ToolStartSession, map[string]any{"name": "sre", "message": "hello"})
+	require.False(t, isErr, text)
+	var started struct {
+		Session struct {
+			ID string `json:"id"`
+		} `json:"session"`
+	}
+	require.NoError(t, json.Unmarshal([]byte(text), &started))
+	waitTurn(t, ctrl)
+
+	text, isErr = callToolCtx(t, ctx, srv, ToolSendMessage, map[string]any{"sessionId": started.Session.ID, "message": "and now?", "requestId": "req-1"})
+	require.False(t, isErr, text)
+	assert.Contains(t, text, `"turn":{"task":`)
+	assert.NotContains(t, text, `"resumed"`)
+	waitTurn(t, ctrl)
+	text, isErr = callToolCtx(t, ctx, srv, ToolGetSession, map[string]any{"sessionId": started.Session.ID})
+	require.False(t, isErr, text)
+	assert.Contains(t, text, `"reply":"echo: and now?"`)
+
+	// A turn that waits on a question is answered with a decision.
+	paused := &a2apb.Task{Id: "task-q", Status: &a2apb.TaskStatus{State: a2apb.TaskState_TASK_STATE_INPUT_REQUIRED}}
+	s := ctrl.AddSession("kagent", "sre", paused)
+	text, isErr = callToolCtx(t, ctx, srv, ToolSendMessage, map[string]any{"sessionId": s.GetId(), "decision": map[string]any{
+		"answers": map[string]any{"id": "ask-1", "answers": []any{[]any{"staging"}}},
+	}})
+	require.False(t, isErr, text)
+	assert.Contains(t, text, `"resumed":true`)
+	assert.Contains(t, text, `"id":"task-q"`)
+
+	text, isErr = callToolCtx(t, ctx, srv, ToolSendMessage, map[string]any{"sessionId": started.Session.ID})
+	assert.True(t, isErr)
+	assert.Contains(t, text, "invalid_request")
+}

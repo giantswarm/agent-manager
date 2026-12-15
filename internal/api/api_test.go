@@ -6,8 +6,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 
@@ -385,6 +387,8 @@ var wantHints = map[string]hints{
 	ToolGetSessionTurn: annotations(readOnly, additive, notIdempotent, closedWorld),
 	// start_session messages an agent, which acts on the world with its tools.
 	ToolStartSession: annotations(writes, additive, notIdempotent, openWorld),
+	// send_message too, and a decision lets a paused tool call run.
+	ToolSendMessage: annotations(writes, additive, notIdempotent, openWorld),
 	// delete_session ends a conversation for good, so clients ask first.
 	// rename_session sets the name it is given: the same call twice changes
 	// nothing more.
@@ -486,6 +490,12 @@ func TestMCPToolsMirrorREST(t *testing.T) {
 		case ToolStartSession:
 			assert.ElementsMatch(t, []string{"name"}, tool.InputSchema.Required, "message is optional")
 			assert.Contains(t, tool.InputSchema.Properties, "message")
+		case ToolSendMessage:
+			assert.ElementsMatch(t, []string{"sessionId"}, tool.InputSchema.Required, "message or decision")
+			decision := tool.InputSchema.Properties["decision"].(map[string]any)["properties"].(map[string]any)
+			assert.ElementsMatch(t, []string{"approvals", "answers", "urlElicitation"}, slices.Collect(maps.Keys(decision)))
+			action := decision["urlElicitation"].(map[string]any)["properties"].(map[string]any)["action"].(map[string]any)
+			assert.ElementsMatch(t, []any{agents.URLElicitationAccept, agents.URLElicitationDecline, agents.URLElicitationCancel}, action["enum"])
 		case ToolDeleteSession:
 			assert.ElementsMatch(t, []string{"sessionId"}, tool.InputSchema.Required)
 		case ToolRenameSession:

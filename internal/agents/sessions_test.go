@@ -370,7 +370,7 @@ func TestStartSessionSendsItsMessageAfterTheCallersOwnFirstTurn(t *testing.T) {
 	require.NoError(t, json.Unmarshal(created.Session, &session))
 	// The caller sent the first message itself; a start with a message under
 	// the same request id finds another first turn and sends its message.
-	_, err = svc.cfg.Sessions.SendMessage(ctx, callerToken, kagent.Ref{Namespace: "kagent", Name: "sre"}, session.ContextID, uuid.NewString(), "the caller's own")
+	_, err = svc.cfg.Sessions.SendMessage(ctx, callerToken, kagent.Ref{Namespace: "kagent", Name: "sre"}, kagent.Message{ContextID: session.ContextID, MessageID: uuid.NewString(), Text: "the caller's own"})
 	require.NoError(t, err)
 	_, err = svc.StartSession(ctx, StartSession{Name: "sre", Message: "hello", RequestID: "req-1"})
 	require.NoError(t, err)

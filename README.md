@@ -33,7 +33,7 @@ The same operations are exposed twice from one process:
 - **MCP** (streamable HTTP, `/mcp`) for muster — tools `get_info`,
   `list_agents`, `get_agent`, `create_agent`, `update_agent`, `delete_agent`,
   `get_agent_status`, `validate_agent`, `list_model_configs`, `list_egress_policies`, `list_skills`,
-  `list_sessions`, `get_session`, `get_session_turn`, `start_session`
+  `list_sessions`, `get_session`, `get_session_turn`, `start_session`, `send_message`
   (through muster: `x_agent-manager_<tool>`). Every tool sets all four
   annotations: read-only, destructive, idempotent and open-world (true for the
   tools that resolve a caller-named GitHub repository or OCI reference).
@@ -65,6 +65,7 @@ MCP-server-writer half.
 | Skills (`SKILL.md`) of the configured GitHub repositories, grouped by repository with its head commit, tags from `metadata.tags`; `tags` keeps those with any of them | `GET /api/v1/skills[?repository=&ref=&refresh=&tags=]` | `list_skills` | no |
 | Sessions of an agent, as the caller (`SessionService/ListSessions`; `allCreators` when the controller grants it) | `GET /api/v1/agents/{ns}/{name}/sessions[?allCreators=true][&pageToken=…]` | `list_sessions` | no |
 | Start a session: create it (in a workspace with `workspaceGrant`), send the first message when one is given and answer once the turn is accepted; without `message` only create it | `POST /api/v1/agents/{ns}/{name}/sessions` | `start_session` | a kagent Session |
+| Send the next message of one of the caller's sessions, or answer a turn that waits for input with a decision; answer once the turn is accepted | — | `send_message` | the session's conversation |
 | One session and its conversation, one turn per A2A task of its context, oldest first, within `maxBytes`: a summary per turn by default, a transcript or the raw tasks on request | `GET /api/v1/sessions/{id}[?detail=&lastTurns=&maxBytes=]` | `get_session` | no |
 | One turn of a session: its messages, paged within `maxBytes`, or one tool call whole | `GET /api/v1/sessions/{id}/turns/{turn}[?detail=&toolCall=&fromMessage=&maxBytes=]` | `get_session_turn` | no |
 | Rename one of the caller's sessions (`SessionService/UpdateSessionName`) | `PATCH /api/v1/sessions/{id}` | `rename_session` | the kagent Session |
@@ -1014,8 +1015,8 @@ namespaces in which the caller may create a HelmRelease.
 
 ## Sessions
 
-`list_sessions`, `get_session`, `get_session_turn`, `start_session` and
-`delete_session` let a caller, a meta agent working through muster for
+`list_sessions`, `get_session`, `get_session_turn`, `start_session`,
+`send_message` and `delete_session` let a caller, a meta agent working through muster for
 instance, talk to an agent, read what it did and remove the conversation. A
 conversation is a kagent `Session` of the `Agent` (kagent 1.3, `SessionService`),
 held in the controller's database. agent-manager calls the controller's gRPC
@@ -1045,9 +1046,26 @@ and without the caller's token a session operation is `401 unauthenticated`.
   (reuse one only when no answer came back).
 - `message` is optional: without it `start_session` only creates the session
   and answers `{session, workspace}` with no `turn`. The caller then sends the
-  first message itself over A2A, with the Agent as `tenant` and the session's
-  `contextId` as `message.contextId`, for instance one that carries file parts
-  or that the caller streams. A whitespace-only `message` is refused.
+  first message with `send_message`, or itself over A2A, with the Agent as
+  `tenant` and the session's `contextId` as `message.contextId`, for instance
+  one that carries file parts or that the caller streams. A whitespace-only
+  `message` is refused.
+- `send_message` sends the next message of a session as the caller, over the
+  same A2A call, and answers once the turn is accepted: poll `get_session`
+  with `lastTurns: 1`. While the last turn is `SUBMITTED` or `WORKING` it is
+  refused `conflict`. A turn in `INPUT_REQUIRED` or `AUTH_REQUIRED` waits on a
+  request of kagent's HITL extension, which `get_session` and
+  `get_session_turn` show as the turn's `input` (questions, tool calls to
+  approve, a URL to open). `decision` answers it, `answers`, `approvals` or
+  `urlElicitation`, sent to the paused task with the decision in the
+  message's metadata under the extension's URI; kagent checks that it answers
+  the request and refuses it otherwise (`400`). Text alone answers only a URL
+  elicitation, which kagent declines with the text as the reason; on a
+  question or an approval it is refused, naming the decision field. `message`
+  and `decision` exclude each other. `requestId` makes a retry idempotent, as
+  on `start_session`: the message id is derived from the session and the
+  `requestId`, and a newest turn that already carries it is answered and
+  nothing is sent.
 - `workspaceGrant` on `start_session` starts the session in a workspace: the
   grant is the signed, short-lived token a workspace manager's
   `authorize_workspace` returned to the caller once they may read every

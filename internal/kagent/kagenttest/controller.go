@@ -71,6 +71,10 @@ type Controller struct {
 	// prepares a toolset no session has used yet: its error is the answer,
 	// nil lets the create go on. Nil prepares nothing.
 	Prepare func(ctx context.Context, req *apiv1alpha1.CreateSessionRequest) error
+	// Decide checks a message that answers a paused task, as kagent's HITL
+	// interceptor checks a decision against the request it pauses on: its
+	// error is the refusal (InvalidArgument). Nil accepts every answer.
+	Decide func(paused *a2apb.Task, msg *a2apb.Message) error
 
 	mu        sync.Mutex
 	sessions  []*apiv1alpha1.Session
@@ -464,12 +468,11 @@ func (c *Controller) SendStreamingMessage(req *a2apb.SendMessageRequest, stream 
 		c.mu.Unlock()
 		return err
 	}
-	task := &a2apb.Task{
-		Id: uuid.NewString(), ContextId: msg.GetContextId(),
-		Status:  &a2apb.TaskStatus{State: a2apb.TaskState_TASK_STATE_SUBMITTED},
-		History: []*a2apb.Message{msg},
+	task, err := c.acceptTurn(msg)
+	if err != nil {
+		c.mu.Unlock()
+		return err
 	}
-	c.tasks[msg.GetContextId()] = append(c.tasks[msg.GetContextId()], task)
 	accepted := proto.Clone(task).(*a2apb.Task)
 	c.mu.Unlock()
 
@@ -481,7 +484,47 @@ func (c *Controller) SendStreamingMessage(req *a2apb.SendMessageRequest, stream 
 	defer c.mu.Unlock()
 	task.Status = &a2apb.TaskStatus{State: a2apb.TaskState_TASK_STATE_COMPLETED, Message: &a2apb.Message{
 		MessageId: uuid.NewString(), ContextId: msg.GetContextId(), TaskId: task.GetId(), Role: a2apb.Role_ROLE_AGENT,
-		Parts: []*a2apb.Part{{Content: &a2apb.Part_Text{Text: fmt.Sprintf("echo: %s", msg.GetParts()[0].GetText())}}},
+		Parts: []*a2apb.Part{{Content: &a2apb.Part_Text{Text: reply(msg)}}},
 	}}
 	return nil
+}
+
+// acceptTurn is the task a message runs in, its history holding the message:
+// a new task in SUBMITTED, or with a task id the paused task it answers,
+// resumed in WORKING. Call it with mu held.
+func (c *Controller) acceptTurn(msg *a2apb.Message) (*a2apb.Task, error) {
+	if msg.GetTaskId() == "" {
+		task := &a2apb.Task{
+			Id: uuid.NewString(), ContextId: msg.GetContextId(),
+			Status:  &a2apb.TaskStatus{State: a2apb.TaskState_TASK_STATE_SUBMITTED},
+			History: []*a2apb.Message{msg},
+		}
+		c.tasks[msg.GetContextId()] = append(c.tasks[msg.GetContextId()], task)
+		return task, nil
+	}
+	i := slices.IndexFunc(c.tasks[msg.GetContextId()], func(t *a2apb.Task) bool { return t.GetId() == msg.GetTaskId() })
+	if i < 0 {
+		return nil, status.Error(codes.NotFound, "task not found")
+	}
+	task := c.tasks[msg.GetContextId()][i]
+	if state := task.GetStatus().GetState(); state != a2apb.TaskState_TASK_STATE_INPUT_REQUIRED && state != a2apb.TaskState_TASK_STATE_AUTH_REQUIRED {
+		return nil, status.Errorf(codes.FailedPrecondition, "task %s is %s and waits for no input", task.GetId(), state)
+	}
+	if c.Decide != nil {
+		if err := c.Decide(task, msg); err != nil {
+			return nil, status.Error(codes.InvalidArgument, err.Error())
+		}
+	}
+	task.History = append(task.History, msg)
+	task.Status = &a2apb.TaskStatus{State: a2apb.TaskState_TASK_STATE_WORKING}
+	return task, nil
+}
+
+// reply is the agent's answer to msg: an echo of its text, or of the HITL
+// decision it carries.
+func reply(msg *a2apb.Message) string {
+	if parts := msg.GetParts(); len(parts) > 0 {
+		return fmt.Sprintf("echo: %s", parts[0].GetText())
+	}
+	return "resumed"
 }

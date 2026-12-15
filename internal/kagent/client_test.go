@@ -66,6 +66,20 @@ func assertCallerOnly(t *testing.T, calls []kagenttest.Call) {
 	}
 }
 
+// methodRequest is the request of the last call of method.
+func methodRequest[T proto.Message](t *testing.T, ctrl *kagenttest.Controller, method string) T {
+	t.Helper()
+	calls := ctrl.Calls()
+	for i := len(calls) - 1; i >= 0; i-- {
+		if calls[i].Method == method {
+			return calls[i].Request.(T)
+		}
+	}
+	t.Fatalf("no %s call", method)
+	var zero T
+	return zero
+}
+
 func TestListSessionsWalksPagesForOneAgent(t *testing.T) {
 	ctrl, conn := kagenttest.New(t)
 	for range 150 {
@@ -221,7 +235,7 @@ func TestCreateSessionAndSendMessage(t *testing.T) {
 	assert.Equal(t, s.GetId(), again.GetId(), "a retry with the same request id is the same session")
 	assert.Nil(t, s.GetVolumeSource(), "no workspace was asked for")
 
-	first, err := c.SendMessage(t.Context(), token, sre, s.GetContextId(), "msg-1", "hello")
+	first, err := c.SendMessage(t.Context(), token, sre, kagent.Message{ContextID: s.GetContextId(), MessageID: "msg-1", Text: "hello"})
 	require.NoError(t, err)
 	task := first.GetTask()
 	require.NotNil(t, task, "the first event is the accepted task")
@@ -253,6 +267,26 @@ func TestCreateSessionAndSendMessage(t *testing.T) {
 	assert.Equal(t, a2apb.Role_ROLE_USER, send.GetMessage().GetRole())
 	assert.Equal(t, "msg-1", send.GetMessage().GetMessageId())
 	assert.Equal(t, "hello", send.GetMessage().GetParts()[0].GetText())
+}
+
+func TestSendMessageAnswersAPausedTaskWithADecision(t *testing.T) {
+	ctrl, conn := kagenttest.New(t)
+	c := kagent.NewClient(conn)
+	paused := &a2apb.Task{Id: "task-1", Status: &a2apb.TaskStatus{State: a2apb.TaskState_TASK_STATE_INPUT_REQUIRED}}
+	s := ctrl.AddSession("kagent", "sre", paused)
+
+	decision := map[string]any{"type": "ask_user_response", "id": "ask-1", "answers": []any{map[string]any{"answer": []any{"staging"}}}}
+	first, err := c.SendMessage(t.Context(), token, sre, kagent.Message{ContextID: s.GetContextId(), MessageID: "msg-2", TaskID: "task-1", HITL: decision})
+	require.NoError(t, err)
+	assert.Equal(t, "task-1", first.GetTask().GetId(), "the paused task resumes")
+
+	send := methodRequest[*a2apb.SendMessageRequest](t, ctrl, "SendStreamingMessage")
+	msg := send.GetMessage()
+	assert.Equal(t, "task-1", msg.GetTaskId())
+	assert.Equal(t, "msg-2", msg.GetMessageId())
+	assert.Equal(t, []string{"https://kagent.dev/extensions/hitl/v1"}, msg.GetExtensions(), "the message declares the HITL extension")
+	assert.Equal(t, decision, msg.GetMetadata().AsMap()["https://kagent.dev/extensions/hitl/v1"])
+	assert.Empty(t, msg.GetParts(), "a decision without text carries no text part")
 }
 
 func TestCreateSessionRefusedWithoutAReadyRevision(t *testing.T) {
@@ -312,7 +346,7 @@ func TestNoTokenNoCall(t *testing.T) {
 	require.ErrorIs(t, err, kagent.ErrNoToken)
 	_, err = c.CreateSession(t.Context(), "", kagent.SessionCreate{Agent: sre, RequestID: "r"})
 	require.ErrorIs(t, err, kagent.ErrNoToken)
-	_, err = c.SendMessage(t.Context(), "", sre, "id", "m", "hi")
+	_, err = c.SendMessage(t.Context(), "", sre, kagent.Message{ContextID: "id", MessageID: "m", Text: "hi"})
 	require.ErrorIs(t, err, kagent.ErrNoToken)
 	_, err = c.DeleteSession(t.Context(), "", "id")
 	require.ErrorIs(t, err, kagent.ErrNoToken)

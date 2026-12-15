@@ -30,6 +30,7 @@ Generated from the registered tools (`make tools-doc`); through muster every too
 | `remove_organization_member` | write, destructive |
 | `rename_session` | write |
 | `replace_organization_credential` | write, destructive |
+| `send_message` | write |
 | `set_agent_approval` | write, destructive |
 | `set_organization_connector` | write, destructive |
 | `set_organization_egress_policy` | write, destructive |
@@ -751,7 +752,7 @@ erases lists, as you can read them in the organization namespace, its agents, He
 ```text
 Read a conversation's turns, oldest first. To poll, use lastTurns: 1 until the last turn's state is final.
 
-Final states: COMPLETED, FAILED, CANCELED, REJECTED, INPUT_REQUIRED. Oldest turns are dropped to fit maxBytes (default 100000; omittedTurns counts them); summary and transcript answer at most 200 turns. One turn or tool call whole: get_session_turn. detail full with a large maxBytes answers the whole session, one GetTask call per turn, far beyond a context window: write it to a file (muster call <tool> --output json, after muster auth login). It holds all the agent saw: customer data.
+Final states: COMPLETED, FAILED, CANCELED, REJECTED, INPUT_REQUIRED, AUTH_REQUIRED (answer: send_message). Oldest turns drop to fit maxBytes (default 100000; omittedTurns counts them); summary and transcript answer at most 200 turns. One turn or tool call whole: get_session_turn. detail full with a large maxBytes answers all turns, far beyond a context window: write it to a file (muster call <tool> --output json, after muster auth login). It holds all the agent saw: customer data.
 ```
 
 ```json
@@ -1311,6 +1312,118 @@ Only the Secret is written, by credential-api; its page lists the consumers and 
 }
 ```
 
+## `send_message`
+
+```text
+Send the next message of a conversation as you, or answer a turn that waits for input. Read replies with get_session.
+
+Answers once the agent accepted the turn: poll get_session with lastTurns: 1. Refused with conflict while the last turn runs. A turn in INPUT_REQUIRED or AUTH_REQUIRED waits on its input (get_session): answer it with decision, only as the person decided; text alone declines a sign-in URL, giving the text as reason. Another person's session is not_found. Reuse requestId on a retry: it never sends twice.
+```
+
+```json
+{
+  "properties": {
+    "decision": {
+      "additionalProperties": false,
+      "description": "Answers the input of the turn that waits (ids from its input in get_session): exactly one of approvals, answers, urlElicitation.",
+      "properties": {
+        "answers": {
+          "additionalProperties": false,
+          "description": "Answers an ask_user_request",
+          "properties": {
+            "answers": {
+              "description": "Per question, in order, the chosen choices or free text",
+              "items": {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "type": "array"
+            },
+            "id": {
+              "description": "The request's id",
+              "type": "string"
+            }
+          },
+          "required": [
+            "id",
+            "answers"
+          ],
+          "type": "object"
+        },
+        "approvals": {
+          "description": "One per tool call of a tool_approval_request",
+          "items": {
+            "additionalProperties": false,
+            "properties": {
+              "approved": {
+                "type": "boolean"
+              },
+              "id": {
+                "description": "The tool call's id",
+                "type": "string"
+              },
+              "rejectionReason": {
+                "description": "Why it was rejected, told to the agent",
+                "type": "string"
+              }
+            },
+            "required": [
+              "id",
+              "approved"
+            ],
+            "type": "object"
+          },
+          "type": "array"
+        },
+        "urlElicitation": {
+          "additionalProperties": false,
+          "description": "Answers a url_elicitation_request",
+          "properties": {
+            "action": {
+              "description": "accept: the person completed it at the URL",
+              "enum": [
+                "accept",
+                "decline",
+                "cancel"
+              ],
+              "type": "string"
+            },
+            "id": {
+              "description": "The request's id",
+              "type": "string"
+            }
+          },
+          "required": [
+            "id",
+            "action"
+          ],
+          "type": "object"
+        }
+      },
+      "type": "object"
+    },
+    "message": {
+      "description": "The user message, text only, at most 32000 characters; required unless decision is given, excluded with it.",
+      "type": "string"
+    },
+    "requestId": {
+      "description": "Idempotency key (max 128 chars): reuse it on a retry after a lost answer, else the message is sent again.",
+      "type": "string"
+    },
+    "sessionId": {
+      "description": "Session id (a UUID, from start_session or list_sessions)",
+      "type": "string"
+    }
+  },
+  "required": [
+    "sessionId"
+  ],
+  "type": "object"
+}
+```
+
 ## `set_agent_approval`
 
 ```text
@@ -1680,14 +1793,14 @@ A new model becomes the default when none is set; default true moves the mark. N
 ```text
 Start a conversation with an agent as you, optionally sending the first message. Read replies with get_session.
 
-Refused with conflict while the agent has no ready revision (get_agent_status). With message it answers once the agent accepted the turn; the agent keeps working. Without it, send the first message yourself over A2A (tenant <namespace>/<name>, the session's contextId). The agent runs its tools as you, within toolset (the answer's: bound to the session; update_agent applies to new sessions). Pass a requestId and reuse it on a retry: it never starts a second turn.
+Refused with conflict while the agent has no ready revision (get_agent_status). With message it answers once the agent accepted the turn; the agent keeps working. Without it, send the first message with send_message. The agent runs its tools as you, within toolset (the answer's: bound to the session; update_agent applies to new sessions). Pass a requestId and reuse it on a retry: it never starts a second turn.
 ```
 
 ```json
 {
   "properties": {
     "message": {
-      "description": "The first user message, text only, at most 32000 characters; omit it to send the first message yourself.",
+      "description": "The first user message, text only, at most 32000 characters; omit it to send the first message with send_message.",
       "type": "string"
     },
     "name": {
