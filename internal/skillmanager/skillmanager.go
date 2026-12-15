@@ -53,7 +53,7 @@ type GrantRequiredError struct {
 
 func (e *GrantRequiredError) Error() string {
 	if e.ConnectURL != "" {
-		return fmt.Sprintf("skill-manager reads this private repository with your GitHub authorization, which you have not given: connect GitHub to skill-manager at the link you are shown (or grant the GitHub App %s in muster, core_auth_login app=%s), then call again", e.App, e.App)
+		return fmt.Sprintf("skill-manager reads this private repository with your GitHub authorization, which you have not given: connect GitHub to skill-manager when your client asks you to (or grant the GitHub App %s in muster, core_auth_login app=%s), then call again", e.App, e.App)
 	}
 	return fmt.Sprintf("skill-manager reads this private repository with your grant of the GitHub App %s, which you have not given: grant it in muster (core_auth_login app=%s), then call again", e.App, e.App)
 }
@@ -300,6 +300,10 @@ func (c *Client) authorize(ctx context.Context, req *http.Request, p string) err
 	return nil
 }
 
+// connectRequired stands for skill-manager's text of a refusal that carries
+// a connect link.
+const connectRequired = "the private repository needs your GitHub connection to skill-manager"
+
 // answerError maps skill-manager's refusal
 // ({"error": "...", "item": n, "list": "skills" | "plugins"}).
 func answerError(method, p string, status int, raw []byte) error {
@@ -313,8 +317,13 @@ func answerError(method, p string, status int, raw []byte) error {
 		ConnectURL string `json:"connectUrl"`
 	}
 	msg := strings.TrimSpace(string(raw))
-	if json.Unmarshal(raw, &body) == nil && (body.Error != "" || body.ConnectURL != "") {
-		// An answer with a connect link is never quoted raw.
+	parsed := json.Unmarshal(raw, &body) == nil
+	switch {
+	case parsed && body.ConnectURL != "":
+		// Nothing of an answer carrying a connect link is quoted: its text
+		// may repeat the link.
+		msg = connectRequired
+	case parsed && body.Error != "":
 		msg = body.Error
 	}
 	if msg == "" {

@@ -28,8 +28,6 @@ var sourceConnectOutcome = map[mcp.ElicitationResponseAction]string{
 	mcp.ElicitationResponseActionCancel:  "cancelled",
 }
 
-var errSourceConnectElicitation = errors.New("the GitHub connection of skill-manager cannot be offered")
-
 // connecting runs a tool that reads skill and plugin sources through
 // skill-manager as the caller. A 2026-07-28 retry that answers the GitHub
 // connection with decline or cancel ends the call before anything is read or
@@ -59,7 +57,8 @@ func (t *tools) connecting(next mcpserver.ToolHandlerFunc) mcpserver.ToolHandler
 // connect link is bound to the person and goes only in the elicitation's
 // url, never in a tool result, which reaches the model. Any other caller, a
 // grant muster keeps, or a server without a requestState key gets the
-// established grant_required answer naming the App, without the link.
+// established grant_required answer naming the App, without the link, as
+// does a link the elicitation cannot carry.
 func (t *tools) sourceFailure(ctx context.Context, req mcp.CallToolRequest, err error) (*mcp.CallToolResult, error) {
 	grant, ok := errors.AsType[*agents.GrantRequiredError](err)
 	user := agents.User(ctx)
@@ -71,10 +70,11 @@ func (t *tools) sourceFailure(ctx context.Context, req mcp.CallToolRequest, err 
 		if _, required := errors.AsType[mcp.URLElicitationRequiredError](elicitErr); required {
 			return nil, elicitErr
 		}
-		// The library's error can quote the link: the caller gets a generic
-		// failure, the log the error's kind alone.
+		// The library's error can quote the link (one it refuses, such as a
+		// non-https one): the log gets the error's kind alone, the caller
+		// the established grant_required answer without the link.
 		t.logger().ErrorContext(ctx, "skill-manager connect URL elicitation failed", agents.UserAttr(ctx), slog.String("error_type", fmt.Sprintf("%T", elicitErr)))
-		return errResult(errSourceConnectElicitation), nil
+		return errResult(err), nil
 	}
 	return res, nil
 }

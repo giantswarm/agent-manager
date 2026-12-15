@@ -327,6 +327,7 @@ func TestAMissingGrantCarriesSkillManagersConnectURL(t *testing.T) {
 	for name, body := range map[string]string{
 		"with an error message": `{"error":"connect GitHub","code":"grant_required","apps":["skill-manager-app"],"message":"connect GitHub","connectUrl":"` + connectURL + `","item":0,"list":"plugins"}`,
 		"without one":           `{"code":"grant_required","apps":["skill-manager-app"],"connectUrl":"` + connectURL + `","item":0,"list":"plugins"}`,
+		"repeating the link":    `{"error":"connect GitHub at ` + connectURL + `","code":"grant_required","apps":["skill-manager-app"],"message":"open ` + connectURL + `","connectUrl":"` + connectURL + `","item":0,"list":"plugins"}`,
 	} {
 		t.Run(name, func(t *testing.T) {
 			c := newClient(t, &fakeSkillManager{fail: http.StatusForbidden, failBody: body}, "t")
@@ -338,8 +339,12 @@ func TestAMissingGrantCarriesSkillManagersConnectURL(t *testing.T) {
 				assert.Equal(t, "skill-manager-app", grant.App, call)
 				assert.Equal(t, connectURL, grant.ConnectURL, call)
 				assert.NotContains(t, err.Error(), "skill-manager.example", call)
-				assert.Contains(t, err.Error(), "connect GitHub to skill-manager", call)
+				assert.Contains(t, err.Error(), "connect GitHub to skill-manager when your client asks you to", call)
 			}
+			var refused *ResolveError
+			require.ErrorAs(t, resolveErr, &refused)
+			assert.NotContains(t, refused.Message, "skill-manager.example")
+			assert.Equal(t, ListPlugins, refused.List)
 		})
 	}
 }

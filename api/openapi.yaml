@@ -527,6 +527,7 @@ paths:
             application/json:
               schema: { $ref: "#/components/schemas/SkillsResult" }
         "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
         "501": { $ref: "#/components/responses/Error" }
   /api/v1/agents/{namespace}/{name}/sessions:
     parameters:

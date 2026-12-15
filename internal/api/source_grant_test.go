@@ -2,23 +2,33 @@ package api
 
 import (
 	"bytes"
+	"crypto/rand"
 	"encoding/json"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 
 	"github.com/giantswarm/mcp-oauth/handler"
 	"github.com/giantswarm/mcp-oauth/providers"
+	"github.com/giantswarm/mcp-oauth/requeststate"
+	"github.com/giantswarm/mcp-oauth/security"
+	urlelicitationmcpgo "github.com/giantswarm/mcp-toolkit/urlelicitation/mcpgo"
 	mcpclient "github.com/mark3labs/mcp-go/client"
 	"github.com/mark3labs/mcp-go/mcp"
 	mcpserver "github.com/mark3labs/mcp-go/server"
 	"github.com/stretchr/testify/require"
+	"go.opentelemetry.io/otel"
+	sdktrace "go.opentelemetry.io/otel/sdk/trace"
+	"go.opentelemetry.io/otel/sdk/trace/tracetest"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	dynamicfake "k8s.io/client-go/dynamic/fake"
+	"sigs.k8s.io/yaml"
 
+	contract "github.com/giantswarm/agent-manager/api"
 	"github.com/giantswarm/agent-manager/internal/agents"
 	"github.com/giantswarm/agent-manager/internal/idtoken"
 	"github.com/giantswarm/agent-manager/internal/skillmanager"
@@ -43,10 +53,12 @@ func connectLink(user string) string {
 // legacy, a grant muster keeps). Any other source pins to mainHead, a given
 // commit is kept.
 type connectingSkillManager struct {
-	legacy  bool
-	mu      sync.Mutex
-	granted map[string]bool
-	callers []string
+	legacy bool
+	// insecure answers an http connectUrl, which no URL elicitation carries.
+	insecure bool
+	mu       sync.Mutex
+	granted  map[string]bool
+	callers  []string
 }
 
 // connect records user's grant, as their finished connect flow does.
@@ -74,7 +86,10 @@ func (f *connectingSkillManager) start(t *testing.T) string {
 		f.mu.Unlock()
 		refuse := func(list string) {
 			body := map[string]any{"error": "connect GitHub", "code": "grant_required", "apps": []string{skillManagerApp}, "message": "connect GitHub", "item": 0, "list": list}
-			if !f.legacy {
+			switch {
+			case f.insecure:
+				body["connectUrl"] = "http://" + strings.TrimPrefix(connectLink(user), "https://")
+			case !f.legacy:
 				body["connectUrl"] = connectLink(user)
 			}
 			w.Header().Set("Content-Type", "application/json")
@@ -322,6 +337,106 @@ func TestOnePersonsConnectionDoesNotAuthorizeAnother(t *testing.T) {
 	require.False(t, f.hasRelease(t, "bob-agent"))
 }
 
+// expiringSealer is requestState sealing whose sealed values lapse on demand.
+type expiringSealer struct {
+	*requeststate.Sealer
+	lapsed atomic.Bool
+}
+
+func (s *expiringSealer) Open(user *providers.UserInfo, request, sealed string) ([]byte, error) {
+	if s.lapsed.Load() {
+		return nil, requeststate.ErrExpired
+	}
+	return s.Sealer.Open(user, request, sealed)
+}
+
+// A retry whose requestState lapsed is a fresh call, whatever it answers: the
+// sources are checked again as the person, who is asked again while not
+// connected; nothing is written.
+func TestLapsedConnectionStateStartsAFreshCheck(t *testing.T) {
+	for _, action := range []mcp.ElicitationResponseAction{mcp.ElicitationResponseActionAccept, mcp.ElicitationResponseActionDecline, mcp.ElicitationResponseActionCancel} {
+		t.Run(string(action), func(t *testing.T) {
+			secret := make([]byte, 32)
+			_, err := rand.Read(secret)
+			require.NoError(t, err)
+			ring, err := security.NewKeyRing(security.Key{ID: security.KeyID(secret), Secret: secret})
+			require.NoError(t, err)
+			inner, err := requeststate.New(ring)
+			require.NoError(t, err)
+			sealer := &expiringSealer{Sealer: inner}
+			elicitor, err := urlelicitationmcpgo.New(sealer)
+			require.NoError(t, err)
+
+			f := newConnectFixture(t, &connectingSkillManager{}, elicitor)
+			alice := caller{user: "alice", url: true, protocol: mcp.LATEST_PROTOCOL_VERSION}.connect(t, f.mcp)
+			args := privateSkillAgent("sre", map[string]any{"url": privateSourceRepo, "ref": "main"})
+			res, err := callAs(t, alice, ToolCreateAgent, args, mcp.MultiRoundTripParams{})
+			require.NoError(t, err)
+			requireConnectElicitation(t, res, "alice")
+			checks := len(f.sm.calledBy())
+
+			sealer.lapsed.Store(true)
+			res, err = callAs(t, alice, ToolCreateAgent, args, answer(t, res, action))
+			require.NoError(t, err)
+			requireConnectElicitation(t, res, "alice")
+			calls := f.sm.calledBy()
+			require.Greater(t, len(calls), checks, "the sources are checked again")
+			require.Equal(t, "alice", calls[len(calls)-1])
+			require.Zero(t, f.writes())
+			require.False(t, f.hasRelease(t, "sre"))
+		})
+	}
+}
+
+// No span of a call asking for the connection carries the link or the
+// person's forwarded token.
+func TestConnectionRequestLeavesNoLinkInTraces(t *testing.T) {
+	exporter := tracetest.NewInMemoryExporter()
+	previous := otel.GetTracerProvider()
+	otel.SetTracerProvider(sdktrace.NewTracerProvider(sdktrace.WithSyncer(exporter), sdktrace.WithSampler(sdktrace.AlwaysSample())))
+	t.Cleanup(func() { otel.SetTracerProvider(previous) })
+
+	f := newConnectFixture(t, &connectingSkillManager{}, newElicitor(t))
+	args := privateSkillAgent("sre", map[string]any{"url": privateSourceRepo, "ref": "main"})
+	for _, c := range []caller{
+		{user: "alice", url: true, protocol: mcp.LATEST_PROTOCOL_VERSION},
+		{user: "alice", protocol: mcp.LATEST_PROTOCOL_VERSION},
+	} {
+		res, err := callAs(t, c.connect(t, f.mcp), ToolCreateAgent, args, mcp.MultiRoundTripParams{})
+		require.NoError(t, err)
+		require.True(t, res.NeedsInput() || res.IsError)
+	}
+
+	spans := exporter.GetSpans()
+	called := false
+	for _, span := range spans {
+		called = called || span.Name == "mcp.tools/call"
+		raw, err := json.Marshal(map[string]any{"name": span.Name, "attributes": span.Attributes, "events": span.Events, "status": span.Status})
+		require.NoError(t, err)
+		require.NotContains(t, string(raw), connectHost, span.Name)
+		require.NotContains(t, string(raw), "token-alice", span.Name)
+	}
+	require.True(t, called, "the tool calls are traced")
+}
+
+// The contract declares the connection requirement where the server answers
+// it: 401 on discovery, create and update, with grant {app, connectUrl}.
+func TestTheContractDeclaresTheConnectionRequirement(t *testing.T) {
+	var document map[string]any
+	require.NoError(t, yaml.Unmarshal(contract.OpenAPI, &document))
+	paths := document["paths"].(map[string]any)
+	for path, method := range map[string]string{"/api/v1/skills": "get", "/api/v1/agents": "post", "/api/v1/agents/{namespace}/{name}": "patch"} {
+		operation := paths[path].(map[string]any)[method].(map[string]any)
+		unauthorized, ok := operation["responses"].(map[string]any)["401"].(map[string]any)
+		require.True(t, ok, "%s %s lists 401", method, path)
+		require.Equal(t, "#/components/responses/Error", unauthorized["$ref"])
+	}
+	detail := document["components"].(map[string]any)["schemas"].(map[string]any)["Error"].(map[string]any)["properties"].(map[string]any)["error"].(map[string]any)["properties"].(map[string]any)
+	grant := detail["grant"].(map[string]any)["properties"].(map[string]any)
+	require.Contains(t, grant, "app")
+	require.Contains(t, grant, "connectUrl")
+}
+
 // A 2025-11-25 caller declaring URL mode elicitation is asked with -32042;
 // its repeated call, once the person connected, writes.
 func TestEarlierProtocolCallerIsAskedToConnectWithURLElicitationRequired(t *testing.T) {
@@ -350,6 +465,7 @@ func TestEarlierProtocolCallerIsAskedToConnectWithURLElicitationRequired(t *test
 func TestConnectWithoutURLElicitationIsTheGrantRequiredAnswer(t *testing.T) {
 	for name, tc := range map[string]struct {
 		legacy   bool
+		insecure bool
 		noKey    bool
 		url      bool
 		protocol string
@@ -358,13 +474,14 @@ func TestConnectWithoutURLElicitationIsTheGrantRequiredAnswer(t *testing.T) {
 		"2025-11-25 caller without URL elicitation": {protocol: mcp.LATEST_LEGACY_PROTOCOL_VERSION},
 		"server without a requestState key":         {noKey: true, url: true, protocol: mcp.LATEST_PROTOCOL_VERSION},
 		"grant muster keeps":                        {legacy: true, url: true, protocol: mcp.LATEST_PROTOCOL_VERSION},
+		"link no elicitation carries":               {insecure: true, url: true, protocol: mcp.LATEST_PROTOCOL_VERSION},
 	} {
 		t.Run(name, func(t *testing.T) {
 			elicitor := newElicitor(t)
 			if tc.noKey {
 				elicitor = nil
 			}
-			f := newConnectFixture(t, &connectingSkillManager{legacy: tc.legacy}, elicitor)
+			f := newConnectFixture(t, &connectingSkillManager{legacy: tc.legacy, insecure: tc.insecure}, elicitor)
 			alice := caller{user: "alice", url: tc.url, protocol: tc.protocol}.connect(t, f.mcp)
 			res, err := callAs(t, alice, ToolCreateAgent, privateSkillAgent("sre", map[string]any{"url": privateSourceRepo, "ref": "main"}), mcp.MultiRoundTripParams{})
 			require.NoError(t, err)
@@ -379,6 +496,9 @@ func TestConnectWithoutURLElicitationIsTheGrantRequiredAnswer(t *testing.T) {
 			require.NoError(t, json.Unmarshal(raw, &wire))
 			require.Equal(t, "grant_required", wire.StructuredContent["status"])
 			require.Equal(t, []any{skillManagerApp}, wire.StructuredContent["apps"])
+			if !tc.legacy {
+				require.Contains(t, wire.StructuredContent["message"], "connect GitHub to skill-manager when your client asks you to")
+			}
 			require.Zero(t, f.writes())
 			require.NotContains(t, f.logs.String(), connectHost)
 		})
@@ -417,6 +537,15 @@ func TestRESTAnswersTheConnectionRequirement(t *testing.T) {
 			require.Equal(t, want, detail["grant"])
 			require.NotContains(t, detail["message"], connectHost)
 			require.Zero(t, f.writes())
+
+			discovery := httptest.NewRequest(http.MethodGet, Prefix+"/skills", nil)
+			discovery.Header.Set("X-User", "alice")
+			rec := httptest.NewRecorder()
+			f.rest.ServeHTTP(rec, discovery)
+			require.Equal(t, http.StatusUnauthorized, rec.Code, rec.Body.String())
+			var listed map[string]any
+			require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &listed))
+			require.Equal(t, want, listed["error"].(map[string]any)["grant"], "discovery answers the same requirement")
 
 			code, body = post(t, f, "bob", spec)
 			require.Equal(t, http.StatusUnauthorized, code, body)
