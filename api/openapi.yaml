@@ -527,6 +527,7 @@ paths:
             application/json:
               schema: { $ref: "#/components/schemas/SkillsResult" }
         "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
         "501": { $ref: "#/components/responses/Error" }
   /api/v1/agents/{namespace}/{name}/sessions:
     parameters:
@@ -853,6 +854,12 @@ components:
               enum: [not_found, invalid_request, conflict, gitops_owned, forbidden, unauthenticated, auth_required, unsupported, already_exists, approval_unavailable, backend_error]
               description: "A stable code to switch on. already_exists (409): a create whose object exists by then, live or as its file in git: set_organization_model, set_organization_connector or set_organization_egress_policy with create"
             message: { type: string }
+            grant:
+              type: object
+              description: "With auth_required: the provider App grant the call needs. Sign in to app through muster, or, with connectUrl, connect GitHub to skill-manager in the person's browser, then repeat the request as the same person."
+              properties:
+                app: { type: string, description: The provider App, by muster's name for it }
+                connectUrl: { type: string, description: "skill-manager's connect link, bound to the authenticated person; for their browser only, never for a model" }
     Info:
       type: object
       properties:

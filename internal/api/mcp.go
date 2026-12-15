@@ -243,7 +243,7 @@ func NewMCPServer(svc *agents.Service, version string, opts ...Option) *mcpserve
 		mcpserver.WithToolCapabilities(false),
 		mcpserver.WithInstructions("Manage the agents of the Agent Platform. An agent is a Flux HelmRelease of the Generic agent chart, which renders a kagent Agent, its Harness reference and the agent's muster RemoteMCPServer carrying its toolset. Call get_info first, and list_model_configs and list_skills before create_agent. Names are DNS-1123 labels the person chooses and confirms. Every agent needs a tool list (tools). update_agent changes what an agent is, update_agent_access what it can reach, set_agent_approval its approval settings. create_agent, update_agent, update_agent_access, set_agent_approval and delete_agent take dryRun and mode: apply writes live as you, commit opens a pull request as you in the repository that owns the namespace. No tool takes an organization's namespace: organization, the organization's name, addresses an organization's agents, and with cluster an agent on a workload cluster of the organization, in every later call of a tool that takes them; namespace is only for the installation's own platform namespaces and, with cluster, the namespace on the cluster. public: true with organization addresses the organization's public namespace, where it shares agents with every person; list_agents with public: true alone lists the agents of every public namespace. Talk to an agent with start_session, send_session_message and get_session. Organizations: list_organizations lists the organizations you manage or belong to; the *_organization* tools manage organizations, their members, models, connectors and egress policies as you, and never take a secret value."),
 	)...)
-	t := &tools{svc: svc, orgs: o.orgs}
+	t := &tools{svc: svc, orgs: o.orgs, elicitor: o.urlElicitor, log: log}
 
 	skillShape := "{name, path, git: {url, ref | commit}} or {name, oci} entries, pinned at write time"
 	skillDesc := "Skills to mount: " + skillShape + "."
@@ -425,7 +425,7 @@ func NewMCPServer(svc *agents.Service, version string, opts ...Option) *mcpserve
 		mcp.WithDestructiveHintAnnotation(false),
 		mcp.WithIdempotentHintAnnotation(false),
 		mcp.WithOpenWorldHintAnnotation(true),
-	), t.createAgent)
+	), t.connecting(t.createAgent))
 
 	expectedGenProp := mcp.WithInteger(argExpectedGen, mcp.Description("The generation get_agent reported: the write is refused with conflict when the agent changed since (omit to write regardless)"))
 	addStrict(s, mcp.NewTool(ToolUpdateAgent,
@@ -452,7 +452,7 @@ func NewMCPServer(svc *agents.Service, version string, opts ...Option) *mcpserve
 		mcp.WithIdempotentHintAnnotation(false),
 		mcp.WithOpenWorldHintAnnotation(false),
 		mcp.WithSchemaAdditionalProperties(false),
-	), t.updateAgent)
+	), t.connecting(t.updateAgent))
 
 	addStrict(s, mcp.NewTool(ToolUpdateAgentAccess,
 		tooldescmcpgo.Describe("Change what an agent can reach: tool list, skills, plugins, egress, connectors, Harness, workspace, toolchains.",
@@ -482,7 +482,7 @@ func NewMCPServer(svc *agents.Service, version string, opts ...Option) *mcpserve
 		mcp.WithIdempotentHintAnnotation(false),
 		mcp.WithOpenWorldHintAnnotation(true),
 		mcp.WithSchemaAdditionalProperties(false),
-	), t.updateAgentAccess)
+	), t.connecting(t.updateAgentAccess))
 
 	addStrict(s, mcp.NewTool(ToolSetAgentApproval,
 		tooldescmcpgo.Describe("Set an agent's approval settings: Allow, Ask or Block per tool list entry, and the default.",
@@ -645,7 +645,7 @@ func NewMCPServer(svc *agents.Service, version string, opts ...Option) *mcpserve
 		mcp.WithDestructiveHintAnnotation(false),
 		mcp.WithIdempotentHintAnnotation(false),
 		mcp.WithOpenWorldHintAnnotation(true),
-	), t.listSkills)
+	), t.connecting(t.listSkills))
 
 	s.AddTool(mcp.NewTool(ToolListSessions,
 		tooldescmcpgo.Describe("List your conversations with one agent: id, name, state, failure and timestamps.",
@@ -775,6 +775,10 @@ type tools struct {
 	// orgs resolves an organization's name to its namespace; nil without
 	// the organization tools.
 	orgs *organizations.Service
+	// elicitor asks the caller to connect GitHub to skill-manager; nil
+	// without a requestState key.
+	elicitor *URLElicitor
+	log      *slog.Logger
 }
 
 // schemaProp is a JSON-schema leaf with a description.
@@ -851,7 +855,7 @@ func (t *tools) createAgent(ctx context.Context, req mcp.CallToolRequest) (*mcp.
 	}
 	res, err := t.svc.Create(ctx, s)
 	if err != nil {
-		return errResult(err), nil
+		return t.sourceFailure(ctx, req, err)
 	}
 	return jsonResultIn(res, org)
 }
@@ -957,7 +961,7 @@ func (t *tools) update(ctx context.Context, tool string, req mcp.CallToolRequest
 	upd.Location = loc
 	res, err := t.svc.UpdateAs(ctx, tool, upd)
 	if err != nil {
-		return errResult(err), nil
+		return t.sourceFailure(ctx, req, err)
 	}
 	return jsonResultIn(res, org)
 }
@@ -1134,7 +1138,7 @@ func (t *tools) listSkills(ctx context.Context, req mcp.CallToolRequest) (*mcp.C
 	}
 	res, err := t.svc.ListSkills(ctx, req.GetString(argRepository, ""), req.GetString(argRef, ""), req.GetBool(argRefresh, false), filter)
 	if err != nil {
-		return errResult(err), nil
+		return t.sourceFailure(ctx, req, err)
 	}
 	return jsonResult(res)
 }

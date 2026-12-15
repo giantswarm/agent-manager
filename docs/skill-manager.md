@@ -16,3 +16,36 @@ repository, ref, path or tag), `401` (bearer refused) and `502`
 (skill-manager, GitHub or a registry failing).
 
 Without it, discovery and pinning run in process (deprecated).
+
+## Connecting GitHub to skill-manager
+
+skill-manager reads a private repository with the person's own GitHub
+authorization. Without it, it answers `grant_required` naming its GitHub App,
+and, when skill-manager keeps the grant itself, a `connectUrl` bound to the
+person. agent-manager passes that requirement on for `list_skills`,
+`create_agent`, `update_agent` and `update_agent_access`, also for entries with
+a `commit`:
+
+- An MCP caller declaring the `elicitation.url` capability gets a
+  [URL mode elicitation](url-elicitation.md) of the `connectUrl` (input
+  request key `skill_manager_connect`): `input_required` on 2026-07-28,
+  `-32042` before. The link goes only in the elicitation's `url`, never in a
+  tool result, a log or an error message. An `accept` on the retry runs the
+  call again from its arguments as the person the requestState was sealed
+  for, so skill-manager checks the sources again with that person's grant and
+  asks again while there is none. `decline` or `cancel` ends the call before
+  anything is checked or written. Nothing is written (agent, commit,
+  credentials) until every source passed.
+- Any other MCP caller, a server without a requestState key, or a
+  `grant_required` without `connectUrl` (muster keeps the grant) gets the
+  established tool error with structured content
+  `{"status": "grant_required", "apps": [<app>], "message": ...}`, which muster
+  answers with the App's sign-in.
+- REST answers `401 auth_required` with
+  `error.grant: {app, connectUrl}` (`connectUrl` only when skill-manager keeps
+  the grant), for the person's browser; repeat the request as the same person
+  once connected.
+
+The connection is the person's: it authorizes skill-manager to read as them,
+never another person's request, and it is not the agent's runtime credential
+(`gitAuthSecretName`).

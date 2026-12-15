@@ -978,6 +978,11 @@ type GrantRequiredError struct {
 	App string
 	// Reason says what the grant is for.
 	Reason string
+	// ConnectURL, when set, is where the person connects GitHub to the
+	// service that keeps the grant itself (skill-manager), bound to them. It
+	// is for the person's browser only: an MCP URL elicitation or the REST
+	// error, never Reason, a log or a tool result's text.
+	ConnectURL string
 }
 
 func (e *GrantRequiredError) Error() string { return ErrAuthRequired.Error() + ": " + e.Reason }

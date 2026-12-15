@@ -2,6 +2,7 @@ package agents
 
 import (
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -213,6 +214,33 @@ func TestSkillManagerRefusalsAreMapped(t *testing.T) {
 			assert.Contains(t, err.Error(), "the answer")
 			assert.Contains(t, err.Error(), "skill-manager")
 		})
+	}
+}
+
+// skill-manager asking the person to connect GitHub to it keeps its connect
+// link, typed, through discovery, pinning on create and update, and a given
+// commit; no error text quotes the link.
+func TestSkillManagerConnectURLSurvivesTheMapping(t *testing.T) {
+	const connectURL = "https://skill-manager.example/connect/github?for=alice"
+	sm := &fakeSkillManager{status: http.StatusForbidden, body: `{"error":"connect GitHub","code":"grant_required","apps":["skill-manager-app"],"message":"connect GitHub","connectUrl":"` + connectURL + `","item":0,"list":"plugins"}`}
+	f := withSkillManager(t, sm)
+	ctx := idtoken.ContextWith(t.Context(), "id-token")
+	plugins := Plugins{{Git: &GitSkill{URL: privateSkillsRepo, Commit: mainHead}, Path: "plugins/ops"}}
+
+	_, listErr := f.svc.ListSkills(ctx, "", "", false, nil)
+	_, createErr := f.svc.Create(ctx, Spec{Name: "sre", ModelConfig: "default-model-config", Toolset: []string{"preset:read-only"}, Plugins: plugins})
+	_, updateErr := f.svc.Update(ctx, Update{Name: "verifier", Plugins: &plugins})
+	for call, err := range map[string]error{"list": listErr, "create": createErr, "update": updateErr} {
+		grant, ok := errors.AsType[*GrantRequiredError](err)
+		require.True(t, ok, "%s: %v", call, err)
+		assert.Equal(t, "skill-manager-app", grant.App, call)
+		assert.Equal(t, connectURL, grant.ConnectURL, call)
+		assert.NotContains(t, err.Error(), connectURL, call)
+		require.ErrorIs(t, err, ErrAuthRequired, call)
+	}
+	assert.Contains(t, createErr.Error(), "plugins[0]", "the item skill-manager names")
+	for _, b := range sm.bearers {
+		assert.Equal(t, "Bearer id-token", b)
 	}
 }
 

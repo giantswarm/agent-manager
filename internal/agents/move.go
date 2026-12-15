@@ -318,7 +318,7 @@ func (s *Service) requireTargetFits(ctx context.Context, to *site, name string, 
 		return err
 	}
 	if errs := s.checkPlugins(ctx, harness, h, values, nil); len(errs) > 0 {
-		return fits(errs[0])
+		return fits(firstRefusal(errs))
 	}
 	if source, err := s.getObject(ctx, to.flux, s.ociRepositoryGVR(), to.fluxNS, s.cfg.Compose.ChartName, "ocirepository"); err != nil {
 		return err
