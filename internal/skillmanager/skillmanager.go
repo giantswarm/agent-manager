@@ -7,6 +7,8 @@ package skillmanager
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -184,24 +186,26 @@ func (c *Client) Resolve(ctx context.Context, skillItems, pluginItems []Item) ([
 			}
 		}
 	}
+	caller := c.callerKey(ctx)
 	for i, it := range out.Plugins {
 		if it.Git == nil || it.ClaudeFormat == nil {
 			continue
 		}
 		// Under the item as skill-manager answered it and as it was asked
 		// (the URL and path an agent's values keep).
-		c.formats.Add(formatKey(it.Git.URL, it.Git.Commit, it.Path), *it.ClaudeFormat)
+		c.formats.Add(formatKey(caller, it.Git.URL, it.Git.Commit, it.Path), *it.ClaudeFormat)
 		if asked := pluginItems[i]; asked.Git != nil {
-			c.formats.Add(formatKey(asked.Git.URL, it.Git.Commit, asked.Path), *it.ClaudeFormat)
+			c.formats.Add(formatKey(caller, asked.Git.URL, it.Git.Commit, asked.Path), *it.ClaudeFormat)
 		}
 	}
 	return out.Skills, out.Plugins, nil
 }
 
-// ClaudeFormatPlugin answers from the formats resolve reported, else
-// resolves the plugin at commit to learn it.
+// ClaudeFormatPlugin answers from the formats resolve reported to the same
+// caller, else resolves the plugin at commit as the caller to learn it: one
+// person's lookup never answers another's, who skill-manager checks again.
 func (c *Client) ClaudeFormatPlugin(ctx context.Context, repoURL, commit, at string) (bool, error) {
-	if claude, ok := c.formats.Get(formatKey(repoURL, commit, at)); ok {
+	if claude, ok := c.formats.Get(formatKey(c.callerKey(ctx), repoURL, commit, at)); ok {
 		return claude.(bool), nil
 	}
 	_, got, err := c.Resolve(ctx, nil, []Item{{Path: at, Git: &Git{URL: repoURL, Commit: commit}}})
@@ -217,11 +221,23 @@ func (c *Client) ClaudeFormatPlugin(ctx context.Context, repoURL, commit, at str
 // maxFormats bounds the remembered plugin formats.
 const maxFormats = 4096
 
-// formatKey keys a plugin's format by its repository, commit and path, the
-// path cleaned as skill-manager cleans it ("./p/" is "p", "." is "").
-func formatKey(repoURL, commit, at string) string {
+// formatKey keys a plugin's format by the caller skill-manager checked it
+// for, its repository, commit and path, the path cleaned as skill-manager
+// cleans it ("./p/" is "p", "." is "").
+func formatKey(caller, repoURL, commit, at string) string {
 	at = path.Clean("/" + strings.TrimSpace(at))[1:]
-	return strings.TrimSpace(repoURL) + "@" + commit + ":" + at
+	return caller + " " + strings.TrimSpace(repoURL) + "@" + commit + ":" + at
+}
+
+// callerKey names the caller of a resolve by a digest of the bearer it
+// sends, so no bearer is kept.
+func (c *Client) callerKey(ctx context.Context) string {
+	bearer, _ := idtoken.FromContext(ctx)
+	if bearer == "" {
+		bearer = c.token
+	}
+	sum := sha256.Sum256([]byte(bearer))
+	return hex.EncodeToString(sum[:])
 }
 
 // Skills is GET /v1/skills: the catalogue of every configured source, or of
