@@ -10,8 +10,6 @@ import (
 	authorizationv1 "k8s.io/api/authorization/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 
-	toolkitk8s "github.com/giantswarm/mcp-toolkit/k8s"
-
 	"github.com/giantswarm/agent-manager/internal/agents"
 	"github.com/giantswarm/agent-manager/internal/kube"
 )
@@ -171,12 +169,10 @@ func (s *Service) List(ctx context.Context) (*Listing, error) {
 }
 
 // allowed asks the API server whether the caller may do what attributes
-// name; known is false when the review failed. A refused token is an error;
-// any other failure is logged and answers allowed and known false. A review
-// that neither allows nor denies and carries an evaluation error (a failed
-// authorization webhook, for one) failed too.
+// name (decide); known is false when the review failed. A refused token is
+// an error; any other failure is logged and answers allowed and known false.
 func (s *Service) allowed(ctx context.Context, c kube.Client, attributes authorizationv1.ResourceAttributes) (allowed, known bool, err error) {
-	allowed, err = toolkitk8s.ReviewAccess(ctx, c.Typed(), attributes)
+	allowed, err = decide(ctx, c, attributes)
 	if apierrors.IsUnauthorized(err) {
 		// No review answers, and "no organization" would be the wrong
 		// answer. The error names nothing the ServiceAccount found.

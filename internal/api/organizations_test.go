@@ -220,8 +220,8 @@ func newOrgFixtureOf(t *testing.T, configure func(*organizations.Config), seed b
 		return true, review, nil
 	})
 	sa := kubefake.NewClientset(
-		namespace(orgNS, map[string]string{apov1alpha1.OrganizationLabel: "payments"}),
-		namespace(billingNS, map[string]string{apov1alpha1.OrganizationLabel: "billing"}),
+		namespace(orgNS, map[string]string{apov1alpha1.OrganizationLabel: "payments", apov1alpha1.OrganizationUIDLabel: "uid-payments"}),
+		namespace(billingNS, map[string]string{apov1alpha1.OrganizationLabel: "billing", apov1alpha1.OrganizationUIDLabel: "uid-billing"}),
 		// A Giant Swarm Organization's namespace, with its own label alone:
 		// no organization namespace.
 		namespace("org-acme", map[string]string{"giantswarm.io/organization": "acme"}),
