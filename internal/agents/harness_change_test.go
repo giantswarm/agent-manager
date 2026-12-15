@@ -1,10 +1,14 @@
 package agents
 
 import (
+	"errors"
+	"net/http"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/giantswarm/agent-manager/internal/skillmanager"
 )
 
 // A Harness change runs the checks a create on the new Harness runs, and
@@ -95,6 +99,38 @@ func TestUpdateHarnessToKagentChecksThePlugins(t *testing.T) {
 	_, err = f.svc.Update(ctx, toKagent)
 	require.ErrorIs(t, err, ErrInvalid)
 	assert.Contains(t, err.Error(), "is a Claude-format plugin")
+	assert.Equal(t, before, mustValues(mustGet(t, f, "coder")), "a refused change writes nothing")
+}
+
+// A Harness change looks up a kept plugin's format as the person; when
+// skill-manager asks them to connect GitHub first, the refusal is that typed
+// requirement, link included, and nothing is written.
+func TestUpdateHarnessKeepsSkillManagersConnectionRequirement(t *testing.T) {
+	f, ctx := codingFixture(t)
+	spec := coderSpec("preset:read-only")
+	spec.Plugins = Plugins{{Path: "plugins/ops", Git: &GitSkill{URL: skillsRepo, Commit: tagHead}}}
+	_, err := f.svc.Create(ctx, spec)
+	require.NoError(t, err)
+	before := mustValues(mustGet(t, f, "coder"))
+
+	const connectURL = "https://skill-manager.example/connect/github?for=alice"
+	sm := &fakeSkillManager{status: http.StatusForbidden, body: `{"error":"connect GitHub","code":"grant_required","apps":["skill-manager-app"],"connectUrl":"` + connectURL + `","item":0,"list":"plugins"}`}
+	client, err := skillmanager.New(skillmanager.Config{URL: sm.start(t).URL})
+	require.NoError(t, err)
+	// A fresh client: the plugin's format is not remembered.
+	f.svc.pinner = client
+
+	toKagent := Update{Name: "coder", Harness: new("kagent")}
+	dry, err := f.svc.ValidateUpdate(ctx, toKagent)
+	require.NoError(t, err)
+	assert.False(t, dry.Valid)
+	_, err = f.svc.Update(ctx, toKagent)
+	grant, ok := errors.AsType[*GrantRequiredError](err)
+	require.True(t, ok, "%v", err)
+	assert.Equal(t, connectURL, grant.ConnectURL)
+	assert.Contains(t, err.Error(), "plugins[0]")
+	assert.NotContains(t, err.Error(), connectURL)
+	assert.Len(t, sm.bearers, 2, "the validation and the update each looked the plugin up")
 	assert.Equal(t, before, mustValues(mustGet(t, f, "coder")), "a refused change writes nothing")
 }
 

@@ -317,11 +317,12 @@ func answerError(method, p string, status int, raw []byte) error {
 		ConnectURL string `json:"connectUrl"`
 	}
 	msg := strings.TrimSpace(string(raw))
+	// A field of the wrong type fails the decode but leaves the others set.
 	parsed := json.Unmarshal(raw, &body) == nil
 	switch {
-	case parsed && body.ConnectURL != "":
-		// Nothing of an answer carrying a connect link is quoted: its text
-		// may repeat the link.
+	case body.ConnectURL != "" || bytes.Contains(raw, []byte(`"connectUrl"`)):
+		// Nothing of an answer carrying a connect link is quoted, whether it
+		// decoded or not: its text may repeat the link.
 		msg = connectRequired
 	case parsed && body.Error != "":
 		msg = body.Error

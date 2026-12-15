@@ -325,9 +325,10 @@ func TestAMissingGrantNamesSkillManagersApp(t *testing.T) {
 func TestAMissingGrantCarriesSkillManagersConnectURL(t *testing.T) {
 	const connectURL = "https://skill-manager.example/connect/github?link=alice"
 	for name, body := range map[string]string{
-		"with an error message": `{"error":"connect GitHub","code":"grant_required","apps":["skill-manager-app"],"message":"connect GitHub","connectUrl":"` + connectURL + `","item":0,"list":"plugins"}`,
-		"without one":           `{"code":"grant_required","apps":["skill-manager-app"],"connectUrl":"` + connectURL + `","item":0,"list":"plugins"}`,
-		"repeating the link":    `{"error":"connect GitHub at ` + connectURL + `","code":"grant_required","apps":["skill-manager-app"],"message":"open ` + connectURL + `","connectUrl":"` + connectURL + `","item":0,"list":"plugins"}`,
+		"with an error message":             `{"error":"connect GitHub","code":"grant_required","apps":["skill-manager-app"],"message":"connect GitHub","connectUrl":"` + connectURL + `","item":0,"list":"plugins"}`,
+		"without one":                       `{"code":"grant_required","apps":["skill-manager-app"],"connectUrl":"` + connectURL + `","item":0,"list":"plugins"}`,
+		"repeating the link":                `{"error":"connect GitHub at ` + connectURL + `","code":"grant_required","apps":["skill-manager-app"],"message":"open ` + connectURL + `","connectUrl":"` + connectURL + `","item":0,"list":"plugins"}`,
+		"with a field that does not decode": `{"error":"connect GitHub at ` + connectURL + `","code":"grant_required","apps":["skill-manager-app"],"connectUrl":"` + connectURL + `","item":"first","list":"plugins"}`,
 	} {
 		t.Run(name, func(t *testing.T) {
 			c := newClient(t, &fakeSkillManager{fail: http.StatusForbidden, failBody: body}, "t")
@@ -347,6 +348,15 @@ func TestAMissingGrantCarriesSkillManagersConnectURL(t *testing.T) {
 			assert.Equal(t, ListPlugins, refused.List)
 		})
 	}
+	t.Run("an answer that is no JSON", func(t *testing.T) {
+		c := newClient(t, &fakeSkillManager{fail: http.StatusForbidden, failBody: `{"code":"grant_required","connectUrl":"` + connectURL}, "t")
+		_, _, resolveErr := c.Resolve(t.Context(), nil, []Item{{Git: &Git{URL: privateRepo, Commit: mainHead}}})
+		_, listErr := c.Skills(t.Context(), "", false)
+		for _, err := range []error{resolveErr, listErr} {
+			require.Error(t, err)
+			assert.NotContains(t, err.Error(), "skill-manager.example")
+		}
+	})
 }
 
 func TestAnUnreachableSkillManagerIsUnavailable(t *testing.T) {
