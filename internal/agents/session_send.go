@@ -11,110 +11,24 @@ import (
 
 	a2apb "github.com/a2aproject/a2a-go/v2/a2apb/v1"
 	"github.com/google/uuid"
+	"google.golang.org/protobuf/types/known/structpb"
 
 	"github.com/giantswarm/agent-manager/internal/kagent"
 )
 
-// SendMessage is the input of send_message.
-type SendMessage struct {
+// SendSessionMessage is the input of send_session_message with a message.
+type SendSessionMessage struct {
 	SessionID string `json:"sessionId"`
-	// Message is the user message; it may be empty when Decision answers a
-	// paused turn.
-	Message string `json:"message,omitempty"`
+	Message   string `json:"message,omitempty"`
 	// RequestID makes a retried send idempotent: the same id answers the turn
 	// the first attempt started and sends nothing. Empty: a new id per call.
 	RequestID string `json:"requestId,omitempty"`
-	// Decision answers the turn that waits for input (INPUT_REQUIRED,
-	// AUTH_REQUIRED) in place of Message.
-	Decision *Decision `json:"decision,omitempty"`
 }
 
-// Decision answers the HITL request a paused turn waits on (its input in
-// get_session): exactly one field is set, the one its request type takes.
-type Decision struct {
-	// Approvals decide the tool calls of a tool_approval_request, one each.
-	Approvals []ToolDecision `json:"approvals,omitempty"`
-	// Answers answer the questions of an ask_user_request.
-	Answers *AskUserAnswers `json:"answers,omitempty"`
-	// URLElicitation answers a url_elicitation_request.
-	URLElicitation *URLElicitationAnswer `json:"urlElicitation,omitempty"`
-}
-
-// ToolDecision approves or rejects one tool call of a tool_approval_request.
-type ToolDecision struct {
-	ID              string `json:"id"`
-	Approved        bool   `json:"approved"`
-	RejectionReason string `json:"rejectionReason,omitempty"`
-}
-
-// AskUserAnswers answers the ask_user_request ID: per question, in request
-// order, the selected choices or free text.
-type AskUserAnswers struct {
-	ID      string     `json:"id"`
-	Answers [][]string `json:"answers"`
-}
-
-// URLElicitationAnswer answers the url_elicitation_request ID: accept says
-// the person completed the interaction at its URL; decline or cancel.
-type URLElicitationAnswer struct {
-	ID     string `json:"id"`
-	Action string `json:"action"`
-}
-
-// URL elicitation actions, as MCP elicitation names them.
-const (
-	URLElicitationAccept  = "accept"
-	URLElicitationDecline = "decline"
-	URLElicitationCancel  = "cancel"
-)
-
-// payload is the decision as the kagent HITL extension's response.
-func (d *Decision) payload() (any, error) {
-	set := 0
-	for _, ok := range []bool{len(d.Approvals) > 0, d.Answers != nil, d.URLElicitation != nil} {
-		if ok {
-			set++
-		}
-	}
-	if set != 1 {
-		return nil, invalidf("decision takes exactly one of approvals, answers and urlElicitation")
-	}
-	switch {
-	case len(d.Approvals) > 0:
-		out := kagent.ToolApprovalResponse{Type: kagent.HITLToolApprovalResponse}
-		for _, a := range d.Approvals {
-			if a.ID == "" {
-				return nil, invalidf("decision.approvals: every approval needs the tool call's id")
-			}
-			out.Approvals = append(out.Approvals, kagent.ToolApproval{ID: a.ID, Approved: a.Approved, RejectionReason: a.RejectionReason})
-		}
-		return out, nil
-	case d.Answers != nil:
-		if d.Answers.ID == "" {
-			return nil, invalidf("decision.answers needs the ask_user_request's id")
-		}
-		out := kagent.AskUserResponse{Type: kagent.HITLAskUserResponse, ID: d.Answers.ID, Answers: []kagent.AskUserAnswer{}}
-		for _, a := range d.Answers.Answers {
-			out.Answers = append(out.Answers, kagent.AskUserAnswer{Answer: a})
-		}
-		return out, nil
-	default:
-		e := d.URLElicitation
-		if e.ID == "" {
-			return nil, invalidf("decision.urlElicitation needs the url_elicitation_request's id")
-		}
-		switch e.Action {
-		case URLElicitationAccept, URLElicitationDecline, URLElicitationCancel:
-		default:
-			return nil, invalidf("decision.urlElicitation.action must be one of accept, decline, cancel")
-		}
-		return kagent.URLElicitationResponse{Type: kagent.HITLURLElicitationResponse, ID: e.ID, Action: e.Action}, nil
-	}
-}
-
-// MessageSent is the answer of send_message: the first event of the turn the
-// message started or resumed (proto3 JSON of lf.a2a.v1.StreamResponse). The
-// turn keeps running; its answer is read with get_session.
+// MessageSent is the answer of send_session_message: the first event of the
+// turn the message started or resumed (proto3 JSON of
+// lf.a2a.v1.StreamResponse). The turn keeps running; its answer is read with
+// get_session.
 type MessageSent struct {
 	// Organization names the organization whose agent the session is with;
 	// empty for an agent of the installation's platform namespaces.
@@ -123,84 +37,56 @@ type MessageSent struct {
 	Public    bool            `json:"public,omitempty"`
 	SessionID string          `json:"sessionId"`
 	Turn      json.RawMessage `json:"turn"`
-	// Resumed: the message answered a turn that waited for input, which runs
-	// on; otherwise it started a new turn.
+	// Resumed: the person's answer resumed a turn that waited for input;
+	// otherwise the message started a new turn.
 	Resumed bool `json:"resumed,omitempty"`
 }
 
-// summary is the decision in words, its tool calls named as the paused
-// turn's request names them.
-func (d *Decision) summary(paused *a2apb.Task) string {
-	switch {
-	case len(d.Approvals) > 0:
-		names := map[string]string{}
-		for _, tool := range kagent.HITLRequest(paused).GetFields()["tools"].GetListValue().GetValues() {
-			fields := tool.GetStructValue().GetFields()
-			names[fields["id"].GetStringValue()] = fields["name"].GetStringValue()
-		}
-		var approved, rejected []string
-		for _, a := range d.Approvals {
-			name := cmp.Or(names[a.ID], a.ID)
-			switch {
-			case a.Approved:
-				approved = append(approved, name)
-			case a.RejectionReason != "":
-				rejected = append(rejected, name+": "+a.RejectionReason)
-			default:
-				rejected = append(rejected, name)
-			}
-		}
-		var out []string
-		if len(approved) > 0 {
-			out = append(out, "Approved "+strings.Join(approved, ", ")+".")
-		}
-		if len(rejected) > 0 {
-			out = append(out, "Rejected "+strings.Join(rejected, "; ")+".")
-		}
-		return strings.Join(out, " ")
-	case d.Answers != nil:
-		answers := make([]string, 0, len(d.Answers.Answers))
-		for _, a := range d.Answers.Answers {
-			answers = append(answers, strings.Join(a, ", "))
-		}
-		return "Answered: " + strings.Join(answers, "; ")
-	default:
-		switch d.URLElicitation.Action {
-		case URLElicitationAccept:
-			return "Sign-in completed."
-		case URLElicitationDecline:
-			return "Sign-in declined."
-		default:
-			return "Sign-in canceled."
-		}
-	}
+// TurnInput is the HITL request the last turn of a session waits on, for the
+// person to answer.
+type TurnInput struct {
+	SessionID string
+	// Agent is the name of the session's agent.
+	Agent  string
+	TaskID string
+	// InputID names the request within the turn: an answer to another
+	// request of the same turn is refused.
+	InputID string
+	// Type is the request's type, such as ask_user_request.
+	Type    string
+	request *structpb.Struct
 }
 
-// decisionFields name the decision field that answers a HITL request type.
-// A url_elicitation_request is absent: text answers it, as kagent declines it
-// with the text as the reason.
-var decisionFields = map[string]string{
-	kagent.HITLAskUserRequest:      "decision.answers",
-	kagent.HITLToolApprovalRequest: "decision.approvals",
+// InputForm is a form elicitation of a TurnInput: a message and the flat
+// JSON Schema MCP form elicitation takes.
+type InputForm struct {
+	Message string
+	Schema  map[string]any
 }
 
-// followUpMessageIDs is the namespace of send_message's message ids: a send's
-// message has the id its session and request id name, so a retry finds it.
+// TurnAnswer is the person's answer to a TurnInput: the content of the
+// accepted InputForm.
+type TurnAnswer struct {
+	SessionID string
+	TaskID    string
+	InputID   string
+	Content   map[string]any
+}
+
+// followUpMessageIDs is the namespace of send_session_message's message ids:
+// a message has the id its session and request id name, an answer the id its
+// session, turn and input name, so a retry finds it.
 var followUpMessageIDs = uuid.MustParse("0b6f3e42-7c1d-4a8e-9f25-6d4c2b1a9e07")
 
-// SendMessage sends the next user message of one of the caller's sessions.
-func (s *Service) SendMessage(ctx context.Context, in SendMessage) (*MessageSent, error) {
-	var decision any
-	if in.Decision != nil {
-		if in.Message != "" {
-			return nil, invalidf("message and decision exclude each other: a decision reaches the agent alone (a rejected tool call takes rejectionReason)")
-		}
-		var err error
-		if decision, err = in.Decision.payload(); err != nil {
-			return nil, err
-		}
-	} else if strings.TrimSpace(in.Message) == "" {
-		return nil, invalidf("message is required, or decision to answer a turn that waits for input")
+// rejectionReasonField is the field of a tool approval form that carries the
+// reason given with each rejected call.
+const rejectionReasonField = "reason"
+
+// SendSessionMessage sends the next user message of one of the caller's
+// sessions as a new turn.
+func (s *Service) SendSessionMessage(ctx context.Context, in SendSessionMessage) (*MessageSent, error) {
+	if strings.TrimSpace(in.Message) == "" {
+		return nil, invalidf("message is required")
 	}
 	if utf8.RuneCountInString(in.Message) > MaxSessionMessageLength {
 		return nil, invalidf("message is longer than %d characters", MaxSessionMessageLength)
@@ -216,58 +102,116 @@ func (s *Service) SendMessage(ctx context.Context, in SendMessage) (*MessageSent
 	if err != nil {
 		return nil, err
 	}
-	requestID := in.RequestID
-	if requestID == "" {
-		requestID = uuid.NewString()
-	}
+	requestID := cmp.Or(in.RequestID, uuid.NewString())
 	messageID := uuid.NewSHA1(followUpMessageIDs, []byte(in.SessionID+"/"+requestID)).String()
-	var paused *a2apb.Task
 	if n := len(turns); n > 0 {
 		last := turns[n-1]
 		if in.RequestID != "" {
-			sent, resumed, err := s.sentTurn(ctx, sc, last.GetId(), messageID)
-			if err != nil {
-				return nil, fmt.Errorf("the turns of session %s could not be read to send the message once: %w", in.SessionID, kagentError(err, fmt.Sprintf("session %s", in.SessionID)))
-			}
-			if sent != nil {
-				return s.messageSent(ctx, sc, in.SessionID, &a2apb.StreamResponse{Payload: &a2apb.StreamResponse_Task{Task: sent}}, resumed)
+			if out, err := s.resent(ctx, sc, in.SessionID, last.GetId(), messageID); out != nil || err != nil {
+				return out, err
 			}
 		}
 		switch last.GetStatus().GetState() {
 		case a2apb.TaskState_TASK_STATE_SUBMITTED, a2apb.TaskState_TASK_STATE_WORKING:
-			return nil, conflictf("the last turn of session %s (%s) is still running: poll get_session with lastTurns 1 until it is final, then send", in.SessionID, last.GetId())
+			return nil, stillRunning(in.SessionID, last)
 		case a2apb.TaskState_TASK_STATE_INPUT_REQUIRED, a2apb.TaskState_TASK_STATE_AUTH_REQUIRED:
-			paused = last
+			return nil, invalidf("turn %s of session %s waits for the person's input (%s): call send_session_message without message to ask them", last.GetId(), in.SessionID, kagent.HITLRequestType(last))
 		}
 	}
-	if paused != nil && decision == nil {
-		if field, ok := decisionFields[kagent.HITLRequestType(paused)]; ok {
-			return nil, invalidf("turn %s of session %s waits on a %s (its input in get_session): answer it with %s", paused.GetId(), in.SessionID, kagent.HITLRequestType(paused), field)
+	return s.send(ctx, sc, in.SessionID, kagent.Message{ContextID: sc.contextID, MessageID: messageID, Text: in.Message})
+}
+
+// TurnInput is what the last turn of one of the caller's sessions waits on.
+func (s *Service) TurnInput(ctx context.Context, sessionID string) (*TurnInput, error) {
+	sc, err := s.readSession(ctx, sessionID)
+	if err != nil {
+		return nil, err
+	}
+	turns, err := s.listTurns(ctx, sc, sessionID)
+	if err != nil {
+		return nil, err
+	}
+	if len(turns) > 0 {
+		last := turns[len(turns)-1]
+		switch last.GetStatus().GetState() {
+		case a2apb.TaskState_TASK_STATE_SUBMITTED, a2apb.TaskState_TASK_STATE_WORKING:
+			return nil, stillRunning(sessionID, last)
+		case a2apb.TaskState_TASK_STATE_INPUT_REQUIRED, a2apb.TaskState_TASK_STATE_AUTH_REQUIRED:
+			return turnInput(sessionID, sc.agent.Name, last), nil
 		}
 	}
-	if paused == nil && decision != nil {
-		return nil, invalidf("no turn of session %s waits for input: send a message instead of a decision", in.SessionID)
+	return nil, invalidf("no turn of session %s waits for input: message is required", sessionID)
+}
+
+// AnswerTurn sends the person's answer to the input the last turn of one of
+// their sessions waits on, which resumes that turn.
+func (s *Service) AnswerTurn(ctx context.Context, in TurnAnswer) (*MessageSent, error) {
+	sc, err := s.readSession(ctx, in.SessionID)
+	if err != nil {
+		return nil, err
 	}
-	msg := kagent.Message{
+	turns, err := s.listTurns(ctx, sc, in.SessionID)
+	if err != nil {
+		return nil, err
+	}
+	messageID := uuid.NewSHA1(followUpMessageIDs, []byte(in.SessionID+"/"+in.TaskID+"/"+in.InputID)).String()
+	var input *TurnInput
+	if n := len(turns); n > 0 {
+		last := turns[n-1]
+		if last.GetId() == in.TaskID {
+			if out, err := s.resent(ctx, sc, in.SessionID, last.GetId(), messageID); out != nil || err != nil {
+				return out, err
+			}
+		}
+		switch last.GetStatus().GetState() {
+		case a2apb.TaskState_TASK_STATE_INPUT_REQUIRED, a2apb.TaskState_TASK_STATE_AUTH_REQUIRED:
+			input = turnInput(in.SessionID, sc.agent.Name, last)
+		}
+	}
+	if input == nil || input.TaskID != in.TaskID || input.InputID != in.InputID {
+		return nil, conflictf("session %s no longer waits on the input that was answered (turn %s): call send_session_message again to see what it waits on", in.SessionID, in.TaskID)
+	}
+	decision, text, err := input.decision(in.Content)
+	if err != nil {
+		return nil, err
+	}
+	return s.send(ctx, sc, in.SessionID, kagent.Message{
 		ContextID: sc.contextID,
 		MessageID: messageID,
-		Text:      in.Message,
-		HITL:      decision,
-	}
-	if paused != nil {
-		msg.TaskID = paused.GetId()
-	}
-	if decision != nil {
+		TaskID:    in.TaskID,
 		// A2A refuses a message without parts; kagent hands the runtime the
 		// decision and keeps this text in the transcript.
-		msg.Text = in.Decision.summary(paused)
-	}
-	turn, err := s.cfg.Sessions.SendMessage(ctx, sc.token, sc.agent, msg)
+		Text: text,
+		HITL: decision,
+	})
+}
+
+func stillRunning(sessionID string, last *a2apb.Task) error {
+	return conflictf("the last turn of session %s (%s) is still running: poll get_session with lastTurns 1 until it is final, then send", sessionID, last.GetId())
+}
+
+// send sends m and answers with the first event of its turn.
+func (s *Service) send(ctx context.Context, sc *sessionRef, sessionID string, m kagent.Message) (*MessageSent, error) {
+	turn, err := s.cfg.Sessions.SendMessage(ctx, sc.token, sc.agent, m)
 	if err != nil {
-		return nil, kagentError(err, fmt.Sprintf("session %s", in.SessionID))
+		return nil, kagentError(err, fmt.Sprintf("session %s", sessionID))
 	}
-	s.log.InfoContext(ctx, "message sent", UserAttr(ctx), "agent", sc.agent.Tenant(), "session", in.SessionID, "resumed", paused != nil)
-	return s.messageSent(ctx, sc, in.SessionID, turn, paused != nil)
+	resumed := m.TaskID != ""
+	s.log.InfoContext(ctx, "message sent", UserAttr(ctx), "agent", sc.agent.Tenant(), "session", sessionID, "resumed", resumed)
+	return s.messageSent(ctx, sc, sessionID, turn, resumed)
+}
+
+// resent is the answer of a send whose message messageID the turn taskID
+// already carries (a retry of a send whose answer was lost), nil otherwise.
+func (s *Service) resent(ctx context.Context, sc *sessionRef, sessionID, taskID, messageID string) (*MessageSent, error) {
+	task, resumed, err := s.sentTurn(ctx, sc, taskID, messageID)
+	if err != nil {
+		return nil, fmt.Errorf("the turns of session %s could not be read to send the message once: %w", sessionID, kagentError(err, fmt.Sprintf("session %s", sessionID)))
+	}
+	if task == nil {
+		return nil, nil
+	}
+	return s.messageSent(ctx, sc, sessionID, &a2apb.StreamResponse{Payload: &a2apb.StreamResponse_Task{Task: task}}, resumed)
 }
 
 // messageSent is the answer of a send: turn is the first event of its turn.
@@ -282,10 +226,10 @@ func (s *Service) messageSent(ctx context.Context, sc *sessionRef, sessionID str
 }
 
 // sentTurn is the task taskID, in its latest state without its messages and
-// artifacts, when it carries the message messageID (a retry of a send whose
-// answer was lost), nil otherwise. A resumed task holds a decision as its
-// status message until its status changes, then in its history. resumed
-// says the message answered the task rather than starting it.
+// artifacts, when it carries the message messageID, nil otherwise. A resumed
+// task holds the answer as its status message until its status changes, then
+// in its history. resumed says the message answered the task rather than
+// starting it.
 func (s *Service) sentTurn(ctx context.Context, sc *sessionRef, taskID, messageID string) (*a2apb.Task, bool, error) {
 	task, err := s.cfg.Sessions.GetSessionTask(ctx, sc.token, sc.agent, taskID)
 	if err != nil {
@@ -301,4 +245,163 @@ func (s *Service) sentTurn(ctx context.Context, sc *sessionRef, taskID, messageI
 		task.Status.Message = nil
 	}
 	return task, index != 0, nil
+}
+
+func turnInput(sessionID, agent string, task *a2apb.Task) *TurnInput {
+	request := kagent.HITLRequest(task)
+	fields := request.GetFields()
+	in := &TurnInput{SessionID: sessionID, Agent: agent, TaskID: task.GetId(), Type: fields["type"].GetStringValue(), request: request}
+	if in.Type == kagent.HITLToolApprovalRequest {
+		var ids []string
+		for _, tool := range in.tools() {
+			ids = append(ids, tool.id)
+		}
+		in.InputID = strings.Join(ids, ",")
+	} else {
+		in.InputID = fields["id"].GetStringValue()
+	}
+	return in
+}
+
+type question struct {
+	text     string
+	choices  []string
+	multiple bool
+}
+
+type approvalCall struct {
+	id, name, args string
+}
+
+func (in *TurnInput) questions() []question {
+	var out []question
+	for _, v := range in.request.GetFields()["questions"].GetListValue().GetValues() {
+		fields := v.GetStructValue().GetFields()
+		q := question{text: fields["question"].GetStringValue(), multiple: fields["multiple"].GetBoolValue()}
+		for _, c := range fields["choices"].GetListValue().GetValues() {
+			q.choices = append(q.choices, c.GetStringValue())
+		}
+		out = append(out, q)
+	}
+	return out
+}
+
+func (in *TurnInput) tools() []approvalCall {
+	var out []approvalCall
+	for _, v := range in.request.GetFields()["tools"].GetListValue().GetValues() {
+		fields := v.GetStructValue().GetFields()
+		args := ""
+		if a := fields["args"]; a != nil {
+			data, _ := a.MarshalJSON()
+			args = string(data)
+		}
+		out = append(out, approvalCall{id: fields["id"].GetStringValue(), name: fields["name"].GetStringValue(), args: args})
+	}
+	return out
+}
+
+// maxArgsDescription bounds the arguments a tool approval form shows per
+// call, in characters.
+const maxArgsDescription = 1000
+
+// Form is the form that asks the person for the input. A sign-in
+// (url_elicitation_request) is not answered here.
+func (in *TurnInput) Form() (*InputForm, error) {
+	properties := map[string]any{}
+	var required []string
+	switch in.Type {
+	case kagent.HITLAskUserRequest:
+		for i, q := range in.questions() {
+			key := fmt.Sprintf("q%d", i+1)
+			property := map[string]any{"type": "string", "title": q.text}
+			switch {
+			case len(q.choices) > 0 && q.multiple:
+				property = map[string]any{"type": "array", "title": q.text, "items": map[string]any{"type": "string", "enum": q.choices}}
+			case len(q.choices) > 0:
+				property["enum"] = q.choices
+			}
+			properties[key] = property
+			required = append(required, key)
+		}
+		return &InputForm{Message: fmt.Sprintf("Agent %s asks you (session %s).", in.Agent, in.SessionID), Schema: formSchema(properties, required)}, nil
+	case kagent.HITLToolApprovalRequest:
+		tools := in.tools()
+		for i, tool := range tools {
+			key := fmt.Sprintf("tool%d", i+1)
+			args := tool.args
+			if utf8.RuneCountInString(args) > maxArgsDescription {
+				args = string([]rune(args)[:maxArgsDescription]) + "…"
+			}
+			properties[key] = map[string]any{"type": "boolean", "title": "Run " + tool.name + "?", "description": args, "default": false}
+			required = append(required, key)
+		}
+		properties[rejectionReasonField] = map[string]any{"type": "string", "title": "Reason for a rejection", "description": "Passed to the agent with each rejected call."}
+		return &InputForm{Message: fmt.Sprintf("Agent %s asks you to approve %d tool call(s) (session %s).", in.Agent, len(tools), in.SessionID), Schema: formSchema(properties, required)}, nil
+	default:
+		return nil, fmt.Errorf("%w: turn %s of session %s waits on a %s, which send_session_message cannot answer", ErrUnsupported, in.TaskID, in.SessionID, cmp.Or(in.Type, "request of unknown type"))
+	}
+}
+
+func formSchema(properties map[string]any, required []string) map[string]any {
+	return map[string]any{"type": "object", "properties": properties, "required": required}
+}
+
+// decision is the answer content as the kagent HITL extension's response,
+// and in words. A tool call is approved only by true.
+func (in *TurnInput) decision(content map[string]any) (any, string, error) {
+	switch in.Type {
+	case kagent.HITLAskUserRequest:
+		out := kagent.AskUserResponse{Type: kagent.HITLAskUserResponse, ID: in.InputID, Answers: []kagent.AskUserAnswer{}}
+		var words []string
+		for i := range in.questions() {
+			var answer []string
+			switch v := content[fmt.Sprintf("q%d", i+1)].(type) {
+			case string:
+				if strings.TrimSpace(v) != "" {
+					answer = []string{v}
+				}
+			case []any:
+				for _, item := range v {
+					if s, ok := item.(string); ok {
+						answer = append(answer, s)
+					}
+				}
+			}
+			if len(answer) == 0 {
+				return nil, "", invalidf("the answer to question %d is missing", i+1)
+			}
+			out.Answers = append(out.Answers, kagent.AskUserAnswer{Answer: answer})
+			words = append(words, strings.Join(answer, ", "))
+		}
+		return out, "Answered: " + strings.Join(words, "; "), nil
+	case kagent.HITLToolApprovalRequest:
+		reason, _ := content[rejectionReasonField].(string)
+		out := kagent.ToolApprovalResponse{Type: kagent.HITLToolApprovalResponse}
+		var approved, rejected []string
+		for i, tool := range in.tools() {
+			ok, _ := content[fmt.Sprintf("tool%d", i+1)].(bool)
+			a := kagent.ToolApproval{ID: tool.id, Approved: ok}
+			switch {
+			case ok:
+				approved = append(approved, tool.name)
+			case reason != "":
+				a.RejectionReason = reason
+				rejected = append(rejected, tool.name+": "+reason)
+			default:
+				rejected = append(rejected, tool.name)
+			}
+			out.Approvals = append(out.Approvals, a)
+		}
+		var words []string
+		if len(approved) > 0 {
+			words = append(words, "Approved "+strings.Join(approved, ", ")+".")
+		}
+		if len(rejected) > 0 {
+			words = append(words, "Rejected "+strings.Join(rejected, "; ")+".")
+		}
+		return out, strings.Join(words, " "), nil
+	default:
+		_, err := in.Form()
+		return nil, "", err
+	}
 }

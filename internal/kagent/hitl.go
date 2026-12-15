@@ -14,12 +14,10 @@ import (
 // it the matching response. These are wire shapes only: the controller
 // checks that a response answers the request it pauses on.
 const (
-	HITLToolApprovalRequest    = "tool_approval_request"
-	HITLToolApprovalResponse   = "tool_approval_response"
-	HITLAskUserRequest         = "ask_user_request"
-	HITLAskUserResponse        = "ask_user_response"
-	HITLURLElicitationRequest  = "url_elicitation_request"
-	HITLURLElicitationResponse = "url_elicitation_response"
+	HITLToolApprovalRequest  = "tool_approval_request"
+	HITLToolApprovalResponse = "tool_approval_response"
+	HITLAskUserRequest       = "ask_user_request"
+	HITLAskUserResponse      = "ask_user_response"
 )
 
 // ToolApproval decides one tool call of a tool_approval_request.
@@ -45,14 +43,6 @@ type AskUserResponse struct {
 	Type    string          `json:"type"`
 	ID      string          `json:"id"`
 	Answers []AskUserAnswer `json:"answers"`
-}
-
-// URLElicitationResponse answers the url_elicitation_request ID: accept
-// means the person completed the interaction at its URL.
-type URLElicitationResponse struct {
-	Type   string `json:"type"`
-	ID     string `json:"id"`
-	Action string `json:"action"`
 }
 
 // HITLRequest is the HITL request a paused task's status message carries

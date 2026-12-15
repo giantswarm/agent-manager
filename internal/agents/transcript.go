@@ -56,7 +56,8 @@ type Turn struct {
 	Artifacts int            `json:"artifacts,omitempty"`
 	// Input is the HITL request a turn in INPUT_REQUIRED or AUTH_REQUIRED
 	// waits on, as kagent carries it: questions, tool calls to approve or a
-	// URL to open; send_message's decision answers it.
+	// URL to open; send_session_message asks the person to answer a
+	// question or an approval.
 	Input    json.RawMessage `json:"input,omitempty"`
 	Messages []TurnMessage   `json:"messages,omitempty"`
 	// Clipped says the turn alone exceeded the budget: its messages and tool
