@@ -48,7 +48,7 @@ type SessionClient interface {
 	ListSessionTasks(ctx context.Context, token string, agent kagent.Ref, contextID string, opts kagent.TaskListOptions) (*kagent.TaskList, error)
 	GetSessionTask(ctx context.Context, token string, agent kagent.Ref, taskID string) (*a2apb.Task, error)
 	CreateSession(ctx context.Context, token string, in kagent.SessionCreate) (*apiv1alpha1.Session, error)
-	SendMessage(ctx context.Context, token string, agent kagent.Ref, contextID, messageID, text string) (*a2apb.StreamResponse, error)
+	SendMessage(ctx context.Context, token string, agent kagent.Ref, m kagent.Message) (*a2apb.StreamResponse, error)
 	DeleteSession(ctx context.Context, token, sessionID string) (*apiv1alpha1.Session, error)
 	UpdateSessionName(ctx context.Context, token, sessionID, name string) (*apiv1alpha1.Session, error)
 }
@@ -145,13 +145,15 @@ type TurnQuery struct {
 // lf.a2a.v1.Message or {artifact: lf.a2a.v1.Artifact} each, proto3 JSON;
 // NextMessage continues them) or, asked for one, a tool call whole.
 type SessionTurn struct {
-	SessionID     string            `json:"sessionId"`
-	Detail        string            `json:"detail"`
-	Index         int               `json:"index"`
-	TotalTurns    int               `json:"totalTurns"`
-	TaskID        string            `json:"taskId"`
-	State         string            `json:"state"`
-	Timestamp     string            `json:"timestamp,omitempty"`
+	SessionID  string `json:"sessionId"`
+	Detail     string `json:"detail"`
+	Index      int    `json:"index"`
+	TotalTurns int    `json:"totalTurns"`
+	TaskID     string `json:"taskId"`
+	State      string `json:"state"`
+	Timestamp  string `json:"timestamp,omitempty"`
+	// Input is the HITL request the turn waits on (Turn.Input).
+	Input         json.RawMessage   `json:"input,omitempty"`
 	TotalMessages int               `json:"totalMessages"`
 	FromMessage   int               `json:"fromMessage"`
 	NextMessage   int               `json:"nextMessage,omitempty"`
@@ -439,7 +441,7 @@ func (s *Service) GetSessionTurn(ctx context.Context, q TurnQuery) (*SessionTurn
 	t := readTurn(index, task)
 	out := &SessionTurn{
 		SessionID: q.SessionID, Detail: detail, Index: index, TotalTurns: len(tasks), TaskID: task.GetId(),
-		State: t.state(), Timestamp: t.timestamp(), TotalMessages: t.items(), FromMessage: q.FromMessage,
+		State: t.state(), Timestamp: t.timestamp(), Input: t.input(), TotalMessages: t.items(), FromMessage: q.FromMessage,
 	}
 	if q.ToolCall != "" {
 		call := t.call(strings.TrimSpace(string(q.ToolCall)))
@@ -794,7 +796,7 @@ func (s *Service) firstTurn(ctx context.Context, token string, ref kagent.Ref, s
 	if sent != nil {
 		return &a2apb.StreamResponse{Payload: &a2apb.StreamResponse_Task{Task: sent}}, nil
 	}
-	turn, err := s.cfg.Sessions.SendMessage(ctx, token, ref, contextID, messageID, message)
+	turn, err := s.cfg.Sessions.SendMessage(ctx, token, ref, kagent.Message{ContextID: contextID, MessageID: messageID, Text: message})
 	if err != nil {
 		return nil, fmt.Errorf("session %s was created but its first message was not accepted (start again with requestId %q to reuse it): %w",
 			session.GetId(), requestID, kagentError(err, fmt.Sprintf("session %s", session.GetId())))

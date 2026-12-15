@@ -6,8 +6,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 
@@ -392,6 +394,8 @@ var wantHints = map[string]hints{
 	ToolGetSessionTurn: annotations(readOnly, additive, notIdempotent, closedWorld),
 	// start_session messages an agent, which acts on the world with its tools.
 	ToolStartSession: annotations(writes, additive, notIdempotent, openWorld),
+	// send_session_message too, and the person's answer lets a paused tool call run.
+	ToolSendSessionMessage: annotations(writes, additive, notIdempotent, openWorld),
 	// delete_session ends a conversation for good, so clients ask first.
 	// rename_session sets the name it is given: the same call twice changes
 	// nothing more.
@@ -493,6 +497,9 @@ func TestMCPToolsMirrorREST(t *testing.T) {
 		case ToolStartSession:
 			assert.ElementsMatch(t, []string{"name"}, tool.InputSchema.Required, "message is optional")
 			assert.Contains(t, tool.InputSchema.Properties, "message")
+		case ToolSendSessionMessage:
+			assert.ElementsMatch(t, []string{"sessionId"}, tool.InputSchema.Required, "message is optional")
+			assert.ElementsMatch(t, []string{"sessionId", "message", "requestId"}, slices.Collect(maps.Keys(tool.InputSchema.Properties)), "the person answers a paused turn, never an argument")
 		case ToolDeleteSession:
 			assert.ElementsMatch(t, []string{"sessionId"}, tool.InputSchema.Required)
 		case ToolRenameSession:

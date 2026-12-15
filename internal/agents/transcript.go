@@ -9,8 +9,11 @@ import (
 	"unicode/utf8"
 
 	a2apb "github.com/a2aproject/a2a-go/v2/a2apb/v1"
+	"google.golang.org/protobuf/encoding/protojson"
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/known/structpb"
+
+	"github.com/giantswarm/agent-manager/internal/kagent"
 )
 
 // The views get_session and get_session_turn answer a conversation in.
@@ -51,7 +54,12 @@ type Turn struct {
 	Reply     string         `json:"reply,omitempty"`
 	ToolCalls []ToolCallStub `json:"toolCalls,omitempty"`
 	Artifacts int            `json:"artifacts,omitempty"`
-	Messages  []TurnMessage  `json:"messages,omitempty"`
+	// Input is the HITL request a turn in INPUT_REQUIRED or AUTH_REQUIRED
+	// waits on, as kagent carries it: questions, tool calls to approve or a
+	// URL to open; send_session_message asks the person to answer a
+	// question or an approval.
+	Input    json.RawMessage `json:"input,omitempty"`
+	Messages []TurnMessage   `json:"messages,omitempty"`
 	// Clipped says the turn alone exceeded the budget: its messages and tool
 	// calls were dropped and its texts clipped.
 	Clipped bool `json:"clipped,omitempty"`
@@ -283,7 +291,25 @@ func (t *turn) transcript() Turn {
 }
 
 func (t *turn) header() Turn {
-	return Turn{Index: t.index, TaskID: t.task.GetId(), State: t.state(), Timestamp: t.timestamp(), Artifacts: len(t.task.GetArtifacts())}
+	return Turn{Index: t.index, TaskID: t.task.GetId(), State: t.state(), Timestamp: t.timestamp(), Artifacts: len(t.task.GetArtifacts()), Input: t.input()}
+}
+
+// input is the HITL request the turn waits on, nil when it waits on none.
+func (t *turn) input() json.RawMessage {
+	switch t.task.GetStatus().GetState() {
+	case a2apb.TaskState_TASK_STATE_INPUT_REQUIRED, a2apb.TaskState_TASK_STATE_AUTH_REQUIRED:
+	default:
+		return nil
+	}
+	request := kagent.HITLRequest(t.task)
+	if request == nil {
+		return nil
+	}
+	data, err := protojson.Marshal(request)
+	if err != nil {
+		return nil
+	}
+	return data
 }
 
 // items counts the turn's messages and, after them, its artifacts.
@@ -557,7 +583,7 @@ func fitTurn(in Turn, budget int) (Turn, bool) {
 		return out, true
 	}
 	out.ToolCalls = nil
-	rest := budget - jsonSize(Turn{Index: out.Index, TaskID: out.TaskID, State: out.State, Timestamp: out.Timestamp, Artifacts: out.Artifacts, Clipped: true})
+	rest := budget - jsonSize(Turn{Index: out.Index, TaskID: out.TaskID, State: out.State, Timestamp: out.Timestamp, Artifacts: out.Artifacts, Input: out.Input, Clipped: true})
 	for userMax, replyMax := rest/4, rest*3/4; replyMax > 0; userMax, replyMax = userMax/2, replyMax/2 {
 		out.User, out.Reply = clipText(in.User, userMax), clipText(in.Reply, replyMax)
 		if jsonSize(out) <= budget {
