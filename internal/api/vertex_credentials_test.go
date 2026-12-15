@@ -100,14 +100,16 @@ func TestInstallationDefaultMoveAllowsOwnedAndUnmanagedModels(t *testing.T) {
 }
 
 // requireGoogleKeyFileField says request asks for key as a Google service
-// account key file.
+// account key file, with the client's contentSchema.
 func requireGoogleKeyFileField(t *testing.T, request client.Request, key string) {
 	t.Helper()
 	field, ok := request.Fields.Properties[key]
 	require.True(t, ok, "field %s of %v", key, request.Fields)
-	require.Equal(t, "string", field.Type)
-	require.Equal(t, client.MediaTypeJSON, field.ContentMediaType)
-	require.True(t, field.WriteOnly)
+	want, err := json.Marshal(client.GoogleServiceAccountKey())
+	require.NoError(t, err)
+	got, err := json.Marshal(field)
+	require.NoError(t, err)
+	require.JSONEq(t, string(want), string(got), "the key file is checked against the client's service account schema")
 	require.Contains(t, request.Fields.Required, key)
 }
 
