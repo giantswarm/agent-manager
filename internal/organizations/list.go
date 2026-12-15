@@ -17,15 +17,15 @@ import (
 // Permissions is what the caller may do with an organization, each the
 // answer of a SelfSubjectAccessReview asked with the caller's own token.
 type Permissions struct {
-	// Manage: update the Organization, the right of
-	// agent-platform:organizations-admin. A failed review
-	// answers false: Manage and Member decide whether the organization is
+	// UpdateOrganization: update the Organization, the right of
+	// agent-platform:organizations-admin. A failed review answers false:
+	// UpdateOrganization and ListAgents decide whether the organization is
 	// listed at all.
-	Manage bool `json:"manage"`
-	// Member: list the Agents of its organization namespace, which every
+	UpdateOrganization bool `json:"updateOrganization"`
+	// ListAgents: list the Agents of its organization namespace, which every
 	// organization role grants. A failed review answers false, as for
-	// Manage.
-	Member bool `json:"member"`
+	// UpdateOrganization.
+	ListAgents bool `json:"listAgents"`
 	// CreateAgents: create agents in its organization namespace, asked as
 	// create on Flux HelmReleases (helm.toolkit.fluxcd.io) there: create_agent
 	// writes the agent's HelmRelease in the organization namespace as the
@@ -52,6 +52,12 @@ type Listed struct {
 	PublicNamespace string     `json:"publicNamespace,omitempty"`
 	Orphaned        *Condition `json:"orphaned,omitempty"`
 	Deleting        bool       `json:"deleting,omitempty"`
+	// Member: a RoleBinding in its organization namespace names the
+	// caller's user, one of their groups or their ServiceAccount, as the API
+	// server authenticates them: one of the caller's own organizations, where
+	// Permissions may come from wider rights. Nil, and left out, when that could not be read: not
+	// known. It grants and refuses nothing.
+	Member *bool `json:"member,omitempty"`
 	// Permissions is what the caller may do with it.
 	Permissions Permissions `json:"permissions"`
 	// Organization is the summary get_organization answers, for a caller
@@ -68,15 +74,18 @@ type Listing struct {
 }
 
 // List lists the organizations, the Organizations with the Agent Platform
-// enabled, that the caller manages or belongs to. agent-manager's
+// enabled, that the caller may update or list the agents of. agent-manager's
 // ServiceAccount reads the Organizations; for each, up to three
 // SelfSubjectAccessReviews with the caller's own token, run concurrently,
-// decide its Permissions, whether it is listed (manage or member) and what of
-// it: the API server decides on the caller's identity. A review that fails
-// answers no for manage and member, and leaves createAgents out (not known);
+// decide its Permissions, whether it is listed (updateOrganization or
+// listAgents) and what of it: the API server decides on the caller's
+// identity. A review that fails answers no for updateOrganization and
+// listAgents, and leaves createAgents out (not known);
 // a refused token fails the call. Whether Flux applies an organization the
 // caller manages from git (gitops, gitOpsUnconfirmed) is update_organization's
 // rule (organizationGate).
+// Member, read as the caller after the listing, says which organizations
+// are the caller's own; it never changes what is listed.
 func (s *Service) List(ctx context.Context) (*Listing, error) {
 	if s.cfg.Namespaces == nil {
 		if s.cfg.PlatformNamespace == "" {
@@ -118,12 +127,12 @@ func (s *Service) List(ctx context.Context) (*Listing, error) {
 	agentsGVR := s.kagentGVR("agents")
 	for i := range objects {
 		org, p := &objects[i], &permissions[i]
-		ask(&p.Manage, authorizationv1.ResourceAttributes{
+		ask(&p.UpdateOrganization, authorizationv1.ResourceAttributes{
 			Verb: "update", Group: GVR.Group, Resource: GVR.Resource, Name: org.Name,
 		})
 		// No namespace yet: nothing to belong to or create agents in.
 		if ns := namespaceOf(org); ns != "" {
-			ask(&p.Member, authorizationv1.ResourceAttributes{
+			ask(&p.ListAgents, authorizationv1.ResourceAttributes{
 				Namespace: ns, Verb: "list", Group: agentsGVR.Group, Resource: agentsGVR.Resource,
 			})
 			askKnown(&p.CreateAgents, agents.CreateAccess(s.cfg.HelmReleaseAPIVersion, ns))
@@ -141,12 +150,12 @@ func (s *Service) List(ctx context.Context) (*Listing, error) {
 	gate := s.organizationGate(c)
 	for i := range objects {
 		p := permissions[i]
-		if !p.Manage && !p.Member {
+		if !p.UpdateOrganization && !p.ListAgents {
 			continue
 		}
 		// gitops is in the summary of a caller who manages it alone.
 		var flux fluxState
-		if p.Manage {
+		if p.UpdateOrganization {
 			flux = gate.state(ctx, organizationRef(&objects[i]))
 		}
 		summary := s.summary(&objects[i], flux)
@@ -154,11 +163,12 @@ func (s *Service) List(ctx context.Context) (*Listing, error) {
 			Name: summary.Name, DisplayName: summary.DisplayName, Namespace: summary.Namespace, PublicNamespace: summary.PublicNamespace,
 			Orphaned: summary.Orphaned, Deleting: summary.Deleting, Permissions: p,
 		}
-		if p.Manage {
+		if p.UpdateOrganization {
 			listed.Organization = &summary
 		}
 		out.Organizations = append(out.Organizations, listed)
 	}
+	s.setMember(ctx, c, out.Organizations)
 	slices.SortFunc(out.Organizations, func(a, b Listed) int {
 		return strings.Compare(a.Name, b.Name)
 	})

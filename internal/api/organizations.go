@@ -192,8 +192,8 @@ func addOrganizationTools(s *mcpserver.MCPServer, orgs *organizations.Service, e
 	credSecretDesc := "Secret in the target namespace, by name; organizations need tenant-credential-...; never a value"
 
 	t.addTool(s, mcp.NewTool(ToolListOrganizations,
-		tooldescmcpgo.Describe("List the organizations (Organizations with the Agent Platform) you manage or belong to.",
-			"Each with its namespace, Orphaned condition, deleting, and permissions (manage, member, createAgents: create on HelmReleases there, what create_agent needs), asked as you; a missing createAgents is not known. Where you manage it, organization is its summary (admins, harnesses, workers, Ready, DefaultModelConfigured, the last revision Flux applied (lastAppliedRevision) and in mode commit its commit and file (lastAppliedRevisionUrl, lastAppliedFile, lastAppliedFileUrl)). none says who can add you."),
+		tooldescmcpgo.Describe("List the organizations (Organizations with the Agent Platform) you can access.",
+			"Each with namespace, Orphaned, deleting, permissions asked as you (updateOrganization, listAgents, createAgents: what create_agent needs; missing: not known), and member: a RoleBinding there names you or your group, your own organization, not your rights (missing: not known). Where you may update it, organization is its summary (admins, harnesses, workers, Ready, DefaultModelConfigured, lastAppliedRevision; in mode commit lastAppliedRevisionUrl, lastAppliedFile, lastAppliedFileUrl). none says who can add you."),
 		mcp.WithReadOnlyHintAnnotation(true),
 		mcp.WithDestructiveHintAnnotation(false),
 		mcp.WithIdempotentHintAnnotation(false),
