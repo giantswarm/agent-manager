@@ -39,14 +39,22 @@ var (
 )
 
 // GrantRequiredError is skill-manager refusing a call that needs the
-// person's grant of its GitHub App, which they have not given in muster: a
-// 403 whose body is {"code": "grant_required", "apps": [<app>], ...}.
+// person's grant of its GitHub App, which they have not given: a 403 whose
+// body is {"code": "grant_required", "apps": [<app>], ...}, with
+// "connectUrl" when skill-manager keeps the grant itself.
 type GrantRequiredError struct {
 	// App is the provider App, by muster's name for it.
 	App string
+	// ConnectURL is where the person connects GitHub to skill-manager, bound
+	// to them; empty when muster keeps the grant. It is a link for the
+	// person's browser only: never in Error, a log or a model-visible answer.
+	ConnectURL string
 }
 
 func (e *GrantRequiredError) Error() string {
+	if e.ConnectURL != "" {
+		return fmt.Sprintf("skill-manager reads this private repository with your GitHub authorization, which you have not given: connect GitHub to skill-manager at the link you are shown (or grant the GitHub App %s in muster, core_auth_login app=%s), then call again", e.App, e.App)
+	}
 	return fmt.Sprintf("skill-manager reads this private repository with your grant of the GitHub App %s, which you have not given: grant it in muster (core_auth_login app=%s), then call again", e.App, e.App)
 }
 
@@ -301,9 +309,12 @@ func answerError(method, p string, status int, raw []byte) error {
 		List  string   `json:"list"`
 		Code  string   `json:"code"`
 		Apps  []string `json:"apps"`
+		// ConnectURL never goes into an error's text.
+		ConnectURL string `json:"connectUrl"`
 	}
 	msg := strings.TrimSpace(string(raw))
-	if json.Unmarshal(raw, &body) == nil && body.Error != "" {
+	if json.Unmarshal(raw, &body) == nil && (body.Error != "" || body.ConnectURL != "") {
+		// An answer with a connect link is never quoted raw.
 		msg = body.Error
 	}
 	if msg == "" {
@@ -313,7 +324,7 @@ func answerError(method, p string, status int, raw []byte) error {
 	var kind error
 	switch {
 	case status == http.StatusForbidden && body.Code == "grant_required" && len(body.Apps) > 0 && body.Apps[0] != "":
-		kind = &GrantRequiredError{App: body.Apps[0]}
+		kind = &GrantRequiredError{App: body.Apps[0], ConnectURL: body.ConnectURL}
 	case status == http.StatusForbidden:
 		kind = skills.ErrNotReadable
 	case status == http.StatusUnauthorized:
