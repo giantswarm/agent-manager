@@ -1,9 +1,15 @@
 package migrate
 
 import (
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"sync"
 	"testing"
 
 	"github.com/stretchr/testify/require"
+
+	"github.com/giantswarm/agent-manager/internal/chart"
 )
 
 func TestSetMusterActorJWT(t *testing.T) {
@@ -60,15 +66,46 @@ func TestSetMusterActorJWT(t *testing.T) {
 	})
 }
 
+// chart26Schema is the values schema of agent chart 2.6.1, the last 2.x
+// release without muster.actorJwt.
+var chart26Schema = sync.OnceValue(func() map[string]any {
+	raw, err := os.ReadFile(filepath.Join("testdata", "agent-2.6-values.schema.json"))
+	if err != nil {
+		panic(err)
+	}
+	var doc map[string]any
+	if err := json.Unmarshal(raw, &doc); err != nil {
+		panic(err)
+	}
+	return doc
+})
+
+// An agent composed on 2.x before the audience existed gets
+// muster.actorJwt.audiences from the run, on the chart line that takes it.
+func TestMusterActorJWTIsWrittenIntoAnExisting2xRelease(t *testing.T) {
+	ctx := t.Context()
+	const audience = "https://muster.example"
+	values := map[string]any{"agent": map[string]any{"name": "a"}, "modelConfig": map[string]any{"name": "default-model-config"}, "muster": map[string]any{"url": "http://muster/mcp"}}
+	c := newCluster(ociRepository(kagentNS, v2Target), helmRelease(kagentNS, "a", values, "2.6.1"), agentObj(kagentNS, "a", "a", kagentNS, true))
+
+	res, err := c.runnerV2(t, Options{Namespaces: []string{kagentNS}, MusterActorJWTAudience: audience}, chart.EmbeddedSchemaVersion).Run(ctx)
+
+	require.NoError(t, err)
+	rels := byRelease(res.Reports[0])
+	require.Equal(t, ActionRewritten, rels["kagent/a"].Action, rels["kagent/a"].Reason)
+	require.Equal(t, map[string]any{"url": "http://muster/mcp", "actorJwt": map[string]any{"audiences": []any{audience}}}, c.values(t, kagentNS, "a")["muster"])
+}
+
 // The agent chart refuses a key it does not know: on a chart line without
 // muster.actorJwt the release is reported failed and left as it is, never
 // written with values its chart would refuse.
 func TestMusterActorJWTOnAChartWithoutTheKeyLeavesTheRelease(t *testing.T) {
 	ctx := t.Context()
 	values := map[string]any{"agent": map[string]any{"name": "a"}, "modelConfig": map[string]any{"name": "default-model-config"}}
-	c := newCluster(ociRepository(kagentNS, v2Target), helmRelease(kagentNS, "a", values, "2.0.0"), agentObj(kagentNS, "a", "a", kagentNS, true))
+	c := newCluster(ociRepository(kagentNS, v2Target), helmRelease(kagentNS, "a", values, "2.6.1"), agentObj(kagentNS, "a", "a", kagentNS, true))
+	old := fakeChart{latest: "2.6.1", schema: &chart.Schema{Document: chart26Schema(), Version: "2.6.1", Source: chart.SourceRegistry}}
 
-	res, err := c.runnerV2(t, Options{Namespaces: []string{kagentNS}, MusterActorJWTAudience: "https://muster.example"}, v2Latest).Run(ctx)
+	res, err := c.runnerV2On(t, Options{Namespaces: []string{kagentNS}, MusterActorJWTAudience: "https://muster.example"}, old).Run(ctx)
 
 	require.NoError(t, err)
 	rels := byRelease(res.Reports[0])
