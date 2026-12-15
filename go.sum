@@ -199,8 +199,8 @@ github.com/getsops/sops/v3 v3.13.3 h1:saYczbT88kD1saNChe1cAbFQe5mrRhTIfEw3TaEcmK
 github.com/getsops/sops/v3 v3.13.3/go.mod h1:3mUuUtKnJ63IzIvU4LQoDXdp0ZvorY5s2hEc7UVNfx8=
 github.com/giantswarm/agent-platform-operator v0.9.3 h1:Mj1cRTwAFiwZew8qvXNEvU4+JS1VX/o63/pz+wvmFok=
 github.com/giantswarm/agent-platform-operator v0.9.3/go.mod h1:yeoY+Z+bxGngtb91os7mW9BRulMEd3DqCiE0E19Wgnk=
-github.com/giantswarm/credential-api/client v0.7.1-0.20261215130355-5785ba10a15b h1:Y4f03xuakk4tYxBKE1AP/F5miuARjcYvWZqI/PMfnrQ=
-github.com/giantswarm/credential-api/client v0.7.1-0.20261215130355-5785ba10a15b/go.mod h1:a+0boiu8GDjhA7mf1bz0OmuAptIh/eCljlGLqBT5aDg=
+github.com/giantswarm/credential-api/client v0.8.0 h1:nhSccUhLbv9U2x0Y7JidknE+kRNe96B/S+wYnPYgadU=
+github.com/giantswarm/credential-api/client v0.8.0/go.mod h1:a+0boiu8GDjhA7mf1bz0OmuAptIh/eCljlGLqBT5aDg=
 github.com/giantswarm/gitops-commit v0.18.3 h1:jna9ACzFmtMP1zbbw9E9WBdj3vJa4/9/uC6EQ29ZYTk=
 github.com/giantswarm/gitops-commit v0.18.3/go.mod h1:o4jC7GRYw8kKMNZT1tWdLjGXQ6uJGB2crXWYOCvNjFA=
 github.com/giantswarm/mcp-oauth v1.37.0 h1:gkyA+1abwvRb/kUxsa+Jy76jLJkIzDUH8aUx3ywaxOs=
