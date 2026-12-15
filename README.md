@@ -1151,6 +1151,9 @@ from the server on `agents` (`--kagent-api-version auto`, fallback
 `muster.url`; unset, nothing is composed and the chart default applies.
 `--target-muster-url` (`AGENT_TARGET_MUSTER_URL`) is the one agents on
 workload clusters reach (see "Agents on a workload cluster").
+`--muster-actor-jwt-audience` (`AGENT_MANAGER_MUSTER_ACTOR_JWT_AUDIENCE`)
+composes muster's audience as `muster.actorJwt.audiences`: on kagent 2.0 the
+egress gateway adds the Actor's JWT to the agent's calls to muster.
 
 ### Tracing
 

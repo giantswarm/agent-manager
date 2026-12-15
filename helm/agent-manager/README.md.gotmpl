@@ -32,6 +32,8 @@ the RemoteMCPServer and the HelmRelease. Readiness is the Agent's own
   copy is the offline fallback).
 - `muster.url` is the platform's muster MCP URL composed into every agent as
   the chart value `muster.url`; empty leaves the Generic chart's default.
+- `muster.actorJwtAudience` is muster's audience for the Actor's JWT, composed
+  as `muster.actorJwt.audiences`; empty composes nothing.
 - `skillManager.url` names skill-manager: skills and plugins are pinned
   through it and `list_skills` proxies its catalogue, as the caller.
 - Without it (deprecated): `skills.repositories` are the GitHub repositories
