@@ -3,6 +3,8 @@ package kube
 import (
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -10,6 +12,8 @@ import (
 	"go.opentelemetry.io/otel/sdk/trace/tracetest"
 	"go.opentelemetry.io/otel/trace"
 	"k8s.io/client-go/rest"
+
+	"github.com/giantswarm/agent-manager/internal/idtoken"
 )
 
 func TestKubernetesRequestsCreateClientSpans(t *testing.T) {
@@ -21,14 +25,16 @@ func TestKubernetesRequestsCreateClientSpans(t *testing.T) {
 	}))
 	t.Cleanup(server.Close)
 
-	sharedClients, err := fromRESTConfig(&rest.Config{Host: server.URL, BearerToken: "service-account-token"})
+	tokenFile := filepath.Join(t.TempDir(), "token")
+	require.NoError(t, os.WriteFile(tokenFile, []byte("service-account-token"), 0o600))
+	sharedClients, err := fromRESTConfig(&rest.Config{Host: server.URL, BearerTokenFile: tokenFile})
 	require.NoError(t, err)
-	callerClients, err := sharedClients.ForToken("caller-token")
+	callerClients, err := NewCallerProvider(sharedClients, nil).Client(idtoken.ContextWith(t.Context(), "caller-token"))
 	require.NoError(t, err)
 
 	for _, testCase := range []struct {
 		name    string
-		clients *Clients
+		clients Client
 		bearer  string
 	}{
 		{"shared", sharedClients, "Bearer service-account-token"},
@@ -57,5 +63,5 @@ func TestKubernetesTracingKeepsRESTConfigsUnwrapped(t *testing.T) {
 	clients, err := fromRESTConfig(config)
 	require.NoError(t, err)
 	require.Nil(t, config.WrapTransport)
-	require.Nil(t, clients.RESTConfig().WrapTransport)
+	require.Nil(t, clients.restCfg.WrapTransport)
 }

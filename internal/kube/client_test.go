@@ -1,9 +1,13 @@
 package kube
 
 import (
-	"context"
+	"bytes"
 	"encoding/base64"
 	"encoding/json"
+	"log/slog"
+	"net/http"
+	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -30,73 +34,47 @@ func testClients(t *testing.T) *Clients {
 	return c
 }
 
-func TestForTokenDropsEveryServiceAccountCredential(t *testing.T) {
-	c := testClients(t)
-	user, err := c.ForToken("user-id-token")
-	require.NoError(t, err)
-	assert.Equal(t, "user-id-token", user.restCfg.BearerToken)
-	assert.Empty(t, user.restCfg.BearerTokenFile, "the pod's token file must not shadow the caller's token")
-	assert.Equal(t, c.restCfg.Host, user.restCfg.Host)
-	assert.Equal(t, c.restCfg.TLSClientConfig, user.restCfg.TLSClientConfig)
-	assert.Equal(t, "agent-manager", user.restCfg.UserAgent)
-	assert.NotSame(t, c.Typed(), user.Typed())
-
-	_, err = c.ForToken("")
-	assert.ErrorIs(t, err, ErrNoCallerToken)
-}
-
 func TestServiceAccountProviderIsOneSharedClient(t *testing.T) {
 	c := testClients(t)
 	p := NewServiceAccountProvider(c)
 	assert.Equal(t, IdentityServiceAccount, p.Identity())
-	got, err := p.Client(context.Background())
+	got, err := p.Client(t.Context())
 	require.NoError(t, err)
 	assert.Same(t, c, got)
 }
 
 func TestCallerProviderNeedsTheCallerToken(t *testing.T) {
-	p := NewCallerProvider(testClients(t), nil)
+	var logs bytes.Buffer
+	p := NewCallerProvider(testClients(t), slog.New(slog.NewTextHandler(&logs, nil)))
 	assert.Equal(t, IdentityCaller, p.Identity())
 
-	_, err := p.Client(context.Background())
+	_, err := p.Client(t.Context())
 	assert.ErrorIs(t, err, ErrNoCallerToken, "no token, no client: there is no ServiceAccount to fall back to")
 
 	valid := jwt(t, time.Now().Add(time.Hour))
-	ctx := idtoken.ContextWith(handler.ContextWithUserInfo(context.Background(), &providers.UserInfo{Email: "admin@lab.local"}), valid)
+	ctx := idtoken.ContextWith(handler.ContextWithUserInfo(t.Context(), &providers.UserInfo{Email: "admin@lab.local"}), valid)
 	user, err := p.Client(ctx)
 	require.NoError(t, err)
-	assert.Equal(t, valid, user.(*Clients).restCfg.BearerToken, "the caller's token is what the apiserver sees")
 	again, err := p.Client(ctx)
 	require.NoError(t, err)
-	assert.Same(t, user, again, "cached per token")
+	assert.Same(t, user.Typed(), again.Typed())
 
-	other := idtoken.ContextWith(context.Background(), jwt(t, time.Now().Add(time.Hour), 7))
+	other := idtoken.ContextWith(t.Context(), jwt(t, time.Now().Add(time.Hour), 7))
 	second, err := p.Client(other)
 	require.NoError(t, err)
-	assert.NotSame(t, user, second, "another token, another client")
+	assert.NotSame(t, user.Typed(), second.Typed())
 
-	expired := idtoken.ContextWith(context.Background(), jwt(t, time.Now().Add(-time.Minute)))
+	expired := idtoken.ContextWith(t.Context(), jwt(t, time.Now().Add(-time.Minute)))
 	stale, err := p.Client(expired)
 	require.NoError(t, err, "an expired token is still presented: the apiserver rejects it, nothing else answers")
 	again, err = p.Client(expired)
 	require.NoError(t, err)
-	assert.Same(t, stale, again)
+	assert.NotSame(t, stale.Typed(), again.Typed())
+	assert.Equal(t, 1, strings.Count(logs.String(), "caller token expired"))
 
-	opaque := idtoken.ContextWith(context.Background(), "opaque")
+	opaque := idtoken.ContextWith(t.Context(), "opaque")
 	_, err = p.Client(opaque)
 	require.NoError(t, err, "a token without exp is presented as long as the request lasts")
-}
-
-func TestCallerProviderEvictsExpiredEntriesWhenFull(t *testing.T) {
-	p := NewCallerProvider(testClients(t), nil)
-	for i := 0; i < maxCallerClients; i++ {
-		_, err := p.Client(idtoken.ContextWith(context.Background(), jwt(t, time.Now().Add(-time.Hour), i)))
-		require.NoError(t, err)
-	}
-	assert.Len(t, p.byToken, maxCallerClients)
-	_, err := p.Client(idtoken.ContextWith(context.Background(), jwt(t, time.Now().Add(time.Hour), -1)))
-	require.NoError(t, err)
-	assert.Len(t, p.byToken, 1, "expired entries are evicted before a new one is cached")
 }
 
 func jwt(t *testing.T, exp time.Time, salt ...int) string {
@@ -130,22 +108,28 @@ current-context: wc1-admin@wc1
 `
 
 func TestFromKubeconfigForTokenPresentsOnlyTheCallerToken(t *testing.T) {
-	c, err := FromKubeconfigForToken([]byte(capiKubeconfig), "user-id-token")
+	server := httptest.NewTLSServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+		assert.Equal(t, "Bearer user-id-token", request.Header.Get("Authorization"))
+		assert.Equal(t, "agent-manager", request.UserAgent())
+		writer.WriteHeader(http.StatusOK)
+	}))
+	t.Cleanup(server.Close)
+	kubeconfig := strings.Replace(capiKubeconfig, "https://wc1.example.test:6443", server.URL, 1)
+	c, err := FromKubeconfigForToken([]byte(kubeconfig), "user-id-token")
 	require.NoError(t, err)
-	assert.Equal(t, "https://wc1.example.test:6443", c.restCfg.Host)
-	assert.Equal(t, "user-id-token", c.restCfg.BearerToken, "the kubeconfig's admin credential must never be presented")
-	assert.True(t, c.restCfg.Insecure, "the kubeconfig's TLS settings are kept")
+	_, err = c.Discovery().RESTClient().Get().AbsPath("/version").Do(t.Context()).Raw()
+	require.NoError(t, err)
 
 	_, err = FromKubeconfigForToken([]byte(capiKubeconfig), "")
 	assert.ErrorIs(t, err, ErrNoCallerToken)
 
 	p := NewCallerProvider(testClients(t), nil)
-	_, err = p.Remote(context.Background(), []byte(capiKubeconfig))
+	_, err = p.Remote(t.Context(), []byte(capiKubeconfig))
 	assert.ErrorIs(t, err, ErrNoCallerToken)
 }
 
 func TestServiceAccountProviderRemoteUsesTheKubeconfig(t *testing.T) {
-	remote, err := NewServiceAccountProvider(testClients(t)).Remote(context.Background(), []byte(capiKubeconfig))
+	remote, err := NewServiceAccountProvider(testClients(t)).Remote(t.Context(), []byte(capiKubeconfig))
 	require.NoError(t, err)
 	rc := remote.(*Clients).restCfg
 	assert.Equal(t, "https://wc1.example.test:6443", rc.Host)
