@@ -158,6 +158,7 @@ func TestRESTLifecycle(t *testing.T) {
 	mux.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, Prefix+"/openapi.yaml", nil))
 	assert.Equal(t, http.StatusOK, rec.Code)
 	assert.Contains(t, rec.Body.String(), "x-mcp-tool: create_agent")
+	assert.Contains(t, rec.Body.String(), `expectedGeneration: { type: integer, description: "Replaced by etag; this argument will be removed. The generation`)
 
 	readOnly := []string{"preset:read-only"}
 	code, body := do(t, mux, http.MethodPost, Prefix+"/agents", map[string]any{"name": "sre", "modelConfig": "nope", "toolset": readOnly})

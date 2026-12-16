@@ -1377,8 +1377,12 @@ settings names entries of the agent's tools ({"tool:x": "Allow"}; "" removes a s
       "description": "Return what the write would do, the manifests and with mode commit the pull request's files, and write nothing (default false).",
       "type": "boolean"
     },
+    "etag": {
+      "description": "The etag get_agent reported: refused with conflict when the agent changed since (omit to write regardless). Wins over expectedGeneration",
+      "type": "string"
+    },
     "expectedGeneration": {
-      "description": "The generation get_agent reported: the write is refused with conflict when the agent changed since (omit to write regardless)",
+      "description": "Replaced by etag; this argument will be removed. The generation get_agent reported: refused with conflict when the agent changed since",
       "type": "integer"
     },
     "force": {
@@ -1840,8 +1844,12 @@ Change what an agent is: name, description, prompt, model, tags, labels, annotat
       "description": "Return what the write would do, the manifests and with mode commit the pull request's files, and write nothing (default false).",
       "type": "boolean"
     },
+    "etag": {
+      "description": "The etag get_agent reported: refused with conflict when the agent changed since (omit to write regardless). Wins over expectedGeneration",
+      "type": "string"
+    },
     "expectedGeneration": {
-      "description": "The generation get_agent reported: the write is refused with conflict when the agent changed since (omit to write regardless)",
+      "description": "Replaced by etag; this argument will be removed. The generation get_agent reported: refused with conflict when the agent changed since",
       "type": "integer"
     },
     "force": {
@@ -1971,8 +1979,12 @@ Only fields passed change; a list replaces the whole value. Presets: preset:read
       },
       "type": "array"
     },
+    "etag": {
+      "description": "The etag get_agent reported: refused with conflict when the agent changed since (omit to write regardless). Wins over expectedGeneration",
+      "type": "string"
+    },
     "expectedGeneration": {
-      "description": "The generation get_agent reported: the write is refused with conflict when the agent changed since (omit to write regardless)",
+      "description": "Replaced by etag; this argument will be removed. The generation get_agent reported: refused with conflict when the agent changed since",
       "type": "integer"
     },
     "force": {
@@ -2320,8 +2332,12 @@ Checks the name, modelConfig (omitted: the default), egressPolicyRefs, connector
       },
       "type": "array"
     },
+    "etag": {
+      "description": "The etag get_agent reported: refused with conflict when the agent changed since (omit to write regardless). Wins over expectedGeneration",
+      "type": "string"
+    },
     "expectedGeneration": {
-      "description": "The generation get_agent reported: the write is refused with conflict when the agent changed since (omit to write regardless)",
+      "description": "Replaced by etag; this argument will be removed. The generation get_agent reported: refused with conflict when the agent changed since",
       "type": "integer"
     },
     "force": {

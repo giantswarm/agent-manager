@@ -129,6 +129,7 @@ const (
 	argToolCall       = "toolCall"
 	argFromMessage    = "fromMessage"
 	argExpectedGen    = "expectedGeneration"
+	argETag           = "etag"
 )
 
 var systemMessageLimit = fmt.Sprintf("At most %d characters; put long reference material in a skill.", agents.MaxSystemMessageLength)
@@ -427,11 +428,13 @@ func NewMCPServer(svc *agents.Service, version string, opts ...Option) *mcpserve
 		mcp.WithOpenWorldHintAnnotation(true),
 	), t.connecting(t.createAgent))
 
-	expectedGenProp := mcp.WithInteger(argExpectedGen, mcp.Description("The generation get_agent reported: the write is refused with conflict when the agent changed since (omit to write regardless)"))
+	etagProp := mcp.WithString(argETag, mcp.Description("The etag get_agent reported: refused with conflict when the agent changed since (omit to write regardless). Wins over expectedGeneration"))
+	expectedGenProp := mcp.WithInteger(argExpectedGen, mcp.Description("Replaced by etag; this argument will be removed. The generation get_agent reported: refused with conflict when the agent changed since"))
 	addStrict(s, mcp.NewTool(ToolUpdateAgent,
 		tooldescmcpgo.Describe("Change what an agent is: name, description, prompt, model, tags, labels, annotations; only fields passed change.",
 			"\"\" clears a text field to the chart default; tags, labels, annotations replace the whole value. Reach changes with update_agent_access, approval settings with set_agent_approval. Returns values before and after. A suspended release needs force; GitOps-owned mode commit; platform is refused. Saving drops approval grants of connectors you are not connector admin of."),
 		mcp.WithString(argName, mcp.Required(), mcp.Description("Agent name")),
+		etagProp,
 		expectedGenProp,
 		mcp.WithString(argDisplayName, mcp.Description("New friendly name; \"\" clears it")),
 		tagsReplaceProp,
@@ -458,6 +461,7 @@ func NewMCPServer(svc *agents.Service, version string, opts ...Option) *mcpserve
 		tooldescmcpgo.Describe("Change what an agent can reach: tool list, skills, plugins, egress, connectors, Harness, workspace, toolchains.",
 			"Only fields passed change; a list replaces the whole value. "+presetsSentence+" refreshSkills re-pins git skills and plugins. tools keeps carried-over settings; a new Allow over a connector's Ask is refused (set_agent_approval grants it). Saving drops grants of connectors you are not connector admin of. Returns values before and after, grants kept and dropped."),
 		mcp.WithString(argName, mcp.Required(), mcp.Description("Agent name")),
+		etagProp,
 		expectedGenProp,
 		toolsReplaceProp,
 		toolsetReplaceProp,
@@ -488,6 +492,7 @@ func NewMCPServer(svc *agents.Service, version string, opts ...Option) *mcpserve
 		tooldescmcpgo.Describe("Set an agent's approval settings: Allow, Ask or Block per tool list entry, and the default.",
 			"settings names entries of the agent's tools ({\"tool:x\": \"Allow\"}; \"\" removes a setting); default the list's default. The only way to let an agent skip a connector's Ask: such an Allow needs you to be its connector admin (update mcpservers in its namespace), is recorded as a grant, mode apply only. Saving drops other grants of connectors you are not admin of. An agent calling it is asked first."),
 		mcp.WithString(argName, mcp.Required(), mcp.Description("Agent name")),
+		etagProp,
 		expectedGenProp,
 		mcp.WithObject(argSettings, mcp.Description("Setting per entry of the agent's tools: Allow, Ask, Block, or \"\" to remove it"),
 			mcp.AdditionalProperties(map[string]any{"type": schemaString, "enum": []string{agents.SettingAllow, agents.SettingAsk, agents.SettingBlock, ""}})),
@@ -592,6 +597,7 @@ func NewMCPServer(svc *agents.Service, version string, opts ...Option) *mcpserve
 				argSettings: map[string]any{"type": schemaObject, "additionalProperties": map[string]any{"type": schemaString, "enum": []string{agents.SettingAllow, agents.SettingAsk, agents.SettingBlock, ""}}},
 				argDefault:  map[string]any{"type": schemaString, "enum": []string{agents.SettingAllow, agents.SettingAsk, agents.SettingBlock, ""}},
 			}), mcp.AdditionalProperties(false)),
+		etagProp,
 		expectedGenProp,
 		mcp.WithBoolean(argUpdate, mcp.Description("Validate as an update of the existing agent instead of a create (default false)")),
 		mcp.WithBoolean(argForce, mcp.Description("With update: validate a change to a suspended HelmRelease anyway (default false). A GitOps-owned release is never written live: use mode commit")),
