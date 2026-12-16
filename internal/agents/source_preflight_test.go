@@ -827,6 +827,70 @@ func TestPrivateSourceChartSourceRefusalWritesNothing(t *testing.T) {
 	noPersistentWrites(t, f.dyn.Actions())
 }
 
+// The values are validated against the configured chart: where the live
+// chart source resolves another one (another range or URL), Flux would
+// install a chart the validation never rendered, so an apply-mode create or
+// update with a private source is refused and leaves no release change,
+// evidence or Secret. A public source keeps today's behaviour.
+func TestPrivateSourceMismatchedChartSourceWritesNothing(t *testing.T) {
+	mismatches := map[string]func(*unstructured.Unstructured){
+		"range": func(o *unstructured.Unstructured) {
+			require.NoError(t, unstructured.SetNestedField(o.Object, "1.x", "spec", "ref", "semver"))
+		},
+		"url": func(o *unstructured.Unstructured) {
+			require.NoError(t, unstructured.SetNestedField(o.Object, "oci://example.com/charts/agent", "spec", "url"))
+		},
+	}
+	private := Skills{{Name: "private", Git: &GitSkill{URL: skillsRepo, Commit: tagHead}}}
+	for name, mismatch := range mismatches {
+		t.Run("create/"+name, func(t *testing.T) {
+			f, _, ctx, _, store := preflightFixture(t, ModeApply)
+			source, err := f.dyn.Resource(ociGVR).Namespace(orgNS).Get(ctx, "agent", metav1.GetOptions{})
+			require.NoError(t, err)
+			mismatch(source)
+			_, err = f.dyn.Resource(ociGVR).Namespace(orgNS).Update(ctx, source, metav1.UpdateOptions{})
+			require.NoError(t, err)
+			f.dyn.ClearActions()
+			_, err = f.svc.Create(ctx, createSpec(ModeApply, private))
+			require.ErrorIs(t, err, ErrConflict)
+			assert.Contains(t, err.Error(), "chart source")
+			noPersistentWrites(t, f.dyn.Actions())
+			_, err = f.dyn.Resource(hrGVR).Namespace(orgNS).Get(ctx, "new-agent", metav1.GetOptions{})
+			assert.True(t, apierrors.IsNotFound(err), "no release")
+			assert.Empty(t, store.records)
+			_, err = f.typed.CoreV1().Secrets(orgNS).Get(ctx, sharedCredentialName, metav1.GetOptions{})
+			assert.True(t, apierrors.IsNotFound(err), "no credential is published")
+
+			public := createSpec(ModeApply, Skills{{Name: "public", Git: &GitSkill{URL: publicSource, Commit: tagHead}}})
+			_, err = f.svc.Create(ctx, public)
+			require.NoError(t, err, "a public source is not bound to the chart")
+		})
+		t.Run("update/"+name, func(t *testing.T) {
+			f, remote, ctx, _, store := preflightFixture(t, ModeApply)
+			values := BuildValues(Spec{Name: "existing", ModelConfig: "own", Toolset: []string{"preset:read-only"}}, f.svc.cfg.Compose)
+			seedSharedAgent(t, f, remote, ModeApply, values)
+			source, err := f.dyn.Resource(ociGVR).Namespace(orgNS).Get(ctx, "agent", metav1.GetOptions{})
+			require.NoError(t, err)
+			mismatch(source)
+			_, err = f.dyn.Resource(ociGVR).Namespace(orgNS).Update(ctx, source, metav1.UpdateOptions{})
+			require.NoError(t, err)
+			before, err := f.dyn.Resource(hrGVR).Namespace(orgNS).Get(ctx, "existing", metav1.GetOptions{})
+			require.NoError(t, err)
+			f.dyn.ClearActions()
+			_, err = f.svc.Update(ctx, Update{Location: In(orgNS), Name: "existing", Skills: &private, WriteOptions: WriteOptions{Mode: ModeApply}})
+			require.ErrorIs(t, err, ErrConflict)
+			assert.Contains(t, err.Error(), "chart source")
+			noPersistentWrites(t, f.dyn.Actions())
+			after, err := f.dyn.Resource(hrGVR).Namespace(orgNS).Get(ctx, "existing", metav1.GetOptions{})
+			require.NoError(t, err)
+			assert.Equal(t, before.GetResourceVersion(), after.GetResourceVersion(), "the release is unchanged")
+			assert.Empty(t, store.records)
+			_, err = f.typed.CoreV1().Secrets(orgNS).Get(ctx, sharedCredentialName, metav1.GetOptions{})
+			assert.True(t, apierrors.IsNotFound(err), "no credential is published")
+		})
+	}
+}
+
 // An update reviews update access on the release that owns the Agent, not
 // one named after the Agent, and evidence names the rendered Agent.
 func TestPrivateSourceUpdateReviewsTheOwningRelease(t *testing.T) {

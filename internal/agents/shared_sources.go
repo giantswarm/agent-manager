@@ -10,6 +10,7 @@ import (
 	"time"
 
 	authorizationv1 "k8s.io/api/authorization/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 
@@ -344,6 +345,44 @@ func (s *Service) requireOrganizationWrite(ctx context.Context, st *site, operat
 		return forbiddenf("private skill sources of %s need update access to HelmRelease %s/%s", st.describe(name), ns, rel)
 	}
 	return nil
+}
+
+// requireValidatedChartSource refuses, for a proposal with private sources,
+// a live chart source the validation did not render: the OCIRepository
+// ns/name, where it exists, must have the configured chart's URL and range,
+// which checkValues rendered and the evidence vouches for. Flux would install
+// another chart's version with the values otherwise. A missing one is
+// created from the configured chart.
+func (s *Service) requireValidatedChartSource(ctx context.Context, st *site, ns, name string) error {
+	if !st.sources.needsAdmission() {
+		return nil
+	}
+	existing, err := st.flux.Resource(s.ociRepositoryGVR()).Namespace(ns).Get(ctx, name, metav1.GetOptions{})
+	if apierrors.IsNotFound(err) {
+		return nil
+	}
+	if err != nil {
+		return wrapKube(err, fmt.Sprintf("get OCIRepository %s/%s", ns, name))
+	}
+	want := BuildOCIRepository(ns, st.compose)
+	for _, field := range [][]string{{"spec", "url"}, {"spec", "ref", "semver"}, {"spec", "ref", "semverFilter"}} {
+		got, _, _ := unstructured.NestedString(existing.Object, field...)
+		expected, _, _ := unstructured.NestedString(want.Object, field...)
+		if got != expected {
+			return conflictf("the chart source OCIRepository %s/%s has %s %q, not the configured %q: private skill sources are validated against the configured chart only, so nothing was written; move the chart source to the configured chart (the migrate command does) and call again", ns, name, strings.Join(field[1:], "."), got, expected)
+		}
+	}
+	return nil
+}
+
+// releaseChartSource is the namespace and name of the OCIRepository hr's
+// chartRef names; ok is false for a release without one.
+func releaseChartSource(hr *unstructured.Unstructured) (ns, name string, ok bool) {
+	ref := chartRefOf(hr)
+	if ref == nil || ref.Kind != kindOCIRepository || ref.Name == "" {
+		return "", "", false
+	}
+	return orDefault(ref.Namespace, hr.GetNamespace()), ref.Name, true
 }
 
 // recordSourceEvidence is the last step before a write with a successful

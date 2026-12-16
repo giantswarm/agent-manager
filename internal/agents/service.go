@@ -1825,8 +1825,13 @@ func (s *Service) Create(ctx context.Context, spec Spec) (*CreateResult, error) 
 	if st.sources != nil {
 		// The API server's answer for the release itself comes before
 		// pending evidence and the shared credential.
-		// So does the chart source's creation where the namespace has none.
+		// So does the chart source's creation where the namespace has none,
+		// and an existing one must be the chart the values were validated
+		// against.
 		ociRepo := BuildOCIRepository(st.fluxNS, st.compose)
+		if err := s.requireValidatedChartSource(ctx, st, st.fluxNS, ociRepo.GetName()); err != nil {
+			return nil, err
+		}
 		ociClient := st.flux.Resource(s.ociRepositoryGVR()).Namespace(st.fluxNS)
 		if _, err := ociClient.Get(ctx, ociRepo.GetName(), metav1.GetOptions{}); apierrors.IsNotFound(err) {
 			if _, err := ociClient.Create(ctx, ociRepo, metav1.CreateOptions{FieldManager: FieldManager, DryRun: []string{metav1.DryRunAll}}); err != nil {
@@ -2389,9 +2394,22 @@ func (s *Service) update(ctx context.Context, st *site, upd Update) (*UpdateResu
 			if err := c.precheck(ctx, st, map[string][]byte{file: []byte(res.Manifests.HelmRelease)}, nil, commitBranch("update", ns, upd.Name)); err != nil {
 				return nil, err
 			}
-		} else if len(changed) > 0 {
-			if err := s.dryRunReleaseUpdate(ctx, st, hr, after); err != nil {
-				return nil, err
+		} else {
+			// The release installs the chart its chartRef names: it must be
+			// the one the values were validated against.
+			sourceNS, source, ok := releaseChartSource(hr)
+			if !ok && st.sources.needsAdmission() {
+				return nil, conflictf("HelmRelease %s/%s names no OCIRepository chart source: private skill sources are validated against the configured chart only, so nothing was written", hr.GetNamespace(), hr.GetName())
+			}
+			if ok {
+				if err := s.requireValidatedChartSource(ctx, st, sourceNS, source); err != nil {
+					return nil, err
+				}
+			}
+			if len(changed) > 0 {
+				if err := s.dryRunReleaseUpdate(ctx, st, hr, after); err != nil {
+					return nil, err
+				}
 			}
 		}
 	}
