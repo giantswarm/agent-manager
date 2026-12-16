@@ -117,14 +117,17 @@ func canonical(sources []Source) []Source {
 // digest is the SHA-256 of the bound fields in a fixed encoding.
 func digest(e Evidence) string {
 	bound := struct {
+		State        string       `json:"state"`
 		Organization Organization `json:"organization"`
 		Agent        Agent        `json:"agent"`
 		Operation    string       `json:"operation"`
 		Mode         string       `json:"mode"`
 		Writer       string       `json:"writer"`
+		ValidatedAt  time.Time    `json:"validatedAt"`
+		ExpiresAt    time.Time    `json:"expiresAt"`
 		Sources      []Source     `json:"sources"`
-	}{e.Organization, e.Agent, e.Operation, e.Mode, e.Writer, e.Sources}
-	// The struct has only strings and slices of them: encoding cannot fail.
+	}{e.State, e.Organization, e.Agent, e.Operation, e.Mode, e.Writer, e.ValidatedAt, e.ExpiresAt, e.Sources}
+	// Strings, times and slices of strings: encoding cannot fail.
 	data, _ := json.Marshal(bound)
 	sum := sha256.Sum256(data)
 	return "sha256:" + hex.EncodeToString(sum[:])

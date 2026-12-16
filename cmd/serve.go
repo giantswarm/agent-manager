@@ -428,6 +428,9 @@ func runServe(ctx context.Context, o *serveOptions) error {
 		if !o.multiTenant {
 			return fmt.Errorf("--skills-shared-secret-name needs --multi-tenant: the shared skills credential is kept in the organization namespaces")
 		}
+		if o.approvalGrantsNamespace == "" {
+			return fmt.Errorf("--skills-shared-secret-name needs --approval-grants-namespace: private source evidence is kept in the protected grants namespace")
+		}
 		if o.sharedSkillsSecret == o.skillsGitAuth || slices.Contains(splitList(o.skillsGitAuthPrev), o.sharedSkillsSecret) || strings.HasPrefix(o.sharedSkillsSecret, agents.TenantCredentialPrefix) {
 			return fmt.Errorf("--skills-shared-secret-name %q must differ from the installation's skills credential and carry no %s prefix", o.sharedSkillsSecret, agents.TenantCredentialPrefix)
 		}
@@ -594,9 +597,7 @@ func runServe(ctx context.Context, o *serveOptions) error {
 		sharedSecret = skills.NewSharedSecret(sharedTokens, clients.Typed(), o.sharedSkillsSecret, o.sharedSkillsRevision, orgNamespaces.Names, log)
 		sourceRuntime = skills.NewRuntimeAccess(o.skillsGitHubAPI, app, nil)
 		orgIdentity = organizationIdentity(orgNamespaces)
-		if o.approvalGrantsNamespace != "" {
-			sourceEvidence = sourceevidence.NewConfigMapStore(clients.Typed().CoreV1().ConfigMaps(o.approvalGrantsNamespace))
-		}
+		sourceEvidence = sourceevidence.NewConfigMapStore(clients.Typed().CoreV1().ConfigMaps(o.approvalGrantsNamespace))
 	}
 	svc := agents.New(provider, resolver, discoverer, pinner, agents.Config{
 		Tags:              tagRule,

@@ -155,6 +155,9 @@ spec:
             {{- if not $.Values.tenants.enabled }}
             {{- fail "skills.sharedCredential needs tenants.enabled: the shared skills credential is kept in the organization namespaces" }}
             {{- end }}
+            {{- if not (include "agent-manager.toolApproval" $) }}
+            {{- fail "skills.sharedCredential needs muster.toolApproval: private source evidence is kept in its protected grants namespace" }}
+            {{- end }}
             - --skills-shared-secret-name={{ . }}
             - --skills-shared-revision={{ $.Release.Revision }}
             - --skills-shared-repositories={{ required "skills.sharedCredential.repositories is required with skills.sharedCredential.secretName" (join "," $.Values.skills.sharedCredential.repositories | default "") }}

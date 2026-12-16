@@ -2,8 +2,11 @@ package agents
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"testing"
 
+	"github.com/giantswarm/gitops-commit/forge"
 	"github.com/giantswarm/gitops-commit/forge/forgetest"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -13,6 +16,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	k8stesting "k8s.io/client-go/testing"
 
+	"github.com/giantswarm/agent-manager/internal/skillmanager"
 	"github.com/giantswarm/agent-manager/internal/skills"
 	"github.com/giantswarm/agent-manager/internal/sourceevidence"
 )
@@ -211,6 +215,108 @@ func TestPrivateSourceUpdateChecksRemainingSourcesOnly(t *testing.T) {
 				_, err = f.svc.Delete(ctx, In(orgNS), "existing", false, WriteOptions{})
 				require.NoError(t, err)
 			}
+		})
+	}
+}
+
+// pathRefusingPinner refuses every item at path "missing", as skill-manager
+// refuses a path that does not exist at the pin.
+type pathRefusingPinner struct{ SkillPinner }
+
+func (p pathRefusingPinner) RequireReadable(ctx context.Context, repoURL string) error {
+	return p.SkillPinner.(ReadChecker).RequireReadable(ctx, repoURL)
+}
+
+func (p pathRefusingPinner) Resolve(ctx context.Context, sk, pl []skillmanager.Item) ([]skillmanager.Item, []skillmanager.Item, error) {
+	for i, it := range sk {
+		if it.Path == "missing" {
+			return nil, nil, &itemError{list: skillmanager.ListSkills, item: i, err: fmt.Errorf("%w: path missing does not exist", skills.ErrUnresolvable)}
+		}
+	}
+	return p.SkillPinner.Resolve(ctx, sk, pl)
+}
+
+// An update re-checks every retained private source: a caller without update
+// on the release, a retained entry without a full commit pin and a retained
+// path the pinner refuses are refused before any write, in both modes.
+func TestPrivateSourceUpdateRefusalMatrix(t *testing.T) {
+	cases := map[string]struct {
+		skill Skill
+		setup func(*fixture)
+		want  error
+		says  string
+	}{
+		"no update on the release": {
+			skill: Skill{Name: "kept", Git: &GitSkill{URL: skillsRepo, Commit: tagHead}},
+			setup: func(f *fixture) {
+				f.typed.PrependReactor("create", "selfsubjectaccessreviews", func(a k8stesting.Action) (bool, runtime.Object, error) {
+					review := a.(k8stesting.CreateAction).GetObject().(*authorizationv1.SelfSubjectAccessReview)
+					attrs := review.Spec.ResourceAttributes
+					releaseUpdate := attrs.Verb == verbUpdate && attrs.Resource == "helmreleases" && attrs.Name == "existing"
+					review.Status.Allowed = !releaseUpdate
+					return true, review, nil
+				})
+			},
+			want: ErrForbidden,
+			says: "private skill sources of",
+		},
+		"retained short commit": {skill: Skill{Name: "kept", Git: &GitSkill{URL: skillsRepo, Commit: "abc123"}}, want: ErrInvalid, says: "skills[0] has no full commit pin"},
+		"retained missing path": {
+			skill: Skill{Name: "kept", Path: "missing", Git: &GitSkill{URL: skillsRepo, Commit: tagHead}},
+			setup: func(f *fixture) { f.svc.pinner = pathRefusingPinner{f.svc.pinner} },
+			want:  ErrInvalid,
+			says:  "path missing does not exist",
+		},
+	}
+	for _, mode := range []string{ModeApply, ModeCommit} {
+		for name, c := range cases {
+			t.Run(mode+"/"+name, func(t *testing.T) {
+				f, remote, ctx, _, store := preflightFixture(t, mode)
+				values := BuildValues(Spec{Name: "existing", ModelConfig: "own", Toolset: []string{"preset:read-only"}}, f.svc.cfg.Compose)
+				values["skills"] = skillsValues(Skills{c.skill})
+				seedSharedAgent(t, f, remote, mode, values)
+				if c.setup != nil {
+					c.setup(f)
+				}
+				beforeGit := remote.Files(orgRepo, "main")
+				f.dyn.ClearActions()
+				f.typed.ClearActions()
+				_, err := f.svc.Update(ctx, Update{Location: In(orgNS), Name: "existing", Description: str("changed"), WriteOptions: WriteOptions{Mode: mode}})
+				require.ErrorIs(t, err, c.want)
+				assert.Contains(t, err.Error(), c.says, "refused by the private source preflight")
+				noPersistentWrites(t, f.dyn.Actions())
+				noPersistentWrites(t, f.typed.Actions())
+				assert.Empty(t, remote.PullRequests())
+				assert.Equal(t, beforeGit, remote.Files(orgRepo, "main"))
+				assert.Empty(t, store.records)
+				live, err := f.dyn.Resource(hrGVR).Namespace(orgNS).Get(ctx, "existing", metav1.GetOptions{})
+				require.NoError(t, err)
+				assert.Equal(t, values, mustValues(live))
+			})
+		}
+	}
+}
+
+// A write that fails after the preflight passed stores no evidence and keeps
+// the agent's earlier proposal.
+func TestPrivateSourceEvidenceOnlyAfterTheWrite(t *testing.T) {
+	for _, mode := range []string{ModeApply, ModeCommit} {
+		t.Run(mode, func(t *testing.T) {
+			f, remote, ctx, _, store := preflightFixture(t, mode)
+			writeErr := errors.New("write refused")
+			if mode == ModeCommit {
+				remote.Fail[forge.OpCreateBranch] = writeErr
+			} else {
+				f.dyn.PrependReactor("create", "helmreleases", func(a k8stesting.Action) (bool, runtime.Object, error) {
+					if create, ok := a.(interface{ GetCreateOptions() metav1.CreateOptions }); ok && len(create.GetCreateOptions().DryRun) > 0 {
+						return false, nil, nil
+					}
+					return true, nil, writeErr
+				})
+			}
+			_, err := f.svc.Create(ctx, createSpec(mode, Skills{{Name: "private", Git: &GitSkill{URL: skillsRepo, Commit: tagHead}}}))
+			require.ErrorContains(t, err, writeErr.Error(), "refused at the write, after the preflight")
+			assert.Empty(t, store.records)
 		})
 	}
 }

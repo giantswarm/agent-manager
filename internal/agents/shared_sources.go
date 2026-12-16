@@ -46,11 +46,16 @@ type sourcePreflight struct {
 }
 
 // pendingError refuses a proposal with a pending source; nil for none.
-func (p *sourcePreflight) pendingError() error {
+// recorded says whether its evidence was stored.
+func (p *sourcePreflight) pendingError(recorded bool) error {
 	if p == nil || len(p.pendingAt) == 0 {
 		return nil
 	}
-	return fmt.Errorf("%w: %w: %s passed the access checks, but the runtime skills credential does not cover it yet; nothing was written. The validation is recorded: ask a platform admin to add the repository to the shared skills repositories", ErrConflict, ErrSourcePending, strings.Join(p.pendingAt, ", "))
+	note := ""
+	if recorded {
+		note = " The validation is recorded."
+	}
+	return fmt.Errorf("%w: %w: %s passed the access checks, but the runtime skills credential does not cover it yet; nothing was written.%s Ask a platform admin to add the repository to the shared skills repositories", ErrConflict, ErrSourcePending, strings.Join(p.pendingAt, ", "), note)
 }
 
 // privateSource is an effective git source that needs a private grant.
@@ -243,25 +248,43 @@ func (s *Service) requireOrganizationWrite(ctx context.Context, st *site, operat
 	return nil
 }
 
-// recordSourceEvidence stores the evidence of the request's preflight once
-// every other check passed, and refuses a proposal with a pending source. A
-// dry run stores nothing. Evidence never adds runtime scope.
-func (s *Service) recordSourceEvidence(ctx context.Context, st *site, mode string, dryRun bool) error {
+// refusePendingSources refuses a proposal with a pending source once every
+// other check before the write passed, storing its evidence first (not on a
+// dry run). Nothing else is written for it. Evidence never adds runtime scope.
+func (s *Service) refusePendingSources(ctx context.Context, st *site, mode string, dryRun bool) error {
 	pre := st.sources
-	if pre == nil {
+	if pre == nil || len(pre.pendingAt) == 0 {
 		return nil
 	}
+	recorded := false
 	if s.cfg.SourceEvidence != nil && !dryRun {
-		org, err := s.organizationOf(ctx, st)
-		if err != nil {
+		if err := s.putSourceEvidence(ctx, st, mode); err != nil {
 			return err
 		}
-		e := sourceevidence.New(org, sourceevidence.Agent{Namespace: st.ns(), Name: pre.name}, pre.operation, mode, RequestedBy(ctx), pre.sources, time.Now())
-		if err := s.cfg.SourceEvidence.Put(ctx, e); err != nil {
-			return err
-		}
+		recorded = true
 	}
-	return pre.pendingError()
+	return pre.pendingError(recorded)
+}
+
+// storeSourceEvidence stores the evidence of a successful write's preflight.
+// The write already happened: a failure is logged, not returned.
+func (s *Service) storeSourceEvidence(ctx context.Context, st *site, mode string, dryRun bool) {
+	if st == nil || st.sources == nil || s.cfg.SourceEvidence == nil || dryRun {
+		return
+	}
+	if err := s.putSourceEvidence(ctx, st, mode); err != nil {
+		s.log.WarnContext(ctx, "private source evidence was not stored", "namespace", st.ns(), "agent", st.sources.name, "error", err)
+	}
+}
+
+func (s *Service) putSourceEvidence(ctx context.Context, st *site, mode string) error {
+	pre := st.sources
+	org, err := s.organizationOf(ctx, st)
+	if err != nil {
+		return err
+	}
+	e := sourceevidence.New(org, sourceevidence.Agent{Namespace: st.ns(), Name: pre.name}, pre.operation, mode, RequestedBy(ctx), pre.sources, time.Now())
+	return s.cfg.SourceEvidence.Put(ctx, e)
 }
 
 // organizationOf is the Organization of the site's namespace.

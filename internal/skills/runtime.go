@@ -46,7 +46,7 @@ func (r *RuntimeAccess) RequireRuntimeReadable(ctx context.Context, repoURL, com
 	for _, target := range targets {
 		if _, err := r.gh.get(ctx, target, "application/vnd.github+json"); err != nil {
 			var api *apiError
-			if errors.As(err, &api) && (api.status == http.StatusNotFound || api.status == http.StatusForbidden) {
+			if errors.As(err, &api) && !api.rateLimited && (api.status == http.StatusNotFound || api.status == http.StatusForbidden) {
 				return ErrRuntimeInaccessible
 			}
 			return errors.New("the runtime GitHub App's source check failed")

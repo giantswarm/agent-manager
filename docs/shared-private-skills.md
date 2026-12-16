@@ -54,12 +54,15 @@ check is **pending**: the request is refused with `source_pending` (a conflict)
 and writes nothing, because the runtime credential covers configured
 repositories only.
 
-After a successful preflight, and for a pending one, agent-manager stores
-evidence in a ConfigMap `source-evidence-<hash>` of the protected grants
-namespace (`--approval-grants-namespace`), with its ServiceAccount. Key
-`evidence.json` is a versioned `SourceEvidence` document bound by digest to the
+Once the write of a request with a successful preflight succeeds, and for a
+pending one before it is refused, agent-manager stores evidence in a ConfigMap
+`source-evidence-<hash>` of the protected grants namespace
+(`--approval-grants-namespace`, required with the shared credential; the chart
+therefore requires `muster.toolApproval`), with its ServiceAccount. A request
+refused at any other point stores none. Key
+`evidence.json` is a versioned `SourceEvidence` document bound by digest to its state, the
 Organization (name, UID, namespace), the intended agent, the operation, write
-mode, writer, validation time and every source (canonical repository, path,
+mode, writer, validation and expiry time and every source (canonical repository, path,
 commit, credential reference, access). Key `admission.json` is the
 `SourceAdmission` projection: only the repositories the agent may reference
 the shared credential for. Pending and public sources are never in it. Both

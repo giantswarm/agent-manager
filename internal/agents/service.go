@@ -1372,7 +1372,7 @@ func (s *Service) ValidateCreateWithApproval(ctx context.Context, spec Spec, app
 	res.Errors = append(res.Errors, check.violations...)
 	res.Notes = append(res.Notes, check.notes...)
 	res.SchemaVersion, res.SchemaSource = check.schema.Version, check.schema.Source
-	if err := st.sources.pendingError(); err != nil {
+	if err := st.sources.pendingError(false); err != nil {
 		res.addError(err)
 	}
 	res.Manifests = st.manifests(spec.Name, values)
@@ -1659,7 +1659,7 @@ func (s *Service) validateUpdate(ctx context.Context, upd Update, approval *Appr
 	res.Errors = append(res.Errors, check.violations...)
 	res.Notes = append(res.Notes, check.notes...)
 	res.SchemaVersion, res.SchemaSource = check.schema.Version, check.schema.Source
-	if err := st.sources.pendingError(); err != nil {
+	if err := st.sources.pendingError(false); err != nil {
 		res.addError(err)
 	}
 	res.Manifests = st.manifests(upd.Name, values)
@@ -1694,8 +1694,19 @@ func isDomainError(err error) bool {
 // values (checkValues: the chart schema, then the API server's dry-run of the
 // rendered objects). Nothing is written when a check fails, or
 // on a dry run. In commit mode the two land as files of a pull request in the
-// repository that owns the namespace instead.
+// repository that owns the namespace instead. The evidence of a private
+// source preflight is stored only once the write succeeded.
 func (s *Service) Create(ctx context.Context, spec Spec) (*CreateResult, error) {
+	var st *site
+	res, err := s.create(ctx, spec, &st)
+	if err != nil {
+		return nil, err
+	}
+	s.storeSourceEvidence(ctx, st, res.Mode, spec.DryRun)
+	return res, nil
+}
+
+func (s *Service) create(ctx context.Context, spec Spec, out **site) (*CreateResult, error) {
 	ns, err := s.Namespace(ctx, spec.Namespace)
 	if err != nil {
 		return nil, err
@@ -1721,6 +1732,7 @@ func (s *Service) Create(ctx context.Context, spec Spec) (*CreateResult, error) 
 	if err != nil {
 		return nil, err
 	}
+	*out = st
 	if err := s.requireTargetMuster(st); err != nil {
 		return nil, err
 	}
@@ -1789,7 +1801,7 @@ func (s *Service) Create(ctx context.Context, spec Spec) (*CreateResult, error) 
 		return nil, err
 	}
 
-	if err := s.recordSourceEvidence(ctx, st, mode, spec.DryRun); err != nil {
+	if err := s.refusePendingSources(ctx, st, mode, spec.DryRun); err != nil {
 		return nil, err
 	}
 	res := &CreateResult{RequestedBy: RequestedBy(ctx), ModelConfig: mc.Name, ModelConfigFromDefault: fromDefault, WriteOutcome: WriteOutcome{Mode: mode, DryRun: spec.DryRun}}
@@ -2267,6 +2279,8 @@ func (s *Service) Update(ctx context.Context, upd Update) (*UpdateResult, error)
 	}); err != nil {
 		return nil, err
 	}
+	// The evidence of the preflight is stored only once the write succeeded.
+	s.storeSourceEvidence(ctx, st, upd.Mode, upd.DryRun)
 	return res, nil
 }
 
@@ -2321,7 +2335,7 @@ func (s *Service) update(ctx context.Context, st *site, upd Update) (*UpdateResu
 	if changed == nil {
 		changed = []string{}
 	}
-	if err := s.recordSourceEvidence(ctx, st, upd.Mode, upd.DryRun); err != nil {
+	if err := s.refusePendingSources(ctx, st, upd.Mode, upd.DryRun); err != nil {
 		return nil, err
 	}
 	res := &UpdateResult{Before: before, After: after, Changed: changed, RequestedBy: RequestedBy(ctx), WriteOutcome: WriteOutcome{Mode: upd.Mode, DryRun: upd.DryRun}}

@@ -21,6 +21,13 @@ set:
     helmReleaseServiceAccount: agent-platform-tenant-flux
   tenants:
     enabled: true
+  kagent:
+    controllerTarget: kagent-controller.kagent.svc:8083
+  muster:
+    bindingsUrl: https://muster.example.com/bindings
+    mcpUrl: https://muster.example.com/mcp
+    toolApproval:
+      enabled: true
   skills:
     github:
       app:
@@ -72,6 +79,21 @@ tests:
     asserts:
       - failedTemplate:
           errorMessage: "skills.sharedCredential needs tenants.enabled: the shared skills credential is kept in the organization namespaces"
+  - it: needs the protected grants namespace for source evidence
+    template: templates/deployment.yaml
+    set:
+      muster:
+        toolApproval:
+          enabled: false
+    asserts:
+      - failedTemplate:
+          errorMessage: "skills.sharedCredential needs muster.toolApproval: private source evidence is kept in its protected grants namespace"
+  - it: keeps source evidence in the grants namespace
+    template: templates/deployment.yaml
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].args
+          content: --approval-grants-namespace=RELEASE-NAME-agent-manager-approval-grants
   - it: renders nothing while off
     template: templates/shared-skills-rbac.yaml
     set:

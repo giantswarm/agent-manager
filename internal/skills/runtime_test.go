@@ -22,6 +22,9 @@ func TestRuntimeAccessChecksTheAppAtThePinAndPath(t *testing.T) {
 		case r.URL.Path == "/repos/example/readable/commits/"+runtimeCommit,
 			r.URL.Path == "/repos/example/readable/contents/runbooks" && r.URL.Query().Get("ref") == runtimeCommit:
 			_, _ = w.Write([]byte(`{}`))
+		case strings.HasPrefix(r.URL.Path, "/repos/example/limited/"):
+			w.Header().Set("X-RateLimit-Remaining", "0")
+			http.Error(w, "API rate limit exceeded", http.StatusForbidden)
 		case strings.HasPrefix(r.URL.Path, "/repos/example/broken/"):
 			http.Error(w, "upstream secret detail", http.StatusBadGateway)
 		default:
@@ -51,4 +54,8 @@ func TestRuntimeAccessChecksTheAppAtThePinAndPath(t *testing.T) {
 	require.Error(t, err)
 	assert.NotErrorIs(t, err, ErrRuntimeInaccessible)
 	assert.NotContains(t, err.Error(), "upstream secret detail")
+
+	err = access.RequireRuntimeReadable(ctx, "https://github.com/example/limited", runtimeCommit, "")
+	require.Error(t, err)
+	assert.NotErrorIs(t, err, ErrRuntimeInaccessible, "a rate-limited 403 is unavailable, not inaccessible")
 }
