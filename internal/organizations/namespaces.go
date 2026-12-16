@@ -43,12 +43,9 @@ type Namespace struct {
 	Organization    string `json:"organization"`
 	OrganizationUID string `json:"organizationUID,omitempty"`
 	// Public: the namespace is the organization's public namespace,
-	// labelled SpaceLabel: SpacePublic. A credential operation records it,
+	// labelled agent-platform-operator's SpaceLabel: SpacePublic. A credential operation records it,
 	// so its save goes to the namespace it was prepared for.
 	Public bool `json:"public,omitempty"`
-	// spaced: the namespace carries SpaceLabel, with any value. The
-	// organization namespace carries none.
-	spaced bool
 	// prepared marks the target a credential operation recorded: its
 	// Organization must still exist with OrganizationUID when it is saved.
 	prepared bool
@@ -203,8 +200,7 @@ func (n *Namespaces) of(obj *corev1.Namespace) (Namespace, bool) {
 	if !ok || obj.Name == n.platform || obj.DeletionTimestamp != nil || obj.Status.Phase == corev1.NamespaceTerminating {
 		return Namespace{}, false
 	}
-	space, spaced := obj.Labels[SpaceLabel]
-	ns := Namespace{Name: obj.Name, Organization: org, OrganizationUID: obj.Labels[apov1alpha1.OrganizationUIDLabel], Public: space == SpacePublic, spaced: spaced}
+	ns := Namespace{Name: obj.Name, Organization: org, OrganizationUID: obj.Labels[apov1alpha1.OrganizationUIDLabel], Public: obj.Labels[apov1alpha1.SpaceLabel] == apov1alpha1.SpacePublic}
 	for _, label := range []string{agents.KustomizationNameLabel, agents.KustomizationNamespaceLabel} {
 		if v, ok := obj.Labels[label]; ok {
 			if ns.fluxLabels == nil {
@@ -245,7 +241,7 @@ func (n *Namespaces) Owners(ctx context.Context) (map[string]string, error) {
 }
 
 // PublicOwners names the organization of each public namespace, by
-// namespace: the namespaces of the list labelled SpaceLabel: SpacePublic.
+// namespace: the namespaces of the list labelled agent-platform-operator's SpaceLabel: SpacePublic.
 // Owners names them too.
 func (n *Namespaces) PublicOwners(ctx context.Context) (map[string]string, error) {
 	list, err := n.List(ctx)

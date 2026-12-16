@@ -1,10 +1,18 @@
 package agents
 
 import (
+	"encoding/json"
+	"errors"
+	"net/http"
+	"net/http/httptest"
+	"sync"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/giantswarm/agent-manager/internal/idtoken"
+	"github.com/giantswarm/agent-manager/internal/skillmanager"
 )
 
 // A Harness change runs the checks a create on the new Harness runs, and
@@ -96,6 +104,72 @@ func TestUpdateHarnessToKagentChecksThePlugins(t *testing.T) {
 	require.ErrorIs(t, err, ErrInvalid)
 	assert.Contains(t, err.Error(), "is a Claude-format plugin")
 	assert.Equal(t, before, mustValues(mustGet(t, f, "coder")), "a refused change writes nothing")
+}
+
+// A Harness change looks up a kept plugin's format as the person; when
+// skill-manager asks them to connect GitHub first, the refusal is that typed
+// requirement, link included, and nothing is written. Another person's
+// lookup of the same pin answers nothing for them: they are asked again.
+func TestUpdateHarnessKeepsSkillManagersConnectionRequirement(t *testing.T) {
+	f, ctx := codingFixture(t)
+	spec := coderSpec("preset:read-only")
+	spec.Plugins = Plugins{{Path: "plugins/ops", Git: &GitSkill{URL: skillsRepo, Commit: tagHead}}}
+	_, err := f.svc.Create(ctx, spec)
+	require.NoError(t, err)
+	before := mustValues(mustGet(t, f, "coder"))
+
+	// skill-manager: alice connected GitHub, bob did not.
+	const connectURL = "https://skill-manager.example/connect/github?for=bob"
+	var mu sync.Mutex
+	var callers []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		bearer := r.Header.Get("Authorization")
+		mu.Lock()
+		callers = append(callers, bearer)
+		mu.Unlock()
+		if bearer != "Bearer alice" {
+			w.WriteHeader(http.StatusForbidden)
+			_, _ = w.Write([]byte(`{"error":"connect GitHub","code":"grant_required","apps":["skill-manager-app"],"connectUrl":"` + connectURL + `","item":0,"list":"plugins"}`))
+			return
+		}
+		var body struct {
+			Plugins []skillmanager.Item `json:"plugins"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		agentPlugins := false
+		body.Plugins[0].ClaudeFormat = &agentPlugins
+		_ = json.NewEncoder(w).Encode(map[string]any{"skills": []any{}, "plugins": body.Plugins})
+	}))
+	t.Cleanup(srv.Close)
+	client, err := skillmanager.New(skillmanager.Config{URL: srv.URL})
+	require.NoError(t, err)
+	// A fresh client: the plugin's format is not remembered.
+	f.svc.pinner = client
+	alice, bob := idtoken.ContextWith(ctx, "alice"), idtoken.ContextWith(ctx, "bob")
+	toKagent := Update{Name: "coder", Harness: new("kagent")}
+
+	requireAsked := func() {
+		t.Helper()
+		_, err := f.svc.Update(bob, toKagent)
+		grant, ok := errors.AsType[*GrantRequiredError](err)
+		require.True(t, ok, "%v", err)
+		assert.Equal(t, connectURL, grant.ConnectURL)
+		assert.Contains(t, err.Error(), "plugins[0]")
+		assert.NotContains(t, err.Error(), connectURL)
+		assert.Equal(t, before, mustValues(mustGet(t, f, "coder")), "a refused change writes nothing")
+	}
+	dry, err := f.svc.ValidateUpdate(bob, toKagent)
+	require.NoError(t, err)
+	assert.False(t, dry.Valid)
+	requireAsked()
+
+	dry, err = f.svc.ValidateUpdate(alice, toKagent)
+	require.NoError(t, err)
+	assert.True(t, dry.Valid, dry.Errors)
+	requireAsked()
+	mu.Lock()
+	defer mu.Unlock()
+	assert.Equal(t, "Bearer bob", callers[len(callers)-1], "bob's retry is checked as bob")
 }
 
 // A coding Harness agent-manager has no origin list for is refused on a move

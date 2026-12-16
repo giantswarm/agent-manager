@@ -107,9 +107,13 @@ type Config struct {
 	// installation. Where the caller may not read an organization's own Flux
 	// Kustomization, both write modes read it with this client, so that its
 	// inventory decides whether it applies an agent, as it does for a caller
-	// who reads it (ownKustomization). It needs get on Kustomizations in the
-	// organizations' Flux namespace. Nil, or a read refused as well: the
-	// labels that name that Kustomization count unconfirmed.
+	// who reads it (ownKustomization). A new agent of an organization
+	// namespace goes to the directory of the Kustomization of
+	// OrganizationsFluxNamespace that applies into it, which this client
+	// finds (organizationTarget). It needs get and list on Kustomizations and
+	// get on GitRepositories in the organizations' Flux namespace. Nil, or a
+	// read refused as well: the labels that name that Kustomization count
+	// unconfirmed.
 	KustomizationReader dynamic.Interface
 	// OrganizationsFluxNamespace is the namespace where agent-platform-operator
 	// keeps each organization's own Kustomizations (agents-<name>,
@@ -1740,7 +1744,7 @@ func (s *Service) Create(ctx context.Context, spec Spec) (*CreateResult, error) 
 		}
 	}
 	if errs := s.checkPlugins(ctx, harness, h, values, nil); len(errs) > 0 {
-		return nil, errs[0]
+		return nil, firstRefusal(errs)
 	}
 	if err := s.checkDefaultToolchains(ctx, harness, runtime, values); err != nil {
 		return nil, err
@@ -2199,7 +2203,7 @@ func (s *Service) update(ctx context.Context, st *site, upd Update) (*UpdateResu
 		return nil, err
 	}
 	if len(guardErrs) > 0 {
-		return nil, guardErrs[0]
+		return nil, firstRefusal(guardErrs)
 	}
 	if err := s.requireValidValues(ctx, st, upd.Name, after); err != nil {
 		return nil, err

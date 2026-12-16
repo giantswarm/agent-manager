@@ -220,8 +220,8 @@ func newOrgFixtureOf(t *testing.T, configure func(*organizations.Config), seed b
 		return true, review, nil
 	})
 	sa := kubefake.NewClientset(
-		namespace(orgNS, map[string]string{apov1alpha1.OrganizationLabel: "payments"}),
-		namespace(billingNS, map[string]string{apov1alpha1.OrganizationLabel: "billing"}),
+		namespace(orgNS, map[string]string{apov1alpha1.OrganizationLabel: "payments", apov1alpha1.OrganizationUIDLabel: "uid-payments"}),
+		namespace(billingNS, map[string]string{apov1alpha1.OrganizationLabel: "billing", apov1alpha1.OrganizationUIDLabel: "uid-billing"}),
 		// A Giant Swarm Organization's namespace, with its own label alone:
 		// no organization namespace.
 		namespace("org-acme", map[string]string{"giantswarm.io/organization": "acme"}),
@@ -383,7 +383,7 @@ func TestACreatedOrganizationIsListedWithItsNamespaceOnceReported(t *testing.T) 
 	}
 	before := listed()
 	assert.NotContains(t, before, "namespace")
-	assert.Equal(t, map[string]any{"manage": true, "member": false, "createAgents": false}, before["permissions"])
+	assert.Equal(t, map[string]any{"updateOrganization": true, "listAgents": false, "createAgents": false}, before["permissions"])
 
 	org := f.get(t, orgGVR, "", "payments")
 	require.NoError(t, unstructured.SetNestedField(org.Object, readyStatus(orgNS), "status"))
@@ -392,7 +392,7 @@ func TestACreatedOrganizationIsListedWithItsNamespaceOnceReported(t *testing.T) 
 
 	after := listed()
 	assert.Equal(t, orgNS, after["namespace"])
-	assert.Equal(t, map[string]any{"manage": true, "member": true, "createAgents": true}, after["permissions"])
+	assert.Equal(t, map[string]any{"updateOrganization": true, "listAgents": true, "createAgents": true}, after["permissions"])
 }
 
 // A caller who may not create Organizations is refused before anything is
@@ -796,13 +796,13 @@ func TestListOrganizationsByTheCallersAccess(t *testing.T) {
 
 	billingListed := listed[0].(map[string]any)
 	assert.Equal(t, "billing", billingListed["name"])
-	assert.Equal(t, map[string]any{"manage": true, "member": false, "createAgents": false}, billingListed["permissions"])
+	assert.Equal(t, map[string]any{"updateOrganization": true, "listAgents": false, "createAgents": false}, billingListed["permissions"])
 	assert.Equal(t, "s3://bucket/uid", billingListed["organization"].(map[string]any)["snapshotPrefix"], "a manager reads the summary")
 
 	member := listed[1].(map[string]any)
 	assert.Equal(t, map[string]any{"name": "payments", "namespace": orgNS,
 		"orphaned":    map[string]any{"status": "True", "reason": "MissingFromGit", "message": "gone from git"},
-		"permissions": map[string]any{"manage": false, "member": true, "createAgents": true}}, member, "a member reads the status only")
+		"permissions": map[string]any{"updateOrganization": false, "listAgents": true, "createAgents": true}}, member, "a member reads the status only")
 	assert.NotContains(t, text, "treasury", "an organization the caller neither manages nor belongs to is not listed")
 
 	f.deny = func(string, string, string, string) bool { return true }
@@ -842,9 +842,9 @@ func TestListOrganizationsSaysWhoMayCreateAgents(t *testing.T) {
 		role string
 		want map[string]any
 	}{
-		{"user", map[string]any{"manage": false, "member": true, "createAgents": false}},
-		{"editor", map[string]any{"manage": false, "member": true, "createAgents": true}},
-		{"admin", map[string]any{"manage": true, "member": true, "createAgents": true}},
+		{"user", map[string]any{"updateOrganization": false, "listAgents": true, "createAgents": false}},
+		{"editor", map[string]any{"updateOrganization": false, "listAgents": true, "createAgents": true}},
+		{"admin", map[string]any{"updateOrganization": true, "listAgents": true, "createAgents": true}},
 	} {
 		t.Run(tc.role, func(t *testing.T) {
 			f := newOrgFixture(t, organization("payments", nil))
@@ -870,7 +870,7 @@ func TestListOrganizationsSaysWhoMayCreateAgents(t *testing.T) {
 		require.False(t, isErr, text)
 		listed := decode(t, text)["organizations"].([]any)
 		require.Len(t, listed, 1, text)
-		assert.Equal(t, map[string]any{"manage": true, "member": false, "createAgents": false}, listed[0].(map[string]any)["permissions"])
+		assert.Equal(t, map[string]any{"updateOrganization": true, "listAgents": false, "createAgents": false}, listed[0].(map[string]any)["permissions"])
 		assert.Equal(t, []authorizationv1.ResourceAttributes{{Verb: "update", Group: orgGVR.Group, Resource: orgGVR.Resource, Name: "payments"}}, reviews(),
 			"the manage review of the cluster-scoped Organization alone: none in a namespace it does not have")
 	})
@@ -953,7 +953,7 @@ func TestListOrganizationsLeavesOutCreateAgentsItCouldNotAsk(t *testing.T) {
 				}
 				return false, nil, nil
 			})
-		}, map[string]any{"manage": true, "member": true}},
+		}, map[string]any{"updateOrganization": true, "listAgents": true}},
 		// A failed authorization webhook: the review answers, but neither
 		// allows nor denies.
 		{"evaluation error", func(f *orgFixture) {
@@ -965,11 +965,11 @@ func TestListOrganizationsLeavesOutCreateAgentsItCouldNotAsk(t *testing.T) {
 				}
 				return false, nil, nil
 			})
-		}, map[string]any{"manage": true, "member": true}},
+		}, map[string]any{"updateOrganization": true, "listAgents": true}},
 		{"denied", func(f *orgFixture) {
 			f.deny = func(_, verb, resource, _ string) bool { return resource == "helmreleases" && verb == "create" }
-		}, map[string]any{"manage": true, "member": true, "createAgents": false}},
-		{"allowed", func(*orgFixture) {}, map[string]any{"manage": true, "member": true, "createAgents": true}},
+		}, map[string]any{"updateOrganization": true, "listAgents": true, "createAgents": false}},
+		{"allowed", func(*orgFixture) {}, map[string]any{"updateOrganization": true, "listAgents": true, "createAgents": true}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newOrgFixture(t, organization("payments", nil))

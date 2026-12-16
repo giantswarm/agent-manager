@@ -2,6 +2,7 @@ package agents
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"regexp"
 	"slices"
@@ -9,6 +10,8 @@ import (
 	"unicode"
 
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+
+	"github.com/giantswarm/agent-manager/internal/skillmanager"
 )
 
 // An agent on a Harness that does not run the `kagent` runtime (spec.claude,
@@ -252,7 +255,11 @@ func (s *Service) checkPlugins(ctx context.Context, harness string, h *unstructu
 			continue
 		}
 		claude, err := formats.ClaudeFormatPlugin(ctx, p.Git.URL, p.Git.Commit, p.Path)
+		_, grant := errors.AsType[*skillmanager.GrantRequiredError](err)
 		switch {
+		case grant:
+			// The person's grant is what the lookup needs: say so, typed.
+			errs = append(errs, sourceError(fmt.Sprintf("plugins[%d]", i), err))
 		case err != nil:
 			errs = append(errs, invalidf("plugins[%d] (%s): its format could not be checked for Harness %s, which reads Agent Plugins only: %v", i, p.Git.URL, harness, err))
 		case claude:
@@ -260,6 +267,18 @@ func (s *Service) checkPlugins(ctx context.Context, harness string, h *unstructu
 		}
 	}
 	return errs
+}
+
+// firstRefusal is the refusal a write answers of errs: a missing grant
+// first, which the person can give before anything else is worth fixing,
+// else the first.
+func firstRefusal(errs []error) error {
+	for _, err := range errs {
+		if _, grant := errors.AsType[*GrantRequiredError](err); grant {
+			return err
+		}
+	}
+	return errs[0]
 }
 
 // ompHarnessImage is the repository name of the kagent line's omp-harness

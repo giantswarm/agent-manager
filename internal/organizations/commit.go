@@ -829,7 +829,7 @@ func (s *Service) writable(ctx context.Context, org Namespace) error {
 	if refused == nil || !org.Public {
 		return refused
 	}
-	member, err := s.visible(ctx, o, Private)
+	member, err := s.member(ctx, o.Name)
 	if err != nil {
 		return err
 	}

@@ -13,12 +13,14 @@ import (
 
 	"github.com/giantswarm/mcp-oauth/handler"
 	"github.com/giantswarm/mcp-oauth/providers"
+	"github.com/mark3labs/mcp-go/mcp"
 
 	a2apb "github.com/a2aproject/a2a-go/v2/a2apb/v1"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"google.golang.org/protobuf/encoding/protojson"
 	"google.golang.org/protobuf/proto"
+	"google.golang.org/protobuf/types/known/structpb"
 	kubefake "k8s.io/client-go/kubernetes/fake"
 
 	"github.com/giantswarm/agent-manager/internal/agents"
@@ -423,4 +425,137 @@ func TestListSessionsContinuesPastItsBound(t *testing.T) {
 		code, body = do(t, h, http.MethodGet, path+"?pageToken="+strings.Repeat("a", agents.MaxPageTokenLength+1), nil)
 		assert.Equal(t, http.StatusBadRequest, code, body)
 	})
+}
+
+func TestSendSessionMessageOverMCP(t *testing.T) {
+	svc, ctrl := newSessionService(t)
+	srv := NewMCPServer(svc, "test")
+	ctx := idtoken.ContextWith(t.Context(), callerToken)
+
+	text, isErr := callToolCtx(t, ctx, srv, ToolStartSession, map[string]any{"name": "sre", "message": "hello"})
+	require.False(t, isErr, text)
+	var started struct {
+		Session struct {
+			ID string `json:"id"`
+		} `json:"session"`
+	}
+	require.NoError(t, json.Unmarshal([]byte(text), &started))
+	waitTurn(t, ctrl)
+
+	text, isErr = callToolCtx(t, ctx, srv, ToolSendSessionMessage, map[string]any{"sessionId": started.Session.ID, "message": "and now?", "requestId": "req-1"})
+	require.False(t, isErr, text)
+	assert.Contains(t, text, `"turn":{"task":`)
+	assert.NotContains(t, text, `"resumed"`)
+	waitTurn(t, ctrl)
+	text, isErr = callToolCtx(t, ctx, srv, ToolGetSession, map[string]any{"sessionId": started.Session.ID})
+	require.False(t, isErr, text)
+	assert.Contains(t, text, `"reply":"echo: and now?"`)
+
+	// Without a message and nothing to answer, a message is required.
+	text, isErr = callToolCtx(t, ctx, srv, ToolSendSessionMessage, map[string]any{"sessionId": started.Session.ID})
+	assert.True(t, isErr)
+	assert.Contains(t, text, "invalid_request")
+}
+
+// pausedSession is a session whose last turn waits on a question.
+func pausedSession(t *testing.T, ctrl *kagenttest.Controller) string {
+	t.Helper()
+	request, err := structpb.NewStruct(map[string]any{"type": "ask_user_request", "id": "ask-1", "questions": []any{
+		map[string]any{"question": "Which cluster?", "choices": []any{"staging", "production"}},
+	}})
+	require.NoError(t, err)
+	paused := &a2apb.Task{Id: "task-q", Status: &a2apb.TaskStatus{State: a2apb.TaskState_TASK_STATE_INPUT_REQUIRED, Message: &a2apb.Message{
+		Role: a2apb.Role_ROLE_AGENT, Extensions: []string{hitlURI},
+		Metadata: &structpb.Struct{Fields: map[string]*structpb.Value{hitlURI: structpb.NewStructValue(request)}},
+	}}}
+	return ctrl.AddSession("kagent", "sre", paused).GetId()
+}
+
+const hitlURI = "https://kagent.dev/extensions/hitl/v1"
+
+// formElicitation declares form elicitation in a 2026-07-28 request.
+func formElicitation() map[string]any {
+	extra := modernMeta(false)
+	extra["_meta"].(map[string]any)[mcp.MetaKeyClientCapabilities] = map[string]any{"elicitation": map[string]any{"form": map[string]any{}}}
+	return extra
+}
+
+// A paused turn is answered by the person through a form elicitation, never
+// by the caller's arguments.
+func TestSendSessionMessageAsksThePersonToAnswerAPausedTurn(t *testing.T) {
+	svc, ctrl := newSessionService(t)
+	srv := NewMCPServer(svc, "test")
+	ctx := idtoken.ContextWith(t.Context(), callerToken)
+	session := pausedSession(t, ctrl)
+	arguments := map[string]any{"sessionId": session}
+
+	response := rawCall(t, ctx, srv, toolCall(ToolSendSessionMessage, arguments, formElicitation()))
+	require.Nil(t, response["error"], response)
+	result := response["result"].(map[string]any)
+	require.Equal(t, "input_required", result["resultType"])
+	request := result["inputRequests"].(map[string]any)[turnInputKey].(map[string]any)
+	assert.Equal(t, "elicitation/create", request["method"])
+	params := request["params"].(map[string]any)
+	assert.Equal(t, "form", params["mode"])
+	assert.Equal(t, []any{"staging", "production"}, params["requestedSchema"].(map[string]any)["properties"].(map[string]any)["q1"].(map[string]any)["enum"])
+	assert.Empty(t, methodCalls(ctrl, "SendStreamingMessage"), "nothing is sent before the person answers")
+
+	retry := formElicitation()
+	retry["requestState"] = result["requestState"]
+	retry["inputResponses"] = map[string]any{turnInputKey: map[string]any{"action": "accept", "content": map[string]any{"q1": "staging"}}}
+	response = rawCall(t, ctx, srv, toolCall(ToolSendSessionMessage, arguments, retry))
+	require.Nil(t, response["error"], response)
+	text := resultText(t, response)
+	assert.Contains(t, text, `"resumed":true`)
+	assert.Contains(t, text, `"id":"task-q"`)
+	sends := methodCalls(ctrl, "SendStreamingMessage")
+	require.Len(t, sends, 1)
+	msg := sends[0].(*a2apb.SendMessageRequest).GetMessage()
+	assert.Equal(t, "task-q", msg.GetTaskId())
+	assert.Equal(t, map[string]any{"type": "ask_user_response", "id": "ask-1", "answers": []any{map[string]any{"answer": []any{"staging"}}}}, msg.GetMetadata().AsMap()[hitlURI])
+}
+
+func TestSendSessionMessageSendsNothingWhenThePersonDeclines(t *testing.T) {
+	for _, action := range []string{"decline", "cancel"} {
+		t.Run(action, func(t *testing.T) {
+			svc, ctrl := newSessionService(t)
+			srv := NewMCPServer(svc, "test")
+			ctx := idtoken.ContextWith(t.Context(), callerToken)
+			arguments := map[string]any{"sessionId": pausedSession(t, ctrl)}
+
+			result := rawCall(t, ctx, srv, toolCall(ToolSendSessionMessage, arguments, formElicitation()))["result"].(map[string]any)
+			retry := formElicitation()
+			retry["requestState"] = result["requestState"]
+			retry["inputResponses"] = map[string]any{turnInputKey: map[string]any{"action": action}}
+			response := rawCall(t, ctx, srv, toolCall(ToolSendSessionMessage, arguments, retry))
+			assert.Equal(t, true, response["result"].(map[string]any)["isError"], response)
+			assert.Contains(t, resultText(t, response), "nothing was sent")
+			assert.Empty(t, methodCalls(ctrl, "SendStreamingMessage"))
+		})
+	}
+}
+
+func TestSendSessionMessageWithoutFormElicitationIsRefused(t *testing.T) {
+	svc, ctrl := newSessionService(t)
+	srv := NewMCPServer(svc, "test")
+	ctx := idtoken.ContextWith(t.Context(), callerToken)
+	arguments := map[string]any{"sessionId": pausedSession(t, ctrl)}
+
+	for name, extra := range map[string]map[string]any{"no elicitation": modernMeta(false), "url only": modernMeta(true)} {
+		response := rawCall(t, ctx, srv, toolCall(ToolSendSessionMessage, arguments, extra))
+		assert.Equal(t, true, response["result"].(map[string]any)["isError"], name)
+		assert.Contains(t, resultText(t, response), "form elicitation", name)
+	}
+	assert.Empty(t, methodCalls(ctrl, "SendStreamingMessage"))
+}
+
+// methodCalls are the requests of the calls of method the fake served.
+func methodCalls(ctrl *kagenttest.Controller, method string) []any {
+	var out []any
+	for _, call := range ctrl.Calls() {
+		if call.Method == method {
+			out = append(out, call.Request)
+		}
+	}
+	return out
 }

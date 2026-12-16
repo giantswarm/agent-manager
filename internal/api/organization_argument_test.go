@@ -43,9 +43,9 @@ func ownModel() *unstructured.Unstructured {
 func TestAnOrganizationIsResolvedFromItsOrganization(t *testing.T) {
 	const (
 		notFound   = "not_found: organization payments not found; list_organizations lists yours"
-		disabled   = "conflict: the Agent Platform is not enabled for organization payments (its Organization's spec.capabilities.agentPlatform.enabled is not true); nothing was written"
-		notReady   = "conflict: organization payments is not ready yet: agent-platform-operator has not reported its namespace (the agentPlatform entry of status.namespaces); nothing was written, try again shortly"
-		otherLabel = notReady
+		disabled   = "conflict: the Agent Platform is not enabled for organization payments (its Organization's spec.capabilities.agentPlatform.enabled is not true); nothing was read or written"
+		notReady   = "conflict: organization payments is not ready yet: agent-platform-operator has not reported its namespace (the agentPlatform entry of status.namespaces); nothing was read or written, try again shortly"
+		otherLabel = "conflict: organization payments is not ready yet: its namespace " + billingNS + " does not exist yet or does not carry the organization's labels; nothing was read or written, try again shortly"
 	)
 	reporting := func(ns string) *unstructured.Unstructured {
 		u := organization("payments", nil)
