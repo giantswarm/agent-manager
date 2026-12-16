@@ -57,7 +57,12 @@ Commit-mode validation checks the sources of the release's file in Git. Any refu
 evidence and the Secret unchanged. An unlisted private source that passes every
 check is **pending**: the request is refused with `source_pending` (a conflict)
 and writes nothing, because the runtime credential covers configured
-repositories only. A private source is admitted only on the API server's
+repositories only. A configured source is pending too while the runtime
+credential is not yet published in the namespace but the issuer serves it
+(it publishes within a minute): the check only reads the Secret, in previews
+as in writes, and the request is refused with `source_pending` to be repeated
+then. A namespace the issuer does not serve is refused as unsupported. A
+private source is admitted only on the API server's
 dry-run answer for the Agent that names it: where the caller's RBAC leaves the
 Agent to Flux, a request with a private source is refused. Pending evidence
 and the shared credential come last: in apply mode after the API server's dry

@@ -118,8 +118,7 @@ func TestPrivateSourcePreflightRefusalMatrix(t *testing.T) {
 				noPersistentWrites(t, f.typed.Actions())
 				assert.Empty(t, remote.PullRequests())
 				assert.Equal(t, beforeGit, remote.Files(orgRepo, "main"))
-				_, err = f.typed.CoreV1().Secrets(orgNS).Get(ctx, sharedCredentialName, metav1.GetOptions{})
-				assert.True(t, apierrors.IsNotFound(err), "no credential is published")
+				credentialUnchanged(t, f)
 				if c.pending {
 					require.Len(t, store.records, 1, "the validation of a pending source is recorded")
 					assert.True(t, store.records[0].Pending())
@@ -432,8 +431,7 @@ func TestPrivateSourceEvidenceFailureRefusesTheWrite(t *testing.T) {
 				noPersistentWrites(t, f.dyn.Actions())
 				assert.Empty(t, remote.PullRequests())
 				assert.Equal(t, beforeGit, remote.Files(orgRepo, "main"))
-				_, err = f.typed.CoreV1().Secrets(orgNS).Get(ctx, sharedCredentialName, metav1.GetOptions{})
-				assert.True(t, apierrors.IsNotFound(err), "no credential is published")
+				credentialUnchanged(t, f)
 			})
 		}
 	}
@@ -569,8 +567,7 @@ func TestPrivateSourceUpdateRefusalMatrix(t *testing.T) {
 				if !strings.Contains(c.says, "runtime skills GitHub App") {
 					assert.NotContains(t, err.Error(), "runtime skills GitHub App", "the runtime App can read the source here")
 				}
-				_, serr := f.typed.CoreV1().Secrets(orgNS).Get(ctx, sharedCredentialName, metav1.GetOptions{})
-				assert.True(t, apierrors.IsNotFound(serr), "no credential is published")
+				credentialUnchanged(t, f)
 				noPersistentWrites(t, f.dyn.Actions())
 				noPersistentWrites(t, f.typed.Actions())
 				assert.Empty(t, remote.PullRequests())
@@ -710,8 +707,7 @@ func TestPrivateSourceCommitPlanRefusalWritesNothing(t *testing.T) {
 				assert.NotErrorIs(t, err, ErrSourcePending)
 				assert.Contains(t, err.Error(), "commit mode opens the pull request only for a change the cluster accepts", "refused by the plan's dry run")
 				assert.Empty(t, store.records, "no proposal is recorded")
-				_, err = f.typed.CoreV1().Secrets(orgNS).Get(ctx, sharedCredentialName, metav1.GetOptions{})
-				assert.True(t, apierrors.IsNotFound(err), "no credential is published")
+				credentialUnchanged(t, f)
 				assert.Empty(t, remote.PullRequests())
 				assert.Equal(t, beforeGit, remote.Files(orgRepo, "main"))
 			})
@@ -763,8 +759,7 @@ func TestPrivateSourceReleaseAdmissionRefusalWritesNothing(t *testing.T) {
 					assert.Contains(t, err.Error(), "dry-run "+operation+" HelmRelease", "refused by the release's dry run")
 					assert.NotErrorIs(t, err, ErrSourcePending)
 					assert.Empty(t, store.records, "no proposal is recorded")
-					_, err = f.typed.CoreV1().Secrets(orgNS).Get(ctx, sharedCredentialName, metav1.GetOptions{})
-					assert.True(t, apierrors.IsNotFound(err), "no credential is published")
+					credentialUnchanged(t, f)
 					noPersistentWrites(t, f.dyn.Actions())
 					if operation == "update" {
 						live, err := f.dyn.Resource(hrGVR).Namespace(orgNS).Get(ctx, "existing", metav1.GetOptions{})
@@ -799,8 +794,7 @@ func TestPrivateSourceOpenPullRequestRefusalWritesNothing(t *testing.T) {
 			require.Error(t, err)
 			assert.NotErrorIs(t, err, ErrSourcePending)
 			assert.Empty(t, store.records, "no proposal is recorded")
-			_, err = f.typed.CoreV1().Secrets(orgNS).Get(ctx, sharedCredentialName, metav1.GetOptions{})
-			assert.True(t, apierrors.IsNotFound(err), "no credential is published")
+			credentialUnchanged(t, f)
 			assert.Len(t, remote.PullRequests(), 1, "no other pull request")
 			assert.Equal(t, beforeGit, remote.Files(orgRepo, "main"))
 			assert.Equal(t, beforeHead, remote.Files(orgRepo, head))
@@ -822,8 +816,7 @@ func TestPrivateSourceChartSourceRefusalWritesNothing(t *testing.T) {
 	require.ErrorIs(t, err, ErrForbidden)
 	assert.Contains(t, err.Error(), "OCIRepository")
 	assert.Empty(t, store.records)
-	_, err = f.typed.CoreV1().Secrets(orgNS).Get(ctx, sharedCredentialName, metav1.GetOptions{})
-	assert.True(t, apierrors.IsNotFound(err), "no credential is published")
+	credentialUnchanged(t, f)
 	noPersistentWrites(t, f.dyn.Actions())
 }
 
@@ -858,8 +851,7 @@ func TestPrivateSourceMismatchedChartSourceWritesNothing(t *testing.T) {
 			_, err = f.dyn.Resource(hrGVR).Namespace(orgNS).Get(ctx, "new-agent", metav1.GetOptions{})
 			assert.True(t, apierrors.IsNotFound(err), "no release")
 			assert.Empty(t, store.records)
-			_, err = f.typed.CoreV1().Secrets(orgNS).Get(ctx, sharedCredentialName, metav1.GetOptions{})
-			assert.True(t, apierrors.IsNotFound(err), "no credential is published")
+			credentialUnchanged(t, f)
 
 			public := createSpec(ModeApply, Skills{{Name: "public", Git: &GitSkill{URL: publicSource, Commit: tagHead}}})
 			_, err = f.svc.Create(ctx, public)
@@ -885,8 +877,7 @@ func TestPrivateSourceMismatchedChartSourceWritesNothing(t *testing.T) {
 			require.NoError(t, err)
 			assert.Equal(t, before.GetResourceVersion(), after.GetResourceVersion(), "the release is unchanged")
 			assert.Empty(t, store.records)
-			_, err = f.typed.CoreV1().Secrets(orgNS).Get(ctx, sharedCredentialName, metav1.GetOptions{})
-			assert.True(t, apierrors.IsNotFound(err), "no credential is published")
+			credentialUnchanged(t, f)
 		})
 	}
 }
@@ -964,6 +955,64 @@ func TestPrivateSourceRefusesACredentialInAnS3Endpoint(t *testing.T) {
 			assert.Empty(t, remote.PullRequests())
 			assert.Equal(t, beforeGit, remote.Files(orgRepo, "main"))
 		})
+	}
+}
+
+// A configured source whose runtime credential the issuer has yet to publish
+// in the namespace (provisionable: the issuer serves it) is pending, not
+// inaccessible: in previews and writes, create and update, both modes, the
+// request is refused as source_pending, the check publishes nothing, and a
+// write records the pending validation only.
+func TestPrivateSourceUnpublishedCredentialIsPending(t *testing.T) {
+	for _, mode := range []string{ModeApply, ModeCommit} {
+		for _, operation := range []string{"create", "update"} {
+			for _, preview := range []bool{true, false} {
+				t.Run(fmt.Sprintf("%s/%s/preview=%v", mode, operation, preview), func(t *testing.T) {
+					f, remote, ctx, _, store := preflightFixture(t, mode)
+					private := Skills{{Name: "private", Git: &GitSkill{URL: skillsRepo, Commit: tagHead}}}
+					if operation == "update" {
+						values := BuildValues(Spec{Name: "existing", ModelConfig: "own", Toolset: []string{"preset:read-only"}}, f.svc.cfg.Compose)
+						seedSharedAgent(t, f, remote, mode, values)
+					}
+					require.NoError(t, f.typed.CoreV1().Secrets(orgNS).Delete(ctx, sharedCredentialName, metav1.DeleteOptions{}))
+					f.publishedCredential = nil
+					beforeGit := remote.Files(orgRepo, "main")
+					f.dyn.ClearActions()
+					f.typed.ClearActions()
+					var err error
+					if operation == "create" {
+						spec := createSpec(mode, private)
+						spec.DryRun = preview
+						_, err = f.svc.Create(ctx, spec)
+					} else {
+						_, err = f.svc.Update(ctx, Update{Location: In(orgNS), Name: "existing", Skills: &private, WriteOptions: WriteOptions{Mode: mode, DryRun: preview}})
+					}
+					require.ErrorIs(t, err, ErrSourcePending)
+					assert.Contains(t, err.Error(), "not published in the namespace yet")
+					noPersistentWrites(t, f.dyn.Actions())
+					noPersistentWrites(t, f.typed.Actions())
+					assert.Empty(t, remote.PullRequests())
+					assert.Equal(t, beforeGit, remote.Files(orgRepo, "main"))
+					credentialUnchanged(t, f)
+					if preview {
+						assert.Empty(t, store.records, "a preview stores nothing")
+						return
+					}
+					require.Len(t, store.records, 1)
+					assert.True(t, store.records[0].Pending())
+					assert.Empty(t, sourceevidence.Projection(store.records[0]).Sources, "a pending source adds no admission scope")
+
+					// Once the issuer has published it, the same request passes.
+					require.NoError(t, f.svc.cfg.SharedSkillsSecret.Refresh(ctx))
+					if operation == "create" {
+						_, err = f.svc.Create(ctx, createSpec(mode, private))
+					} else {
+						_, err = f.svc.Update(ctx, Update{Location: In(orgNS), Name: "existing", Skills: &private, WriteOptions: WriteOptions{Mode: mode}})
+					}
+					require.NoError(t, err)
+				})
+			}
+		}
 	}
 }
 

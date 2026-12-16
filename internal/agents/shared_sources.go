@@ -51,6 +51,9 @@ type sourcePreflight struct {
 	agent     string
 	sources   []sourceevidence.Source
 	pendingAt []string
+	// unpublishedAt are configured sources whose runtime credential the
+	// issuer has yet to publish in the namespace: pending too.
+	unpublishedAt []string
 }
 
 // needsAdmission reports whether the proposal has a private source, shared or
@@ -77,14 +80,21 @@ func (p *sourcePreflight) privatePlugin(url, commit, path string) bool {
 // pendingError refuses a proposal with a pending source; nil for none.
 // recorded says whether its evidence was stored.
 func (p *sourcePreflight) pendingError(recorded bool) error {
-	if p == nil || len(p.pendingAt) == 0 {
+	if p == nil || len(p.pendingAt)+len(p.unpublishedAt) == 0 {
 		return nil
 	}
 	note := ""
 	if recorded {
 		note = " The validation is recorded."
 	}
-	return fmt.Errorf("%w: %w: %s passed the access checks, but the runtime skills credential does not cover it yet; nothing was written.%s Ask a platform admin to add the repository to the shared skills repositories", ErrConflict, ErrSourcePending, strings.Join(p.pendingAt, ", "), note)
+	var reasons []string
+	if len(p.pendingAt) > 0 {
+		reasons = append(reasons, fmt.Sprintf("%s passed the access checks, but the runtime skills credential does not cover it yet; ask a platform admin to add the repository to the shared skills repositories", strings.Join(p.pendingAt, ", ")))
+	}
+	if len(p.unpublishedAt) > 0 {
+		reasons = append(reasons, fmt.Sprintf("%s passed the access checks, but the runtime skills credential is not published in the namespace yet; agent-manager provisions it within a minute, call again then", strings.Join(p.unpublishedAt, ", ")))
+	}
+	return fmt.Errorf("%w: %w: %s; nothing was written.%s", ErrConflict, ErrSourcePending, strings.Join(reasons, "; "), note)
 }
 
 // privateSource is an effective git source that needs a private grant.
@@ -129,6 +139,7 @@ func (s *Service) prepareSharedSources(ctx context.Context, st *site, values map
 		}
 	}
 	var private []privateSource
+	var sharedAt []string
 	public := map[string]bool{}
 	for _, kind := range []string{skillsValuesKey, pluginsValuesKey} {
 		list := effectiveArtifactSources(values, extra, kind)
@@ -185,6 +196,7 @@ func (s *Service) prepareSharedSources(ctx context.Context, st *site, values map
 				git["credentialRef"] = map[string]any{"name": cfg.SharedSkillsSecretName, "key": "token"}
 				evidence.CredentialRef, evidence.Access = cfg.SharedSkillsSecretName, sourceevidence.AccessShared
 				private = append(private, candidate)
+				sharedAt = append(sharedAt, at)
 			case s.cfg.SharedSkillsPublic == nil && s.cfg.SourceRuntime == nil:
 				return invalidf("%s source %q is outside the configured shared repositories and its public access cannot be checked", kind, redactUserinfo(raw))
 			case s.cfg.SourceRuntime == nil:
@@ -204,12 +216,44 @@ func (s *Service) prepareSharedSources(ctx context.Context, st *site, values map
 	if err := s.requirePrivateSources(ctx, st, operation, name, release, private); err != nil {
 		return err
 	}
+	if err := s.checkSharedPublication(ctx, st, pre, sharedAt); err != nil {
+		return err
+	}
 	if len(extra) > 0 {
 		values["extraAgentSpec"] = extra
 	}
 	// The chart's global reference would also reach unlisted public sources.
 	delete(values, SkillsGitAuthValuesKey)
 	st.sources = pre
+	return nil
+}
+
+// checkSharedPublication marks the configured sources of pre pending when
+// the runtime credential they reference is provisionable but not published
+// in the namespace yet. It only reads (previews too): publication stays with
+// the issuer's refresh and, for a write, requireSharedCredential.
+// sharedAt names those entries.
+func (s *Service) checkSharedPublication(ctx context.Context, st *site, pre *sourcePreflight, sharedAt []string) error {
+	if s.cfg.SharedSkillsSecret == nil || len(sharedAt) == 0 {
+		return nil
+	}
+	published, err := s.cfg.SharedSkillsSecret.Published(ctx, st.ns())
+	switch {
+	case errors.Is(err, skills.ErrSharedSecretNotProvisioned):
+		return fmt.Errorf("%w: the shared skills credential is not provisioned in %s, so its configured sources cannot be fetched there; nothing was written", ErrUnsupported, st.ns())
+	case err != nil:
+		return fmt.Errorf("%w: whether the shared skills credential is published in %s could not be read; nothing was written, try again shortly: %v", skillmanager.ErrUnavailable, st.ns(), err)
+	case published:
+		return nil
+	}
+	for i := range pre.sources {
+		src := &pre.sources[i]
+		if src.Access != sourceevidence.AccessShared {
+			continue
+		}
+		src.Access, src.CredentialRef = sourceevidence.AccessPending, ""
+	}
+	pre.unpublishedAt = sharedAt
 	return nil
 }
 

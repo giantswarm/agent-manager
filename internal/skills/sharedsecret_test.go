@@ -80,6 +80,31 @@ func TestSharedSecretReportsFailures(t *testing.T) {
 	require.NoError(t, none.Refresh(context.Background()))
 }
 
+// Published only reads: a served namespace without the credential is
+// provisionable (false), one the issuer does not serve is refused, and
+// nothing is minted or written either way.
+func TestSharedSecretPublishedOnlyReads(t *testing.T) {
+	ctx := context.Background()
+	kube := fake.NewClientset()
+	tokens := &fakeScoped{fakeTokens: fakeTokens{token: "ghs_1", expires: time.Now().Add(time.Hour)}, repos: []string{"claude-code"}}
+	s := NewSharedSecret(tokens, kube, sharedName, 1, func(context.Context) ([]string, error) { return []string{"agents-a"}, nil }, nil)
+
+	published, err := s.Published(ctx, "agents-a")
+	require.NoError(t, err)
+	assert.False(t, published, "provisionable, not published yet")
+	_, err = s.Published(ctx, "agents-z")
+	require.ErrorIs(t, err, ErrSharedSecretNotProvisioned)
+	for _, a := range kube.Actions() {
+		assert.Equal(t, "get", a.GetVerb(), "Published only reads")
+	}
+	assert.Empty(t, s.Status().Namespaces, "no refresh ran")
+
+	require.NoError(t, s.Refresh(ctx))
+	published, err = s.Published(ctx, "agents-a")
+	require.NoError(t, err)
+	assert.True(t, published)
+}
+
 func TestTokenOfReadsTheBasicForm(t *testing.T) {
 	assert.Equal(t, "ghs_x", tokenOf(basic("ghs_x")))
 	assert.Empty(t, tokenOf([]byte("not base64!")))

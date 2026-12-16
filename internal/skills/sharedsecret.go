@@ -334,6 +334,33 @@ func (s *SharedSecret) Status() BootSecretStatus {
 	return out
 }
 
+// ErrSharedSecretNotProvisioned marks a namespace the shared credential is
+// not published to: no refresh will provision it there.
+var ErrSharedSecretNotProvisioned = errors.New("the shared skills credential is not provisioned in this namespace")
+
+// Published reports, reading only, whether the credential holds a token in
+// ns. A namespace without one that the issuer serves answers false: the
+// credential is provisionable and appears with the next refresh. One the
+// issuer does not serve is ErrSharedSecretNotProvisioned. A published token
+// that is stale is still published: EnsureReady replaces it at write time.
+func (s *SharedSecret) Published(ctx context.Context, ns string) (bool, error) {
+	secret, err := s.kube.CoreV1().Secrets(ns).Get(ctx, s.name, metav1.GetOptions{})
+	switch {
+	case err == nil && tokenOf(secret.Data[BootSecretKey]) != "":
+		return true, nil
+	case err != nil && !apierrors.IsNotFound(err):
+		return false, fmt.Errorf("read shared skills Secret in %s: %w", ns, err)
+	}
+	namespaces, err := s.namespaces(ctx)
+	if err != nil {
+		return false, fmt.Errorf("list the organization namespaces: %w", err)
+	}
+	if !slices.Contains(namespaces, ns) {
+		return false, ErrSharedSecretNotProvisioned
+	}
+	return false, nil
+}
+
 // EnsureReady waits for the configured credential to be published in ns.
 // Call only after all request checks, and never for a dry run.
 func (s *SharedSecret) EnsureReady(ctx context.Context, ns string) error {

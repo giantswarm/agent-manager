@@ -9,6 +9,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	ktesting "k8s.io/client-go/testing"
@@ -39,6 +40,25 @@ func sharedSourcesFixture(t *testing.T, f *fixture) {
 	f.svc.cfg.SharedSkillsPublic = publicSources{publicSource: true}
 	f.svc.cfg.SharedSkillsSecret = skills.NewSharedSecret(sharedRequestTokens{token: "shared-test-token", repositories: []string{"agent-skills"}}, f.typed, sharedCredentialName, 1,
 		func(context.Context) ([]string, error) { return []string{orgNS}, nil }, nil)
+	// The issuer has published the credential, as its refresh loop does at
+	// startup; a namespace without it yet answers pending.
+	require.NoError(t, f.svc.cfg.SharedSkillsSecret.Refresh(context.Background()))
+	secret, err := f.typed.CoreV1().Secrets(orgNS).Get(context.Background(), sharedCredentialName, metav1.GetOptions{})
+	require.NoError(t, err)
+	f.publishedCredential = secret.Data
+}
+
+// credentialUnchanged asserts that the shared credential Secret is as
+// sharedSourcesFixture published it: nothing was issued or published since.
+func credentialUnchanged(t *testing.T, f *fixture) {
+	t.Helper()
+	secret, err := f.typed.CoreV1().Secrets(orgNS).Get(context.Background(), sharedCredentialName, metav1.GetOptions{})
+	if f.publishedCredential == nil {
+		assert.True(t, apierrors.IsNotFound(err), "no credential is published")
+		return
+	}
+	require.NoError(t, err)
+	assert.Equal(t, f.publishedCredential, secret.Data, "no credential is published")
 }
 
 type sharedRequestTokens struct {
