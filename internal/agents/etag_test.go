@@ -11,6 +11,7 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
 	apitypes "k8s.io/apimachinery/pkg/types"
+	dynamicfake "k8s.io/client-go/dynamic/fake"
 	k8stesting "k8s.io/client-go/testing"
 )
 
@@ -32,6 +33,29 @@ func (a *approvalFixture) bumpGenerationOnSpecWrites() {
 		}
 		return false, nil, nil
 	})
+}
+
+// anotherWriterSaves is another writer's save of the release name: a new
+// description, and the generation the API server gives it.
+func anotherWriterSaves(t *testing.T, dyn *dynamicfake.FakeDynamicClient, name string) {
+	t.Helper()
+	cur, err := dyn.Tracker().Get(hrGVR, "kagent", name)
+	require.NoError(t, err)
+	other := cur.(*unstructured.Unstructured).DeepCopy()
+	require.NoError(t, unstructured.SetNestedField(other.Object, "another writer's", "spec", "values", "agent", "description"))
+	other.SetGeneration(other.GetGeneration() + 1)
+	require.NoError(t, dyn.Tracker().Update(hrGVR, other, "kagent"))
+}
+
+// assertAnswersRelease asserts that the agent a write answers describes hr
+// alone: its generation, its values and its etag.
+func assertAnswersRelease(t *testing.T, hr *unstructured.Unstructured, got Agent) {
+	t.Helper()
+	want, _, _ := unstructured.NestedString(hr.Object, "spec", "values", "agent", "description")
+	gotDesc, _, _ := unstructured.NestedString(got.Values, "agent", "description")
+	assert.Equal(t, hr.GetGeneration(), got.Generation, "generation")
+	assert.Equal(t, want, gotDesc, "values")
+	assert.Equal(t, toolkitk8s.ETag(hr), got.ETag, "etag")
 }
 
 // staleETag is the etag the release had one generation ago.
@@ -200,32 +224,60 @@ func TestSetApprovalReturnsTheETagOfItsOwnWrite(t *testing.T) {
 		}
 		return false, nil, nil
 	})
-	moved := false
-	otherWriter := func(k8stesting.Action) (bool, runtime.Object, error) {
-		if written != nil && !moved {
-			moved = true
-			cur, err := a.dyn.Tracker().Get(hrGVR, "kagent", "alert-review")
-			require.NoError(t, err)
-			other := cur.(*unstructured.Unstructured).DeepCopy()
-			require.NoError(t, unstructured.SetNestedSlice(other.Object, []any{map[string]any{"server:github": "Block"}}, "spec", "values", ToolsValuesKey))
-			other.SetGeneration(other.GetGeneration() + 1)
-			require.NoError(t, a.dyn.Tracker().Update(hrGVR, other, "kagent"))
-		}
-		return false, nil, nil
-	}
-	a.dyn.PrependReactor("get", "helmreleases", otherWriter)
-	a.dyn.PrependReactor("list", "helmreleases", otherWriter)
+	moved := moveAfterRead(t, a.dyn, "alert-review", func() bool { return written != nil })
 
 	res, err := a.svc.SetApproval(dana(t), SetApproval{Name: "alert-review", Settings: map[string]string{"server:github": "Ask"}})
 	require.NoError(t, err)
-	require.True(t, moved, "the other writer saved after this write")
+	require.True(t, *moved, "the other writer saved after this write")
 	assert.Equal(t, toolkitk8s.ETag(written), res.Agent.ETag, "the etag of the release this save wrote")
 	assert.NotEqual(t, toolkitk8s.ETag(a.liveRelease(t)), res.Agent.ETag)
 }
 
-// An update in mode commit writes nothing live: the etag it answers is the
-// one of the release it checked, even when Flux applies another change
-// before its read of the agent.
+// moveAfterRead makes another writer save the release name once, at the
+// first read of the Agent object after the release was read and ready()
+// holds: after the write checked the release, before its answer is built.
+func moveAfterRead(t *testing.T, dyn *dynamicfake.FakeDynamicClient, name string, ready func() bool) *bool {
+	t.Helper()
+	releaseRead, moved := false, false
+	dyn.PrependReactor("get", "helmreleases", func(k8stesting.Action) (bool, runtime.Object, error) {
+		releaseRead = true
+		return false, nil, nil
+	})
+	dyn.PrependReactor("get", "agents", func(k8stesting.Action) (bool, runtime.Object, error) {
+		if releaseRead && !moved && ready() {
+			moved = true
+			anotherWriterSaves(t, dyn, name)
+		}
+		return false, nil, nil
+	})
+	return &moved
+}
+
+// Another writer's save after update_agent's write leaves the answer the
+// release this save wrote: its generation, its values and its etag.
+func TestAnUpdateAnswersTheReleaseItWrote(t *testing.T) {
+	a := newApprovalFixture(t, nil)
+	var written *unstructured.Unstructured
+	a.dyn.PrependReactor("update", "helmreleases", func(act k8stesting.Action) (bool, runtime.Object, error) {
+		if act.GetSubresource() == "" && written == nil {
+			obj := act.(k8stesting.UpdateAction).GetObject().(*unstructured.Unstructured)
+			obj.SetGeneration(obj.GetGeneration() + 1)
+			written = obj.DeepCopy()
+		}
+		return false, nil, nil
+	})
+	moved := moveAfterRead(t, a.dyn, "alert-review", func() bool { return written != nil })
+
+	res, err := a.svc.UpdateAs(dana(t), "update_agent", Update{Name: "alert-review", Description: new("fresh"), ETag: toolkitk8s.ETag(a.liveRelease(t))})
+	require.NoError(t, err)
+	require.True(t, *moved, "another writer saved after this write")
+	assertAnswersRelease(t, written, res.Agent)
+	assert.NotEqual(t, toolkitk8s.ETag(a.liveRelease(t)), res.Agent.ETag)
+}
+
+// An update in mode commit writes nothing live: the agent it answers is the
+// release it checked, even when Flux applies another change before its read
+// of the agent.
 func TestACommitUpdateReturnsTheETagItChecked(t *testing.T) {
 	f, fake, ctx := gitOpsFixture(t, true)
 	hr, err := f.dyn.Resource(hrGVR).Namespace("kagent").Get(ctx, "gitops", metav1.GetOptions{})
@@ -233,80 +285,69 @@ func TestACommitUpdateReturnsTheETagItChecked(t *testing.T) {
 	hr.SetUID("uid-gitops")
 	hr.SetGeneration(3)
 	require.NoError(t, f.dyn.Tracker().Update(hrGVR, hr, "kagent"))
-	checked := toolkitk8s.ETag(hr)
-	moved := false
-	f.dyn.PrependReactor("get", "helmreleases", func(k8stesting.Action) (bool, runtime.Object, error) {
-		if len(fake.PullRequests()) > 0 && !moved {
-			moved = true
-			cur, err := f.dyn.Tracker().Get(hrGVR, "kagent", "gitops")
-			require.NoError(t, err)
-			other := cur.(*unstructured.Unstructured).DeepCopy()
-			other.SetGeneration(other.GetGeneration() + 1)
-			require.NoError(t, f.dyn.Tracker().Update(hrGVR, other, "kagent"))
-		}
-		return false, nil, nil
-	})
+	checked := hr.DeepCopy()
+	moved := moveAfterRead(t, f.dyn, "gitops", func() bool { return len(fake.PullRequests()) > 0 })
 
-	res, err := f.svc.Update(ctx, Update{Name: "gitops", Description: str("reviews"), ETag: checked, WriteOptions: WriteOptions{Mode: ModeCommit}})
+	res, err := f.svc.Update(ctx, Update{Name: "gitops", Description: str("reviews"), ETag: toolkitk8s.ETag(checked), WriteOptions: WriteOptions{Mode: ModeCommit}})
 	require.NoError(t, err)
 	require.NotEmpty(t, res.Commit.PullRequest)
-	require.True(t, moved, "Flux applied another change after the pull request opened")
-	assert.Equal(t, checked, res.Agent.ETag)
+	require.True(t, *moved, "Flux applied another change after the pull request opened")
+	assertAnswersRelease(t, checked, res.Agent)
 }
 
-// A dry run answers the etag of the release its preview was computed from,
-// even when another writer saves before its read of the agent, so applying
-// the preview with it is refused.
+// A dry run answers the release its preview was computed from, even when
+// another writer saves before its read of the agent, so applying the preview
+// with its etag is refused.
 func TestADryRunReturnsTheETagItPreviewed(t *testing.T) {
 	a := newApprovalFixture(t, nil)
-	checked := toolkitk8s.ETag(a.liveRelease(t))
-	reads, moved := 0, false
-	a.dyn.PrependReactor("get", "helmreleases", func(k8stesting.Action) (bool, runtime.Object, error) {
-		reads++
-		if reads == 2 && !moved {
-			moved = true
-			cur, err := a.dyn.Tracker().Get(hrGVR, "kagent", "alert-review")
-			require.NoError(t, err)
-			other := cur.(*unstructured.Unstructured).DeepCopy()
-			other.SetGeneration(other.GetGeneration() + 1)
-			require.NoError(t, a.dyn.Tracker().Update(hrGVR, other, "kagent"))
-		}
-		return false, nil, nil
-	})
+	checked := a.liveRelease(t)
+	moved := moveAfterRead(t, a.dyn, "alert-review", func() bool { return true })
 
-	res, err := a.svc.UpdateAs(dana(t), "update_agent", Update{Name: "alert-review", Description: new("preview"), ETag: checked, WriteOptions: WriteOptions{DryRun: true}})
+	res, err := a.svc.UpdateAs(dana(t), "update_agent", Update{Name: "alert-review", Description: new("preview"), ETag: toolkitk8s.ETag(checked), WriteOptions: WriteOptions{DryRun: true}})
 	require.NoError(t, err)
-	require.True(t, moved, "another writer saved after the preview's read")
-	assert.Equal(t, checked, res.Agent.ETag)
+	require.True(t, *moved, "another writer saved after the preview's read")
+	assertAnswersRelease(t, checked, res.Agent)
 
 	_, err = a.svc.UpdateAs(dana(t), "update_agent", Update{Name: "alert-review", Description: new("preview"), ETag: res.Agent.ETag})
 	require.ErrorIs(t, err, ErrConflict)
 }
 
-// A save that changes nothing writes nothing: its answer keeps the etag it
+// A save that changes nothing writes nothing: its answer is the release it
 // checked, even when another writer saves before its read of the agent.
 func TestAnUnchangedSaveReturnsTheETagItChecked(t *testing.T) {
 	a := newApprovalFixture(t, nil)
-	checked := toolkitk8s.ETag(a.liveRelease(t))
-	reads, moved := 0, false
-	a.dyn.PrependReactor("get", "helmreleases", func(k8stesting.Action) (bool, runtime.Object, error) {
-		reads++
-		if reads == 2 && !moved {
-			moved = true
-			cur, err := a.dyn.Tracker().Get(hrGVR, "kagent", "alert-review")
-			require.NoError(t, err)
-			other := cur.(*unstructured.Unstructured).DeepCopy()
-			other.SetGeneration(other.GetGeneration() + 1)
-			require.NoError(t, a.dyn.Tracker().Update(hrGVR, other, "kagent"))
-		}
-		return false, nil, nil
-	})
+	checked := a.liveRelease(t)
+	moved := moveAfterRead(t, a.dyn, "alert-review", func() bool { return true })
 
-	res, err := a.svc.UpdateAs(dana(t), "update_agent", Update{Name: "alert-review", ETag: checked})
+	res, err := a.svc.UpdateAs(dana(t), "update_agent", Update{Name: "alert-review", ETag: toolkitk8s.ETag(checked)})
 	require.NoError(t, err)
 	require.Empty(t, res.Changed)
-	require.True(t, moved, "another writer saved after the save's read")
-	assert.Equal(t, checked, res.Agent.ETag)
+	require.True(t, *moved, "another writer saved after the save's read")
+	assertAnswersRelease(t, checked, res.Agent)
+}
+
+// A stale etag in mode commit is the conflict that sends the caller back to
+// get_agent, even when the release's file in git is out of reach, and no
+// pull request is opened.
+func TestAStaleETagInCommitModeIsAConflictBeforeGitIsRead(t *testing.T) {
+	f, fake, ctx := gitOpsFixture(t, true)
+	// A GitOps release defined outside agent-manager's directory: its file
+	// is not one a commit can rewrite (TestCommitUpdateRewritesTheReleaseFile).
+	flux := map[string]any{KustomizationNameLabel: "agents", KustomizationNamespaceLabel: "flux-system"}
+	hr := helmRelease("kagent", "handmade", map[string]any{"agent": map[string]any{"name": "handmade"}}, true, flux)
+	hr.SetUID("uid-handmade")
+	hr.SetGeneration(3)
+	mustCreate(t, f, hrGVR, hr)
+	listIn(t, f, "flux-system", "agents", releaseID("kagent", "handmade"))
+
+	_, err := f.svc.Update(ctx, Update{Name: "handmade", Description: str("x"), WriteOptions: WriteOptions{Mode: ModeCommit}})
+	require.ErrorIs(t, err, ErrConflict)
+	require.Contains(t, err.Error(), "not in agent-manager's directory", "without an etag the file is the refusal")
+
+	_, err = f.svc.Update(ctx, Update{Name: "handmade", Description: str("x"), ETag: staleETag(hr), WriteOptions: WriteOptions{Mode: ModeCommit}})
+	require.ErrorIs(t, err, ErrConflict)
+	assert.Contains(t, err.Error(), "read it again with get_agent")
+	assert.Empty(t, fake.PullRequests())
 }
 
 // A setting for an entry another writer removed after the read is a
