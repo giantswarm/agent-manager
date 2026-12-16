@@ -189,6 +189,10 @@ paths:
           in: query
           description: Report every agent in full, system prompt and HelmRelease values included
           schema: { type: boolean }
+        - name: readOnly
+          in: query
+          description: Only read; do not send an agent's pending approval-grant session sync again, which a listing otherwise does
+          schema: { type: boolean }
         - $ref: "#/components/parameters/tagsQuery"
       responses:
         "200":

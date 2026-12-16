@@ -225,9 +225,10 @@ Secret. Commits, over MCP and REST, use the configured RFC 8693 manager App gran
   `set_agent_approval` in mode commit start from `spec.values` of the agent's file, so
   a change that is merged and that Flux has not applied yet stays (see "Write modes"
   in the README). They keep what the file sets besides `spec.values` (other spec
-  fields, labels and annotations), as mode apply keeps the live release's. A head
-  cut from the base must still hold the values that the write read: a change of
-  them merged in between refuses the write (`conflict`), and nothing is committed.
+  fields, labels and annotations, a `spec.chart` without a `spec.chartRef`), as
+  mode apply keeps the live release's. A head cut from the base must still hold
+  the release file that the write read: a change of it merged in between refuses
+  the write (`conflict`), and nothing is committed.
   With `newPullRequest`, `update_agent` is refused (`conflict`) while a pull
   request of the agent is open, instead of adding to it. A file that holds a second release of another namespace is refused
   by these writes and by `delete_agent` in mode commit, which would remove it, only for

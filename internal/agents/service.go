@@ -606,6 +606,17 @@ func wrapKube(err error, what string) error {
 // read the Flux objects gets the Agent objects alone, each with
 // ReleaseWithheld set.
 func (s *Service) List(ctx context.Context, loc Location, filter tags.Filter) ([]Agent, error) {
+	return s.list(ctx, loc, filter, true)
+}
+
+// ListReadOnly is List without sending a pending session sync of the
+// agents' grants again: it only reads, for a preview that must write
+// nothing.
+func (s *Service) ListReadOnly(ctx context.Context, loc Location, filter tags.Filter) ([]Agent, error) {
+	return s.list(ctx, loc, filter, false)
+}
+
+func (s *Service) list(ctx context.Context, loc Location, filter tags.Filter, resendPendingSessionSync bool) ([]Agent, error) {
 	st, err := s.site(ctx, loc)
 	if err != nil {
 		return nil, err
@@ -689,7 +700,7 @@ func (s *Service) List(ctx context.Context, loc Location, filter tags.Filter) ([
 		}
 	}
 	def := s.defaultAgentAt(ctx, st)
-	s.attachGrants(ctx, st.ns(), out, true)
+	s.attachGrants(ctx, st.ns(), out, resendPendingSessionSync)
 	for i := range out {
 		s.markToolsetBound(&out[i])
 		s.effectiveDefaultToolchains(&out[i])
@@ -2274,6 +2285,14 @@ func (s *Service) update(ctx context.Context, st *site, upd Update) (*UpdateResu
 	if upd.Mode == ModeCommit {
 		if c, file, current, err = s.releaseInGit(ctx, st, hr, upd.WriteOptions); err != nil {
 			return nil, err
+		}
+		if st.compose.SharedSkillsHere && st.compose.SharedSkillsSecretName != "" && c.release != nil {
+			// The live release's valuesFrom is checked below; the file in
+			// git, which the write rewrites, may carry one Flux has not
+			// applied yet.
+			if refs, _, _ := unstructured.NestedSlice(c.release.Object, "spec", "valuesFrom"); len(refs) > 0 {
+				return nil, invalidf("shared skill sources cannot be checked under valuesFrom (%s in git sets it); put the effective sources in the agent values", file)
+			}
 		}
 	}
 	after, before, err := s.mergedValues(ctx, st, upd, hr, current)

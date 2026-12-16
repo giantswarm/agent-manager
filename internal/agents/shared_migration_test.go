@@ -163,25 +163,88 @@ func TestSharedMigrationRefusesAnOpenPullRequest(t *testing.T) {
 }
 
 // A change merged to the base after the write read the release's file and
-// before it commits is not overwritten: the write is refused.
+// before it commits is not overwritten, in its values or in another field
+// the write keeps: the write is refused.
 func TestSharedMigrationRefusesAChangeMergedMeanwhile(t *testing.T) {
+	for name, edit := range map[string]func(obj *unstructured.Unstructured){
+		"values": func(obj *unstructured.Unstructured) {
+			require.NoError(t, unstructured.SetNestedField(obj.Object, "merged meanwhile", "spec", "values", "agent", "description"))
+		},
+		"spec.interval": func(obj *unstructured.Unstructured) {
+			require.NoError(t, unstructured.SetNestedField(obj.Object, "30m", "spec", "interval"))
+		},
+		"a label": func(obj *unstructured.Unstructured) {
+			require.NoError(t, unstructured.SetNestedField(obj.Object, "on-call", "metadata", "labels", "team"))
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f, remote, ctx := organizationFixture(t)
+			sharedSourcesFixture(t, f)
+			mustCreate(t, f, ociGVR, ociRepository(orgNS, "2.x"))
+			seedSharedAgent(t, f, remote, ModeCommit, migrationValues(f))
+			file := orgContent + "/agent-manager/existing.yaml"
+			moving := &baseMovingForge{Remote: remote, object: commitBranch("update", orgNS, "existing"), change: func(base map[string][]byte) map[string][]byte {
+				obj := &unstructured.Unstructured{}
+				require.NoError(t, yaml.Unmarshal(base[file], &obj.Object))
+				edit(obj)
+				return map[string][]byte{file: []byte(ToYAML(obj))}
+			}}
+			f.svc.cfg.GitHub = func(string) (GitHubRemote, error) { return moving, nil }
+
+			_, err := f.svc.Update(ctx, Update{Location: In(orgNS), Name: "existing", NewPullRequest: true, WriteOptions: WriteOptions{Mode: ModeCommit}})
+			require.ErrorIs(t, err, ErrConflict)
+			assert.Contains(t, err.Error(), "changed on main")
+			assert.Empty(t, remote.PullRequests())
+			require.NotEmpty(t, moving.cut)
+			assert.Equal(t, remote.Files(orgRepo, "main"), remote.Files(orgRepo, moving.cut), "the cut head stays without a commit of the write; the merged change stays")
+		})
+	}
+}
+
+// A release file that selects its chart with spec.chart keeps it, and gets
+// no spec.chartRef: Flux takes exactly one of them.
+func TestSharedMigrationKeepsAChartSelector(t *testing.T) {
 	f, remote, ctx := organizationFixture(t)
 	sharedSourcesFixture(t, f)
 	mustCreate(t, f, ociGVR, ociRepository(orgNS, "2.x"))
-	values := migrationValues(f)
-	seedSharedAgent(t, f, remote, ModeCommit, values)
+	seedSharedAgent(t, f, remote, ModeCommit, migrationValues(f))
 	file := orgContent + "/agent-manager/existing.yaml"
-	merged := runtime.DeepCopyJSON(values)
-	merged["agent"].(map[string]any)["description"] = "merged meanwhile"
-	moving := &baseMovingForge{Remote: remote, object: commitBranch("update", orgNS, "existing"), change: func(map[string][]byte) map[string][]byte {
-		return map[string][]byte{file: []byte(ToYAML(helmRelease(orgNS, "existing", merged, true, map[string]any{KustomizationNameLabel: orgNS, KustomizationNamespaceLabel: "flux-giantswarm"})))}
-	}}
-	f.svc.cfg.GitHub = func(string) (GitHubRemote, error) { return moving, nil }
+	obj := &unstructured.Unstructured{}
+	require.NoError(t, yaml.Unmarshal(remote.Files(orgRepo, "main")[file], &obj.Object))
+	unstructured.RemoveNestedField(obj.Object, "spec", "chartRef")
+	chart := map[string]any{"spec": map[string]any{"chart": "agent", "version": "2.x", "sourceRef": map[string]any{"kind": "HelmRepository", "name": "agents"}}}
+	require.NoError(t, unstructured.SetNestedMap(obj.Object, chart, "spec", "chart"))
+	require.NoError(t, remote.Commit(ctx, orgRepo, "main", "a chart selector", map[string][]byte{file: []byte(ToYAML(obj))}))
 
 	_, err := f.svc.Update(ctx, Update{Location: In(orgNS), Name: "existing", NewPullRequest: true, WriteOptions: WriteOptions{Mode: ModeCommit}})
-	require.ErrorIs(t, err, ErrConflict)
-	assert.Contains(t, err.Error(), "changed on main")
+	require.NoError(t, err)
+	require.Len(t, remote.PullRequests(), 1)
+	written := &unstructured.Unstructured{}
+	require.NoError(t, yaml.Unmarshal(remote.Files(orgRepo, remote.PullRequests()[0].Head)[file], &written.Object))
+	got, _, _ := unstructured.NestedMap(written.Object, "spec", "chart")
+	assert.Equal(t, chart, got)
+	_, has, _ := unstructured.NestedFieldNoCopy(written.Object, "spec", "chartRef")
+	assert.False(t, has, "no second chart selector")
+}
+
+// A valuesFrom in the release's file, which Flux has not applied to the
+// live release yet, refuses the write before any pull request: its sources
+// cannot be checked.
+func TestSharedMigrationRefusesValuesFromInGit(t *testing.T) {
+	f, remote, ctx := organizationFixture(t)
+	sharedSourcesFixture(t, f)
+	mustCreate(t, f, ociGVR, ociRepository(orgNS, "2.x"))
+	seedSharedAgent(t, f, remote, ModeCommit, migrationValues(f))
+	file := orgContent + "/agent-manager/existing.yaml"
+	obj := &unstructured.Unstructured{}
+	require.NoError(t, yaml.Unmarshal(remote.Files(orgRepo, "main")[file], &obj.Object))
+	require.NoError(t, unstructured.SetNestedSlice(obj.Object, []any{map[string]any{"kind": "ConfigMap", "name": "plugins"}}, "spec", "valuesFrom"))
+	require.NoError(t, remote.Commit(ctx, orgRepo, "main", "values from a ConfigMap", map[string][]byte{file: []byte(ToYAML(obj))}))
+	before := remote.Files(orgRepo, "main")
+
+	_, err := f.svc.Update(ctx, Update{Location: In(orgNS), Name: "existing", NewPullRequest: true, WriteOptions: WriteOptions{Mode: ModeCommit}})
+	require.ErrorIs(t, err, ErrInvalid)
+	assert.Contains(t, err.Error(), "valuesFrom")
 	assert.Empty(t, remote.PullRequests())
-	require.NotEmpty(t, moving.cut)
-	assert.Equal(t, remote.Files(orgRepo, "main"), remote.Files(orgRepo, moving.cut), "the cut head stays without a commit of the write")
+	assert.Equal(t, before, remote.Files(orgRepo, "main"))
 }

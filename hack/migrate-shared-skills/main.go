@@ -22,9 +22,13 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
+	"reflect"
 	"regexp"
 	"slices"
+	"sort"
+	"strings"
 	"time"
 
 	"github.com/giantswarm/agent-manager/internal/agents"
@@ -179,6 +183,12 @@ func migrateOne(ctx context.Context, c api, o Options, secret string, a agents.A
 		res.Detail = "a pull request of the agent is open: merge it, or close it, then run again"
 		return res
 	}
+	if lost := droppedCredentials(preview.Before, preview.After, secret); len(lost) > 0 {
+		// The shared-mode save removes credentials of sources outside the
+		// shared repositories; the migration never does.
+		res.State, res.Detail = StateRefused, "the save would remove the agent's own credentials ("+strings.Join(lost, ", ")+"); nothing written: move those sources to the shared repositories or make them public, then run again"
+		return res
+	}
 	if !o.Apply {
 		res.State, res.Detail = StateProposed, "would change "+fmt.Sprint(preview.Changed)
 		return res
@@ -189,10 +199,16 @@ func migrateOne(ctx context.Context, c api, o Options, secret string, a agents.A
 		return failure(res, err)
 	}
 	if res.Mode == agents.ModeCommit {
-		res.State = StatePendingReview
-		if done.Commit != nil {
-			res.PullRequest = done.Commit.PullRequest
+		if done.Commit == nil || done.Commit.PullRequest == "" {
+			// No pull request: git held the change by the write (a merge
+			// since the preview). The release follows once Flux applies it.
+			if contains(references(a.Values, secret), want) {
+				return preparation(ctx, c, res, a.Generation)
+			}
+			res.State, res.Detail = StatePendingFlux, "git holds the references; Flux has not applied them all to the release yet"
+			return res
 		}
+		res.State, res.PullRequest = StatePendingReview, done.Commit.PullRequest
 		res.Detail = "pull request opened: preparation starts once it is merged and Flux applied it"
 		return res
 	}
@@ -207,26 +223,20 @@ func preparation(ctx context.Context, c api, res Result, generation int64) Resul
 	if err != nil {
 		return failure(res, err)
 	}
-	res.Detail = redact(st.Summary)
-	var ready *agents.Condition
-	if st.HelmRelease != nil {
-		for i, cond := range st.HelmRelease.Conditions {
-			if cond.Type == "Ready" {
-				ready = &st.HelmRelease.Conditions[i]
-			}
-		}
+	if done, out := releaseApplied(st, res, generation); !done {
+		return out
 	}
+	// The status reads the Agent before its release. Read it again: this
+	// Agent is read after Flux was seen to apply the generation, so it is
+	// not the one rendered before.
+	if st, err = c.Status(ctx, res.Namespace, res.Name); err != nil {
+		return failure(res, err)
+	}
+	if done, out := releaseApplied(st, res, generation); !done {
+		return out
+	}
+	res.Detail = redact(st.Summary)
 	switch {
-	case ready == nil || ready.ObservedGeneration < generation:
-		// Flux has not reconciled the generation that holds the reference:
-		// whatever the Agent reports is of the configuration before it.
-		res.State, res.Detail = StatePreparing, fmt.Sprintf("Flux has not applied generation %d of the release yet", generation)
-	case ready.Status != "True":
-		// Flux is upgrading the release, or failed to.
-		res.State = StatePreparing
-		if st.Verdict == agents.VerdictFailed {
-			res.State = StateFailed
-		}
 	case st.Agent == nil || !st.Agent.Exists || st.Agent.ObservedGeneration < st.Agent.Generation:
 		// kagent has not observed the rendered change: a failure or a Ready
 		// reported now is of the earlier generation.
@@ -241,12 +251,43 @@ func preparation(ctx context.Context, c api, res Result, generation int64) Resul
 	return res
 }
 
+// releaseApplied reports whether Flux applied the release's generation:
+// its Ready condition True at it. Otherwise out is the agent's state: a
+// failed or stalled release is failed, anything else still preparing,
+// whatever the Agent rendered before reports.
+func releaseApplied(st *agents.Status, res Result, generation int64) (bool, Result) {
+	var ready, stalled *agents.Condition
+	if st.HelmRelease != nil {
+		for i, cond := range st.HelmRelease.Conditions {
+			switch cond.Type {
+			case "Ready":
+				ready = &st.HelmRelease.Conditions[i]
+			case "Stalled":
+				stalled = &st.HelmRelease.Conditions[i]
+			}
+		}
+	}
+	switch {
+	case ready == nil || ready.ObservedGeneration < generation:
+		res.State, res.Detail = StatePreparing, fmt.Sprintf("Flux has not applied generation %d of the release yet", generation)
+	case ready.Status == "True":
+		return true, res
+	case (ready.Status == "False" && st.Verdict == agents.VerdictFailed) || (stalled != nil && stalled.Status == "True"):
+		// A False Ready the status reads as waiting stays preparing.
+		res.State, res.Detail = StateFailed, "Flux failed to apply the release: "+redact(ready.Message)
+	default:
+		// Unknown: helm-controller is upgrading the release.
+		res.State, res.Detail = StatePreparing, fmt.Sprintf("Flux is applying generation %d of the release", generation)
+	}
+	return false, res
+}
+
 func failure(res Result, err error) Result {
 	res.Detail = redact(err.Error())
 	var e *apiError
 	if errors.As(err, &e) {
 		switch e.Code {
-		case "invalid_request", "gitops_owned", "forbidden", "unsupported":
+		case "invalid_request", "gitops_owned", "unsupported":
 			res.State = StateRefused
 			return res
 		case "conflict":
@@ -275,6 +316,48 @@ func references(values map[string]any, secret string) map[string]bool {
 				key, _ := json.Marshal(item)
 				out[kind+":"+string(key)] = true
 			}
+		}
+	}
+	return out
+}
+
+// droppedCredentials names the credential references of before that after
+// lacks, other than the shared one: the agent's skillsGitAuthSecretRef and
+// each source's own credentialRef.
+func droppedCredentials(before, after map[string]any, secret string) []string {
+	var out []string
+	if ref, ok := before["skillsGitAuthSecretRef"]; ok && !reflect.DeepEqual(ref, after["skillsGitAuthSecretRef"]) {
+		out = append(out, "skillsGitAuthSecretRef")
+	}
+	kept := ownCredentials(after, secret)
+	for key, label := range ownCredentials(before, secret) {
+		if _, ok := kept[key]; !ok {
+			out = append(out, label)
+		}
+	}
+	sort.Strings(out)
+	return out
+}
+
+// ownCredentials are the overrides' sources that read with a credential
+// other than the shared one, keyed by kind, source and reference, labelled
+// for the report by kind and URL.
+func ownCredentials(values map[string]any, secret string) map[string]string {
+	out := map[string]string{}
+	extra, _ := values["extraAgentSpec"].(map[string]any)
+	for _, kind := range []string{"skills", "plugins"} {
+		list, _ := extra[kind].([]any)
+		for _, entry := range list {
+			item, _ := entry.(map[string]any)
+			source, _ := item["source"].(map[string]any)
+			git, _ := source["git"].(map[string]any)
+			ref, _ := git["credentialRef"].(map[string]any)
+			if name, _ := ref["name"].(string); name == "" || name == secret {
+				continue
+			}
+			key, _ := json.Marshal([]any{kind, git["url"], source["path"], item["name"], ref})
+			u, _ := git["url"].(string)
+			out[string(key)] = kind + " " + redact(u)
 		}
 	}
 	return out
@@ -320,6 +403,11 @@ func main() {
 }
 
 func run(ctx context.Context, args []string, token string, stdout, stderr io.Writer) int {
+	return runWith(ctx, http.DefaultTransport, args, token, stdout, stderr)
+}
+
+// runWith is run over transport (tests pass a TLS test server's).
+func runWith(ctx context.Context, transport http.RoundTripper, args []string, token string, stdout, stderr io.Writer) int {
 	fs := flag.NewFlagSet("migrate-shared-skills", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	base := fs.String("url", "", "agent-manager's base URL (the REST API is under /api/v1)")
@@ -333,7 +421,17 @@ func run(ctx context.Context, args []string, token string, stdout, stderr io.Wri
 		_, _ = fmt.Fprintln(stderr, "migrate-shared-skills needs --url and the caller's bearer token in AGENT_MANAGER_TOKEN")
 		return 2
 	}
-	c := &restClient{base: *base, token: token, http: &http.Client{Timeout: 2 * time.Minute}}
+	// The bearer goes over TLS only (RFC 6750 5.2), and never follows a
+	// redirect, which could lead elsewhere or to plain HTTP.
+	if u, err := url.Parse(*base); err != nil || u.Scheme != "https" || u.Host == "" {
+		_, _ = fmt.Fprintln(stderr, "--url must be an https:// URL: the bearer token is never sent over plain HTTP")
+		return 2
+	}
+	c := &restClient{base: *base, token: token, http: &http.Client{
+		Timeout:       2 * time.Minute,
+		Transport:     transport,
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+	}}
 	rep, err := Run(ctx, c, Options{Apply: *apply, Namespaces: namespaces})
 	if err != nil {
 		_, _ = fmt.Fprintln(stderr, redact(err.Error()))

@@ -57,6 +57,11 @@ type fakeAgent struct {
 	normalize bool
 	// beforeWrite runs between the preview and the write.
 	beforeWrite func()
+	// afterStatus runs after each status read.
+	afterStatus func()
+	// mergedMeanwhile: git holds the change by the commit, which opens no
+	// pull request.
+	mergedMeanwhile bool
 	// verdicts is the preparation verdict per Agent generation.
 	verdicts map[int64]string
 	// agentGen, observed are the Agent object's generation and kagent's.
@@ -102,10 +107,14 @@ func (f *fakeAPI) Status(_ context.Context, _, name string) (*agents.Status, err
 	if v == "" {
 		v = agents.VerdictProgressing
 	}
-	return &agents.Status{Verdict: v, Summary: "Harness: " + v + " fetching https://x-access-token:secret@github.com/example/shared-skills",
+	st := &agents.Status{Verdict: v, Summary: "Harness: " + v + " fetching https://x-access-token:secret@github.com/example/shared-skills",
 		Agent:       &agents.ObjectStatus{Exists: true, Generation: fa.agentGen, ObservedGeneration: fa.observed},
 		HelmRelease: &agents.HelmReleaseStatus{Exists: true, Conditions: []agents.Condition{{Type: "Ready", Status: fa.hrStatus, ObservedGeneration: fa.hrObserved}}},
-	}, nil
+	}
+	if fa.afterStatus != nil {
+		fa.afterStatus()
+	}
+	return st, nil
 }
 
 func (f *fakeAPI) Update(_ context.Context, _, name string, body updateBody) (*agents.UpdateResult, error) {
@@ -142,6 +151,11 @@ func (f *fakeAPI) Update(_ context.Context, _, name string, body updateBody) (*a
 	if fa.beforeWrite != nil {
 		fa.beforeWrite()
 	}
+	if body.Mode == agents.ModeCommit && fa.mergedMeanwhile {
+		fa.git = res.After
+		f.writes = append(f.writes, "nothing-to-commit:"+name)
+		return res, nil
+	}
 	if body.Mode == agents.ModeCommit && fa.openPR != "" {
 		if body.NewPullRequest {
 			return nil, &apiError{Status: 409, Code: "conflict", Message: "the pull request " + fa.openPR + " of this agent is open"}
@@ -162,18 +176,24 @@ func (f *fakeAPI) Update(_ context.Context, _, name string, body updateBody) (*a
 	return res, nil
 }
 
-// migrated is what agent-manager's save makes of values: every git skill of
-// the shared repository reads with the reference, nothing else changes.
+// migrated is what agent-manager's save in shared mode makes of values:
+// every git skill of the shared repository reads with the reference, any
+// other source loses its own credential, and so does the agent.
 func migrated(values map[string]any) map[string]any {
 	var out map[string]any
 	data, _ := json.Marshal(values)
 	_ = json.Unmarshal(data, &out)
+	delete(out, "skillsGitAuthSecretRef")
 	extra, _ := out["extraAgentSpec"].(map[string]any)
 	list, _ := extra["skills"].([]any)
 	for _, entry := range list {
 		git, _ := entry.(map[string]any)["source"].(map[string]any)["git"].(map[string]any)
-		if git != nil && git["url"] == repo {
+		switch {
+		case git == nil:
+		case git["url"] == repo:
 			git["credentialRef"] = map[string]any{"name": secret, "key": "token"}
+		default:
+			delete(git, "credentialRef")
 		}
 	}
 	return out
@@ -281,6 +301,10 @@ func TestRerunFollowsTheAppliedGeneration(t *testing.T) {
 	g.hrObserved, g.hrStatus, g.verdicts[1] = 4, "Unknown", agents.VerdictReady
 	got = states(must(Run(context.Background(), f, Options{})))
 	assert.Equal(t, StatePreparing, got["gitops"].State, "an upgrade in progress is not completion")
+	// The same upgrade of an agent whose earlier generation failed.
+	g.verdicts[1] = agents.VerdictFailed
+	got = states(must(Run(context.Background(), f, Options{})))
+	assert.Equal(t, StatePreparing, got["gitops"].State, "the earlier generation's failure is not the applied one's")
 	// Flux rendered it; kagent still reports the failure of the earlier
 	// Agent generation.
 	g.hrStatus, g.agentGen, g.verdicts[2] = "True", 2, agents.VerdictFailed
@@ -391,6 +415,58 @@ func TestPullRequestOpenedAfterThePreview(t *testing.T) {
 	assert.Equal(t, StateConflict, rep.Agents[0].State)
 }
 
+// A status read that took the Agent before Flux rendered the generation and
+// the release after is not completion: the Agent read again follows it.
+func TestMixedStatusSnapshotIsNotCompletion(t *testing.T) {
+	f := &fakeAPI{info: sharedInfo()}
+	f.add("live", agents.ManagedHelmRelease, withRef(true), func(a *fakeAgent) {
+		// The release's generation 3 holds the reference and Flux reports
+		// it Ready; the Agent read first is generation 1, Ready, rendered
+		// before. Flux renders generation 2 of the Agent right after.
+		a.verdicts[1], a.verdicts[2] = agents.VerdictReady, agents.VerdictReady
+		a.afterStatus = func() { a.agentGen = 2 }
+	})
+	rep, err := Run(context.Background(), f, Options{})
+	require.NoError(t, err)
+	assert.Equal(t, StatePreparing, rep.Agents[0].State)
+	assert.Empty(t, f.writes)
+}
+
+// A save that would remove an unrelated credential, the agent's own or a
+// source's, is refused before any write.
+func TestUnrelatedCredentialsAreKept(t *testing.T) {
+	f := &fakeAPI{info: sharedInfo()}
+	own := twoSkills(false, false)
+	other := own["extraAgentSpec"].(map[string]any)["skills"].([]any)[1].(map[string]any)["source"].(map[string]any)["git"].(map[string]any)
+	other["url"], other["credentialRef"] = "https://github.com/example/team-skills", map[string]any{"name": "team-token", "key": "token"}
+	f.add("own-source", agents.ManagedHelmRelease, own, nil)
+	agentRef := withRef(false)
+	agentRef["skillsGitAuthSecretRef"] = map[string]any{"name": "team-token"}
+	f.add("own-agent", agents.ManagedGitOps, agentRef, nil)
+	for _, apply := range []bool{false, true} {
+		rep, err := Run(context.Background(), f, Options{Apply: apply})
+		require.NoError(t, err)
+		got := states(rep)
+		assert.Equal(t, StateRefused, got["own-source"].State)
+		assert.Contains(t, got["own-source"].Detail, "skills https://github.com/example/team-skills")
+		assert.Equal(t, StateRefused, got["own-agent"].State)
+		assert.Contains(t, got["own-agent"].Detail, "skillsGitAuthSecretRef")
+	}
+	assert.Empty(t, f.writes)
+}
+
+// A merge between the preview and the write leaves the commit nothing to
+// propose: no pull request is reported, and the agent is pending Flux.
+func TestMergedBetweenPreviewAndWrite(t *testing.T) {
+	f := &fakeAPI{info: sharedInfo()}
+	f.add("gitops", agents.ManagedGitOps, withRef(false), func(a *fakeAgent) { a.mergedMeanwhile = true })
+	rep, err := Run(context.Background(), f, Options{Apply: true})
+	require.NoError(t, err)
+	assert.Equal(t, []string{"nothing-to-commit:gitops"}, f.writes)
+	assert.Equal(t, StatePendingFlux, rep.Agents[0].State)
+	assert.Empty(t, rep.Agents[0].PullRequest)
+}
+
 // Credentials in URLs, as userinfo or in a query string, never reach the
 // report.
 func TestRedact(t *testing.T) {
@@ -415,7 +491,7 @@ func TestUnknownNamespaceIsReported(t *testing.T) {
 // default, and exits non-zero when shared mode is off.
 func TestCommandCallsTheRESTAPIAsTheCaller(t *testing.T) {
 	var patches []updateBody
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get("Authorization") != "Bearer person-token" {
 			w.WriteHeader(http.StatusUnauthorized)
 			_, _ = w.Write([]byte(`{"error":{"code":"unauthenticated","message":"no bearer"}}`))
@@ -426,6 +502,7 @@ func TestCommandCallsTheRESTAPIAsTheCaller(t *testing.T) {
 			_ = json.NewEncoder(w).Encode(sharedInfo())
 		case "GET /api/v1/agents":
 			assert.Equal(t, orgNS, r.URL.Query().Get("namespace"))
+			assert.Equal(t, "true", r.URL.Query().Get("readOnly"), "discovery only reads")
 			_ = json.NewEncoder(w).Encode(map[string]any{"agents": []agents.Agent{{Name: "live", Namespace: orgNS, Managed: agents.ManagedHelmRelease, Generation: 2, ETag: "etag-2", Values: withRef(false)}}})
 		case "PATCH /api/v1/agents/" + orgNS + "/live":
 			var body updateBody
@@ -438,15 +515,39 @@ func TestCommandCallsTheRESTAPIAsTheCaller(t *testing.T) {
 	}))
 	defer srv.Close()
 
+	transport := srv.Client().Transport
 	var out, errOut bytes.Buffer
-	require.Equal(t, 0, run(context.Background(), []string{"--url", srv.URL}, "person-token", &out, &errOut), errOut.String())
+	require.Equal(t, 0, runWith(context.Background(), transport, []string{"--url", srv.URL}, "person-token", &out, &errOut), errOut.String())
 	assert.Equal(t, []updateBody{{ETag: "etag-2", Mode: agents.ModeApply, DryRun: true}}, patches)
 	var rep Report
 	require.NoError(t, json.Unmarshal(out.Bytes(), &rep))
 	assert.Equal(t, StateProposed, rep.Agents[0].State)
 
 	errOut.Reset()
-	assert.Equal(t, 1, run(context.Background(), []string{"--url", srv.URL}, "other-token", &out, &errOut))
+	assert.Equal(t, 1, runWith(context.Background(), transport, []string{"--url", srv.URL}, "other-token", &out, &errOut))
 	assert.Contains(t, errOut.String(), "unauthenticated")
-	assert.Equal(t, 2, run(context.Background(), []string{"--url", srv.URL}, "", &out, &errOut))
+	assert.Equal(t, 2, runWith(context.Background(), transport, []string{"--url", srv.URL}, "", &out, &errOut))
+}
+
+// The bearer token never travels over plain HTTP: an http:// URL is refused
+// before any request, and a redirect is not followed.
+func TestBearerOnlyOverTLS(t *testing.T) {
+	var plain []string
+	plainSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		plain = append(plain, r.Header.Get("Authorization"))
+		w.WriteHeader(http.StatusUnauthorized)
+	}))
+	defer plainSrv.Close()
+	var out, errOut bytes.Buffer
+	assert.Equal(t, 2, runWith(context.Background(), http.DefaultTransport, []string{"--url", plainSrv.URL}, "person-token", &out, &errOut))
+	assert.Contains(t, errOut.String(), "https://")
+
+	redirecting := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Location", plainSrv.URL+"/api/v1/info")
+		w.WriteHeader(http.StatusFound)
+	}))
+	defer redirecting.Close()
+	errOut.Reset()
+	assert.Equal(t, 1, runWith(context.Background(), redirecting.Client().Transport, []string{"--url", redirecting.URL}, "person-token", &out, &errOut))
+	assert.Empty(t, plain, "the plain HTTP server received no request, so no token")
 }

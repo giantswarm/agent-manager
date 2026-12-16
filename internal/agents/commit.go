@@ -976,11 +976,12 @@ func (c *agentCommit) releaseFileValues(ctx context.Context, hr *unstructured.Un
 	}
 	c.release, _ = decodeRelease(content, hr, c.loc)
 	c.recheckRelease(p, hr, why)
-	read := runtime.DeepCopyJSON(values)
+	read := c.release.DeepCopy()
 	c.recheck(func(ctx context.Context, b branchRead) error {
-		// A head cut from the base must still hold the values the write
-		// started from: a change merged since then would be overwritten. The
-		// head of an open pull request carries that pull request's commits.
+		// A head cut from the base must still hold the release the write
+		// started from, values and every other field it keeps: a change
+		// merged since then would be overwritten. The head of an open pull
+		// request carries that pull request's commits.
 		if b.reused {
 			return nil
 		}
@@ -988,8 +989,8 @@ func (c *agentCommit) releaseFileValues(ctx context.Context, hr *unstructured.Un
 		if err != nil {
 			return nil // recheckRelease answers a missing or unreadable file.
 		}
-		now, err := decodeReleaseValues(content, hr, b.loc)
-		if err != nil || equality.Semantic.DeepEqual(now, read) {
+		now, err := decodeRelease(content, hr, b.loc)
+		if err != nil || equality.Semantic.DeepEqual(now.Object, read.Object) {
 			return nil
 		}
 		return conflictf("%s in %s changed on %s while this write read it: a change merged meanwhile would be overwritten. Call again: agent-manager then starts from the file as it is now; nothing was written", p, b.loc.Repository, b.base)
@@ -1029,23 +1030,37 @@ func (c *agentCommit) recheckRelease(p string, hr *unstructured.Unstructured, wh
 // value or none. An update in mode apply changes the live release's
 // spec.values alone; in mode commit it leaves the rest of the file so too.
 func keepReleaseFile(composed, file *unstructured.Unstructured) *unstructured.Unstructured {
-	out := composed.DeepCopy()
-	spec, _, _ := unstructured.NestedMap(file.Object, "spec")
-	for k, v := range spec {
-		if k != "values" {
-			out.Object["spec"].(map[string]any)[k] = runtime.DeepCopyJSONValue(v)
+	// Start from the file: replace its spec.values, and add only what the
+	// composed release has and the file lacks, never a field the file sets
+	// otherwise (a spec.chart keeps the file without a spec.chartRef).
+	out := file.DeepCopy()
+	delete(out.Object, "status")
+	spec, _, _ := unstructured.NestedMap(out.Object, "spec")
+	if spec == nil {
+		spec = map[string]any{}
+	}
+	composedSpec, _, _ := unstructured.NestedMap(composed.Object, "spec")
+	for k, v := range composedSpec {
+		_, set := spec[k]
+		_, chart := spec["chart"]
+		if k == "values" || (!set && (k != "chartRef" || !chart)) {
+			spec[k] = runtime.DeepCopyJSONValue(v)
 		}
 	}
+	out.Object["spec"] = spec
+	if out.GetNamespace() == "" {
+		out.SetNamespace(composed.GetNamespace())
+	}
 	for _, field := range []string{"labels", "annotations"} {
-		kept, _, _ := unstructured.NestedStringMap(file.Object, "metadata", field)
-		if len(kept) == 0 {
+		added, _, _ := unstructured.NestedStringMap(composed.Object, "metadata", field)
+		if len(added) == 0 {
 			continue
 		}
 		merged, _, _ := unstructured.NestedStringMap(out.Object, "metadata", field)
 		if merged == nil {
 			merged = map[string]string{}
 		}
-		for k, v := range kept {
+		for k, v := range added {
 			if _, set := merged[k]; !set {
 				merged[k] = v
 			}

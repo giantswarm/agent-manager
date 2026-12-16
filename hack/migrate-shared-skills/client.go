@@ -62,7 +62,7 @@ func (c *restClient) List(ctx context.Context, namespace string) ([]agents.Agent
 	var out struct {
 		Agents []agents.Agent `json:"agents"`
 	}
-	err := c.do(ctx, http.MethodGet, "/agents", url.Values{"namespace": {namespace}, "details": {"true"}}, nil, &out)
+	err := c.do(ctx, http.MethodGet, "/agents", url.Values{"namespace": {namespace}, "details": {"true"}, "readOnly": {"true"}}, nil, &out)
 	return out.Agents, err
 }
 
