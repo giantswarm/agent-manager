@@ -1033,7 +1033,7 @@ namespaces in which the caller may create a HelmRelease.
 `list_sessions`, `get_session`, `get_session_turn`, `start_session`,
 `send_session_message` and `delete_session` let a caller, a meta agent working through muster for
 instance, talk to an agent, read what it did and remove the conversation. A
-conversation is a kagent `Session` of the `Agent` (kagent 1.3, `SessionService`),
+conversation is a kagent `Session` of the `Agent` (kagent 2.0, `kagent.api.v1.SessionService`),
 held in the controller's database. agent-manager calls the controller's gRPC
 API through agentgateway at `--kagent-target` (`AGENT_MANAGER_KAGENT_TARGET`,
 chart `kagent.controllerTarget`, default the in-cluster

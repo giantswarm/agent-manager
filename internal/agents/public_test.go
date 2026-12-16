@@ -13,7 +13,6 @@ import (
 	k8stesting "k8s.io/client-go/testing"
 
 	"github.com/giantswarm/agent-manager/internal/approvalgrants"
-	apiv1alpha1 "github.com/giantswarm/agent-manager/internal/kagent/gen/kagent/api/v1alpha1"
 	"github.com/giantswarm/agent-manager/internal/kube/kubetest"
 )
 
@@ -104,9 +103,8 @@ func TestTheApprovalReaderGivesAPublicAgentsStarterNothingTheyCannotRead(t *test
 		if everyone {
 			a.asEveryone()
 		}
-		svc, ctrl, _ := newBoundSessionFixtureWithService(t, a.fixture)
+		svc, _, _ := newBoundSessionFixtureWithService(t, a.fixture)
 		svc.cfg.Bindings = a.bindings
-		ctrl.ActorJWTProviders = []*apiv1alpha1.SessionProvider{musterProvider()}
 		started, err := svc.StartSession(dana(t), StartSession{Namespace: publicNS, Name: "triage", Message: "hello"})
 		require.NoError(t, err)
 		require.NotEmpty(t, a.bindings.Bound)

@@ -15,7 +15,6 @@ import (
 
 	"github.com/giantswarm/agent-manager/internal/approvalgrants"
 	"github.com/giantswarm/agent-manager/internal/kagent"
-	apiv1alpha1 "github.com/giantswarm/agent-manager/internal/kagent/gen/kagent/api/v1alpha1"
 	"github.com/giantswarm/agent-manager/internal/kube"
 	"github.com/giantswarm/agent-manager/internal/kube/kubetest"
 	"github.com/giantswarm/agent-manager/internal/muster"
@@ -334,8 +333,6 @@ func TestARecheckComparesTheMarksTools(t *testing.T) {
 	require.Len(t, a.bindings.drops, 1, "the narrowed mark is sent")
 	assert.Equal(t, []string{"merge_pull_request"}, a.bindings.drops[0].Keep[0].Tools)
 }
-
-var _ = apiv1alpha1.SessionProvider{}
 
 // recheckFaults fails the grants store's reads, or answers every write with a
 // conflict, once switched on (after the bind).

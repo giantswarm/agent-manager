@@ -16,7 +16,7 @@ import (
 	"google.golang.org/protobuf/proto"
 
 	"github.com/giantswarm/agent-manager/internal/kagent"
-	apiv1alpha1 "github.com/giantswarm/agent-manager/internal/kagent/gen/kagent/api/v1alpha1"
+	apiv1 "github.com/giantswarm/agent-manager/internal/kagent/gen/kagent/api/v1"
 	"github.com/giantswarm/agent-manager/internal/kagent/kagenttest"
 )
 
@@ -93,18 +93,18 @@ func TestListSessionsWalksPagesForOneAgent(t *testing.T) {
 	assert.Len(t, page.Sessions, 150)
 	assert.Empty(t, page.NextPageToken, "the listing is complete")
 	for _, s := range page.Sessions {
-		assert.Equal(t, "sre", s.GetAgent().GetName())
+		assert.Equal(t, "sre", s.GetAgent().GetRef().GetName())
 	}
 
 	calls := ctrl.Calls()
 	require.Len(t, calls, 2, "two pages of 100")
 	assertCallerOnly(t, calls)
-	first := calls[0].Request.(*apiv1alpha1.ListSessionsRequest)
+	first := calls[0].Request.(*apiv1.ListSessionsRequest)
 	assert.Equal(t, "kagent", first.GetAgent().GetNamespace())
 	assert.Equal(t, "sre", first.GetAgent().GetName())
 	assert.True(t, first.GetAllCreators())
 	assert.EqualValues(t, 100, first.GetPage().GetLimit())
-	assert.Equal(t, "100", calls[1].Request.(*apiv1alpha1.ListSessionsRequest).GetPage().GetPageToken())
+	assert.Equal(t, "100", calls[1].Request.(*apiv1.ListSessionsRequest).GetPage().GetPageToken())
 }
 
 func TestListSessionsAnswersAtMostItsBound(t *testing.T) {
@@ -146,9 +146,9 @@ func TestListSessionsAnswersAtMostItsBound(t *testing.T) {
 type stuckPages struct{ grpc.ClientConnInterface }
 
 func (stuckPages) Invoke(_ context.Context, _ string, _, reply any, _ ...grpc.CallOption) error {
-	resp := reply.(*apiv1alpha1.ListSessionsResponse)
-	resp.Sessions = []*apiv1alpha1.Session{{Id: "s"}}
-	resp.Page = &apiv1alpha1.PageResponse{NextPageToken: "stuck"}
+	resp := reply.(*apiv1.ListSessionsResponse)
+	resp.Sessions = []*apiv1.Session{{Id: "s"}}
+	resp.Page = &apiv1.PageResponse{NextPageToken: "stuck"}
 	return nil
 }
 
@@ -300,9 +300,9 @@ func TestCreateSessionRefusedWithoutAReadyRevision(t *testing.T) {
 func TestCreateSessionInAWorkspace(t *testing.T) {
 	ctrl, conn := kagenttest.New(t)
 	c := kagent.NewClient(conn)
-	source := &apiv1alpha1.SessionVolumeSource{
-		Volume: &apiv1alpha1.SessionVolume{CsiDriver: "nfs.csi.k8s.io", VolumeHandle: "handle"},
-		Mounts: []*apiv1alpha1.SessionVolumeMount{
+	source := &apiv1.SessionVolumeSource{
+		Volume: &apiv1.SessionVolume{CsiDriver: "nfs.csi.k8s.io", VolumeHandle: "handle"},
+		Mounts: []*apiv1.SessionVolumeMount{
 			{SubPath: "sessions/${SESSION_ID}", MountPath: "/workspace"},
 			{SubPath: "mirrors", MountPath: "/mirrors", ReadOnly: true},
 		},
@@ -310,12 +310,12 @@ func TestCreateSessionInAWorkspace(t *testing.T) {
 	s, err := c.CreateSession(t.Context(), token, kagent.SessionCreate{Agent: sre, RequestID: "req-1", VolumeSource: source, AdmissionToken: "grant"})
 	require.NoError(t, err)
 	assert.True(t, proto.Equal(source, s.GetVolumeSource()), "the session shows its volume source")
-	req := ctrl.Calls()[0].Request.(*apiv1alpha1.CreateSessionRequest)
+	req := ctrl.Calls()[0].Request.(*apiv1.CreateSessionRequest)
 	assert.Equal(t, "grant", req.GetAdmissionToken())
 	assert.True(t, proto.Equal(source, req.GetVolumeSource()))
 
 	// The controller's admission refuses with its reason.
-	ctrl.Admission = func(*apiv1alpha1.CreateSessionRequest) error {
+	ctrl.Admission = func(*apiv1.CreateSessionRequest) error {
 		return status.Error(codes.PermissionDenied, "admission grant names another person")
 	}
 	_, err = c.CreateSession(t.Context(), token, kagent.SessionCreate{Agent: sre, RequestID: "req-2", VolumeSource: source, AdmissionToken: "grant"})
@@ -329,8 +329,8 @@ func TestDeleteSessionAsTheCaller(t *testing.T) {
 	session := ctrl.AddSession(sre.Namespace, sre.Name)
 	deleted, err := c.DeleteSession(t.Context(), token, session.GetId())
 	require.NoError(t, err)
-	assert.Equal(t, apiv1alpha1.RuntimeState_RUNTIME_STATE_DELETED, deleted.GetState())
-	assert.Equal(t, session.GetId(), ctrl.Calls()[0].Request.(*apiv1alpha1.DeleteSessionRequest).GetSessionId())
+	assert.Equal(t, apiv1.RuntimeState_RUNTIME_STATE_DELETED, deleted.GetState())
+	assert.Equal(t, session.GetId(), ctrl.Calls()[0].Request.(*apiv1.DeleteSessionRequest).GetSessionId())
 	assertCallerOnly(t, ctrl.Calls())
 }
 

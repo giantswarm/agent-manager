@@ -11,7 +11,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	"github.com/giantswarm/agent-manager/internal/kagent"
-	apiv1alpha1 "github.com/giantswarm/agent-manager/internal/kagent/gen/kagent/api/v1alpha1"
+	apiv1 "github.com/giantswarm/agent-manager/internal/kagent/gen/kagent/api/v1"
 	"github.com/giantswarm/agent-manager/internal/oci"
 )
 
@@ -78,7 +78,7 @@ func (s *Service) ToolchainUsers(ctx context.Context, name, version string) (*To
 		return nil, err
 	}
 	out := &ToolchainUsage{Agents: []ToolchainAgent{}, Sessions: []ToolchainSession{}}
-	holds := func(image *apiv1alpha1.SessionToolImage) bool { return image.GetName() == name }
+	holds := func(image *apiv1.SessionToolImage) bool { return image.GetName() == name }
 	if tag != "" {
 		digests, err := s.toolchainDigests(ctx, token, name, tag)
 		switch {
@@ -88,7 +88,7 @@ func (s *Service) ToolchainUsers(ctx context.Context, name, version string) (*To
 		case err != nil:
 			out.Unreadable = append(out.Unreadable, fmt.Sprintf("toolchain %s %s: %v; Sessions holding the main source's image are named", name, version, err))
 		}
-		holds = func(image *apiv1alpha1.SessionToolImage) bool {
+		holds = func(image *apiv1.SessionToolImage) bool {
 			return image.GetName() == name && slices.ContainsFunc(digests, func(d string) bool { return strings.HasSuffix(image.GetOci(), "@"+d) })
 		}
 	}

@@ -22,7 +22,7 @@ import (
 
 	"github.com/giantswarm/agent-manager/internal/idtoken"
 	"github.com/giantswarm/agent-manager/internal/kagent"
-	apiv1alpha1 "github.com/giantswarm/agent-manager/internal/kagent/gen/kagent/api/v1alpha1"
+	apiv1 "github.com/giantswarm/agent-manager/internal/kagent/gen/kagent/api/v1"
 	"github.com/giantswarm/agent-manager/internal/muster"
 )
 
@@ -44,13 +44,13 @@ const (
 // with the caller's token (kagent.Client).
 type SessionClient interface {
 	ListSessions(ctx context.Context, token string, agent kagent.Ref, allCreators bool, pageToken string) (*kagent.SessionPage, error)
-	GetSession(ctx context.Context, token, sessionID string) (*apiv1alpha1.Session, error)
+	GetSession(ctx context.Context, token, sessionID string) (*apiv1.Session, error)
 	ListSessionTasks(ctx context.Context, token string, agent kagent.Ref, contextID string, opts kagent.TaskListOptions) (*kagent.TaskList, error)
 	GetSessionTask(ctx context.Context, token string, agent kagent.Ref, taskID string) (*a2apb.Task, error)
-	CreateSession(ctx context.Context, token string, in kagent.SessionCreate) (*apiv1alpha1.Session, error)
+	CreateSession(ctx context.Context, token string, in kagent.SessionCreate) (*apiv1.Session, error)
 	SendMessage(ctx context.Context, token string, agent kagent.Ref, m kagent.Message) (*a2apb.StreamResponse, error)
-	DeleteSession(ctx context.Context, token, sessionID string) (*apiv1alpha1.Session, error)
-	UpdateSessionName(ctx context.Context, token, sessionID, name string) (*apiv1alpha1.Session, error)
+	DeleteSession(ctx context.Context, token, sessionID string) (*apiv1.Session, error)
+	UpdateSessionName(ctx context.Context, token, sessionID, name string) (*apiv1.Session, error)
 }
 
 // SessionBinder is muster's session bindings, called as the caller: a
@@ -62,7 +62,7 @@ type SessionBinder interface {
 }
 
 // SessionList is the answer of list_sessions: the Agent's sessions as kagent
-// reports them (proto3 JSON of kagent.api.v1alpha1.Session, state as
+// reports them (proto3 JSON of kagent.api.v1.Session, state as
 // RUNTIME_STATE_*), at most kagent.MaxListedSessions per answer. A
 // NextPageToken says more follow: list again with it as pageToken.
 type SessionList struct {
@@ -611,7 +611,7 @@ func (s *Service) readSession(ctx context.Context, sessionID string) (*sessionRe
 	if err != nil {
 		return nil, kagentError(err, fmt.Sprintf("session %s", sessionID))
 	}
-	agent := session.GetAgent()
+	agent := session.GetAgent().GetRef()
 	if agent.GetNamespace() == "" || agent.GetName() == "" {
 		return nil, conflictf("session %s names no Agent, so its conversation cannot be addressed", sessionID)
 	}
@@ -656,11 +656,10 @@ func sessionMaxBytes(n int) (int, error) {
 // volume: the grant is checked to name the caller and to be unexpired, then
 // passed to the controller as the admission token of the volume source it
 // names; the controller's admission verifies it and refuses with its reason.
-// A Session kagent gives providers is bound in muster to the caller before
-// its first turn, so its sandbox acts as the caller towards them: a workspace
-// Session's admitted providers, and muster itself on every Session where muster
-// verifies the actor's own JWT, with or without a workspace. A bind muster
-// refuses deletes the Session again.
+// Every Session with a Substrate actor is bound in muster to the caller before
+// its first turn, so its sandbox acts as the caller towards the providers its
+// egress policy names, muster itself among them. A bind muster refuses
+// deletes the Session again.
 func (s *Service) StartSession(ctx context.Context, in StartSession) (*SessionStart, error) {
 	if in.Message != "" && strings.TrimSpace(in.Message) == "" {
 		return nil, invalidf("message is blank: omit it to create the session without a first message")
@@ -695,7 +694,7 @@ func (s *Service) StartSession(ctx context.Context, in StartSession) (*SessionSt
 	if err != nil {
 		return nil, err
 	}
-	create := kagent.SessionCreate{Agent: ref, RequestID: requestID, Name: in.SessionName, BindActor: s.cfg.Bindings != nil, ToolImages: toolImages(toolchains)}
+	create := kagent.SessionCreate{Agent: ref, RequestID: requestID, Name: in.SessionName, ToolImages: toolImages(toolchains)}
 	var workspace *Workspace
 	if grant != "" {
 		if workspace, err = workspaceGrant(ctx, grant, time.Now()); err != nil {
@@ -782,7 +781,7 @@ var firstMessageIDs = uuid.MustParse("6f1c4b5e-2d0a-4f43-9a8e-3b7d1c0e5a21")
 // id is derived from the request id, and when the session's first turn
 // already carries that message (a retry of a start whose answer was lost) it
 // answers that turn's latest state and sends nothing.
-func (s *Service) firstTurn(ctx context.Context, token string, ref kagent.Ref, session *apiv1alpha1.Session, requestID, message string) (*a2apb.StreamResponse, error) {
+func (s *Service) firstTurn(ctx context.Context, token string, ref kagent.Ref, session *apiv1.Session, requestID, message string) (*a2apb.StreamResponse, error) {
 	contextID := session.GetContextId()
 	if contextID == "" {
 		contextID = session.GetId()
@@ -849,7 +848,7 @@ func (s *Service) RenameSession(ctx context.Context, sessionID, name string) (*S
 	if err != nil {
 		return nil, kagentError(err, fmt.Sprintf("session %s", sessionID))
 	}
-	organization, public := s.namespaceOrganization(ctx, session.GetAgent().GetNamespace())
+	organization, public := s.namespaceOrganization(ctx, session.GetAgent().GetRef().GetNamespace())
 	out := &SessionRename{Organization: organization, Public: public}
 	if out.Session, err = marshalProto(session); err != nil {
 		return nil, err
@@ -897,10 +896,11 @@ func (s *Service) DeleteSession(ctx context.Context, sessionID string) (*Session
 	if err != nil {
 		return nil, kagentError(err, fmt.Sprintf("session %s", sessionID))
 	}
+	agent := session.GetAgent().GetRef()
 	s.log.InfoContext(ctx, "session deleted", UserAttr(ctx), "agent", kagent.Ref{
-		Namespace: session.GetAgent().GetNamespace(), Name: session.GetAgent().GetName(),
+		Namespace: agent.GetNamespace(), Name: agent.GetName(),
 	}.Tenant(), "session", session.GetId())
-	organization, public := s.namespaceOrganization(ctx, session.GetAgent().GetNamespace())
+	organization, public := s.namespaceOrganization(ctx, agent.GetNamespace())
 	out := &SessionDelete{Organization: organization, Public: public}
 	if binding != nil {
 		if err := s.cfg.Bindings.Unbind(ctx, token, binding.Actor); err != nil {
@@ -919,32 +919,13 @@ func (s *Service) DeleteSession(ctx context.Context, sessionID string) (*Session
 // records for the Session's Substrate actor once it is created.
 const actorAuthoritySuffix = ".actors.resources.substrate.ate.dev"
 
-// providerInstance is the provider instance a Session provider names: its
-// provider, or its audience on a Session kagent stored before provider
-// existed.
-func providerInstance(p *apiv1alpha1.SessionProvider) string {
-	if p.GetProvider() != "" {
-		return p.GetProvider()
-	}
-	//nolint:staticcheck // audience is the provider instance on a Session stored before provider existed.
-	return p.GetAudience()
-}
-
-// sessionBinding is the binding of a Session's sandbox actor: its
-// SPIFFE id from the Session's A2A authority and the provider instances
-// kagent admitted it to. Where muster verifies the actor's own JWT, kagent
-// lists the reserved provider muster among them, so the binding carries it
-// and muster serves the sandbox's calls as the person; agent-manager never
-// adds it. Nil for a Session without providers: muster has nothing to
-// release to its sandbox.
-func sessionBinding(session *apiv1alpha1.Session) (*muster.Binding, error) {
-	var providers []string
-	for _, p := range session.GetProviders() {
-		if name := providerInstance(p); name != "" && !slices.Contains(providers, name) {
-			providers = append(providers, name)
-		}
-	}
-	if len(providers) == 0 {
+// sessionBinding is the binding of a Session's sandbox actor: its SPIFFE id
+// from the Session's A2A authority. It lists no providers: muster allows the
+// actor every provider the egress policy kagent compiles for it asks for, and
+// serves the sandbox's own calls to muster as the person. Nil for a Session
+// without an A2A authority: it has no actor to bind.
+func sessionBinding(session *apiv1.Session) (*muster.Binding, error) {
+	if session.GetA2AAuthority() == "" {
 		return nil, nil
 	}
 	name, ok := strings.CutSuffix(session.GetA2AAuthority(), actorAuthoritySuffix)
@@ -953,40 +934,36 @@ func sessionBinding(session *apiv1alpha1.Session) (*muster.Binding, error) {
 		return nil, conflictf("session %s has no Substrate actor address kagent records (a2aAuthority %q), so its sandbox cannot be bound in muster", session.GetId(), session.GetA2AAuthority())
 	}
 	return &muster.Binding{
-		Actor:     muster.ActorID(atespace, actor),
-		Session:   session.GetAgent().GetNamespace() + "/" + session.GetId(),
-		Providers: providers,
+		Actor:   muster.ActorID(atespace, actor),
+		Session: session.GetAgent().GetRef().GetNamespace() + "/" + session.GetId(),
 	}, nil
 }
 
 // bindSession binds a Session's sandbox actor to the caller in muster, as the
-// caller, when kagent gave the Session providers. A Session whose sandbox
-// calls muster itself (the provider muster) is bound with the toolset its
-// agent runs with at this moment (sessionToolset), which muster resolves
-// every request of the sandbox within; a later update_agent applies to
-// Sessions started once its release is rendered. It answers the bound
+// caller, with the toolset its agent runs with at this moment
+// (sessionToolset), which muster resolves every request of the sandbox
+// within; a later update_agent applies to Sessions started once its release
+// is rendered. It answers the bound
 // toolset, or why it withholds it (toolsetWithheld).
-func (s *Service) bindSession(ctx context.Context, token string, ref kagent.Ref, session *apiv1alpha1.Session) ([]string, string, error) {
+func (s *Service) bindSession(ctx context.Context, token string, ref kagent.Ref, session *apiv1.Session) ([]string, string, error) {
 	binding, err := sessionBinding(session)
 	if err != nil {
 		return nil, "", err
 	}
 	if binding == nil {
-		s.log.InfoContext(ctx, "session has no providers: nothing to bind in muster", UserAttr(ctx), "session", session.GetId())
+		s.log.InfoContext(ctx, "session has no Substrate actor: nothing to bind in muster", UserAttr(ctx), "session", session.GetId())
 		return nil, "", nil
 	}
+	live, err := s.sessionToolset(ctx, ref.Namespace, ref.Name)
+	if err != nil {
+		return nil, "", fmt.Errorf("reading agent %s's toolset to bind session %s to it in muster: %w", ref.Tenant(), session.GetId(), err)
+	}
 	var approval *boundApproval
-	var live []string
-	if slices.Contains(binding.Providers, muster.Provider) {
-		if live, err = s.sessionToolset(ctx, ref.Namespace, ref.Name); err != nil {
-			return nil, "", fmt.Errorf("reading agent %s's toolset to bind session %s to it in muster: %w", ref.Tenant(), session.GetId(), err)
-		}
-		if binding.Toolset, approval, err = s.sessionApproval(ctx, ref, live); err != nil {
-			return nil, "", fmt.Errorf("reading agent %s's tool approval settings to bind session %s to it in muster: %w", ref.Tenant(), session.GetId(), err)
-		}
-		if approval != nil {
-			binding.Agent, binding.AgentDisplayName, binding.Approval = approval.agent.Key(), approval.displayName, approval.binding
-		}
+	if binding.Toolset, approval, err = s.sessionApproval(ctx, ref, live); err != nil {
+		return nil, "", fmt.Errorf("reading agent %s's tool approval settings to bind session %s to it in muster: %w", ref.Tenant(), session.GetId(), err)
+	}
+	if approval != nil {
+		binding.Agent, binding.AgentDisplayName, binding.Approval = approval.agent.Key(), approval.displayName, approval.binding
 	}
 	if err := s.bindWithApproval(ctx, token, binding, approval); err != nil {
 		if errors.Is(err, ErrApprovalUnavailable) {
@@ -994,7 +971,7 @@ func (s *Service) bindSession(ctx context.Context, token string, ref kagent.Ref,
 		}
 		return nil, "", bindingError(err, session.GetId())
 	}
-	s.log.InfoContext(ctx, "session bound in muster", UserAttr(ctx), "session", session.GetId(), "actor", binding.Actor, "providers", binding.Providers, "toolset", binding.Toolset, "agent", binding.Agent, "approval", binding.Approval != nil)
+	s.log.InfoContext(ctx, "session bound in muster", UserAttr(ctx), "session", session.GetId(), "actor", binding.Actor, "toolset", binding.Toolset, "agent", binding.Agent, "approval", binding.Approval != nil)
 	if approval != nil {
 		if err := s.recheckBoundGrants(ctx, approval); err != nil {
 			if unbindErr := s.cfg.Bindings.Unbind(ctx, token, binding.Actor); unbindErr != nil {
@@ -1043,7 +1020,7 @@ func requestIDOfDeletedSession(err error) bool {
 // failed, so it would run with providers but without its person, or it lacks
 // its toolchains), and answers cause, naming the Session when the delete
 // failed too.
-func (s *Service) abandonSession(ctx context.Context, token string, session *apiv1alpha1.Session, cause error) error {
+func (s *Service) abandonSession(ctx context.Context, token string, session *apiv1.Session, cause error) error {
 	if _, err := s.cfg.Sessions.DeleteSession(ctx, token, session.GetId()); err != nil {
 		s.log.ErrorContext(ctx, "session left behind after a failed bind", UserAttr(ctx), "session", session.GetId(), "error", err)
 		return fmt.Errorf("%w (session %s could not be deleted again: delete it with delete_session: %v)", cause, session.GetId(), kagentError(err, fmt.Sprintf("session %s", session.GetId())))

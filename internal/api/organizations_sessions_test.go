@@ -12,7 +12,7 @@ import (
 
 	"github.com/giantswarm/agent-manager/internal/idtoken"
 	"github.com/giantswarm/agent-manager/internal/kagent"
-	apiv1alpha1 "github.com/giantswarm/agent-manager/internal/kagent/gen/kagent/api/v1alpha1"
+	apiv1 "github.com/giantswarm/agent-manager/internal/kagent/gen/kagent/api/v1"
 	"github.com/giantswarm/agent-manager/internal/kagent/kagenttest"
 	"github.com/giantswarm/agent-manager/internal/organizations"
 )
@@ -38,8 +38,8 @@ func TestTheErasePreviewCountsTheSessions(t *testing.T) {
 			seed: func(c *kagenttest.Controller) {
 				c.AddSessionOf("bob@example.com", orgNS, "triage")
 				c.AddSession(orgNS, "review")
-				c.AddSession(orgNS, "review").State = apiv1alpha1.RuntimeState_RUNTIME_STATE_SUSPENDED
-				c.AddSession(orgNS, "review").State = apiv1alpha1.RuntimeState_RUNTIME_STATE_DELETED
+				c.AddSession(orgNS, "review").State = apiv1.RuntimeState_RUNTIME_STATE_SUSPENDED
+				c.AddSession(orgNS, "review").State = apiv1.RuntimeState_RUNTIME_STATE_DELETED
 				c.AddSession("agents-billing-a1b2c", "triage")
 			},
 			sessions: []any{
@@ -98,7 +98,7 @@ func TestTheErasePreviewCountsTheSessions(t *testing.T) {
 			var listed []string
 			for _, call := range ctrl.Calls() {
 				if call.Method == "ListSessions" {
-					request := call.Request.(*apiv1alpha1.ListSessionsRequest)
+					request := call.Request.(*apiv1.ListSessionsRequest)
 					listed = append(listed, request.GetAgent().GetName())
 					assert.Equal(t, orgNS, request.GetAgent().GetNamespace())
 					assert.True(t, request.GetAllCreators(), "sessions are listed across creators")
@@ -138,7 +138,7 @@ func TestTheErasePreviewCountsTheSessions(t *testing.T) {
 func TestTheErasePreviewCountsThePublicNamespacesSessions(t *testing.T) {
 	ctrl, conn := kagenttest.New(t)
 	ctrl.AddSessionOf("bob@example.com", pubNS, "triage")
-	ctrl.AddSession(pubNS, "triage").State = apiv1alpha1.RuntimeState_RUNTIME_STATE_SUSPENDED
+	ctrl.AddSession(pubNS, "triage").State = apiv1.RuntimeState_RUNTIME_STATE_SUSPENDED
 	ctrl.AddSession(orgNS, "review")
 	f := newOrgFixtureWith(t, func(cfg *organizations.Config) { cfg.Sessions = kagent.NewClient(conn) },
 		organization("payments", nil), orgAgent("review"), in(orgAgent("triage"), pubNS))

@@ -21,12 +21,15 @@ import (
 	"google.golang.org/protobuf/encoding/protojson"
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/known/structpb"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/client-go/dynamic"
 	kubefake "k8s.io/client-go/kubernetes/fake"
 
 	"github.com/giantswarm/agent-manager/internal/agents"
 	"github.com/giantswarm/agent-manager/internal/idtoken"
 	"github.com/giantswarm/agent-manager/internal/kagent"
-	apiv1alpha1 "github.com/giantswarm/agent-manager/internal/kagent/gen/kagent/api/v1alpha1"
+	apiv1 "github.com/giantswarm/agent-manager/internal/kagent/gen/kagent/api/v1"
 	"github.com/giantswarm/agent-manager/internal/kagent/kagenttest"
 	"github.com/giantswarm/agent-manager/internal/kube"
 	"github.com/giantswarm/agent-manager/internal/kube/kubetest"
@@ -39,6 +42,7 @@ func newSessionService(t *testing.T) (*agents.Service, *kagenttest.Controller) {
 	t.Helper()
 	ctrl, conn := kagenttest.New(t)
 	dyn := kubetest.NewDynamicClient()
+	renderAgent(t, dyn, "kagent", "sre")
 	typed := kubefake.NewClientset()
 	// muster's session bindings, accepting every bind and unbind.
 	bindings := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNoContent) }))
@@ -49,6 +53,18 @@ func newSessionService(t *testing.T) (*agents.Service, *kagenttest.Controller) {
 		DefaultNamespace: "kagent", Version: "test", Sessions: kagent.NewClient(conn), Bindings: binder,
 	}, nil)
 	return svc, ctrl
+}
+
+// renderAgent is the Agent the agent chart's release renders, without
+// tools: what a Session's binding reads the toolset from.
+func renderAgent(t *testing.T, dyn dynamic.Interface, namespace, name string) {
+	t.Helper()
+	_, err := dyn.Resource(agentGVR).Namespace(namespace).Create(t.Context(), &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": "api.kagent.dev/v1alpha3", "kind": "Agent",
+		"metadata": map[string]any{"name": name, "namespace": namespace},
+		"spec":     map[string]any{"template": map[string]any{"tools": []any{}}},
+	}}, metav1.CreateOptions{})
+	require.NoError(t, err)
 }
 
 // asCaller is the identity the OAuth layer attaches: the caller and the IdP
@@ -153,10 +169,10 @@ func TestSessionsOverREST(t *testing.T) {
 	assert.Equal(t, "kagent/platform", body["workspace"])
 	assert.Equal(t, "nfs.csi.k8s.io", body["session"].(map[string]any)["volumeSource"].(map[string]any)["volume"].(map[string]any)["csiDriver"])
 	waitTurn(t, ctrl)
-	var last *apiv1alpha1.CreateSessionRequest
+	var last *apiv1.CreateSessionRequest
 	for _, call := range ctrl.Calls() {
 		if call.Method == "CreateSession" {
-			last = call.Request.(*apiv1alpha1.CreateSessionRequest)
+			last = call.Request.(*apiv1.CreateSessionRequest)
 		}
 	}
 	assert.Equal(t, grant, last.GetAdmissionToken())
