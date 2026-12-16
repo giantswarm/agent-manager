@@ -15,14 +15,15 @@ import (
 
 type fakeScoped struct {
 	fakeTokens
-	repos   []string
-	revoked []string
+	repos     []string
+	revoked   []string
+	revokeErr error
 }
 
 func (f *fakeScoped) Repositories() []string { return f.repos }
 func (f *fakeScoped) Revoke(_ context.Context, token string) error {
 	f.revoked = append(f.revoked, token)
-	return nil
+	return f.revokeErr
 }
 
 const sharedName = "agent-platform-shared-skills-token"
@@ -31,7 +32,7 @@ func TestSharedSecretCreatesAndRefreshesInEveryOrganizationNamespace(t *testing.
 	kube := fake.NewClientset()
 	tokens := &fakeScoped{fakeTokens: fakeTokens{token: "ghs_1", expires: time.Now().Add(time.Hour)}, repos: []string{"claude-code"}}
 	namespaces := []string{"agents-a"}
-	s := NewSharedSecret(tokens, kube, sharedName, func(context.Context) ([]string, error) { return namespaces, nil }, nil)
+	s := NewSharedSecret(tokens, kube, sharedName, 1, func(context.Context) ([]string, error) { return namespaces, nil }, nil)
 	ctx := context.Background()
 
 	require.NoError(t, s.Refresh(ctx))
@@ -59,22 +60,23 @@ func TestSharedSecretCreatesAndRefreshesInEveryOrganizationNamespace(t *testing.
 	// A changed list of repositories revokes the token written for the
 	// old list.
 	tokens.token, tokens.repos = "ghs_3", []string{"agent-skills-internal"}
+	s.revision = 2
 	require.NoError(t, s.Refresh(ctx))
 	got, _ = kube.CoreV1().Secrets("agents-a").Get(ctx, sharedName, metav1.GetOptions{})
 	assert.Equal(t, basic("ghs_3"), got.Data[BootSecretKey])
 	assert.Equal(t, "agent-skills-internal", got.Annotations[SharedSecretRepositoriesAnnotation])
-	assert.Equal(t, []string{"ghs_2", "ghs_2"}, tokens.revoked, "each namespace held the old token")
+	assert.ElementsMatch(t, []string{"ghs_1", "ghs_2", "ghs_1", "ghs_2"}, tokens.revoked, "every unexpired token is retired")
 }
 
 func TestSharedSecretReportsFailures(t *testing.T) {
 	kube := fake.NewClientset()
 	tokens := &fakeScoped{fakeTokens: fakeTokens{err: errors.New("POST access_tokens returned 422")}, repos: []string{"claude-code"}}
-	s := NewSharedSecret(tokens, kube, sharedName, func(context.Context) ([]string, error) { return []string{"agents-a"}, nil }, nil)
+	s := NewSharedSecret(tokens, kube, sharedName, 1, func(context.Context) ([]string, error) { return []string{"agents-a"}, nil }, nil)
 	require.Error(t, s.Refresh(context.Background()))
-	assert.Contains(t, s.Status().Error, "422")
+	assert.Contains(t, s.Status().Error, "issuance failed")
 
 	// No organization namespace: nothing to mint.
-	none := NewSharedSecret(tokens, kube, sharedName, func(context.Context) ([]string, error) { return nil, nil }, nil)
+	none := NewSharedSecret(tokens, kube, sharedName, 1, func(context.Context) ([]string, error) { return nil, nil }, nil)
 	require.NoError(t, none.Refresh(context.Background()))
 }
 

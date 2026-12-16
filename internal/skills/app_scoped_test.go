@@ -60,7 +60,7 @@ func TestScopedAppMintsRepositoryLimitedReadTokensAndRevokes(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, tok, again, "the scoped token is cached")
 	require.Len(t, bodies, 1)
-	assert.Equal(t, []any{"claude-code", "agent-skills-internal"}, bodies[0]["repositories"])
+	assert.Equal(t, []any{"agent-skills-internal", "claude-code"}, bodies[0]["repositories"])
 	assert.Equal(t, map[string]any{"contents": "read"}, bodies[0]["permissions"])
 
 	// The App's own token is apart: the whole installation, no body.
@@ -75,4 +75,19 @@ func TestScopedAppMintsRepositoryLimitedReadTokensAndRevokes(t *testing.T) {
 	next, _, err := scoped.TokenValidFor(ctx, time.Minute)
 	require.NoError(t, err)
 	assert.Equal(t, "ghs_3", next, "a revoked token is not handed out again")
+}
+
+func TestScopedAppRejectsInvalidOrOversizedScopesBeforeHTTP(t *testing.T) {
+	app := &App{}
+	many := make([]string, 501)
+	for i := range many {
+		many[i] = fmt.Sprintf("repo-%d", i)
+	}
+	for _, repos := range [][]string{nil, {""}, {"owner/repo"}, {"."}, {".."}, {"repo?query"}, {"repo#fragment"}, many} {
+		_, err := app.Scoped(repos)
+		require.Error(t, err)
+	}
+	scoped, err := app.Scoped([]string{"Repo", "repo", "other"})
+	require.NoError(t, err)
+	assert.Equal(t, []string{"other", "repo"}, scoped.Repositories())
 }

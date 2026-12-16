@@ -17,6 +17,8 @@ import (
 // skillsGitAuthSecretRef names.
 const BootSecretKey = "token"
 
+const secretFieldManager = "agent-manager"
+
 // Timing of the boot Secret. The written token is replaced once it has less
 // than bootTokenValidity left, and the Secret is checked every
 // bootSecretInterval, so an agent that boots at any moment reads a token
@@ -149,7 +151,7 @@ func (b *BootSecret) write(ctx context.Context, ns, name string, value []byte, e
 		secret.Data = map[string][]byte{}
 	}
 	secret.Data[BootSecretKey] = value
-	if _, err := b.kube.CoreV1().Secrets(ns).Update(ctx, secret, metav1.UpdateOptions{FieldManager: "agent-manager"}); err != nil {
+	if _, err := b.kube.CoreV1().Secrets(ns).Update(ctx, secret, metav1.UpdateOptions{FieldManager: secretFieldManager}); err != nil {
 		return fmt.Errorf("write Secret %s/%s: %w", ns, name, err)
 	}
 	b.log.Info("skills boot Secret refreshed", "secret", name, "namespace", ns, "expiresAt", expires)

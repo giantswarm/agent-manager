@@ -16,6 +16,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/giantswarm/gitops-commit/target"
 	"github.com/giantswarm/gitops-commit/target/flux"
 
 	"github.com/giantswarm/gitops-commit/forge"
@@ -380,7 +381,42 @@ func (s *Service) namespaceTarget(ctx context.Context, st *site) (commitLocation
 	default:
 		return commitLocation{}, wrapKube(readErr, "get Namespace "+st.fluxNS)
 	}
+	if loc, found, err := s.organizationTarget(ctx, st, org); found || err != nil {
+		return loc, err
+	}
 	return contentLocation(org), nil
+}
+
+// organizationTarget is where a new agent of the organization namespace of st
+// goes: the directory of the organization's own Kustomization, the one of
+// Config.OrganizationsFluxNamespace that applies into the namespace
+// (spec.targetNamespace), read with agent-manager's ServiceAccount, so that
+// members need no right on Kustomizations. found is false where there is no
+// such reader or namespace, where the Namespace is not found, or where no
+// such Kustomization is (the content path then stays the answer). It is the organization's content path: the
+// organization's Kustomization applies no chart source (liveChartSource), and
+// a directory other than Config.OrganizationContent's is a conflict between
+// the two configurations, never a second target. Several such Kustomizations
+// are a conflict too.
+func (s *Service) organizationTarget(ctx context.Context, st *site, org OrganizationNamespace) (commitLocation, bool, error) {
+	if st.kustomizationReader == nil || s.cfg.OrganizationsFluxNamespace == "" {
+		return commitLocation{}, false, nil
+	}
+	t, err := flux.NewResolver(st.kustomizationReader, flux.WithKustomizationNamespaces(s.cfg.OrganizationsFluxNamespace)).ForNamespace(ctx, st.fluxNS)
+	switch {
+	case notApplied(err), apierrors.IsNotFound(err):
+		return commitLocation{}, false, nil
+	case errors.Is(err, target.ErrAmbiguous):
+		return commitLocation{}, true, noTargetError{conflictf("%v: mode commit has no single directory for namespace %s: use mode apply", err, st.fluxNS)}
+	case err != nil:
+		return commitLocation{}, true, targetError(err, func() targetWay { return s.nameTarget(ctx, st) })
+	}
+	loc := targetLocation(t)
+	if !samePath(loc.Location, org.Content) {
+		return commitLocation{}, true, conflictf("Kustomization %s applies %s@%s:%s into namespace %s, not the organization's content path %s@%s:%s: align agent-manager's tenants.commit with agent-platform-operator's commitMode", loc.kustomization, loc.Repository, loc.Branch, loc.Directory, st.fluxNS, org.Content.Repository, org.Content.Branch, org.Content.Directory)
+	}
+	loc.liveChartSource = true
+	return loc, true, nil
 }
 
 // OrganizationNamespace is an organization namespace as agent-manager's own

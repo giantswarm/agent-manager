@@ -8,6 +8,8 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -164,8 +166,17 @@ func (a *App) revoke(ctx context.Context, token string) error {
 // account, without the owner) with contents: read. Its tokens are cached
 // apart from the App's own.
 func (a *App) Scoped(repositories []string) (*ScopedApp, error) {
-	if len(repositories) == 0 {
-		return nil, fmt.Errorf("github app: a scoped token needs at least one repository")
+	repositories = slices.Clone(repositories)
+	for i, repository := range repositories {
+		repositories[i] = strings.ToLower(repository)
+		if !repositoryName.MatchString(repository) || repository == "." || repository == ".." {
+			return nil, fmt.Errorf("github app: invalid scoped repository name")
+		}
+	}
+	slices.Sort(repositories)
+	repositories = slices.Compact(repositories)
+	if len(repositories) == 0 || len(repositories) > 500 {
+		return nil, fmt.Errorf("github app: a scoped token needs between 1 and 500 repositories")
 	}
 	body, err := json.Marshal(map[string]any{
 		"repositories": repositories,
@@ -176,6 +187,8 @@ func (a *App) Scoped(repositories []string) (*ScopedApp, error) {
 	}
 	return &ScopedApp{app: a, body: body, repositories: append([]string(nil), repositories...)}, nil
 }
+
+var repositoryName = regexp.MustCompile(`^[A-Za-z0-9_.-]+$`)
 
 // ScopedApp mints installation tokens limited to a list of repositories,
 // read-only. It implements InstallationTokens.

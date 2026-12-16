@@ -45,7 +45,7 @@ var errForbiddenRead = errors.New("RBAC: access denied")
 // publicLabels are the labels agent-platform-operator puts on the public
 // namespace of organization: its name and UID, and the space label.
 func publicLabels(organization string) map[string]string {
-	return map[string]string{apov1alpha1.OrganizationLabel: organization, apov1alpha1.OrganizationUIDLabel: "uid-" + organization, organizations.SpaceLabel: organizations.SpacePublic}
+	return map[string]string{apov1alpha1.OrganizationLabel: organization, apov1alpha1.OrganizationUIDLabel: "uid-" + organization, apov1alpha1.SpaceLabel: apov1alpha1.SpacePublic}
 }
 
 // reportPublic makes the Organization name report its public namespace ns,
@@ -373,7 +373,10 @@ func TestPublicIsRefusedWithoutOrganization(t *testing.T) {
 // ready, and nothing is written. A call to the organization namespace holds
 // it to the same rule: it never carries the space label.
 func TestThePublicNamespaceIsNotReadyUntilItsLabelsMatch(t *testing.T) {
-	const notReady = "conflict: organization payments is not ready yet: agent-platform-operator has not reported its public namespace (status.capabilities.agentPlatform.publicNamespace); nothing was written, try again shortly"
+	const (
+		notReported = "conflict: organization payments is not ready yet: agent-platform-operator has not reported its public namespace (status.capabilities.agentPlatform.publicNamespace); nothing was read or written, try again shortly"
+		notLabelled = "conflict: organization payments is not ready yet: its public namespace " + pubNS + " does not exist yet or does not carry the organization's labels; nothing was read or written, try again shortly"
+	)
 	for _, tc := range []struct {
 		name   string
 		report bool
@@ -406,7 +409,11 @@ func TestThePublicNamespaceIsNotReadyUntilItsLabelsMatch(t *testing.T) {
 				args["organization"], args["public"] = "payments", true
 				text, isErr := f.call(t, tool, args)
 				require.True(t, isErr, text)
-				assert.Equal(t, notReady, text, tool)
+				want := notLabelled
+				if !tc.report {
+					want = notReported
+				}
+				assert.Equal(t, want, text, tool)
 			}
 			for _, a := range f.dyn.Actions() {
 				assert.Contains(t, []string{"get", "list", "watch"}, a.GetVerb(), "nothing is written, not even a dry run: %s %s", a.GetVerb(), a.GetResource().Resource)
@@ -418,12 +425,12 @@ func TestThePublicNamespaceIsNotReadyUntilItsLabelsMatch(t *testing.T) {
 		f := newPublicFixture(t)
 		ns, err := f.sa.CoreV1().Namespaces().Get(t.Context(), orgNS, metav1.GetOptions{})
 		require.NoError(t, err)
-		ns.Labels[organizations.SpaceLabel] = organizations.SpacePublic
+		ns.Labels[apov1alpha1.SpaceLabel] = apov1alpha1.SpacePublic
 		_, err = f.sa.CoreV1().Namespaces().Update(t.Context(), ns, metav1.UpdateOptions{})
 		require.NoError(t, err)
 		text, isErr := f.call(t, ToolListAgents, map[string]any{"organization": "payments"})
 		require.True(t, isErr, text)
-		assert.Equal(t, "conflict: organization payments is not ready yet: agent-platform-operator has not reported its namespace (the agentPlatform entry of status.namespaces); nothing was written, try again shortly", text)
+		assert.Equal(t, "conflict: organization payments is not ready yet: its namespace "+orgNS+" does not exist yet or does not carry the organization's labels; nothing was read or written, try again shortly", text)
 	})
 }
 

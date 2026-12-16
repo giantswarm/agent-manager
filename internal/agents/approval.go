@@ -606,7 +606,7 @@ func (s *Service) previewGrants(ctx context.Context, save grantSave, preceding *
 func accessValues(values map[string]any) map[string]any {
 	agentBlock, _ := values["agent"].(map[string]any)
 	return map[string]any{
-		"skills":            values["skills"],
+		skillsValuesKey:     values[skillsValuesKey],
 		"plugins":           values["plugins"],
 		"egress":            agentBlock["egress"],
 		"egressPolicyRefs":  agentBlock["egressPolicyRefs"],

@@ -6,8 +6,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 
@@ -84,6 +86,13 @@ func newServiceAllowed(t *testing.T, allowed bool) (*agents.Service, *dynamicfak
 
 func newServiceWithChart(t *testing.T, allowed bool, source agents.ChartSource) (*agents.Service, *dynamicfake.FakeDynamicClient) {
 	t.Helper()
+	return newServiceWithPinner(t, allowed, source, agents.InProcessPinner(pinner{}), agents.Config{DefaultNamespace: "kagent", Version: "test", Tags: tagstest.Rule()})
+}
+
+// newServiceWithPinner is newServiceWithChart pinning sources with p and
+// configured by cfg.
+func newServiceWithPinner(t *testing.T, allowed bool, source agents.ChartSource, p agents.SkillPinner, cfg agents.Config) (*agents.Service, *dynamicfake.FakeDynamicClient) {
+	t.Helper()
 	mc := &unstructured.Unstructured{Object: map[string]any{
 		"apiVersion": "api.kagent.dev/v1alpha3", "kind": "ModelConfig",
 		"metadata": map[string]any{"name": "default-model-config", "namespace": "kagent"},
@@ -106,7 +115,7 @@ func newServiceWithChart(t *testing.T, allowed bool, source agents.ChartSource) 
 		return true, review, nil
 	})
 	client := kube.FromInterfaces(dyn, typed, typed.Discovery())
-	svc := agents.New(kube.NewServiceAccountProvider(client), source, nil, agents.InProcessPinner(pinner{}), agents.Config{DefaultNamespace: "kagent", Version: "test", Tags: tagstest.Rule()}, nil)
+	svc := agents.New(kube.NewServiceAccountProvider(client), source, nil, p, cfg, nil)
 	return svc, dyn
 }
 
@@ -385,6 +394,8 @@ var wantHints = map[string]hints{
 	ToolGetSessionTurn: annotations(readOnly, additive, notIdempotent, closedWorld),
 	// start_session messages an agent, which acts on the world with its tools.
 	ToolStartSession: annotations(writes, additive, notIdempotent, openWorld),
+	// send_session_message too, and the person's answer lets a paused tool call run.
+	ToolSendSessionMessage: annotations(writes, additive, notIdempotent, openWorld),
 	// delete_session ends a conversation for good, so clients ask first.
 	// rename_session sets the name it is given: the same call twice changes
 	// nothing more.
@@ -486,6 +497,9 @@ func TestMCPToolsMirrorREST(t *testing.T) {
 		case ToolStartSession:
 			assert.ElementsMatch(t, []string{"name"}, tool.InputSchema.Required, "message is optional")
 			assert.Contains(t, tool.InputSchema.Properties, "message")
+		case ToolSendSessionMessage:
+			assert.ElementsMatch(t, []string{"sessionId"}, tool.InputSchema.Required, "message is optional")
+			assert.ElementsMatch(t, []string{"sessionId", "message", "requestId"}, slices.Collect(maps.Keys(tool.InputSchema.Properties)), "the person answers a paused turn, never an argument")
 		case ToolDeleteSession:
 			assert.ElementsMatch(t, []string{"sessionId"}, tool.InputSchema.Required)
 		case ToolRenameSession:

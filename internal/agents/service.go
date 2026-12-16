@@ -63,6 +63,9 @@ type Config struct {
 	// SharedSkillsSecret keeps the shared skills credential in every
 	// organization namespace; nil: off.
 	SharedSkillsSecret *skills.SharedSecret
+	// SharedSkillsPublic checks unlisted repositories anonymously. It cannot
+	// grant private access or widen the configured runtime App scope.
+	SharedSkillsPublic ReadChecker
 	// Sessions is the kagent controller the session operations call through
 	// agentgateway as the caller. Nil: they are refused as unsupported.
 	Sessions SessionClient
@@ -110,9 +113,13 @@ type Config struct {
 	// installation. Where the caller may not read an organization's own Flux
 	// Kustomization, both write modes read it with this client, so that its
 	// inventory decides whether it applies an agent, as it does for a caller
-	// who reads it (ownKustomization). It needs get on Kustomizations in the
-	// organizations' Flux namespace. Nil, or a read refused as well: the
-	// labels that name that Kustomization count unconfirmed.
+	// who reads it (ownKustomization). A new agent of an organization
+	// namespace goes to the directory of the Kustomization of
+	// OrganizationsFluxNamespace that applies into it, which this client
+	// finds (organizationTarget). It needs get and list on Kustomizations and
+	// get on GitRepositories in the organizations' Flux namespace. Nil, or a
+	// read refused as well: the labels that name that Kustomization count
+	// unconfirmed.
 	KustomizationReader dynamic.Interface
 	// OrganizationsFluxNamespace is the namespace where agent-platform-operator
 	// keeps each organization's own Kustomizations (agents-<name>,
@@ -374,7 +381,7 @@ func (s *Service) Info(ctx context.Context) InfoResponse {
 	out.Capabilities = map[string]bool{
 		"list": true, "get": true, "create": true, "update": true, "delete": true,
 		"status": true, "validate": true, "modelConfigs": true,
-		"skills":         s.skills != nil || s.cfg.SkillManager != nil,
+		skillsValuesKey:  s.skills != nil || s.cfg.SkillManager != nil,
 		"writesAsCaller": s.kube.Identity() == kube.IdentityCaller,
 		// mode commit: the manifests land as a pull request, opened as the
 		// person, in the repository that owns the namespace.
@@ -1029,7 +1036,7 @@ func (s *Service) listSkillManagerSkills(ctx context.Context, repository, ref st
 		if !ok {
 			continue
 		}
-		list, _ := repo["skills"].([]any)
+		list, _ := repo[skillsValuesKey].([]any)
 		kept := []any{}
 		for _, item := range list {
 			sk, _ := item.(map[string]any)
@@ -1045,7 +1052,7 @@ func (s *Service) listSkillManagerSkills(ctx context.Context, repository, ref st
 				kept = append(kept, item)
 			}
 		}
-		repo["skills"] = kept
+		repo[skillsValuesKey] = kept
 	}
 	return res, nil
 }
@@ -1325,6 +1332,9 @@ func (s *Service) ValidateCreateWithApproval(ctx context.Context, spec Spec, app
 		spec.Skills, spec.Plugins = sk, pl
 	}
 	values := BuildValues(spec, st.compose)
+	if err := s.prepareSharedSources(ctx, st, values); err != nil {
+		res.addError(err)
+	}
 	takes, version := s.sourceTakesTools(ctx, st)
 	if err := setToolListValues(values, spec.Tools, spec.Default, takes, version, s.sendsApproval()); err != nil {
 		res.addError(err)
@@ -1739,6 +1749,9 @@ func (s *Service) Create(ctx context.Context, spec Spec) (*CreateResult, error) 
 		return nil, err
 	}
 	values := BuildValues(spec, st.compose)
+	if err := s.prepareSharedSources(ctx, st, values); err != nil {
+		return nil, err
+	}
 	takes, version := s.sourceTakesTools(ctx, st)
 	if err := setToolListValues(values, spec.Tools, spec.Default, takes, version, s.sendsApproval()); err != nil {
 		return nil, err
@@ -1757,7 +1770,7 @@ func (s *Service) Create(ctx context.Context, spec Spec) (*CreateResult, error) 
 		}
 	}
 	if errs := s.checkPlugins(ctx, harness, h, values, nil); len(errs) > 0 {
-		return nil, errs[0]
+		return nil, firstRefusal(errs)
 	}
 	if err := s.checkDefaultToolchains(ctx, harness, runtime, values); err != nil {
 		return nil, err
@@ -1767,6 +1780,9 @@ func (s *Service) Create(ctx context.Context, spec Spec) (*CreateResult, error) 
 	}
 
 	res := &CreateResult{RequestedBy: RequestedBy(ctx), ModelConfig: mc.Name, ModelConfigFromDefault: fromDefault, WriteOutcome: WriteOutcome{Mode: mode, DryRun: spec.DryRun}}
+	if err := s.requireSharedCredential(ctx, st, values, spec.DryRun); err != nil {
+		return nil, err
+	}
 	res.Manifests = st.manifests(spec.Name, values)
 	if mode == ModeCommit {
 		return s.createCommit(ctx, st, spec, values, res)
@@ -1818,7 +1834,7 @@ func (s *Service) Create(ctx context.Context, spec Spec) (*CreateResult, error) 
 	if status, err := s.status(ctx, st, spec.Name); err == nil {
 		res.Status = status
 	}
-	s.log.Info("agent created", UserAttr(ctx), "namespace", ns, "cluster", spec.Cluster, "name", spec.Name, "modelConfig", spec.ModelConfig, "skills", len(spec.Skills), "ociRepositoryCreated", res.Created.OCIRepository)
+	s.log.Info("agent created", UserAttr(ctx), "namespace", ns, "cluster", spec.Cluster, "name", spec.Name, "modelConfig", spec.ModelConfig, skillsValuesKey, len(spec.Skills), "ociRepositoryCreated", res.Created.OCIRepository)
 	s.logAccessChanges(ctx, "create_agent", ns+"/"+spec.Name, nil, values)
 	return res, nil
 }
@@ -2046,13 +2062,19 @@ func (s *Service) mergedValues(ctx context.Context, st *site, upd Update, hr *un
 			return after, before, err
 		}
 		if repinSkills {
+			if extra, ok := after["extraAgentSpec"].(map[string]any); ok && st.compose.SharedSkillsHere && st.compose.SharedSkillsSecretName != "" {
+				delete(extra, skillsValuesKey)
+			}
 			if sk := skillsValues(pinnedSkills); sk != nil {
-				after["skills"] = sk
+				after[skillsValuesKey] = sk
 			} else {
-				delete(after, "skills")
+				delete(after, skillsValuesKey)
 			}
 		}
 		if repinPlugins {
+			if extra, ok := after["extraAgentSpec"].(map[string]any); ok && st.compose.SharedSkillsHere && st.compose.SharedSkillsSecretName != "" {
+				delete(extra, "plugins")
+			}
 			if pl := pluginsValues(pinnedPlugins); pl != nil {
 				after["plugins"] = pl
 			} else {
@@ -2061,6 +2083,14 @@ func (s *Service) mergedValues(ctx context.Context, st *site, upd Update, hr *un
 		}
 	}
 	mergeSkillsGitAuth(after, upd.GitAuthSecretName, st.compose)
+	if st.compose.SharedSkillsHere && st.compose.SharedSkillsSecretName != "" {
+		if refs, _, _ := unstructured.NestedSlice(hr.Object, "spec", "valuesFrom"); len(refs) > 0 {
+			return after, before, invalidf("shared skill sources cannot be checked under valuesFrom; put the effective sources in the agent values")
+		}
+		if err := s.prepareSharedSources(ctx, st, after); err != nil {
+			return after, before, err
+		}
+	}
 	if upd.Tools != nil || upd.Default != nil {
 		// Tools replaces the whole list; an empty list is refused (preset:none
 		// is the way to say "no tools"), so a tool list can never be cleared
@@ -2216,7 +2246,7 @@ func (s *Service) update(ctx context.Context, st *site, upd Update) (*UpdateResu
 		return nil, err
 	}
 	if len(guardErrs) > 0 {
-		return nil, guardErrs[0]
+		return nil, firstRefusal(guardErrs)
 	}
 	if err := s.requireValidValues(ctx, st, upd.Name, after); err != nil {
 		return nil, err
@@ -2226,6 +2256,9 @@ func (s *Service) update(ctx context.Context, st *site, upd Update) (*UpdateResu
 		changed = []string{}
 	}
 	res := &UpdateResult{Before: before, After: after, Changed: changed, RequestedBy: RequestedBy(ctx), WriteOutcome: WriteOutcome{Mode: upd.Mode, DryRun: upd.DryRun}}
+	if err := s.requireSharedCredential(ctx, st, after, upd.DryRun); err != nil {
+		return nil, err
+	}
 	res.Manifests = st.manifests(upd.Name, after)
 	if upd.DryRun {
 		res.Grants, res.Dropped, err = s.previewGrants(ctx, grantSaveForUpdate(st, upd, hr, after, upd.Mode == ModeCommit), nil)

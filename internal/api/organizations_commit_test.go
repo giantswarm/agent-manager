@@ -1294,7 +1294,7 @@ func TestANamespaceWithAnEmptyOrganizationLabelIsRefusedNamingTheLabel(t *testin
 		needs string
 	}{
 		{"an organization namespace", "agents-unnamed", map[string]string{apov1alpha1.OrganizationLabel: ""}, "in the organization namespace agents-unnamed, mode commit takes a target that you name only where agent-manager finds none, and then only the organization's content path"},
-		{"a public namespace", "public-agents-unnamed", map[string]string{apov1alpha1.OrganizationLabel: "", organizations.SpaceLabel: organizations.SpacePublic}, "mode commit writes the public namespace public-agents-unnamed into its organization's public path"},
+		{"a public namespace", "public-agents-unnamed", map[string]string{apov1alpha1.OrganizationLabel: "", apov1alpha1.SpaceLabel: apov1alpha1.SpacePublic}, "mode commit writes the public namespace public-agents-unnamed into its organization's public path"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f, fake := commitFixture(t, nil, in(ownModel(), tc.ns), in(orgChartSource(), tc.ns))

@@ -7,6 +7,16 @@ metadata:
   labels:
     {{- include "agent-manager.labels" . | nindent 4 }}
 spec:
+  {{- if .Values.skills.sharedCredential.secretName }}
+  {{- if ne .Values.skills.sharedCredential.secretName "agent-platform-shared-skills-token" }}
+  {{- fail "skills.sharedCredential.secretName must be agent-platform-shared-skills-token: the platform reserves this name" }}
+  {{- end }}
+  {{- if ne (int .Values.replicaCount) 1 }}
+  {{- fail "skills.sharedCredential requires replicaCount=1: one issuer owns the shared token lifecycle" }}
+  {{- end }}
+  strategy:
+    type: Recreate
+  {{- end }}
   replicas: {{ .Values.replicaCount }}
   revisionHistoryLimit: {{ .Values.revisionHistoryLimit }}
   selector:
@@ -146,6 +156,7 @@ spec:
             {{- fail "skills.sharedCredential needs tenants.enabled: the shared skills credential is kept in the organization namespaces" }}
             {{- end }}
             - --skills-shared-secret-name={{ . }}
+            - --skills-shared-revision={{ $.Release.Revision }}
             - --skills-shared-repositories={{ required "skills.sharedCredential.repositories is required with skills.sharedCredential.secretName" (join "," $.Values.skills.sharedCredential.repositories | default "") }}
             {{- end }}
             {{- with .Values.defaultAgentModel.agent }}

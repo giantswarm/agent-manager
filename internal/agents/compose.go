@@ -86,8 +86,18 @@ type ComposeConfig struct {
 func NormalizeSkillSourceURL(raw string) string {
 	u := strings.ToLower(strings.TrimSpace(raw))
 	u = strings.TrimSuffix(u, "/")
-	return strings.TrimSuffix(u, ".git")
+	u = strings.TrimSuffix(u, ".git")
+	if !sharedSourceURL.MatchString(u) {
+		return ""
+	}
+	_, repository, _ := strings.Cut(strings.TrimPrefix(u, "https://github.com/"), "/")
+	if repository == "." || repository == ".." {
+		return ""
+	}
+	return u
 }
+
+var sharedSourceURL = regexp.MustCompile(`^https://github\.com/[a-z0-9](?:[a-z0-9-]*[a-z0-9])?/[a-z0-9_.-]+$`)
 
 // allSharedSources reports whether every git skill and git plugin comes
 // from one of the shared skills credential's sources.
@@ -146,6 +156,8 @@ const TenantCredentialPrefix = "tenant-credential-" // #nosec G101 -- a Secret n
 // SkillsGitAuthValuesKey is the chart value that fans one read credential
 // out to every git skill and git plugin: {name: <Secret>}.
 const SkillsGitAuthValuesKey = "skillsGitAuthSecretRef"
+
+const skillsValuesKey = "skills"
 
 // IsInstallationSkillsGitAuth reports whether name is the installation's
 // skills credential, under its current or a previous name.
@@ -251,7 +263,7 @@ func BuildValues(spec Spec, cfg ComposeConfig) map[string]any {
 		"modelConfig": map[string]any{"name": spec.ModelConfig},
 	}
 	if skills := skillsValues(spec.Skills); skills != nil {
-		values["skills"] = skills
+		values[skillsValuesKey] = skills
 	}
 	if plugins := pluginsValues(spec.Plugins); plugins != nil {
 		values["plugins"] = plugins

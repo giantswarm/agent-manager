@@ -102,7 +102,7 @@ func pinError(err error, skillAt, pluginAt func(int) string, nSkills, nPlugins i
 // behind it failing a backend error; anything else is an invalid reference.
 func sourceError(at string, err error) error {
 	if grant, ok := errors.AsType[*skillmanager.GrantRequiredError](err); ok {
-		return &GrantRequiredError{App: grant.App, Reason: at + ": " + grant.Error()}
+		return &GrantRequiredError{App: grant.App, Reason: at + ": " + grant.Error(), ConnectURL: grant.ConnectURL}
 	}
 	switch {
 	case errors.Is(err, skills.ErrNotReadable):
@@ -118,7 +118,7 @@ func sourceError(at string, err error) error {
 // skillManagerError maps a failed catalogue read of skill-manager.
 func skillManagerError(err error) error {
 	if grant, ok := errors.AsType[*skillmanager.GrantRequiredError](err); ok {
-		return &GrantRequiredError{App: grant.App, Reason: grant.Error()}
+		return &GrantRequiredError{App: grant.App, Reason: grant.Error(), ConnectURL: grant.ConnectURL}
 	}
 	switch {
 	case errors.Is(err, skillmanager.ErrInvalid):
@@ -378,7 +378,7 @@ func skillsValues(list Skills) []any {
 
 // skillsFromValues reads the chart values' skills list.
 func skillsFromValues(values map[string]any) Skills {
-	raw, _ := values["skills"].([]any)
+	raw, _ := values[skillsValuesKey].([]any)
 	var out Skills
 	for _, item := range raw {
 		m, ok := item.(map[string]any)
@@ -403,7 +403,7 @@ func skillsFromValues(values map[string]any) Skills {
 // skillsFromObject reads the Agent object's spec.template.skills[] ({name,
 // source: {git: {url, commit}, path} | {oci}}).
 func skillsFromObject(obj *unstructured.Unstructured) Skills {
-	raw, _, _ := unstructured.NestedSlice(obj.Object, "spec", "template", "skills")
+	raw, _, _ := unstructured.NestedSlice(obj.Object, "spec", "template", skillsValuesKey)
 	var out Skills
 	for _, item := range raw {
 		m, ok := item.(map[string]any)

@@ -13,6 +13,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"golang.org/x/sync/errgroup"
 	authorizationv1 "k8s.io/api/authorization/v1"
+	"k8s.io/apiserver/pkg/authorization/authorizer"
 	"k8s.io/client-go/rest"
 )
 
@@ -38,8 +39,7 @@ func TestACallerClientSendsSixtyReviewsWithoutWaiting(t *testing.T) {
 	start := time.Now()
 	for range 60 {
 		g.Go(func() error {
-			_, err := toolkitk8s.ReviewAccess(ctx, c.Typed(), authorizationv1.ResourceAttributes{Verb: "list", Resource: "agents"})
-			return err
+			return toolkitk8s.RequireAllowed(ctx, (&toolkitk8s.Clients{Clientset: c.Typed()}).Authorizer(), authorizer.AttributesRecord{Verb: "list", Resource: "agents", ResourceRequest: true})
 		})
 	}
 	require.NoError(t, g.Wait())
