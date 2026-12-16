@@ -300,6 +300,13 @@ func TestSetApprovalWithAStaleETagIsAConflictBeforeItsEntriesAreChecked(t *testi
 	require.ErrorIs(t, err, ErrConflict)
 	assert.Contains(t, err.Error(), "read it again with get_agent")
 	assert.Equal(t, before.GetResourceVersion(), a.liveRelease(t).GetResourceVersion(), "nothing written")
+
+	// expectedGeneration alone keeps its old answer: the entry is refused.
+	staleGen := before.GetGeneration() - 1
+	_, err = a.svc.SetApproval(dana(t), SetApproval{Name: "alert-review", Settings: map[string]string{"server:github": "Ask"}, ExpectedGeneration: &staleGen})
+	require.ErrorIs(t, err, ErrInvalid)
+	assert.Contains(t, err.Error(), `"server:github" is not one of them`)
+	assert.Equal(t, before.GetResourceVersion(), a.liveRelease(t).GetResourceVersion(), "nothing written")
 }
 
 // A create returns the etag of the release the API server persisted; a

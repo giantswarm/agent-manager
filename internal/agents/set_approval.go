@@ -82,10 +82,13 @@ func (s *Service) SetApproval(ctx context.Context, in SetApproval) (*SetApproval
 	if err != nil {
 		return nil, err
 	}
-	// A stale read is a conflict before the settings are checked against a
+	// A stale etag is a conflict before the settings are checked against a
 	// list the caller never saw; Update checks it again on every attempt.
-	if err := s.checkReleaseRead(Update{Name: in.Name, ETag: in.ETag, ExpectedGeneration: in.ExpectedGeneration}, hr); err != nil {
-		return nil, err
+	// expectedGeneration keeps its old order: checked by Update only.
+	if in.ETag != "" {
+		if err := s.checkReleaseRead(Update{Name: in.Name, ETag: in.ETag}, hr); err != nil {
+			return nil, err
+		}
 	}
 	values, _, _ := unstructured.NestedMap(hr.Object, "spec", "values")
 	if mode == ModeCommit {
