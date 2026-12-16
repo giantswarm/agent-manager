@@ -367,6 +367,10 @@ Two credentials are involved, neither of them a person's token:
   name holds its token, waiting up to `--skills-git-auth-wait` for agent-manager's
   rollout to create and fill it (a GitOps-owned release gets the diff), and while minting the old Secrets are rendered and filled too,
   so an agent not yet moved keeps booting.
+- **Shared skills credential** (Organization namespaces): an opt-in runtime
+  credential for explicitly shared repositories. See [shared private skills](docs/shared-private-skills.md)
+  for the audience, preflight checks, renewal and durable withdrawal.
+
 
 A private repository is only for the people who can read it themselves:
 `list_skills` shows it only to a caller whose GitHub login has read access

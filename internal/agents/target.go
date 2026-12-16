@@ -244,6 +244,8 @@ func (s *Service) site(ctx context.Context, loc Location) (*site, error) {
 			// namespaces only, and admission refuses it in a tenant: an
 			// agent there names its own.
 			st.compose.SkillsGitAuthOwnOnly = true
+			// The shared skills credential is kept there instead.
+			st.compose.SharedSkillsHere = true
 		}
 		return st, nil
 	}

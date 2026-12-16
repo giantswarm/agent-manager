@@ -67,6 +67,52 @@ type ComposeConfig struct {
 	// agent reads its git sources with its own Secret or anonymously, and a
 	// reference to the installation's, under any of its names, is dropped.
 	SkillsGitAuthOwnOnly bool
+	// SharedSkillsSecretName is the shared skills credential: a Secret
+	// agent-manager keeps in every organization namespace with a token that
+	// reads only the installation's skill sources (SharedSkillsSources).
+	// Empty: off.
+	SharedSkillsSecretName string
+	// SharedSkillsSources are those sources, as NormalizeSkillSourceURL
+	// spells them.
+	SharedSkillsSources []string
+	// SharedSkillsHere: the agent is in an organization namespace, where
+	// the shared skills credential is kept; set per request.
+	SharedSkillsHere bool
+}
+
+// NormalizeSkillSourceURL spells a git source's URL the way the shared
+// skills credential's sources are compared: lower-cased, without a trailing
+// "/" or ".git".
+func NormalizeSkillSourceURL(raw string) string {
+	u := strings.ToLower(strings.TrimSpace(raw))
+	u = strings.TrimSuffix(u, "/")
+	u = strings.TrimSuffix(u, ".git")
+	if !sharedSourceURL.MatchString(u) {
+		return ""
+	}
+	_, repository, _ := strings.Cut(strings.TrimPrefix(u, "https://github.com/"), "/")
+	if repository == "." || repository == ".." {
+		return ""
+	}
+	return u
+}
+
+var sharedSourceURL = regexp.MustCompile(`^https://github\.com/[a-z0-9](?:[a-z0-9-]*[a-z0-9])?/[a-z0-9_.-]+$`)
+
+// allSharedSources reports whether every git skill and git plugin comes
+// from one of the shared skills credential's sources.
+func allSharedSources(skills Skills, plugins Plugins, sources []string) bool {
+	for _, sk := range skills {
+		if sk.Git != nil && !slices.Contains(sources, NormalizeSkillSourceURL(sk.Git.URL)) {
+			return false
+		}
+	}
+	for _, pl := range plugins {
+		if pl.Git != nil && !slices.Contains(sources, NormalizeSkillSourceURL(pl.Git.URL)) {
+			return false
+		}
+	}
+	return true
 }
 
 // Defaults of the composition, the values composeManifests.ts uses.
@@ -111,6 +157,8 @@ const TenantCredentialPrefix = "tenant-credential-" // #nosec G101 -- a Secret n
 // out to every git skill and git plugin: {name: <Secret>}.
 const SkillsGitAuthValuesKey = "skillsGitAuthSecretRef"
 
+const skillsValuesKey = "skills"
+
 // IsInstallationSkillsGitAuth reports whether name is the installation's
 // skills credential, under its current or a previous name.
 func (c ComposeConfig) IsInstallationSkillsGitAuth(name string) bool {
@@ -123,7 +171,7 @@ func (c ComposeConfig) IsInstallationSkillsGitAuth(name string) bool {
 // the installation's, under any of its names, is the installation's current
 // one.
 func skillsGitAuth(own string, skills Skills, plugins Plugins, cfg ComposeConfig) string {
-	if cfg.IsInstallationSkillsGitAuth(own) {
+	if cfg.IsInstallationSkillsGitAuth(own) || (own != "" && own == cfg.SharedSkillsSecretName) {
 		own = ""
 	}
 	hasGit := false
@@ -137,6 +185,12 @@ func skillsGitAuth(own string, skills Skills, plugins Plugins, cfg ComposeConfig
 		return ""
 	}
 	if cfg.SkillsGitAuthOwnOnly {
+		// In an organization namespace the shared skills credential reads
+		// the installation's skill sources, for an agent whose git sources
+		// are all among them (admission admits it only there).
+		if own == "" && cfg.SharedSkillsHere && cfg.SharedSkillsSecretName != "" && allSharedSources(skills, plugins, cfg.SharedSkillsSources) {
+			return cfg.SharedSkillsSecretName
+		}
 		return own
 	}
 	return orDefault(own, cfg.SkillsGitAuthSecretName)
@@ -209,7 +263,7 @@ func BuildValues(spec Spec, cfg ComposeConfig) map[string]any {
 		"modelConfig": map[string]any{"name": spec.ModelConfig},
 	}
 	if skills := skillsValues(spec.Skills); skills != nil {
-		values["skills"] = skills
+		values[skillsValuesKey] = skills
 	}
 	if plugins := pluginsValues(spec.Plugins); plugins != nil {
 		values["plugins"] = plugins
