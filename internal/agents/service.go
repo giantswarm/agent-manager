@@ -22,6 +22,8 @@ import (
 	"k8s.io/client-go/dynamic"
 	"k8s.io/client-go/util/retry"
 
+	toolkitk8s "github.com/giantswarm/mcp-toolkit/k8s"
+
 	"github.com/giantswarm/agent-manager/internal/approvalgrants"
 	"github.com/giantswarm/agent-manager/internal/chart"
 	"github.com/giantswarm/agent-manager/internal/kube"
@@ -720,15 +722,6 @@ func (s *Service) Get(ctx context.Context, loc Location, name string) (*Agent, e
 		return nil, err
 	}
 	return s.agentOf(ctx, st, name, obj, hr, withheld, true)
-}
-
-// get reads an agent for a write, which needs its HelmRelease.
-func (s *Service) get(ctx context.Context, st *site, name string, resendPendingSessionSync bool) (*Agent, error) {
-	obj, hr, err := s.agentObjects(ctx, st, name)
-	if err != nil {
-		return nil, err
-	}
-	return s.agentOf(ctx, st, name, obj, hr, "", resendPendingSessionSync)
 }
 
 func (s *Service) agentOf(ctx context.Context, st *site, name string, obj, hr *unstructured.Unstructured, withheld string, resendPendingSessionSync bool) (*Agent, error) {
@@ -1976,6 +1969,47 @@ func mergeSkillsGitAuth(values map[string]any, own *string, cfg ComposeConfig) {
 	}
 }
 
+// agentOfRelease is the agent a write answers with: its Agent object read
+// now, and hr, the release the write checked or wrote, rather than the one
+// read again. Its generation, values, uid and etag then all describe that
+// one release, not one another writer left, or recreated, since.
+func (s *Service) agentOfRelease(ctx context.Context, st *site, name string, hr *unstructured.Unstructured, resendPendingSessionSync bool) (*Agent, error) {
+	obj, err := s.getAgentObject(ctx, st.agent, st.ns(), name)
+	if err != nil {
+		return nil, err
+	}
+	return s.agentOf(ctx, st, name, obj, hr, "", resendPendingSessionSync)
+}
+
+// releaseETag is hr's etag (k8s.ETag), or "" for a release composed for a
+// preview or a commit, which has no uid yet: its etag would match no
+// release the API server holds.
+func releaseETag(hr *unstructured.Unstructured) string {
+	if hr == nil || hr.GetUID() == "" {
+		return ""
+	}
+	return toolkitk8s.ETag(hr)
+}
+
+// checkReleaseRead refuses an Update whose caller read the agent's release
+// before its last change: an etag other than the live release's (k8s.ETag,
+// from its uid and generation, so a status write leaves it), or, without an
+// etag, an expectedGeneration other than its generation. The refusal is a
+// conflict of the domain, not the API server's, so the retry of Update ends
+// at once.
+func (s *Service) checkReleaseRead(upd Update, hr *unstructured.Unstructured) error {
+	if upd.ETag != "" {
+		if err := toolkitk8s.CheckETag(s.helmReleaseGVR().GroupResource(), hr.GetName(), hr, upd.ETag); err != nil {
+			return conflictf("agent %s/%s changed since it was read (etag %s is stale): read it again with get_agent and apply the change to what it holds now", hr.GetNamespace(), upd.Name, upd.ETag)
+		}
+		return nil
+	}
+	if upd.ExpectedGeneration != nil && *upd.ExpectedGeneration != hr.GetGeneration() {
+		return conflictf("agent %s/%s changed since it was read (generation %d now, expectedGeneration %d): read it again with get_agent and apply the change to what it holds now", hr.GetNamespace(), upd.Name, hr.GetGeneration(), *upd.ExpectedGeneration)
+	}
+	return nil
+}
+
 // mergedValues applies an Update to current, the release's current values,
 // and returns (after, before): the live release's in mode apply and in
 // ValidateUpdate, its file's in git in a write in mode commit
@@ -1985,8 +2019,8 @@ func mergeSkillsGitAuth(values map[string]any, own *string, cfg ComposeConfig) {
 // pinned; refreshSkills re-pins every git skill and git plugin to the head of
 // its ref (the default branch unless the request names one).
 func (s *Service) mergedValues(ctx context.Context, st *site, upd Update, hr *unstructured.Unstructured, current map[string]any) (map[string]any, map[string]any, error) {
-	if upd.ExpectedGeneration != nil && *upd.ExpectedGeneration != hr.GetGeneration() {
-		return nil, nil, conflictf("agent %s/%s changed since it was read (generation %d now, expectedGeneration %d): read it again with get_agent and apply the change to what it holds now", hr.GetNamespace(), upd.Name, hr.GetGeneration(), *upd.ExpectedGeneration)
+	if err := s.checkReleaseRead(upd, hr); err != nil {
+		return nil, nil, err
 	}
 	if upd.SystemMessage != nil {
 		if err := ValidateSystemMessage(*upd.SystemMessage); err != nil {
@@ -2243,6 +2277,14 @@ func (s *Service) update(ctx context.Context, st *site, upd Update) (*UpdateResu
 	if err != nil {
 		return nil, err
 	}
+	// A stale etag is refused before git is read, so it is the answer even
+	// when the release's file is out of reach. expectedGeneration keeps its
+	// place in mergedValues.
+	if upd.ETag != "" {
+		if err := s.checkReleaseRead(upd, hr); err != nil {
+			return nil, err
+		}
+	}
 	// Mode apply changes the live release's values. Mode commit changes the
 	// values of its file in git, the source: a change merged that Flux has
 	// not applied yet is in git only, and stays.
@@ -2297,7 +2339,8 @@ func (s *Service) update(ctx context.Context, st *site, upd Update) (*UpdateResu
 		return s.updateCommit(ctx, st, upd, hr, c, file, res)
 	}
 	if upd.DryRun {
-		agent, err := s.get(ctx, st, upd.Name, !upd.DryRun)
+		// The preview is of the release this attempt checked.
+		agent, err := s.agentOfRelease(ctx, st, upd.Name, hr, !upd.DryRun)
 		if err != nil {
 			return nil, err
 		}
@@ -2313,7 +2356,7 @@ func (s *Service) update(ctx context.Context, st *site, upd Update) (*UpdateResu
 		if err := s.settleSave(ctx, st, upd, hr, after, res, false); err != nil {
 			return nil, err
 		}
-		agent, err := s.get(ctx, st, upd.Name, !upd.DryRun)
+		agent, err := s.agentOfRelease(ctx, st, upd.Name, hr, !upd.DryRun)
 		if err != nil {
 			return nil, err
 		}
@@ -2335,7 +2378,10 @@ func (s *Service) update(ctx context.Context, st *site, upd Update) (*UpdateResu
 	if err := s.settleSave(ctx, st, upd, updated, after, res, false); err != nil {
 		return nil, err
 	}
-	agent, err := s.get(ctx, st, upd.Name, !upd.DryRun)
+	// The answer is the release this save wrote, not one a later writer left
+	// since: a next write with its etag is checked against exactly what this
+	// answer reports as written.
+	agent, err := s.agentOfRelease(ctx, st, upd.Name, updated, !upd.DryRun)
 	if err != nil {
 		agent = &Agent{Name: upd.Name, Namespace: ns, Target: st.loc.Target, Managed: ManagedHelmRelease}
 		applyHelmRelease(agent, updated, s.ownership(ctx, st, updated), s.cfg.Tags)
@@ -2362,7 +2408,9 @@ func (s *Service) updateCommit(ctx context.Context, st *site, upd Update, hr *un
 			return nil, err
 		}
 	}
-	agent, err := s.get(ctx, st, upd.Name, !upd.DryRun)
+	// Nothing is written live: the answer is the release this save checked,
+	// not one another writer left since.
+	agent, err := s.agentOfRelease(ctx, st, upd.Name, hr, !upd.DryRun)
 	if err != nil {
 		return nil, err
 	}
@@ -2823,6 +2871,7 @@ func applyHelmRelease(a *Agent, hr *unstructured.Unstructured, own releaseOwners
 	a.HelmRelease = ref
 	a.releaseUID, a.releaseGeneration = string(hr.GetUID()), hr.GetGeneration()
 	a.Generation = hr.GetGeneration()
+	a.ETag = releaseETag(hr)
 	if from, _, _ := unstructured.NestedSlice(hr.Object, "spec", "valuesFrom"); len(from) > 0 {
 		a.releaseValuesFrom = true
 	}
