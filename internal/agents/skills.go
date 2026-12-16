@@ -378,7 +378,7 @@ func skillsValues(list Skills) []any {
 
 // skillsFromValues reads the chart values' skills list.
 func skillsFromValues(values map[string]any) Skills {
-	raw, _ := values["skills"].([]any)
+	raw, _ := values[skillsValuesKey].([]any)
 	var out Skills
 	for _, item := range raw {
 		m, ok := item.(map[string]any)
@@ -403,7 +403,7 @@ func skillsFromValues(values map[string]any) Skills {
 // skillsFromObject reads the Agent object's spec.template.skills[] ({name,
 // source: {git: {url, commit}, path} | {oci}}).
 func skillsFromObject(obj *unstructured.Unstructured) Skills {
-	raw, _, _ := unstructured.NestedSlice(obj.Object, "spec", "template", "skills")
+	raw, _, _ := unstructured.NestedSlice(obj.Object, "spec", "template", skillsValuesKey)
 	var out Skills
 	for _, item := range raw {
 		m, ok := item.(map[string]any)

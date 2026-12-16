@@ -60,6 +60,12 @@ type Config struct {
 	// filled with the skills GitHub App's token; nil: the Secret is
 	// provisioned by someone else.
 	SkillsBootSecret *skills.BootSecret
+	// SharedSkillsSecret keeps the shared skills credential in every
+	// organization namespace; nil: off.
+	SharedSkillsSecret *skills.SharedSecret
+	// SharedSkillsPublic checks unlisted repositories anonymously. It cannot
+	// grant private access or widen the configured runtime App scope.
+	SharedSkillsPublic ReadChecker
 	// Sessions is the kagent controller the session operations call through
 	// agentgateway as the caller. Nil: they are refused as unsupported.
 	Sessions SessionClient
@@ -352,6 +358,17 @@ type InfoResponse struct {
 	// it filled with the skills GitHub App's token: the last refresh, the
 	// token's expiry and a failed refresh's error.
 	SkillsGitAuthMint *skills.BootSecretStatus `json:"skillsGitAuthMint,omitempty"`
+	// SharedSkills is the shared skills credential kept in every
+	// organization namespace: its Secret, the namespaces, the last refresh
+	// and a failed refresh's error, and the sources it reads.
+	SharedSkills *SharedSkillsInfo `json:"sharedSkills,omitempty"`
+}
+
+// SharedSkillsInfo is get_info's report of the shared skills credential.
+type SharedSkillsInfo struct {
+	skills.BootSecretStatus
+	// Sources are the skill sources its token reads.
+	Sources []string `json:"sources"`
 }
 
 // Info reports the installation's capabilities.
@@ -364,7 +381,7 @@ func (s *Service) Info(ctx context.Context) InfoResponse {
 	out.Capabilities = map[string]bool{
 		"list": true, "get": true, "create": true, "update": true, "delete": true,
 		"status": true, "validate": true, "modelConfigs": true,
-		"skills":         s.skills != nil || s.cfg.SkillManager != nil,
+		skillsValuesKey:  s.skills != nil || s.cfg.SkillManager != nil,
 		"writesAsCaller": s.kube.Identity() == kube.IdentityCaller,
 		// mode commit: the manifests land as a pull request, opened as the
 		// person, in the repository that owns the namespace.
@@ -424,6 +441,9 @@ func (s *Service) Info(ctx context.Context) InfoResponse {
 	if s.cfg.SkillsBootSecret != nil {
 		st := s.cfg.SkillsBootSecret.Status()
 		out.SkillsGitAuthMint = &st
+	}
+	if s.cfg.SharedSkillsSecret != nil {
+		out.SharedSkills = &SharedSkillsInfo{BootSecretStatus: s.cfg.SharedSkillsSecret.Status(), Sources: s.cfg.Compose.SharedSkillsSources}
 	}
 	return out
 }
@@ -1016,7 +1036,7 @@ func (s *Service) listSkillManagerSkills(ctx context.Context, repository, ref st
 		if !ok {
 			continue
 		}
-		list, _ := repo["skills"].([]any)
+		list, _ := repo[skillsValuesKey].([]any)
 		kept := []any{}
 		for _, item := range list {
 			sk, _ := item.(map[string]any)
@@ -1032,7 +1052,7 @@ func (s *Service) listSkillManagerSkills(ctx context.Context, repository, ref st
 				kept = append(kept, item)
 			}
 		}
-		repo["skills"] = kept
+		repo[skillsValuesKey] = kept
 	}
 	return res, nil
 }
@@ -1312,6 +1332,9 @@ func (s *Service) ValidateCreateWithApproval(ctx context.Context, spec Spec, app
 		spec.Skills, spec.Plugins = sk, pl
 	}
 	values := BuildValues(spec, st.compose)
+	if err := s.prepareSharedSources(ctx, st, values); err != nil {
+		res.addError(err)
+	}
 	takes, version := s.sourceTakesTools(ctx, st)
 	if err := setToolListValues(values, spec.Tools, spec.Default, takes, version, s.sendsApproval()); err != nil {
 		res.addError(err)
@@ -1726,6 +1749,9 @@ func (s *Service) Create(ctx context.Context, spec Spec) (*CreateResult, error) 
 		return nil, err
 	}
 	values := BuildValues(spec, st.compose)
+	if err := s.prepareSharedSources(ctx, st, values); err != nil {
+		return nil, err
+	}
 	takes, version := s.sourceTakesTools(ctx, st)
 	if err := setToolListValues(values, spec.Tools, spec.Default, takes, version, s.sendsApproval()); err != nil {
 		return nil, err
@@ -1754,6 +1780,9 @@ func (s *Service) Create(ctx context.Context, spec Spec) (*CreateResult, error) 
 	}
 
 	res := &CreateResult{RequestedBy: RequestedBy(ctx), ModelConfig: mc.Name, ModelConfigFromDefault: fromDefault, WriteOutcome: WriteOutcome{Mode: mode, DryRun: spec.DryRun}}
+	if err := s.requireSharedCredential(ctx, st, values, spec.DryRun); err != nil {
+		return nil, err
+	}
 	res.Manifests = st.manifests(spec.Name, values)
 	if mode == ModeCommit {
 		return s.createCommit(ctx, st, spec, values, res)
@@ -1805,7 +1834,7 @@ func (s *Service) Create(ctx context.Context, spec Spec) (*CreateResult, error) 
 	if status, err := s.status(ctx, st, spec.Name); err == nil {
 		res.Status = status
 	}
-	s.log.Info("agent created", UserAttr(ctx), "namespace", ns, "cluster", spec.Cluster, "name", spec.Name, "modelConfig", spec.ModelConfig, "skills", len(spec.Skills), "ociRepositoryCreated", res.Created.OCIRepository)
+	s.log.Info("agent created", UserAttr(ctx), "namespace", ns, "cluster", spec.Cluster, "name", spec.Name, "modelConfig", spec.ModelConfig, skillsValuesKey, len(spec.Skills), "ociRepositoryCreated", res.Created.OCIRepository)
 	s.logAccessChanges(ctx, "create_agent", ns+"/"+spec.Name, nil, values)
 	return res, nil
 }
@@ -1999,8 +2028,12 @@ func (s *Service) mergedValues(ctx context.Context, st *site, upd Update, hr *un
 		}
 		after["modelConfig"] = map[string]any{"name": *upd.ModelConfig}
 	}
-	repinSkills := upd.Skills != nil || upd.RefreshSkills
-	repinPlugins := upd.Plugins != nil || upd.RefreshSkills
+	refreshedSkills, refreshedPlugins, err := s.refreshSharedOverrides(ctx, st, after, upd)
+	if err != nil {
+		return after, before, err
+	}
+	repinSkills := upd.Skills != nil || (upd.RefreshSkills && !refreshedSkills)
+	repinPlugins := upd.Plugins != nil || (upd.RefreshSkills && !refreshedPlugins)
 	var skillList Skills
 	var pluginList Plugins
 	if repinSkills {
@@ -2033,13 +2066,19 @@ func (s *Service) mergedValues(ctx context.Context, st *site, upd Update, hr *un
 			return after, before, err
 		}
 		if repinSkills {
+			if extra, ok := after["extraAgentSpec"].(map[string]any); ok && st.compose.SharedSkillsHere && st.compose.SharedSkillsSecretName != "" {
+				delete(extra, skillsValuesKey)
+			}
 			if sk := skillsValues(pinnedSkills); sk != nil {
-				after["skills"] = sk
+				after[skillsValuesKey] = sk
 			} else {
-				delete(after, "skills")
+				delete(after, skillsValuesKey)
 			}
 		}
 		if repinPlugins {
+			if extra, ok := after["extraAgentSpec"].(map[string]any); ok && st.compose.SharedSkillsHere && st.compose.SharedSkillsSecretName != "" {
+				delete(extra, "plugins")
+			}
 			if pl := pluginsValues(pinnedPlugins); pl != nil {
 				after["plugins"] = pl
 			} else {
@@ -2048,6 +2087,14 @@ func (s *Service) mergedValues(ctx context.Context, st *site, upd Update, hr *un
 		}
 	}
 	mergeSkillsGitAuth(after, upd.GitAuthSecretName, st.compose)
+	if st.compose.SharedSkillsHere && st.compose.SharedSkillsSecretName != "" {
+		if refs, _, _ := unstructured.NestedSlice(hr.Object, "spec", "valuesFrom"); len(refs) > 0 {
+			return after, before, invalidf("shared skill sources cannot be checked under valuesFrom; put the effective sources in the agent values")
+		}
+		if err := s.prepareSharedSources(ctx, st, after); err != nil {
+			return after, before, err
+		}
+	}
 	if upd.Tools != nil || upd.Default != nil {
 		// Tools replaces the whole list; an empty list is refused (preset:none
 		// is the way to say "no tools"), so a tool list can never be cleared
@@ -2213,6 +2260,9 @@ func (s *Service) update(ctx context.Context, st *site, upd Update) (*UpdateResu
 		changed = []string{}
 	}
 	res := &UpdateResult{Before: before, After: after, Changed: changed, RequestedBy: RequestedBy(ctx), WriteOutcome: WriteOutcome{Mode: upd.Mode, DryRun: upd.DryRun}}
+	if err := s.requireSharedCredential(ctx, st, after, upd.DryRun); err != nil {
+		return nil, err
+	}
 	res.Manifests = st.manifests(upd.Name, after)
 	if upd.DryRun {
 		res.Grants, res.Dropped, err = s.previewGrants(ctx, grantSaveForUpdate(st, upd, hr, after, upd.Mode == ModeCommit), nil)

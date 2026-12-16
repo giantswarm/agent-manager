@@ -1,0 +1,115 @@
+# The shared skills credential: its flags and the ServiceAccount's narrow
+# Secret rights.
+#
+# Run with: make helm-test (helm unittest helm/agent-manager)
+suite: shared skills credential
+release:
+  revision: 7
+templates:
+  - templates/deployment.yaml
+  - templates/shared-skills-rbac.yaml
+set:
+  oauth:
+    enabled: true
+    baseURL: https://agent-manager.example.com
+    dex:
+      issuerURL: https://dex.example.com
+      clientID: platform
+    downstream:
+      enabled: true
+  flux:
+    helmReleaseServiceAccount: agent-platform-tenant-flux
+  tenants:
+    enabled: true
+  skills:
+    github:
+      app:
+        secretName: skills-github-app
+    sharedCredential:
+      secretName: agent-platform-shared-skills-token
+      repositories:
+        - https://github.com/giantswarm/claude-code
+        - https://github.com/giantswarm/agent-skills-internal
+tests:
+  - it: passes the Secret and the repositories
+    template: templates/deployment.yaml
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].args
+          content: --skills-shared-secret-name=agent-platform-shared-skills-token
+      - contains:
+          path: spec.template.spec.containers[0].args
+          content: --skills-shared-repositories=https://github.com/giantswarm/claude-code,https://github.com/giantswarm/agent-skills-internal
+  - it: grants Secret create and get and update of that name only
+    template: templates/shared-skills-rbac.yaml
+    documentIndex: 0
+    asserts:
+      - equal:
+          path: rules
+          value:
+            - apiGroups: [""]
+              resources: ["secrets"]
+              verbs: ["create"]
+            - apiGroups: [""]
+              resources: ["secrets"]
+              resourceNames: ["agent-platform-shared-skills-token"]
+              verbs: ["get", "update"]
+  - it: needs the skills GitHub App
+    template: templates/deployment.yaml
+    set:
+      skills:
+        github:
+          app:
+            secretName: ""
+    asserts:
+      - failedTemplate:
+          errorMessage: "skills.sharedCredential needs skills.github.app.secretName: the shared skills credential is an installation token of the skills GitHub App"
+  - it: needs the organizations
+    template: templates/deployment.yaml
+    set:
+      tenants:
+        enabled: false
+    asserts:
+      - failedTemplate:
+          errorMessage: "skills.sharedCredential needs tenants.enabled: the shared skills credential is kept in the organization namespaces"
+  - it: renders nothing while off
+    template: templates/shared-skills-rbac.yaml
+    set:
+      skills:
+        sharedCredential:
+          secretName: ""
+    asserts:
+      - hasDocuments:
+          count: 0
+  - it: fences rollouts with one issuer and the release revision
+    template: templates/deployment.yaml
+    asserts:
+      - equal:
+          path: spec.strategy.type
+          value: Recreate
+      - contains:
+          path: spec.template.spec.containers[0].args
+          content: --skills-shared-revision=7
+  - it: keeps the protected Secret name fixed
+    template: templates/deployment.yaml
+    set:
+      skills.sharedCredential.secretName: another-name
+    asserts:
+      - failedTemplate:
+          errorMessage: "skills.sharedCredential.secretName must be agent-platform-shared-skills-token: the platform reserves this name"
+  - it: refuses overlapping issuer replicas
+    template: templates/deployment.yaml
+    set:
+      replicaCount: 2
+    asserts:
+      - failedTemplate:
+          errorMessage: "skills.sharedCredential requires replicaCount=1: one issuer owns the shared token lifecycle"
+  - it: keeps the existing rollout strategy while disabled
+    template: templates/deployment.yaml
+    set:
+      skills:
+        sharedCredential:
+          secretName: ""
+    asserts:
+      - notExists:
+          path: spec.strategy

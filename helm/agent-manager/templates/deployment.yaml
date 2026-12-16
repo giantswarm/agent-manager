@@ -7,6 +7,16 @@ metadata:
   labels:
     {{- include "agent-manager.labels" . | nindent 4 }}
 spec:
+  {{- if .Values.skills.sharedCredential.secretName }}
+  {{- if ne .Values.skills.sharedCredential.secretName "agent-platform-shared-skills-token" }}
+  {{- fail "skills.sharedCredential.secretName must be agent-platform-shared-skills-token: the platform reserves this name" }}
+  {{- end }}
+  {{- if ne (int .Values.replicaCount) 1 }}
+  {{- fail "skills.sharedCredential requires replicaCount=1: one issuer owns the shared token lifecycle" }}
+  {{- end }}
+  strategy:
+    type: Recreate
+  {{- end }}
   replicas: {{ .Values.replicaCount }}
   revisionHistoryLimit: {{ .Values.revisionHistoryLimit }}
   selector:
@@ -137,6 +147,17 @@ spec:
             {{- end }}
             {{- if .Values.skills.mintGitAuthSecret }}
             - --skills-git-auth-mint=true
+            {{- end }}
+            {{- with .Values.skills.sharedCredential.secretName }}
+            {{- if not $.Values.skills.github.app.secretName }}
+            {{- fail "skills.sharedCredential needs skills.github.app.secretName: the shared skills credential is an installation token of the skills GitHub App" }}
+            {{- end }}
+            {{- if not $.Values.tenants.enabled }}
+            {{- fail "skills.sharedCredential needs tenants.enabled: the shared skills credential is kept in the organization namespaces" }}
+            {{- end }}
+            - --skills-shared-secret-name={{ . }}
+            - --skills-shared-revision={{ $.Release.Revision }}
+            - --skills-shared-repositories={{ required "skills.sharedCredential.repositories is required with skills.sharedCredential.secretName" (join "," $.Values.skills.sharedCredential.repositories | default "") }}
             {{- end }}
             {{- with .Values.defaultAgentModel.agent }}
             - --default-model-agent={{ . }}

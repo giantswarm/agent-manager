@@ -234,6 +234,23 @@ skills:
   # dropped from this list; without, the old Secret stays the operator's
   # until no agent names it.
   previousGitAuthSecretNames: []  # @schema item: string
+  # -- Opt-in shared private repositories for all Organization namespaces.
+  # Needs github.app.secretName, tenants.enabled and replicaCount=1. The chart
+  # uses Recreate and passes its Helm release revision to fence older issuers.
+  # A contents:read token and its protected retirement history are kept in the
+  # reserved Secret. Additions and renewal preserve overlap tokens; removals
+  # retire all unexpired tokens with removed access, retrying after restart.
+  # Private sources outside this list are refused before writes; public sources
+  # fetch anonymously, using selective extraAgentSpec credential references.
+  # Everyone who may write or run a consuming agent can read the shared files.
+  # See docs/shared-private-skills.md. get_info reports sharedSkills health.
+  sharedCredential:
+    # -- The Secret's name; never under the `tenant-credential-` prefix and
+    # never the installation's skills credential. Empty: off.
+    secretName: ""
+    # -- `https://github.com/<owner>/<repository>` URLs, all of the skills
+    # GitHub App installation's account and installed there.
+    repositories: []  # @schema item: string
   # -- How long a repository's discovered skills are reused.
   cacheTTL: 5m
 
