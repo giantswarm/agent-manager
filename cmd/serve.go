@@ -23,6 +23,7 @@ import (
 	"github.com/giantswarm/mcp-toolkit/telemetry/metrics"
 	"github.com/giantswarm/mcp-toolkit/telemetry/tracing"
 	urlelicitationmcpgo "github.com/giantswarm/mcp-toolkit/urlelicitation/mcpgo"
+	orgv1alpha1 "github.com/giantswarm/organization-operator/api/v1alpha1"
 	"github.com/spf13/cobra"
 
 	"github.com/giantswarm/agent-manager/internal/agents"
@@ -623,7 +624,7 @@ func runServe(ctx context.Context, o *serveOptions) error {
 		},
 		SkillsBootSecret:     bootSecret,
 		SharedSkillsSecret:   sharedSecret,
-		SharedSkillsPublic:   skills.NewResolver(o.skillsGitHubAPI, skills.StaticToken(""), nil, nil),
+		SharedSkillsPublic:   skills.PublicChecker{Resolver: skills.NewResolver(o.skillsGitHubAPI, skills.StaticToken(""), nil, nil)},
 		SourceRuntime:        sourceRuntime,
 		SourceEvidence:       sourceEvidenceOrNil(sourceEvidence),
 		OrganizationIdentity: orgIdentity,
@@ -801,30 +802,44 @@ func sourceEvidenceOrNil(s *sourceevidence.ConfigMapStore) agents.SourceEvidence
 	return s
 }
 
-// organizationIdentity names the Organization of an organization namespace,
-// by its owner label, and its UID, read with the ServiceAccount.
+// organizationIdentity names the Organization of an organization namespace
+// and its UID, from the live namespace and the live Organization, read with
+// the ServiceAccount. A namespace whose UID label names another incarnation
+// of the Organization is refused.
 func organizationIdentity(r *organizations.Namespaces) func(context.Context, string) (sourceevidence.Organization, error) {
 	if r == nil {
 		return nil
 	}
 	return func(ctx context.Context, ns string) (sourceevidence.Organization, error) {
-		owners, err := r.Owners(ctx)
-		if err != nil {
-			return sourceevidence.Organization{}, err
-		}
-		name := owners[ns]
-		if name == "" {
-			return sourceevidence.Organization{}, fmt.Errorf("namespace %s names no organization", ns)
-		}
-		org, ok, err := r.Organization(ctx, name)
-		if err != nil {
-			return sourceevidence.Organization{}, err
-		}
-		if !ok {
-			return sourceevidence.Organization{}, fmt.Errorf("organization %s does not exist", name)
-		}
-		return sourceevidence.Organization{Name: name, UID: string(org.UID), Namespace: ns}, nil
+		return liveOrganization(ctx, r, ns)
 	}
+}
+
+// organizationReader is what liveOrganization reads.
+type organizationReader interface {
+	Get(ctx context.Context, name string) (organizations.Namespace, bool, error)
+	Organization(ctx context.Context, name string) (*orgv1alpha1.Organization, bool, error)
+}
+
+func liveOrganization(ctx context.Context, r organizationReader, ns string) (sourceevidence.Organization, error) {
+	live, ok, err := r.Get(ctx, ns)
+	if err != nil {
+		return sourceevidence.Organization{}, err
+	}
+	if !ok || live.Organization == "" {
+		return sourceevidence.Organization{}, fmt.Errorf("namespace %s names no organization", ns)
+	}
+	org, ok, err := r.Organization(ctx, live.Organization)
+	if err != nil {
+		return sourceevidence.Organization{}, err
+	}
+	if !ok {
+		return sourceevidence.Organization{}, fmt.Errorf("organization %s does not exist", live.Organization)
+	}
+	if live.OrganizationUID != "" && live.OrganizationUID != string(org.UID) {
+		return sourceevidence.Organization{}, fmt.Errorf("namespace %s belongs to an earlier organization %s", ns, live.Organization)
+	}
+	return sourceevidence.Organization{Name: live.Organization, UID: string(org.UID), Namespace: ns}, nil
 }
 
 // organizationContentOrNil is the content path finder of the organization

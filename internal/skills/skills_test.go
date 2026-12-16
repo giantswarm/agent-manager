@@ -205,6 +205,29 @@ func TestResolverPinsGitRefs(t *testing.T) {
 	assert.Equal(t, tagCommit, got)
 }
 
+// The check that exempts a source from private checks never reuses a
+// "public" verdict: a repository made private since is seen at once, while
+// a "private" verdict is still cached.
+func TestPublicCheckerSeesARepositoryMadePrivate(t *testing.T) {
+	private, calls := false, 0
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		calls++
+		if private {
+			http.Error(w, `{"message":"Not Found"}`, http.StatusNotFound)
+			return
+		}
+		_, _ = w.Write([]byte(`{"private":false}`))
+	}))
+	defer ts.Close()
+	checker := PublicChecker{Resolver: NewResolver(ts.URL, nil, nil, nil)}
+	repo := "https://github.com/giantswarm/agent-skills"
+	require.NoError(t, checker.RequireReadable(t.Context(), repo))
+	private = true
+	require.ErrorIs(t, checker.RequireReadable(t.Context(), repo), ErrNotFound, "no cached public verdict")
+	require.ErrorIs(t, checker.RequireReadable(t.Context(), repo), ErrNotFound)
+	assert.Equal(t, 2, calls, "the private verdict is cached")
+}
+
 // A plugin is Claude-format by kagent's rule: a .claude-plugin/plugin.json
 // manifest and no root plugin.json.
 func TestResolverTellsClaudeFormatPlugins(t *testing.T) {

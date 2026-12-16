@@ -89,6 +89,42 @@ func (r *Resolver) RequireReadable(ctx context.Context, repoURL string) error {
 	return err
 }
 
+// RequirePublic is RequireReadable for a decision that exempts a repository
+// from private checks: a cached "private" or "not found" verdict is reused (a
+// private repository stays checked as private), but a "public" verdict is
+// always asked again, so a repository made private since is never taken for
+// public.
+func (r *Resolver) RequirePublic(ctx context.Context, repoURL string) error {
+	owner, repo, err := parseRepoURL(repoURL)
+	if err != nil {
+		return fmt.Errorf("%w: %v", ErrUnresolvable, err)
+	}
+	key := strings.ToLower(owner + "/" + repo)
+	r.mu.Lock()
+	e, ok := r.access[key]
+	r.mu.Unlock()
+	if ok && e.err != nil && time.Now().Before(e.until) {
+		return e.err
+	}
+	err = r.readable(ctx, repoURL, owner, repo)
+	if err != nil && !errors.Is(err, ErrNotReadable) && !errors.Is(err, ErrNotFound) {
+		return err
+	}
+	r.mu.Lock()
+	r.access[key] = accessEntry{err: err, until: time.Now().Add(accessTTL)}
+	r.mu.Unlock()
+	return err
+}
+
+// PublicChecker is a Resolver whose RequireReadable is RequirePublic: the
+// check of whether a source may skip the private checks.
+type PublicChecker struct{ *Resolver }
+
+// RequireReadable is RequirePublic.
+func (p PublicChecker) RequireReadable(ctx context.Context, repoURL string) error {
+	return p.RequirePublic(ctx, repoURL)
+}
+
 func (r *Resolver) readable(ctx context.Context, repoURL, owner, repo string) error {
 	meta, err := r.gh.repository(ctx, owner, repo)
 	if err != nil {
