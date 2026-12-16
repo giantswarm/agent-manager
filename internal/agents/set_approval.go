@@ -22,8 +22,11 @@ type SetApproval struct {
 	Default *string `json:"default,omitempty"`
 	// Force writes to a suspended release anyway.
 	Force bool `json:"force,omitempty"`
+	// ETag refuses the write when the release moved since the caller read
+	// it (Update.ETag).
+	ETag string `json:"etag,omitempty"`
 	// ExpectedGeneration refuses the write when the release moved since
-	// the caller read it (Update.ExpectedGeneration).
+	// the caller read it (Update.ExpectedGeneration); replaced by ETag.
 	ExpectedGeneration *int64 `json:"expectedGeneration,omitempty"`
 	WriteOptions
 }
@@ -162,7 +165,7 @@ func (s *Service) prepareApprovalUpdate(ctx context.Context, in SetApproval, hr 
 			return Update{}, err
 		}
 	}
-	return Update{Location: in.Location, Name: in.Name, ExpectedGeneration: in.ExpectedGeneration, Tools: &list, Default: &def, Force: in.Force, WriteOptions: in.WriteOptions,
+	return Update{Location: in.Location, Name: in.Name, ETag: in.ETag, ExpectedGeneration: in.ExpectedGeneration, Tools: &list, Default: &def, Force: in.Force, WriteOptions: in.WriteOptions,
 		tool: "set_agent_approval", approval: true, granted: needs, expectTools: &before, expectDefault: beforeDef}, nil
 }
 

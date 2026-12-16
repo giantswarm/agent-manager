@@ -1,0 +1,173 @@
+package agents
+
+import (
+	"testing"
+
+	toolkitk8s "github.com/giantswarm/mcp-toolkit/k8s"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime"
+	k8stesting "k8s.io/client-go/testing"
+)
+
+// liveRelease is the alert-review HelmRelease as the API server holds it.
+func (a *approvalFixture) liveRelease(t *testing.T) *unstructured.Unstructured {
+	t.Helper()
+	hr, err := a.dyn.Resource(hrGVR).Namespace("kagent").Get(t.Context(), "alert-review", metav1.GetOptions{})
+	require.NoError(t, err)
+	return hr
+}
+
+// bumpGenerationOnSpecWrites makes the fake API server bump
+// metadata.generation on a write of a HelmRelease's spec, as the real one does.
+func (a *approvalFixture) bumpGenerationOnSpecWrites() {
+	a.dyn.PrependReactor("update", "helmreleases", func(act k8stesting.Action) (bool, runtime.Object, error) {
+		if act.GetSubresource() == "" {
+			obj := act.(k8stesting.UpdateAction).GetObject().(*unstructured.Unstructured)
+			obj.SetGeneration(obj.GetGeneration() + 1)
+		}
+		return false, nil, nil
+	})
+}
+
+// staleETag is the etag the release had one generation ago.
+func staleETag(hr *unstructured.Unstructured) string {
+	old := hr.DeepCopy()
+	old.SetGeneration(hr.GetGeneration() - 1)
+	return toolkitk8s.ETag(old)
+}
+
+// get_agent and list_agents report the owning release's etag, the same
+// value; a bare Agent has none.
+func TestAgentsReportTheirReleaseETag(t *testing.T) {
+	a := newApprovalFixture(t, nil)
+	mustCreate(t, a.fixture, agentGVR, agentObject("kagent", "bare", "", "", true, true))
+	want := toolkitk8s.ETag(a.liveRelease(t))
+
+	agent, err := a.svc.Get(dana(t), Location{}, "alert-review")
+	require.NoError(t, err)
+	assert.Equal(t, want, agent.ETag)
+	bare, err := a.svc.Get(dana(t), Location{}, "bare")
+	require.NoError(t, err)
+	assert.Empty(t, bare.ETag)
+
+	list, err := a.svc.List(dana(t), Location{}, nil)
+	require.NoError(t, err)
+	listed := map[string]string{}
+	for _, l := range list {
+		listed[l.Name] = l.Summary().ETag
+	}
+	assert.Equal(t, want, listed["alert-review"])
+	assert.Contains(t, listed, "bare")
+	assert.Empty(t, listed["bare"])
+}
+
+// An update with the current etag writes, and the agent it returns carries
+// the etag of the release it wrote.
+func TestUpdateWithTheCurrentETagWritesAndReturnsTheNewOne(t *testing.T) {
+	a := newApprovalFixture(t, nil)
+	a.bumpGenerationOnSpecWrites()
+	read, err := a.svc.Get(dana(t), Location{}, "alert-review")
+	require.NoError(t, err)
+
+	res, err := a.svc.UpdateAs(dana(t), "update_agent", Update{Name: "alert-review", Description: new("fresh"), ETag: read.ETag})
+	require.NoError(t, err)
+	assert.Equal(t, "fresh", a.values(t)["agent"].(map[string]any)["description"])
+	written := toolkitk8s.ETag(a.liveRelease(t))
+	assert.NotEqual(t, read.ETag, written)
+	assert.Equal(t, written, res.Agent.ETag)
+}
+
+// A stale etag refuses update_agent, update_agent_access and
+// set_agent_approval as a conflict that sends the caller back to get_agent,
+// and nothing is written.
+func TestAStaleETagRefusesTheWrite(t *testing.T) {
+	a := newApprovalFixture(t, nil)
+	stale := staleETag(a.liveRelease(t))
+	before := a.liveRelease(t)
+
+	for name, write := range map[string]func() error{
+		"update_agent": func() error {
+			_, err := a.svc.UpdateAs(dana(t), "update_agent", Update{Name: "alert-review", Description: new("x"), ETag: stale})
+			return err
+		},
+		"update_agent_access": func() error {
+			_, err := a.svc.UpdateAs(dana(t), "update_agent_access", Update{Name: "alert-review", Egress: &[]string{"https://example.com"}, ETag: stale})
+			return err
+		},
+		"set_agent_approval": func() error {
+			_, err := a.svc.SetApproval(dana(t), SetApproval{Name: "alert-review", Settings: map[string]string{"server:github": "Ask"}, ETag: stale})
+			return err
+		},
+	} {
+		err := write()
+		require.ErrorIs(t, err, ErrConflict, name)
+		assert.Contains(t, err.Error(), "agent kagent/alert-review changed since it was read", name)
+		assert.Contains(t, err.Error(), "read it again with get_agent and apply the change to what it holds now", name)
+	}
+	assert.Equal(t, before.GetResourceVersion(), a.liveRelease(t).GetResourceVersion(), "nothing written")
+	assert.Equal(t, before.Object["spec"], a.liveRelease(t).Object["spec"])
+}
+
+// validate_agent reports a stale etag as it reports a stale
+// expectedGeneration: an error of an invalid result.
+func TestValidateReportsAStaleETagAsAStaleGeneration(t *testing.T) {
+	a := newApprovalFixture(t, nil)
+	hr := a.liveRelease(t)
+	staleGen := hr.GetGeneration() - 1
+
+	byGen, err := a.svc.ValidateUpdate(dana(t), Update{Name: "alert-review", Description: new("x"), ExpectedGeneration: &staleGen})
+	require.NoError(t, err)
+	byETag, err := a.svc.ValidateUpdate(dana(t), Update{Name: "alert-review", Description: new("x"), ETag: staleETag(hr)})
+	require.NoError(t, err)
+
+	for name, res := range map[string]*ValidateResult{"expectedGeneration": byGen, "etag": byETag} {
+		assert.False(t, res.Valid, name)
+		require.Len(t, res.Errors, 1, name)
+		assert.Contains(t, res.Errors[0], "agent kagent/alert-review changed since it was read", name)
+		assert.Contains(t, res.Errors[0], "read it again with get_agent", name)
+	}
+
+	current, err := a.svc.ValidateUpdate(dana(t), Update{Name: "alert-review", Description: new("x"), ETag: toolkitk8s.ETag(hr)})
+	require.NoError(t, err)
+	assert.True(t, current.Valid, current.Errors)
+}
+
+// helm-controller writing the release's status after the read leaves the
+// etag as it was: the write goes through.
+func TestAStatusChangeAfterTheReadKeepsTheETag(t *testing.T) {
+	a := newApprovalFixture(t, nil)
+	read, err := a.svc.Get(dana(t), Location{}, "alert-review")
+	require.NoError(t, err)
+
+	hr := a.liveRelease(t)
+	require.NoError(t, unstructured.SetNestedField(hr.Object, "rev-2", "status", "lastAttemptedRevision"))
+	moved, err := a.dyn.Resource(hrGVR).Namespace("kagent").UpdateStatus(t.Context(), hr, metav1.UpdateOptions{})
+	require.NoError(t, err)
+	require.Equal(t, read.Generation, moved.GetGeneration(), "a status write leaves the generation")
+
+	_, err = a.svc.UpdateAs(dana(t), "update_agent", Update{Name: "alert-review", Description: new("after status"), ETag: read.ETag})
+	require.NoError(t, err)
+	assert.Equal(t, "after status", a.values(t)["agent"].(map[string]any)["description"])
+}
+
+// expectedGeneration still refuses a stale write without an etag; with an
+// etag it is ignored, so the current etag writes over a stale generation.
+func TestTheETagWinsOverExpectedGeneration(t *testing.T) {
+	a := newApprovalFixture(t, nil)
+	hr := a.liveRelease(t)
+	staleGen := hr.GetGeneration() - 1
+
+	_, err := a.svc.UpdateAs(dana(t), "update_agent", Update{Name: "alert-review", Description: new("x"), ExpectedGeneration: &staleGen})
+	require.ErrorIs(t, err, ErrConflict)
+
+	_, err = a.svc.UpdateAs(dana(t), "update_agent", Update{Name: "alert-review", Description: new("by etag"), ETag: toolkitk8s.ETag(hr), ExpectedGeneration: &staleGen})
+	require.NoError(t, err)
+	assert.Equal(t, "by etag", a.values(t)["agent"].(map[string]any)["description"])
+
+	_, err = a.svc.SetApproval(dana(t), SetApproval{Name: "alert-review", Settings: map[string]string{"server:github": "Ask"}, ETag: toolkitk8s.ETag(a.liveRelease(t)), ExpectedGeneration: &staleGen})
+	require.NoError(t, err)
+	assert.Equal(t, []any{map[string]any{"server:github": "Ask"}, map[string]any{"tool:x_github_merge_pull_request": "Allow"}}, a.values(t)[ToolsValuesKey])
+}

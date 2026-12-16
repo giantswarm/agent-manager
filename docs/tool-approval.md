@@ -59,11 +59,16 @@ default: Ask
   on `mcpservers.muster.giantswarm.io` in the connector's namespace. Only with
   downstream OAuth; otherwise nobody is one.
 - The split tools take only their declared arguments, exactly as named.
-- **Conflicts**: `get_agent`/`list_agents` report `generation`; pass it as
-  `expectedGeneration` to `update_agent`, `update_agent_access`,
-  `set_agent_approval` or REST `PATCH` and the write is refused `conflict` when
-  the release moved since. `set_agent_approval` also answers `conflict` when
-  the list changed under it.
+- **Conflicts**: `get_agent`/`list_agents` report an opaque `etag`; pass it as
+  `etag` to `update_agent`, `update_agent_access`, `set_agent_approval`,
+  `validate_agent` or REST `PATCH` and the write is refused `conflict`, writing
+  nothing, when the release's spec changed or the release was recreated since:
+  read the agent again with `get_agent` and apply the change to what it holds
+  now. A status change of the release leaves the `etag` as it was.
+  `generation` and `expectedGeneration` still work the same way, but `etag`
+  replaces them and they will be removed; a call that sends both is checked
+  by `etag` only. `set_agent_approval` also answers `conflict` when the list
+  changed under it.
 
 ## Approval grants
 

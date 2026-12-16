@@ -22,6 +22,8 @@ import (
 	"k8s.io/client-go/dynamic"
 	"k8s.io/client-go/util/retry"
 
+	toolkitk8s "github.com/giantswarm/mcp-toolkit/k8s"
+
 	"github.com/giantswarm/agent-manager/internal/approvalgrants"
 	"github.com/giantswarm/agent-manager/internal/chart"
 	"github.com/giantswarm/agent-manager/internal/kube"
@@ -1927,6 +1929,25 @@ func mergeSkillsGitAuth(values map[string]any, own *string, cfg ComposeConfig) {
 	}
 }
 
+// checkReleaseRead refuses an Update whose caller read the agent's release
+// before its last change: an etag other than the live release's (k8s.ETag,
+// from its uid and generation, so a status write leaves it), or, without an
+// etag, an expectedGeneration other than its generation. The refusal is a
+// conflict of the domain, not the API server's, so the retry of Update ends
+// at once.
+func (s *Service) checkReleaseRead(upd Update, hr *unstructured.Unstructured) error {
+	if upd.ETag != "" {
+		if err := toolkitk8s.CheckETag(s.helmReleaseGVR().GroupResource(), hr.GetName(), hr, upd.ETag); err != nil {
+			return conflictf("agent %s/%s changed since it was read (etag %s is stale): read it again with get_agent and apply the change to what it holds now", hr.GetNamespace(), upd.Name, upd.ETag)
+		}
+		return nil
+	}
+	if upd.ExpectedGeneration != nil && *upd.ExpectedGeneration != hr.GetGeneration() {
+		return conflictf("agent %s/%s changed since it was read (generation %d now, expectedGeneration %d): read it again with get_agent and apply the change to what it holds now", hr.GetNamespace(), upd.Name, hr.GetGeneration(), *upd.ExpectedGeneration)
+	}
+	return nil
+}
+
 // mergedValues applies an Update to current, the release's current values,
 // and returns (after, before): the live release's in mode apply and in
 // ValidateUpdate, its file's in git in a write in mode commit
@@ -1936,8 +1957,8 @@ func mergeSkillsGitAuth(values map[string]any, own *string, cfg ComposeConfig) {
 // pinned; refreshSkills re-pins every git skill and git plugin to the head of
 // its ref (the default branch unless the request names one).
 func (s *Service) mergedValues(ctx context.Context, st *site, upd Update, hr *unstructured.Unstructured, current map[string]any) (map[string]any, map[string]any, error) {
-	if upd.ExpectedGeneration != nil && *upd.ExpectedGeneration != hr.GetGeneration() {
-		return nil, nil, conflictf("agent %s/%s changed since it was read (generation %d now, expectedGeneration %d): read it again with get_agent and apply the change to what it holds now", hr.GetNamespace(), upd.Name, hr.GetGeneration(), *upd.ExpectedGeneration)
+	if err := s.checkReleaseRead(upd, hr); err != nil {
+		return nil, nil, err
 	}
 	if upd.SystemMessage != nil {
 		if err := ValidateSystemMessage(*upd.SystemMessage); err != nil {
@@ -2750,6 +2771,7 @@ func applyHelmRelease(a *Agent, hr *unstructured.Unstructured, own releaseOwners
 	a.HelmRelease = ref
 	a.releaseUID, a.releaseGeneration = string(hr.GetUID()), hr.GetGeneration()
 	a.Generation = hr.GetGeneration()
+	a.ETag = toolkitk8s.ETag(hr)
 	if from, _, _ := unstructured.NestedSlice(hr.Object, "spec", "valuesFrom"); len(from) > 0 {
 		a.releaseValuesFrom = true
 	}
