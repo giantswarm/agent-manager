@@ -3,6 +3,7 @@ package agents
 import (
 	"context"
 	"errors"
+	"fmt"
 	"testing"
 	"time"
 
@@ -25,7 +26,10 @@ func (p publicSources) RequireReadable(_ context.Context, url string) error {
 	if p[url] {
 		return nil
 	}
-	return errors.New("not public")
+	if p["outage"] {
+		return errors.New("GitHub API rate limit exceeded")
+	}
+	return fmt.Errorf("%w: not public", skills.ErrNotReadable)
 }
 
 func sharedSourcesFixture(t *testing.T, f *fixture) {

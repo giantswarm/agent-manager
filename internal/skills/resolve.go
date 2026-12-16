@@ -41,6 +41,11 @@ type Resolver struct {
 // read: no agent of theirs may reference it.
 var ErrNotReadable = errors.New("skill repository not readable")
 
+// ErrNotFound marks a GitHub 404: a missing repository or ref, or, without a
+// token, a private one. Other lookup failures (rate limits, outages) do not
+// carry it.
+var ErrNotFound = errors.New("not found on GitHub")
+
 // NewResolver builds a resolver for the GitHub API at apiURL (tokens nil for
 // anonymous) and any OCI registry. registry may be nil.
 func NewResolver(apiURL string, tokens TokenSource, client *http.Client, registry *oci.Registry) *Resolver {
@@ -157,9 +162,9 @@ func (r *Resolver) unresolvable(ctx context.Context, repoURL, what string, err e
 	var api *apiError
 	if errors.As(err, &api) && api.status == http.StatusNotFound {
 		if token, _ := r.gh.tokens.Token(ctx); token == "" {
-			return fmt.Errorf("%w: %s of %s could not be resolved: GitHub answered 404 without a token — the repository is private or does not exist; a private skill repository needs the skills GitHub App installed on it (or a GITHUB_TOKEN that can read it)", ErrUnresolvable, what, repoURL)
+			return fmt.Errorf("%w: %w: %s of %s could not be resolved: GitHub answered 404 without a token — the repository is private or does not exist; a private skill repository needs the skills GitHub App installed on it (or a GITHUB_TOKEN that can read it)", ErrUnresolvable, ErrNotFound, what, repoURL)
 		}
-		return fmt.Errorf("%w: %s of %s could not be resolved: GitHub answered 404 — the repository does not exist, the ref is unknown, or the skills GitHub App is not installed on it", ErrUnresolvable, what, repoURL)
+		return fmt.Errorf("%w: %w: %s of %s could not be resolved: GitHub answered 404 — the repository does not exist, the ref is unknown, or the skills GitHub App is not installed on it", ErrUnresolvable, ErrNotFound, what, repoURL)
 	}
 	return fmt.Errorf("%w: %s of %s could not be resolved: %v", ErrUnresolvable, what, repoURL, err)
 }

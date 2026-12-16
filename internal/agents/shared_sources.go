@@ -116,12 +116,20 @@ func (s *Service) prepareSharedSources(ctx context.Context, st *site, values map
 			}
 			names, _ := item[skillsValuesKey].([]any)
 			candidate := privateSource{at: at, kind: kind, url: raw, commit: commit, path: path, skills: anyStrings(names)}
+			listed := slices.Contains(cfg.SharedSkillsSources, u)
+			isPublic := public[u]
+			if !listed && !isPublic && s.cfg.SharedSkillsPublic != nil {
+				var err error
+				if isPublic, err = s.anonymouslyReadable(ctx, raw); err != nil {
+					return fmt.Errorf("%s: %w: whether the source is public could not be checked; try again shortly", at, skillmanager.ErrUnavailable)
+				}
+			}
 			switch {
-			case slices.Contains(cfg.SharedSkillsSources, u):
+			case listed:
 				git["credentialRef"] = map[string]any{"name": cfg.SharedSkillsSecretName, "key": "token"}
 				evidence.CredentialRef, evidence.Access = cfg.SharedSkillsSecretName, sourceevidence.AccessShared
 				private = append(private, candidate)
-			case public[u] || s.anonymouslyReadable(ctx, raw):
+			case isPublic:
 				public[u] = true
 				// An unlisted public repository grants no private authority.
 				delete(git, "credentialRef")
@@ -155,9 +163,17 @@ func (s *Service) prepareSharedSources(ctx context.Context, st *site, values map
 }
 
 // anonymouslyReadable reports whether SharedSkillsPublic reads raw without a
-// token.
-func (s *Service) anonymouslyReadable(ctx context.Context, raw string) bool {
-	return s.cfg.SharedSkillsPublic != nil && s.cfg.SharedSkillsPublic.RequireReadable(ctx, raw) == nil
+// token. Only a "not readable" or "not found" answer means private; any
+// other failure (a rate limit, an outage) is an error, never a verdict.
+func (s *Service) anonymouslyReadable(ctx context.Context, raw string) (bool, error) {
+	err := s.cfg.SharedSkillsPublic.RequireReadable(ctx, raw)
+	switch {
+	case err == nil:
+		return true, nil
+	case errors.Is(err, skills.ErrNotReadable), errors.Is(err, skills.ErrNotFound):
+		return false, nil
+	}
+	return false, err
 }
 
 func anyStrings(list []any) []string {

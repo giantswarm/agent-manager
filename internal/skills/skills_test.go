@@ -184,6 +184,9 @@ func TestResolverPinsGitRefs(t *testing.T) {
 	require.ErrorIs(t, err, ErrUnresolvable)
 	assert.Contains(t, err.Error(), "https://github.com/giantswarm/private-skills")
 	assert.Contains(t, err.Error(), "skills GitHub App")
+	// The anonymous visibility check tells "private or missing" (a 404)
+	// from a failed lookup.
+	assert.ErrorIs(t, anonymous.RequireReadable(ctx, "https://github.com/giantswarm/private-skills"), ErrNotFound)
 	got, err := r.GitHead(ctx, "https://github.com/giantswarm/private-skills", "")
 	require.NoError(t, err)
 	assert.Equal(t, tagCommit, got)

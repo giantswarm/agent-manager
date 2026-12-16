@@ -380,6 +380,26 @@ func TestPrivateSourcePendingOnValidateAndUpdate(t *testing.T) {
 	}
 }
 
+// An anonymous check that fails for another reason than "not readable" (a
+// rate limit, an outage) is unavailable: the source is neither public nor
+// pending, and nothing is written or recorded.
+func TestPrivateSourcePublicCheckOutageIsUnavailable(t *testing.T) {
+	for _, mode := range []string{ModeApply, ModeCommit} {
+		t.Run(mode, func(t *testing.T) {
+			f, remote, ctx, app, store := preflightFixture(t, mode)
+			f.svc.cfg.SharedSkillsPublic = publicSources{"outage": true}
+			f.dyn.ClearActions()
+			_, err := f.svc.Create(ctx, createSpec(mode, Skills{{Name: "public", Git: &GitSkill{URL: publicSource, Commit: tagHead}}}))
+			require.ErrorIs(t, err, skillmanager.ErrUnavailable)
+			assert.NotErrorIs(t, err, ErrSourcePending)
+			assert.Empty(t, app.calls)
+			assert.Empty(t, store.records)
+			noPersistentWrites(t, f.dyn.Actions())
+			assert.Empty(t, remote.PullRequests())
+		})
+	}
+}
+
 // A write that fails after the preflight passed stores no evidence and keeps
 // the agent's earlier proposal.
 func TestPrivateSourceEvidenceOnlyAfterTheWrite(t *testing.T) {
