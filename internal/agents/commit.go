@@ -1494,12 +1494,22 @@ func (c *agentCommit) land(ctx context.Context, planners []*planner, object, tit
 	return out, nil
 }
 
-// precheck runs, writing nothing, the checks the write of object would run
-// before its commit: the plan and its dry run at the base (land), and the
-// file checks of c on the head of the object's open pull request, which the
-// commit would go on (commitOn). A write that must not leave anything behind
-// on a refusal, such as the shared credential, runs this first.
-func (c *agentCommit) precheck(ctx context.Context, st *site, write map[string][]byte, removed map[string]*unstructured.Unstructured, object string) error {
+// precheck runs the checks the write of object would run before its commit:
+// the plan and its dry run at the base (land), and the file checks of c on
+// the commit the write would go on (commitOn). A write that must not leave
+// anything behind on a refusal, such as the shared credential, runs this
+// first.
+//
+// Where the object has an open pull request, the write goes on its head with
+// the base merged in (commitOn's CreateBranch): a file the base gained after
+// the pull request branched is there, one the pull request deleted is not.
+// The forge offers no read-only merge, so a write brings that head up to
+// date with the base here, as commitOn would also when a check then refuses,
+// and checks the merged head, the commit its own commit then goes on. A dry
+// run writes nothing: it checks the head as it is, and where that refuses
+// but the base passes, the merge decides at the write, so the preview does
+// not refuse.
+func (c *agentCommit) precheck(ctx context.Context, st *site, write map[string][]byte, removed map[string]*unstructured.Unstructured, object string, dryRun bool) error {
 	if _, err := c.open(ctx, st, write, removed, object, "", "", true); err != nil {
 		return err
 	}
@@ -1511,7 +1521,24 @@ func (c *agentCommit) precheck(ctx context.Context, st *site, write map[string][
 		return nil
 	}
 	head := open[0].Head
-	sha, err := c.remote.Head(ctx, c.loc.Repository, head)
+	if !dryRun {
+		if err := c.remote.CreateBranch(ctx, c.loc.Repository, head, c.loc.Branch); err != nil {
+			return commitError(c.gh, err)
+		}
+		return c.recheckAt(ctx, st, write, removed, head, true)
+	}
+	err = c.recheckAt(ctx, st, write, removed, head, true)
+	if err == nil || c.recheckAt(ctx, st, write, removed, c.loc.Branch, false) == nil {
+		return nil
+	}
+	return err
+}
+
+// recheckAt runs the file checks of c on the head of branch with the write
+// planned there: the head of the object's open pull request (reused), or the
+// base, as commitOn runs them.
+func (c *agentCommit) recheckAt(ctx context.Context, st *site, write map[string][]byte, removed map[string]*unstructured.Unstructured, branch string, reused bool) error {
+	sha, err := c.remote.Head(ctx, c.loc.Repository, branch)
 	if err != nil {
 		return commitError(c.gh, err)
 	}
@@ -1523,7 +1550,7 @@ func (c *agentCommit) precheck(ctx context.Context, st *site, write map[string][
 	for _, ch := range changes {
 		maps.Copy(files, ch.Files)
 	}
-	b := branchRead{agentCommit: c.at(sha, head), base: c.loc.Branch, files: files, intended: intended, reused: true}
+	b := branchRead{agentCommit: c.at(sha, branch), base: c.loc.Branch, files: files, intended: intended, reused: reused}
 	for _, check := range c.rechecks {
 		if err := check(ctx, b); err != nil {
 			return err

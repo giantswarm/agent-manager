@@ -802,6 +802,50 @@ func TestPrivateSourceOpenPullRequestRefusalWritesNothing(t *testing.T) {
 	}
 }
 
+// The checks run on the open pull request's head as the write leaves it,
+// with the base merged in: a release file the base gained after the pull
+// request branched is there, so the update is not refused for lacking it
+// (where the pull request deleted it, the update above is). A preview, which
+// writes nothing, does not refuse either; the write lands on the open pull
+// request.
+func TestPrivateSourceOpenPullRequestBehindTheBase(t *testing.T) {
+	f, remote, ctx, _, store := preflightFixture(t, ModeCommit)
+	seedSharedAgent(t, f, remote, ModeCommit, BuildValues(Spec{Name: "existing", ModelConfig: "own", Toolset: []string{"preset:read-only"}}, f.svc.cfg.Compose))
+	release := remote.Files(orgRepo, "main")[orgContent+"/agent-manager/existing.yaml"]
+	require.NotEmpty(t, release)
+	// The pull request branched before the base had the agent's file.
+	remote.AddBranch(orgRepo, "main", map[string][]byte{
+		orgContent + "/kustomization.yaml":               []byte("resources:\n- agent-manager\n"),
+		orgContent + "/agent-manager/kustomization.yaml": []byte("resources: []\n"),
+	})
+	head := commitBranch("update", orgNS, "existing") + HeadSeparator + "earlier"
+	require.NoError(t, remote.CreateBranch(ctx, orgRepo, head, "main"))
+	require.NoError(t, remote.Commit(ctx, orgRepo, head, "earlier", map[string][]byte{"README.md": []byte("notes\n")}))
+	_, err := remote.OpenPullRequest(ctx, orgRepo, head, "main", "earlier", "")
+	require.NoError(t, err)
+	require.NoError(t, remote.Commit(ctx, orgRepo, "main", "add the agent", map[string][]byte{
+		orgContent + "/agent-manager/kustomization.yaml": []byte("resources:\n- existing.yaml\n"),
+		orgContent + "/agent-manager/existing.yaml":      release,
+	}))
+	_, onHead := remote.Files(orgRepo, head)[orgContent+"/agent-manager/existing.yaml"]
+	require.False(t, onHead, "the pull request's head lacks the file the base gained")
+
+	list := Skills{{Name: "private", Git: &GitSkill{URL: skillsRepo, Commit: tagHead}}}
+	beforeHead := remote.Files(orgRepo, head)
+	_, err = f.svc.Update(ctx, Update{Location: In(orgNS), Name: "existing", Skills: &list, WriteOptions: WriteOptions{Mode: ModeCommit, DryRun: true}})
+	require.NoError(t, err, "the preview leaves the merge to the write")
+	assert.Equal(t, beforeHead, remote.Files(orgRepo, head), "a preview writes nothing")
+
+	res, err := f.svc.Update(ctx, Update{Location: In(orgNS), Name: "existing", Skills: &list, WriteOptions: WriteOptions{Mode: ModeCommit}})
+	require.NoError(t, err)
+	assert.Equal(t, head, res.Commit.Branch, "the write goes on the open pull request")
+	assert.Len(t, remote.PullRequests(), 1)
+	files := remote.Files(orgRepo, head)
+	assert.Contains(t, string(files[orgContent+"/agent-manager/existing.yaml"]), sharedCredentialName, "the merged file carries the update")
+	assert.Contains(t, files, "README.md", "the pull request's own change stays")
+	require.Len(t, store.records, 1)
+}
+
 // Where the namespace has no chart source yet and the caller may not create
 // one, an apply-mode create is refused before the shared credential or
 // evidence is written.
