@@ -21,7 +21,7 @@ func (s *Service) prepareSharedSources(ctx context.Context, st *site, values map
 		extra = map[string]any{}
 	}
 	public := map[string]bool{}
-	for _, kind := range []string{skillsValuesKey, "plugins"} {
+	for _, kind := range []string{skillsValuesKey, pluginsValuesKey} {
 		list := effectiveArtifactSources(values, extra, kind)
 		for _, entry := range list {
 			item, _ := entry.(map[string]any)
@@ -63,6 +63,49 @@ func (s *Service) prepareSharedSources(ctx context.Context, st *site, values map
 	return nil
 }
 
+// refuseDroppedCredentials refuses a save that would take away a read
+// credential the agent's own values give a source (Update.KeepCredentials).
+// A source's own credentialRef must stay as it was; the legacy
+// skillsGitAuthSecretRef may only go when every git source it reached now
+// carries the shared reference.
+func refuseDroppedCredentials(st *site, name string, before, after map[string]any) error {
+	shared := st.compose.SharedSkillsSecretName
+	beforeExtra, _ := before["extraAgentSpec"].(map[string]any)
+	afterExtra, _ := after["extraAgentSpec"].(map[string]any)
+	allShared := true
+	for _, kind := range []string{skillsValuesKey, pluginsValuesKey} {
+		was := effectiveArtifactSources(before, beforeExtra, kind)
+		now := effectiveArtifactSources(after, afterExtra, kind)
+		for i, entry := range now {
+			item, _ := entry.(map[string]any)
+			if _, ok, _ := unstructured.NestedMap(item, "source", "git"); !ok {
+				continue
+			}
+			ref, _, _ := unstructured.NestedString(item, "source", "git", "credentialRef", "name")
+			if ref != shared {
+				allShared = false
+			}
+			if i >= len(was) {
+				continue
+			}
+			old, _ := was[i].(map[string]any)
+			own, _, _ := unstructured.NestedString(old, "source", "git", "credentialRef", "name")
+			if own != "" && own != shared && own != ref {
+				raw, _, _ := unstructured.NestedString(old, "source", "git", "url")
+				return invalidf("agent %s's %s source %q reads with its own credential %s, which this save would replace; no agent or credential was written", st.describe(name), kind, redactUserinfo(raw), own)
+			}
+		}
+	}
+	legacy, _, _ := unstructured.NestedString(before, SkillsGitAuthValuesKey, "name")
+	if legacy == "" || legacy == shared {
+		return nil
+	}
+	if kept, _, _ := unstructured.NestedString(after, SkillsGitAuthValuesKey, "name"); kept == legacy || allShared {
+		return nil
+	}
+	return invalidf("agent %s reads its git sources with its own credential %s, which this save would remove from sources outside the shared repositories; no agent or credential was written", st.describe(name), legacy)
+}
+
 func effectiveArtifactSources(values, extra map[string]any, kind string) []any {
 	if list, ok := extra[kind].([]any); ok {
 		return list
@@ -99,7 +142,7 @@ func (s *Service) refreshSharedOverrides(ctx context.Context, st *site, values m
 	}
 	extra, _ := values["extraAgentSpec"].(map[string]any)
 	skillList, hasSkills := extra[skillsValuesKey].([]any)
-	pluginList, hasPlugins := extra["plugins"].([]any)
+	pluginList, hasPlugins := extra[pluginsValuesKey].([]any)
 	hasSkills = hasSkills && upd.Skills == nil
 	hasPlugins = hasPlugins && upd.Plugins == nil
 	template := map[string]any{}
@@ -107,7 +150,7 @@ func (s *Service) refreshSharedOverrides(ctx context.Context, st *site, values m
 		template[skillsValuesKey] = skillList
 	}
 	if hasPlugins {
-		template["plugins"] = pluginList
+		template[pluginsValuesKey] = pluginList
 	}
 	// These are the same source shapes read from a rendered Agent. Reuse
 	// those readers and the existing pinning path; leave non-git sources and
@@ -124,9 +167,9 @@ func (s *Service) refreshSharedOverrides(ctx context.Context, st *site, values m
 		pins[skillsValuesKey] = append(pins[skillsValuesKey], item.Git.Commit)
 	}
 	for _, item := range pinnedPlugins {
-		pins["plugins"] = append(pins["plugins"], item.Git.Commit)
+		pins[pluginsValuesKey] = append(pins[pluginsValuesKey], item.Git.Commit)
 	}
-	for _, kind := range []string{skillsValuesKey, "plugins"} {
+	for _, kind := range []string{skillsValuesKey, pluginsValuesKey} {
 		list, _ := template[kind].([]any)
 		index := 0
 		for _, entry := range list {
@@ -146,7 +189,7 @@ func (s *Service) requireSharedCredential(ctx context.Context, st *site, values 
 		return nil
 	}
 	extra, _ := values["extraAgentSpec"].(map[string]any)
-	for _, kind := range []string{skillsValuesKey, "plugins"} {
+	for _, kind := range []string{skillsValuesKey, pluginsValuesKey} {
 		for _, entry := range effectiveArtifactSources(values, extra, kind) {
 			item, _ := entry.(map[string]any)
 			name, _, _ := unstructured.NestedString(item, "source", "git", "credentialRef", "name")

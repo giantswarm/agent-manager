@@ -82,9 +82,14 @@ preview writes nothing. For each agent in each organization namespace that
 That save adds the reserved reference to the listed git sources. Pins, sources
 and settings stay as they are. Every save in shared mode also removes the
 agent's own skills credential (`skillsGitAuthSecretRef`) and the own
-`credentialRef` of a source outside the shared repositories. The migration
-never removes them: where the save would, it reports the agent `refused`,
-naming the credentials, and writes nothing. A release that Flux applies from git, or may apply
+`credentialRef` of a source outside the shared repositories. The script passes
+`keepCredentials: true`, so agent-manager itself refuses, at the preview and
+again at the write, a save that would replace a source's own `credentialRef`,
+or remove `skillsGitAuthSecretRef` while a git source would not get the shared
+reference in its place. The agent is then `refused`, the `detail` names the
+credential, and nothing is written. Where every git source of the agent is in
+the shared repositories, the shared reference replaces the agent's own
+`skillsGitAuthSecretRef`. A release that Flux applies from git, or may apply
 (`managed: unconfirmed`), gets a pull request opened as the caller (mode
 `commit`, with the caller's GitHub App grant). Every other release is written
 live with the caller's Kubernetes access (mode `apply`). A release the caller
@@ -103,10 +108,12 @@ labels, annotations; a file's `spec.chart` gets no `spec.chartRef`), and it
 is refused with `conflict` when the file changes on the base between its
 read and its commit. A `valuesFrom` in the file refuses the write, as one on
 the live release does. When git holds the change by the time of the write
-(a merge since the preview), no pull request opens and the agent is
-`pending-flux`. The script needs
-an agent-manager release that takes `newPullRequest`: an older one refuses
-the field (`refused`, `invalid_request`).
+(a merge since the preview), no pull request opens. The script then lists the
+agent again and reports it from the release as it is now: `pending-flux`, or
+`preparing` or `completed` where Flux applied the merge meanwhile. The script
+needs an agent-manager release that takes `newPullRequest` and
+`keepCredentials`: an older one refuses the fields (`refused`,
+`invalid_request`).
 
 The script prints a JSON report with one entry per agent:
 
@@ -114,12 +121,12 @@ The script prints a JSON report with one entry per agent:
 |---|---|
 | `proposed` | A preview found the change; nothing was written. |
 | `pending-review` | A pull request of the agent is open (`pullRequest`). The script never adds a commit to an open pull request, which may hold a person's change. Merge it, or close it, then run again. |
-| `pending-flux` | Git holds the references; Flux has not applied all of them, with their pins, to the release yet. |
+| `pending-flux` | Git holds the references; Flux has not applied all of them, with their pins, to the release yet. Where `get_agent_status` reports the release's Flux Kustomization not Ready, the agent is `failed` instead, with the Kustomization's reason. |
 | `preparing` | The release holds the reference, and Flux or kagent has not settled its current generation yet. A release whose Ready is Unknown is still being applied, whatever the earlier Agent reports. |
 | `completed` | The release holds the reference, its HelmRelease is Ready at its current generation, and kagent observed the Agent's current generation and reports it Ready. A Ready from an earlier generation does not count: the script reads the status a second time, so the Agent it judges was read after Flux was seen to apply the release. |
 | `failed` | Flux failed to apply the release, preparation of the applied generation failed, a call failed, or the caller lacks access (`forbidden`). |
 | `refused` | agent-manager refused the save before any write, for example for a private source outside the shared repositories, or the save would remove the agent's own credentials. The `detail` names the cause. |
-| `conflict` | agent-manager answered `conflict`: usually the agent or its file changed since the run read it, or a pull request opened meanwhile, and a rerun picks it up. Some conflicts last (a suspended release, a release file outside agent-manager's directory); the `detail` names the cause. |
+| `conflict` | agent-manager answered `conflict`: usually the agent or its file changed since the run read it, or a pull request opened meanwhile, and a rerun picks it up. The script also reports `conflict` where Flux has observed a later release generation than the one it judges: another save changed the release meanwhile. Some conflicts last (a suspended release, a release file outside agent-manager's directory); the `detail` names the cause. |
 | `not-needed`, `skipped` | No git source of the shared repositories, or no release that agent-manager writes. |
 
 The script exits non-zero when an entry is `failed` or `conflict`. It also

@@ -34,6 +34,10 @@ type updateBody struct {
 	// NewPullRequest refuses a commit while a pull request of the agent is
 	// open, rather than adding to it.
 	NewPullRequest bool `json:"newPullRequest,omitempty"`
+	// KeepCredentials refuses a save that would take away a credential of
+	// the agent's own (a source's credentialRef, or skillsGitAuthSecretRef
+	// while a source would not get the shared reference instead).
+	KeepCredentials bool `json:"keepCredentials,omitempty"`
 }
 
 // apiError is agent-manager's error answer: a stable code and a message.

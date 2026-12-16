@@ -404,6 +404,11 @@ type Update struct {
 	// pull request of the agent is open, instead of adding to it: that pull
 	// request may hold a change the write, planned on the base, would undo.
 	NewPullRequest bool `json:"newPullRequest,omitempty"`
+	// KeepCredentials, while shared credentials are enabled, refuses the save
+	// when it would replace a source's own credentialRef, or remove the
+	// agent's skillsGitAuthSecretRef while a git source would not get the
+	// shared reference in its place.
+	KeepCredentials bool `json:"keepCredentials,omitempty"`
 	// Removed arguments: see Spec.
 	RemovedToolNames json.RawMessage `json:"toolNames,omitempty"`
 	RemovedRuntime   json.RawMessage `json:"runtime,omitempty"`
@@ -948,6 +953,23 @@ type HelmReleaseStatus struct {
 	Conditions            []Condition          `json:"conditions,omitempty"`
 	History               []HelmReleaseHistory `json:"history,omitempty"`
 	LastAttemptedRevision string               `json:"lastAttemptedRevision,omitempty"`
+	// Kustomization is the Flux Kustomization the release's Flux labels name,
+	// where it can be read: whether Flux applies the release's file.
+	Kustomization *KustomizationStatus `json:"kustomization,omitempty"`
+}
+
+// KustomizationStatus is the Ready state of the Flux Kustomization that
+// applies a release from git. Where agent-manager read an organization's own
+// Kustomization for a caller who may not, only Ready and Reason are given:
+// its message and revisions concern every object it applies.
+type KustomizationStatus struct {
+	Name                  string `json:"name"`
+	Namespace             string `json:"namespace"`
+	Ready                 *bool  `json:"ready"`
+	Reason                string `json:"reason,omitempty"`
+	Message               string `json:"message,omitempty"`
+	LastAppliedRevision   string `json:"lastAppliedRevision,omitempty"`
+	LastAttemptedRevision string `json:"lastAttemptedRevision,omitempty"`
 }
 
 // HelmReleaseHistory is one Helm release revision from status.history.

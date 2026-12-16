@@ -2139,6 +2139,11 @@ func (s *Service) mergedValues(ctx context.Context, st *site, upd Update, hr *un
 		if err := s.prepareSharedSources(ctx, st, after); err != nil {
 			return after, before, err
 		}
+		if upd.KeepCredentials {
+			if err := refuseDroppedCredentials(st, upd.Name, before, after); err != nil {
+				return after, before, err
+			}
+		}
 	}
 	if upd.Tools != nil || upd.Default != nil {
 		// Tools replaces the whole list; an empty list is refused (preset:none

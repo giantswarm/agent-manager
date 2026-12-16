@@ -227,6 +227,68 @@ func TestSharedMigrationKeepsAChartSelector(t *testing.T) {
 	assert.False(t, has, "no second chart selector")
 }
 
+// With keepCredentials, a save that would take a read credential of the
+// agent's own away from a source is refused and writes nothing, in either
+// mode; the agent's skillsGitAuthSecretRef may go when every git source gets
+// the shared reference instead.
+func TestSharedMigrationKeepsOwnCredentials(t *testing.T) {
+	ownSource := func(f *fixture) map[string]any {
+		values := migrationValues(f)
+		values["extraAgentSpec"] = map[string]any{skillsValuesKey: []any{
+			map[string]any{"name": "public", "source": map[string]any{"git": map[string]any{
+				"url": publicSource, "commit": tagHead, "credentialRef": map[string]any{"name": "own-token", "key": "token"},
+			}}},
+		}}
+		return values
+	}
+	agentRef := func(f *fixture) map[string]any {
+		values := BuildValues(Spec{Name: "existing", ModelConfig: "own", Toolset: []string{"preset:read-only"}, Skills: Skills{
+			{Name: "runbooks", Path: "runbooks", Git: &GitSkill{URL: skillsRepo, Commit: tagHead}},
+			{Name: "public", Git: &GitSkill{URL: publicSource, Commit: tagHead}},
+		}}, f.svc.cfg.Compose)
+		values[SkillsGitAuthValuesKey] = map[string]any{"name": "own-token"}
+		return values
+	}
+	for name, seed := range map[string]func(*fixture) map[string]any{"a source's own credentialRef": ownSource, "an agent reference reaching a public source": agentRef} {
+		for _, mode := range []string{ModeApply, ModeCommit} {
+			t.Run(name+"/"+mode, func(t *testing.T) {
+				f, remote, ctx := organizationFixture(t)
+				sharedSourcesFixture(t, f)
+				mustCreate(t, f, ociGVR, ociRepository(orgNS, "2.x"))
+				values := seed(f)
+				seedSharedAgent(t, f, remote, mode, values)
+				base := remote.Files(orgRepo, "main")
+				f.dyn.ClearActions()
+
+				_, err := f.svc.Update(ctx, Update{Location: In(orgNS), Name: "existing", KeepCredentials: true, NewPullRequest: mode == ModeCommit, WriteOptions: WriteOptions{Mode: mode}})
+				require.ErrorIs(t, err, ErrInvalid)
+				assert.Contains(t, err.Error(), "own-token")
+				noPersistentWrites(t, f.dyn.Actions())
+				assert.Empty(t, remote.PullRequests())
+				assert.Equal(t, base, remote.Files(orgRepo, "main"))
+				live, err := f.dyn.Resource(hrGVR).Namespace(orgNS).Get(ctx, "existing", metav1.GetOptions{})
+				require.NoError(t, err)
+				assert.Equal(t, values, mustValues(live))
+			})
+		}
+	}
+
+	t.Run("an agent reference reaching only shared sources", func(t *testing.T) {
+		f, remote, ctx := organizationFixture(t)
+		sharedSourcesFixture(t, f)
+		mustCreate(t, f, ociGVR, ociRepository(orgNS, "2.x"))
+		values := migrationValues(f)
+		values[SkillsGitAuthValuesKey] = map[string]any{"name": "own-token"}
+		seedSharedAgent(t, f, remote, ModeApply, values)
+
+		res, err := f.svc.Update(ctx, Update{Location: In(orgNS), Name: "existing", KeepCredentials: true})
+		require.NoError(t, err)
+		want := migratedValues(values)
+		delete(want, SkillsGitAuthValuesKey)
+		assert.Equal(t, want, res.After, "the shared reference replaces the agent's own")
+	})
+}
+
 // A valuesFrom in the release's file, which Flux has not applied to the
 // live release yet, refuses the write before any pull request: its sources
 // cannot be checked.

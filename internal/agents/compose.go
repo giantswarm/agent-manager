@@ -159,6 +159,8 @@ const SkillsGitAuthValuesKey = "skillsGitAuthSecretRef"
 
 const skillsValuesKey = "skills"
 
+const pluginsValuesKey = "plugins"
+
 // IsInstallationSkillsGitAuth reports whether name is the installation's
 // skills credential, under its current or a previous name.
 func (c ComposeConfig) IsInstallationSkillsGitAuth(name string) bool {

@@ -24,11 +24,8 @@ import (
 	"net/http"
 	"net/url"
 	"os"
-	"reflect"
 	"regexp"
 	"slices"
-	"sort"
-	"strings"
 	"time"
 
 	"github.com/giantswarm/agent-manager/internal/agents"
@@ -153,7 +150,9 @@ func migrateOne(ctx context.Context, c api, o Options, secret string, a agents.A
 		return res
 	}
 	// newPullRequest: never add to a pull request opened after the preview.
-	body := updateBody{ETag: a.ETag, Mode: res.Mode, DryRun: true, NewPullRequest: res.Mode == agents.ModeCommit}
+	// keepCredentials: agent-manager refuses, at the preview and again at the
+	// write, a save that would take away a credential of the agent's own.
+	body := updateBody{ETag: a.ETag, Mode: res.Mode, DryRun: true, NewPullRequest: res.Mode == agents.ModeCommit, KeepCredentials: true}
 	if a.ETag == "" {
 		body.ExpectedGeneration = a.Generation
 	}
@@ -171,8 +170,7 @@ func migrateOne(ctx context.Context, c api, o Options, secret string, a agents.A
 	if contains(references(preview.Before, secret), want) {
 		if !contains(references(a.Values, secret), want) {
 			// Git holds every reference, the release not yet.
-			res.State, res.Detail = StatePendingFlux, "git holds the references; Flux has not applied them all to the release yet"
-			return res
+			return pendingFlux(ctx, c, res)
 		}
 		return preparation(ctx, c, res, a.Generation)
 	}
@@ -181,12 +179,6 @@ func migrateOne(ctx context.Context, c api, o Options, secret string, a agents.A
 		// that the migration, planned on the base, would replace.
 		res.State, res.PullRequest = StatePendingReview, preview.Commit.OpenPullRequest
 		res.Detail = "a pull request of the agent is open: merge it, or close it, then run again"
-		return res
-	}
-	if lost := droppedCredentials(preview.Before, preview.After, secret); len(lost) > 0 {
-		// The shared-mode save removes credentials of sources outside the
-		// shared repositories; the migration never does.
-		res.State, res.Detail = StateRefused, "the save would remove the agent's own credentials ("+strings.Join(lost, ", ")+"); nothing written: move those sources to the shared repositories or make them public, then run again"
 		return res
 	}
 	if !o.Apply {
@@ -201,12 +193,9 @@ func migrateOne(ctx context.Context, c api, o Options, secret string, a agents.A
 	if res.Mode == agents.ModeCommit {
 		if done.Commit == nil || done.Commit.PullRequest == "" {
 			// No pull request: git held the change by the write (a merge
-			// since the preview). The release follows once Flux applies it.
-			if contains(references(a.Values, secret), want) {
-				return preparation(ctx, c, res, a.Generation)
-			}
-			res.State, res.Detail = StatePendingFlux, "git holds the references; Flux has not applied them all to the release yet"
-			return res
+			// since the preview). Flux may have applied it since the
+			// listing: read the release again.
+			return afterMerge(ctx, c, res, secret, want)
 		}
 		res.State, res.PullRequest = StatePendingReview, done.Commit.PullRequest
 		res.Detail = "pull request opened: preparation starts once it is merged and Flux applied it"
@@ -214,6 +203,50 @@ func migrateOne(ctx context.Context, c api, o Options, secret string, a agents.A
 	}
 	res.Generation = done.Agent.Generation
 	return preparation(ctx, c, res, done.Agent.Generation)
+}
+
+// afterMerge reports an agent whose git file already held the references by
+// the write, from the release as it is now: preparing once it holds them,
+// otherwise waiting on Flux.
+func afterMerge(ctx context.Context, c api, res Result, secret string, want map[string]bool) Result {
+	list, err := c.List(ctx, res.Namespace)
+	if err != nil {
+		return failure(res, err)
+	}
+	for _, a := range list {
+		if a.Name != res.Name {
+			continue
+		}
+		res.Generation = a.Generation
+		if contains(references(a.Values, secret), want) {
+			return preparation(ctx, c, res, a.Generation)
+		}
+		return pendingFlux(ctx, c, res)
+	}
+	res.State, res.Detail = StateFailed, "the agent is no longer listed"
+	return res
+}
+
+// pendingFlux reports an agent whose git file holds the references and whose
+// release does not yet: failed where the Flux Kustomization that applies it
+// reports a failed apply, otherwise waiting on Flux.
+func pendingFlux(ctx context.Context, c api, res Result) Result {
+	res.State, res.Detail = StatePendingFlux, "git holds the references; Flux has not applied them all to the release yet"
+	st, err := c.Status(ctx, res.Namespace, res.Name)
+	if err != nil {
+		return failure(res, err)
+	}
+	if st.HelmRelease == nil || st.HelmRelease.Kustomization == nil {
+		return res
+	}
+	if k := st.HelmRelease.Kustomization; k.Ready != nil && !*k.Ready {
+		res.State = StateFailed
+		res.Detail = fmt.Sprintf("git holds the references, and the Flux Kustomization %s/%s that applies the release failed (%s)", k.Namespace, k.Name, orDefault(k.Reason, "not ready"))
+		if k.Message != "" {
+			res.Detail += ": " + redact(k.Message)
+		}
+	}
+	return res
 }
 
 // preparation reports kagent's preparation of the release's generation: an
@@ -268,6 +301,10 @@ func releaseApplied(st *agents.Status, res Result, generation int64) (bool, Resu
 		}
 	}
 	switch {
+	case ready != nil && ready.ObservedGeneration > generation:
+		// Another save changed the release since this run read it: its
+		// state is not the migration's.
+		res.State, res.Detail = StateConflict, fmt.Sprintf("the release changed since this run read generation %d (Flux observed %d); run again", generation, ready.ObservedGeneration)
 	case ready == nil || ready.ObservedGeneration < generation:
 		res.State, res.Detail = StatePreparing, fmt.Sprintf("Flux has not applied generation %d of the release yet", generation)
 	case ready.Status == "True":
@@ -316,48 +353,6 @@ func references(values map[string]any, secret string) map[string]bool {
 				key, _ := json.Marshal(item)
 				out[kind+":"+string(key)] = true
 			}
-		}
-	}
-	return out
-}
-
-// droppedCredentials names the credential references of before that after
-// lacks, other than the shared one: the agent's skillsGitAuthSecretRef and
-// each source's own credentialRef.
-func droppedCredentials(before, after map[string]any, secret string) []string {
-	var out []string
-	if ref, ok := before["skillsGitAuthSecretRef"]; ok && !reflect.DeepEqual(ref, after["skillsGitAuthSecretRef"]) {
-		out = append(out, "skillsGitAuthSecretRef")
-	}
-	kept := ownCredentials(after, secret)
-	for key, label := range ownCredentials(before, secret) {
-		if _, ok := kept[key]; !ok {
-			out = append(out, label)
-		}
-	}
-	sort.Strings(out)
-	return out
-}
-
-// ownCredentials are the overrides' sources that read with a credential
-// other than the shared one, keyed by kind, source and reference, labelled
-// for the report by kind and URL.
-func ownCredentials(values map[string]any, secret string) map[string]string {
-	out := map[string]string{}
-	extra, _ := values["extraAgentSpec"].(map[string]any)
-	for _, kind := range []string{"skills", "plugins"} {
-		list, _ := extra[kind].([]any)
-		for _, entry := range list {
-			item, _ := entry.(map[string]any)
-			source, _ := item["source"].(map[string]any)
-			git, _ := source["git"].(map[string]any)
-			ref, _ := git["credentialRef"].(map[string]any)
-			if name, _ := ref["name"].(string); name == "" || name == secret {
-				continue
-			}
-			key, _ := json.Marshal([]any{kind, git["url"], source["path"], item["name"], ref})
-			u, _ := git["url"].(string)
-			out[string(key)] = kind + " " + redact(u)
 		}
 	}
 	return out

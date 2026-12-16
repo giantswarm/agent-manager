@@ -7,6 +7,7 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/giantswarm/gitops-commit/target/flux"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -87,6 +88,7 @@ func (s *Service) status(ctx context.Context, site *site, name string) (*Status,
 	st := &Status{Name: name, Namespace: ns, Target: site.loc.Target, Agent: objectStatusOf(obj), ReleaseWithheld: withheld}
 	if withheld == "" {
 		st.HelmRelease = helmReleaseStatus(hr, s.ownership(ctx, site, hr))
+		st.HelmRelease.Kustomization = s.kustomizationStatus(ctx, site, hr)
 	}
 	st.Events = s.warningEvents(ctx, site.agentClient, ns, name)
 	if site.loc.IsSet() {
@@ -127,6 +129,44 @@ func (s *Service) sourceFailure(ctx context.Context, site *site, hr *unstructure
 		return c
 	}
 	return nil
+}
+
+// kustomizationStatus is the state of the Flux Kustomization that hr's Flux
+// labels name, read as the caller; an organization's own Kustomization, which
+// its members may not read, is read with agent-manager's ServiceAccount, and
+// then gives only Ready and Reason. nil without labels, or where it cannot be
+// read.
+func (s *Service) kustomizationStatus(ctx context.Context, site *site, hr *unstructured.Unstructured) *KustomizationStatus {
+	if hr == nil || site.flux == nil {
+		return nil
+	}
+	labels := hr.GetLabels()
+	ns, name := labels[KustomizationNamespaceLabel], labels[KustomizationNameLabel]
+	if ns == "" || name == "" {
+		return nil
+	}
+	ks, err := site.flux.Resource(flux.KustomizationGVR).Namespace(ns).Get(ctx, name, metav1.GetOptions{})
+	full := true
+	if refusedRead(err, flux.KustomizationGVR) && site.kustomizationReader != nil && (OwnKustomization{Name: site.fluxNS, Namespace: s.cfg.OrganizationsFluxNamespace}).names(hr) {
+		ks, err = site.kustomizationReader.Resource(flux.KustomizationGVR).Namespace(ns).Get(ctx, name, metav1.GetOptions{})
+		full = false
+	}
+	if err != nil || ks == nil {
+		return nil
+	}
+	conds := conditionsOfObject(ks)
+	out := &KustomizationStatus{Name: name, Namespace: ns, Ready: conditionStatus(conds, conditionReady)}
+	if c := findCondition(conds, conditionReady); c != nil {
+		out.Reason = c.Reason
+		if full {
+			out.Message = c.Message
+		}
+	}
+	if full {
+		out.LastAppliedRevision, _, _ = unstructured.NestedString(ks.Object, "status", "lastAppliedRevision")
+		out.LastAttemptedRevision, _, _ = unstructured.NestedString(ks.Object, "status", "lastAttemptedRevision")
+	}
+	return out
 }
 
 // objectStatusOf reads the Agent object's status.conditions, revisions,
