@@ -2,9 +2,12 @@ package sourceevidence
 
 import (
 	"encoding/json"
+	"errors"
 	"flag"
+	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -14,6 +17,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	kubefake "k8s.io/client-go/kubernetes/fake"
@@ -215,6 +219,90 @@ func TestStoreKeepsTheNewerProposalWhenFirstWritesRace(t *testing.T) {
 	var admission Admission
 	require.NoError(t, json.Unmarshal([]byte(cm.Data[AdmissionKey]), &admission))
 	assert.Equal(t, Projection(newer), admission)
+}
+
+// pagingLists makes the fake client's ConfigMap lists honour Limit and
+// Continue, sorted by name as the API server's pages are, and records the
+// number of items each list returned.
+func pagingLists(client *kubefake.Clientset, pages *[]int) {
+	client.PrependReactor("list", "configmaps", func(a k8stesting.Action) (bool, runtime.Object, error) {
+		list := a.(k8stesting.ListActionImpl)
+		obj, err := client.Tracker().List(schema.GroupVersionResource{Version: "v1", Resource: "configmaps"}, schema.GroupVersionKind{Version: "v1", Kind: "ConfigMap"}, list.GetNamespace())
+		if err != nil {
+			return true, nil, err
+		}
+		all := obj.(*corev1.ConfigMapList)
+		var items []corev1.ConfigMap
+		for _, cm := range all.Items {
+			if list.GetListRestrictions().Labels.Matches(labels.Set(cm.Labels)) {
+				items = append(items, cm)
+			}
+		}
+		slices.SortFunc(items, func(x, y corev1.ConfigMap) int { return strings.Compare(x.Name, y.Name) })
+		opts := list.ListOptions
+		start := 0
+		if opts.Continue != "" {
+			start = slices.IndexFunc(items, func(cm corev1.ConfigMap) bool { return cm.Name > opts.Continue })
+			if start < 0 {
+				start = len(items)
+			}
+		}
+		out := &corev1.ConfigMapList{Items: items[start:]}
+		if opts.Limit > 0 && int64(len(out.Items)) > opts.Limit {
+			out.Items = out.Items[:opts.Limit]
+			out.Continue = out.Items[len(out.Items)-1].Name
+		}
+		*pages = append(*pages, len(out.Items))
+		return true, out, nil
+	})
+}
+
+// A pass reads one page and makes at most limit delete attempts, also when
+// fresh records and delete conflicts fill it; later passes continue after
+// it and eventually remove every expired record.
+func TestCleanupWorkIsBoundedAndResumes(t *testing.T) {
+	ctx := t.Context()
+	client := kubefake.NewClientset()
+	maps := client.CoreV1().ConfigMaps(grants)
+	store := NewConfigMapStore(maps)
+	org := Organization{Name: "pay", Namespace: "org-pay"}
+	var expired []string
+	for i := range 6 {
+		at := validatedAt
+		if i < 3 {
+			at = validatedAt.Add(2 * ProposalTTL) // fresh at now
+		}
+		e := New(org, Agent{Namespace: "org-pay", Name: fmt.Sprintf("agent-%d", i)}, "create", "apply", "jane@example.com", nil, at)
+		require.NoError(t, store.Put(ctx, e))
+		if i >= 3 {
+			expired = append(expired, Name(e.Agent))
+		}
+	}
+	var pages []int
+	pagingLists(client, &pages)
+	deletes, conflicts := 0, 1
+	client.PrependReactor("delete", "configmaps", func(k8stesting.Action) (bool, runtime.Object, error) {
+		deletes++
+		if conflicts > 0 {
+			conflicts--
+			return true, nil, apierrors.NewConflict(schema.GroupResource{Resource: "configmaps"}, "x", errors.New("changed"))
+		}
+		return false, nil, nil
+	})
+	now := validatedAt.Add(ProposalTTL + time.Second)
+	for range 8 {
+		before := deletes
+		_, err := store.Cleanup(ctx, now, 2)
+		require.NoError(t, err)
+		assert.LessOrEqual(t, deletes-before, 2, "delete attempts per pass")
+	}
+	for _, n := range pages {
+		assert.LessOrEqual(t, n, 2, "records read per pass")
+	}
+	for _, name := range expired {
+		_, err := maps.Get(ctx, name, metav1.GetOptions{})
+		assert.True(t, apierrors.IsNotFound(err), "%s is removed eventually", name)
+	}
 }
 
 func TestCleanupRemovesExpiredAndUnreadableProposalsWithinItsBound(t *testing.T) {

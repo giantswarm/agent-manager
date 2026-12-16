@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"sync"
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
@@ -35,6 +36,10 @@ var ErrSuperseded = errors.New("a newer proposal of the agent is already recorde
 // of the protected grants namespace.
 type ConfigMapStore struct {
 	maps typedcorev1.ConfigMapInterface
+	// mu guards next, the list continuation where the next cleanup pass
+	// resumes; empty starts from the beginning.
+	mu   sync.Mutex
+	next string
 }
 
 // NewConfigMapStore is the store over the ConfigMaps of one namespace.
@@ -141,8 +146,9 @@ func decode(cm *corev1.ConfigMap) (Evidence, error) {
 	return e, nil
 }
 
-// Cleanup bounds: each pass deletes at most CleanupLimit records, one pass
-// every CleanupInterval.
+// Cleanup bounds: each pass reads one page of at most CleanupLimit records
+// and so makes at most CleanupLimit delete attempts, one pass every
+// CleanupInterval; the next pass resumes after that page.
 const (
 	CleanupLimit    = 100
 	CleanupInterval = 10 * time.Minute
@@ -162,21 +168,36 @@ func (s *ConfigMapStore) Run(ctx context.Context, log *slog.Logger) {
 	}
 }
 
-// Cleanup deletes at most limit records that are expired at now or fail their
-// checks: abandoned, expired and unreadable proposals. It answers how many it
-// deleted.
+// Cleanup reads one page of at most limit records, resuming after the page of
+// the previous pass, and deletes those that are expired at now or fail their
+// checks: abandoned, expired and unreadable proposals. Records read and
+// delete attempts are both bounded by limit. It answers how many it deleted.
 func (s *ConfigMapStore) Cleanup(ctx context.Context, now time.Time, limit int) (int, error) {
+	if limit <= 0 {
+		return 0, nil
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	sel := labels.Set{LabelEvidence: "v1"}.AsSelector().String()
-	list, err := s.maps.List(ctx, metav1.ListOptions{LabelSelector: sel})
+	list, err := s.maps.List(ctx, metav1.ListOptions{LabelSelector: sel, Limit: int64(limit), Continue: s.next})
+	if apierrors.IsResourceExpired(err) {
+		// The continuation is too old: start over.
+		s.next = ""
+		list, err = s.maps.List(ctx, metav1.ListOptions{LabelSelector: sel, Limit: int64(limit)})
+	}
 	if err != nil {
 		return 0, fmt.Errorf("list source evidence: %w", err)
 	}
+	s.next = list.Continue
+	items := list.Items
+	if len(items) > limit {
+		// A server that ignores the limit is still read no further.
+		items = items[:limit]
+		s.next = ""
+	}
 	deleted := 0
-	for i := range list.Items {
-		if deleted >= limit {
-			break
-		}
-		cm := &list.Items[i]
+	for i := range items {
+		cm := &items[i]
 		if e, err := decode(cm); err == nil && !e.Expired(now) {
 			continue
 		}
