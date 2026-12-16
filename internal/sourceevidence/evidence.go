@@ -18,6 +18,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"slices"
 	"strings"
 	"time"
@@ -105,20 +106,35 @@ type Evidence struct {
 	Writer       string       `json:"writer"`
 	ValidatedAt  time.Time    `json:"validatedAt"`
 	ExpiresAt    time.Time    `json:"expiresAt"`
+	// Config is the ConfigDigest of the proposed agent configuration, the
+	// release's final values: the configuration is bound, not stored.
+	Config string `json:"config"`
 	// Digest binds the evidence to the full proposed configuration: the
-	// Organization, the agent, the operation and mode, and every source.
+	// Organization, the agent, the operation and mode, the configuration's
+	// digest and every source.
 	Digest  string   `json:"digest"`
 	Sources []Source `json:"sources"`
 }
 
 // New is the evidence of a proposal validated at now, its sources in their
-// canonical order.
-func New(org Organization, agent Agent, operation, mode, writer string, sources []Source, now time.Time) Evidence {
+// canonical order. config is the proposed configuration's ConfigDigest.
+func New(org Organization, agent Agent, operation, mode, writer, config string, sources []Source, now time.Time) Evidence {
 	sources = canonical(sources)
 	e := Evidence{APIVersion: APIVersion, Kind: Kind, State: StateProposed, Organization: org, Agent: agent,
-		Operation: operation, Mode: mode, Writer: writer, ValidatedAt: now.UTC(), ExpiresAt: now.UTC().Add(ProposalTTL), Sources: sources}
+		Operation: operation, Mode: mode, Writer: writer, ValidatedAt: now.UTC(), ExpiresAt: now.UTC().Add(ProposalTTL), Config: config, Sources: sources}
 	e.Digest = digest(e)
 	return e
+}
+
+// ConfigDigest is the SHA-256 of a configuration in canonical JSON (object
+// keys sorted): equal configurations have equal digests.
+func ConfigDigest(config map[string]any) (string, error) {
+	data, err := json.Marshal(config)
+	if err != nil {
+		return "", fmt.Errorf("encode the proposed configuration: %w", err)
+	}
+	sum := sha256.Sum256(data)
+	return "sha256:" + hex.EncodeToString(sum[:]), nil
 }
 
 // Pending reports whether a source is validated but has no runtime credential.
@@ -150,8 +166,9 @@ func digest(e Evidence) string {
 		Writer       string       `json:"writer"`
 		ValidatedAt  time.Time    `json:"validatedAt"`
 		ExpiresAt    time.Time    `json:"expiresAt"`
+		Config       string       `json:"config"`
 		Sources      []Source     `json:"sources"`
-	}{e.State, e.Organization, e.Agent, e.Operation, e.Mode, e.Writer, e.ValidatedAt, e.ExpiresAt, e.Sources}
+	}{e.State, e.Organization, e.Agent, e.Operation, e.Mode, e.Writer, e.ValidatedAt, e.ExpiresAt, e.Config, e.Sources}
 	// Strings, times and slices of strings: encoding cannot fail.
 	data, _ := json.Marshal(bound)
 	sum := sha256.Sum256(data)

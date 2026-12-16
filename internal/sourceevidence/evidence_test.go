@@ -38,6 +38,7 @@ func fixtureEvidence() Evidence {
 	return New(
 		Organization{Name: "pay", UID: "6f0c1d2e-0000-4000-8000-000000000001", Namespace: "org-pay"},
 		Agent{Namespace: "org-pay", Name: "sre"}, "create", "apply", "jane@example.com",
+		"sha256:"+strings.Repeat("c", 64),
 		[]Source{
 			{Kind: KindPlugin, Repository: "https://github.com/example/shared-skills", Path: "bundles/sre", Commit: commitB, Skills: []string{"triage"}, CredentialRef: "agent-platform-shared-skills-token", Access: AccessShared},
 			{Kind: KindSkill, Name: "kubectl", OCI: "ghcr.io/example/kubectl@sha256:" + strings.Repeat("b", 64), Path: "skills/kubectl", Access: AccessOCI},
@@ -102,6 +103,7 @@ func TestDigestBindsTheFullProposedConfiguration(t *testing.T) {
 		"operation":        func(e *Evidence) { e.Operation = "update" },
 		"mode":             func(e *Evidence) { e.Mode = "commit" },
 		"writer":           func(e *Evidence) { e.Writer = "mallory@example.com" },
+		"configuration":    func(e *Evidence) { e.Config = "sha256:" + strings.Repeat("d", 64) },
 		"state":            func(e *Evidence) { e.State = "active" },
 		"validatedAt":      func(e *Evidence) { e.ValidatedAt = e.ValidatedAt.Add(time.Minute) },
 		"expiresAt":        func(e *Evidence) { e.ExpiresAt = e.ExpiresAt.Add(24 * time.Hour) },
@@ -143,7 +145,7 @@ func TestStoreRefusesATamperedRecordAndSupersedesProposals(t *testing.T) {
 	assert.NotContains(t, cm.Data[EvidenceKey], "x-access-token", "evidence holds no secret")
 
 	// A newer proposal of the same agent replaces the earlier one.
-	newer := New(e.Organization, e.Agent, "update", "commit", e.Writer, e.Sources[:1], validatedAt.Add(time.Minute))
+	newer := New(e.Organization, e.Agent, "update", "commit", e.Writer, e.Config, e.Sources[:1], validatedAt.Add(time.Minute))
 	require.NoError(t, store.Put(ctx, newer))
 	got, ok, err = store.Get(ctx, e.Agent)
 	require.NoError(t, err)
@@ -189,7 +191,7 @@ func TestStoreKeepsTheNewerProposalWhenFirstWritesRace(t *testing.T) {
 	maps := client.CoreV1().ConfigMaps(grants)
 	store := NewConfigMapStore(maps)
 	older := fixtureEvidence()
-	newer := New(older.Organization, older.Agent, "update", "apply", older.Writer, older.Sources[:1], validatedAt.Add(time.Minute))
+	newer := New(older.Organization, older.Agent, "update", "apply", older.Writer, older.Config, older.Sources[:1], validatedAt.Add(time.Minute))
 	// The competing request's record, as the store writes it.
 	other := kubefake.NewClientset().CoreV1().ConfigMaps(grants)
 	require.NoError(t, NewConfigMapStore(other).Put(ctx, older))
@@ -275,7 +277,7 @@ func TestCleanupWorkIsBoundedAndResumes(t *testing.T) {
 		if i < 3 {
 			at = validatedAt.Add(2 * ProposalTTL) // fresh at now
 		}
-		e := New(org, Agent{Namespace: "org-pay", Name: fmt.Sprintf("agent-%d", i)}, "create", "apply", "jane@example.com", nil, at)
+		e := New(org, Agent{Namespace: "org-pay", Name: fmt.Sprintf("agent-%d", i)}, "create", "apply", "jane@example.com", "", nil, at)
 		require.NoError(t, store.Put(ctx, e))
 		if i >= 3 {
 			expired = append(expired, Name(e.Agent))
@@ -331,7 +333,7 @@ func TestCleanupReachesExpiredRecordsBehindFreshOnes(t *testing.T) {
 			at = validatedAt
 			expired = append(expired, Name(agent))
 		}
-		require.NoError(t, store.Put(ctx, New(org, agent, "create", "apply", "jane@example.com", nil, at)))
+		require.NoError(t, store.Put(ctx, New(org, agent, "create", "apply", "jane@example.com", "", nil, at)))
 	}
 	var pages []int
 	stale := map[string]bool{}
@@ -353,6 +355,70 @@ func TestCleanupReachesExpiredRecordsBehindFreshOnes(t *testing.T) {
 	}
 	for _, n := range pages {
 		assert.LessOrEqual(t, n, 2, "records read per list")
+	}
+}
+
+// More fresh records precede the expired ones than one pass reads, and each
+// continuation has expired by the next pass: the API server's 410 answer
+// offers a replacement continuation, and cleanup resumes with it instead of
+// starting over, so it reaches the expired records within a few passes.
+func TestCleanupResumesWithTheReplacementContinuation(t *testing.T) {
+	ctx := t.Context()
+	client := kubefake.NewClientset()
+	maps := client.CoreV1().ConfigMaps(grants)
+	store := NewConfigMapStore(maps)
+	org := Organization{Name: "pay", Namespace: "org-pay"}
+	const limit, fresh = 2, 2*2*CleanupPages + 1 // more than two passes of fresh pages
+	agents := make([]Agent, fresh+2)
+	for i := range agents {
+		agents[i] = Agent{Namespace: "org-pay", Name: fmt.Sprintf("agent-%d", i)}
+	}
+	slices.SortFunc(agents, func(a, b Agent) int { return strings.Compare(Name(a), Name(b)) })
+	var expired []string
+	for i, agent := range agents {
+		at := validatedAt.Add(2 * ProposalTTL)
+		if i >= fresh {
+			at = validatedAt
+			expired = append(expired, Name(agent))
+		}
+		require.NoError(t, store.Put(ctx, New(org, agent, "create", "apply", "jane@example.com", "", nil, at)))
+	}
+	var pages []int
+	pagingLists(client, &pages, nil)
+	stale := map[string]bool{}
+	replaced := 0
+	client.PrependReactor("list", "configmaps", func(a k8stesting.Action) (bool, runtime.Object, error) {
+		cont := a.(k8stesting.ListActionImpl).ListOptions.Continue
+		if !stale[cont] {
+			return false, nil, nil
+		}
+		replaced++
+		// The replacement resumes at the same place in the list.
+		return true, nil, &apierrors.StatusError{ErrStatus: metav1.Status{
+			Status:   metav1.StatusFailure,
+			Code:     410,
+			Reason:   metav1.StatusReasonExpired,
+			Message:  "The provided continue parameter is too old to display a consistent list result.",
+			ListMeta: metav1.ListMeta{Continue: cont + "~"},
+		}}
+	})
+	now := validatedAt.Add(ProposalTTL + time.Second)
+	for range 3 {
+		store.mu.Lock()
+		if store.next != "" {
+			stale[store.next] = true
+		}
+		store.mu.Unlock()
+		_, err := store.Cleanup(ctx, now, limit)
+		require.NoError(t, err)
+	}
+	assert.Positive(t, replaced, "continuations expired between passes")
+	for _, name := range expired {
+		_, err := maps.Get(ctx, name, metav1.GetOptions{})
+		assert.True(t, apierrors.IsNotFound(err), "%s is removed", name)
+	}
+	for _, n := range pages {
+		assert.LessOrEqual(t, n, limit, "records read per list")
 	}
 }
 
@@ -378,7 +444,7 @@ func TestCleanupWalksPastMoreFreshPagesThanOnePassReads(t *testing.T) {
 			at = validatedAt
 			expired = append(expired, Name(agent))
 		}
-		require.NoError(t, store.Put(ctx, New(org, agent, "create", "apply", "jane@example.com", nil, at)))
+		require.NoError(t, store.Put(ctx, New(org, agent, "create", "apply", "jane@example.com", "", nil, at)))
 	}
 	var pages []int
 	pagingLists(client, &pages, nil)
@@ -403,10 +469,10 @@ func TestCleanupRemovesExpiredAndUnreadableProposalsWithinItsBound(t *testing.T)
 	maps := client.CoreV1().ConfigMaps(grants)
 	store := NewConfigMapStore(maps)
 	for _, name := range []string{"a", "b", "c"} {
-		e := New(Organization{Name: "pay", Namespace: "org-pay"}, Agent{Namespace: "org-pay", Name: name}, "create", "apply", "jane@example.com", nil, validatedAt)
+		e := New(Organization{Name: "pay", Namespace: "org-pay"}, Agent{Namespace: "org-pay", Name: name}, "create", "apply", "jane@example.com", "", nil, validatedAt)
 		require.NoError(t, store.Put(ctx, e))
 	}
-	fresh := New(Organization{Name: "pay", Namespace: "org-pay"}, Agent{Namespace: "org-pay", Name: "fresh"}, "create", "apply", "jane@example.com", nil, validatedAt.Add(ProposalTTL))
+	fresh := New(Organization{Name: "pay", Namespace: "org-pay"}, Agent{Namespace: "org-pay", Name: "fresh"}, "create", "apply", "jane@example.com", "", nil, validatedAt.Add(ProposalTTL))
 	require.NoError(t, store.Put(ctx, fresh))
 	_, err := maps.Create(ctx, &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: "source-evidence-garbage", Labels: map[string]string{LabelEvidence: "v1"}}, Data: map[string]string{EvidenceKey: "{"}}, metav1.CreateOptions{})
 	require.NoError(t, err)

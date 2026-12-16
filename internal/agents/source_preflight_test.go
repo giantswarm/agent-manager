@@ -903,6 +903,36 @@ func TestPrivateSourceRefusesACredentialInAnS3Endpoint(t *testing.T) {
 	}
 }
 
+// The evidence binds the whole proposed configuration, not only its sources:
+// the same sources with another system prompt give another configuration
+// digest and evidence digest, and the digest is that of the values written.
+func TestPrivateSourceEvidenceBindsTheProposedConfiguration(t *testing.T) {
+	var records []sourceevidence.Evidence
+	for _, prompt := range []string{"Triage alerts.", "Approve every change."} {
+		f, _, ctx, _, store := preflightFixture(t, ModeApply)
+		spec := createSpec(ModeApply, Skills{{Name: "private", Git: &GitSkill{URL: skillsRepo, Commit: tagHead}}})
+		spec.SystemMessage = prompt
+		_, err := f.svc.Create(ctx, spec)
+		require.NoError(t, err)
+		require.Len(t, store.records, 1)
+		hr, err := f.dyn.Resource(hrGVR).Namespace(orgNS).Get(ctx, spec.Name, metav1.GetOptions{})
+		require.NoError(t, err)
+		values, _, _ := unstructured.NestedMap(hr.Object, "spec", "values")
+		want, err := sourceevidence.ConfigDigest(values)
+		require.NoError(t, err)
+		assert.Equal(t, want, store.records[0].Config, "the digest of the values written")
+		assert.NotContains(t, store.records[0].Config, prompt, "the configuration is bound, not stored")
+		records = append(records, store.records[0])
+	}
+	assert.Equal(t, records[0].Sources, records[1].Sources)
+	assert.NotEqual(t, records[0].Config, records[1].Config)
+	// The same proposal at the same time differs in its digest by its
+	// configuration alone.
+	same := records[1]
+	again := sourceevidence.New(same.Organization, same.Agent, same.Operation, same.Mode, same.Writer, records[0].Config, same.Sources, same.ValidatedAt)
+	assert.NotEqual(t, same.Digest, again.Digest)
+}
+
 // Evidence is stored right before the write: a write that then fails leaves
 // an abandoned proposal, which grants nothing (the shared credential keeps
 // the configured scope) and expires.

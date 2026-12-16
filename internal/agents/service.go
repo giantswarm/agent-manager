@@ -1712,11 +1712,6 @@ func isDomainError(err error) bool {
 // source preflight is stored as the last step before the write
 // (recordSourceEvidence).
 func (s *Service) Create(ctx context.Context, spec Spec) (*CreateResult, error) {
-	var st *site
-	return s.create(ctx, spec, &st)
-}
-
-func (s *Service) create(ctx context.Context, spec Spec, out **site) (*CreateResult, error) {
 	ns, err := s.Namespace(ctx, spec.Namespace)
 	if err != nil {
 		return nil, err
@@ -1742,7 +1737,6 @@ func (s *Service) create(ctx context.Context, spec Spec, out **site) (*CreateRes
 	if err != nil {
 		return nil, err
 	}
-	*out = st
 	if err := s.requireTargetMuster(st); err != nil {
 		return nil, err
 	}
@@ -1820,7 +1814,7 @@ func (s *Service) create(ctx context.Context, spec Spec, out **site) (*CreateRes
 	// for a proposal that passes them.
 	beforeWrite := func() error {
 		var err error
-		if res.SourceEvidence, err = s.recordSourceEvidence(ctx, st, mode, spec.DryRun); err != nil {
+		if res.SourceEvidence, err = s.recordSourceEvidence(ctx, st, mode, values, spec.DryRun); err != nil {
 			return err
 		}
 		return s.requireSharedCredential(ctx, st, values, spec.DryRun)
@@ -2401,7 +2395,7 @@ func (s *Service) update(ctx context.Context, st *site, upd Update) (*UpdateResu
 			}
 		}
 	}
-	if res.SourceEvidence, err = s.recordSourceEvidence(ctx, st, upd.Mode, upd.DryRun); err != nil {
+	if res.SourceEvidence, err = s.recordSourceEvidence(ctx, st, upd.Mode, after, upd.DryRun); err != nil {
 		return nil, err
 	}
 	if err := s.requireSharedCredential(ctx, st, after, upd.DryRun); err != nil {
@@ -2469,9 +2463,6 @@ func (s *Service) update(ctx context.Context, st *site, upd Update) (*UpdateResu
 	return res, nil
 }
 
-// updateCommit is Update in commit mode: the release's file p in
-// agent-manager's directory of c's target (releaseInGit), rewritten with the
-// merged values, in one pull request as the caller. Nothing is written live.
 // dryRunReleaseUpdate asks the API server, as the caller, whether it takes
 // hr with values: the release's own admission answer, before anything the
 // write depends on is written.
@@ -2486,6 +2477,9 @@ func (s *Service) dryRunReleaseUpdate(ctx context.Context, st *site, hr *unstruc
 	return nil
 }
 
+// updateCommit is Update in commit mode: the release's file p in
+// agent-manager's directory of c's target (releaseInGit), rewritten with the
+// merged values, in one pull request as the caller. Nothing is written live.
 func (s *Service) updateCommit(ctx context.Context, st *site, upd Update, hr *unstructured.Unstructured, c *agentCommit, p string, res *UpdateResult) (*UpdateResult, error) {
 	ns := st.ns()
 	title := fmt.Sprintf("chore(agents): update agent %s in %s", upd.Name, ns)

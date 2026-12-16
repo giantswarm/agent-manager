@@ -149,8 +149,9 @@ func decode(cm *corev1.ConfigMap) (Evidence, error) {
 // Cleanup bounds: each pass reads at most CleanupPages pages of CleanupLimit
 // records, one right after another while their continuation is fresh, and
 // makes at most CleanupLimit delete attempts; one pass every CleanupInterval.
-// The next pass resumes after the last page read, or from the start once the
-// API server has expired that continuation.
+// The next pass resumes after the last page read. Once the API server has
+// expired that continuation, it resumes with the replacement the API server
+// offers, or from the start without one.
 //
 // A pass that stops before the end of the list is followed by the next one
 // after CleanupResumeInterval, well within the API server's continuation
@@ -205,9 +206,12 @@ func (s *ConfigMapStore) Cleanup(ctx context.Context, now time.Time, limit int) 
 		at := s.next
 		list, err := s.maps.List(ctx, metav1.ListOptions{LabelSelector: sel, Limit: int64(limit), Continue: s.next})
 		if apierrors.IsResourceExpired(err) {
-			// The continuation is too old: start over.
-			s.next = ""
-			list, err = s.maps.List(ctx, metav1.ListOptions{LabelSelector: sel, Limit: int64(limit)})
+			// The continuation is too old. The API server's answer carries
+			// one for the rest of the list (inconsistent, which cleanup
+			// tolerates: each delete holds its record's resource version);
+			// without it, start over.
+			at = replacementContinue(err)
+			list, err = s.maps.List(ctx, metav1.ListOptions{LabelSelector: sel, Limit: int64(limit), Continue: at})
 		}
 		if err != nil {
 			return deleted, fmt.Errorf("list source evidence: %w", err)
@@ -246,4 +250,14 @@ func (s *ConfigMapStore) Cleanup(ctx context.Context, now time.Time, limit int) 
 		}
 	}
 	return deleted, nil
+}
+
+// replacementContinue is the continuation an expired list answer offers for
+// the remainder of the list, or "" when it offers none.
+func replacementContinue(err error) string {
+	var status apierrors.APIStatus
+	if errors.As(err, &status) {
+		return status.Status().Continue
+	}
+	return ""
 }

@@ -80,7 +80,9 @@ an abandoned proposal, which grants nothing and expires. Key
 `evidence.json` is a versioned `SourceEvidence` document bound by digest to its state, the
 Organization (name, UID, namespace), the intended agent, the operation, write
 mode, verified writer (the verified email, else the subject), validation and
-expiry time and every source (mount name, canonical repository, path, commit,
+expiry time, the proposed configuration (`config`, the SHA-256 of the
+release's final values in canonical JSON; the values themselves are not
+stored) and every source (mount name, canonical repository, path, commit,
 OCI digest reference or S3 object version, a plugin's enabled skills,
 credential reference, access). Key `admission.json` is the
 `SourceAdmission` projection: only the repositories the agent may reference
@@ -90,7 +92,8 @@ of the same agent replaces the older one; proposals expire after an hour, and
 a bounded cleanup removes expired and unreadable records: every ten minutes
 it reads at most ten pages of 100 records and makes at most 100 deletions;
 a pass that stops mid-list is followed by the next after 30 seconds, which
-continues where it stopped. Dry runs store nothing.
+continues where it stopped (when the API server has expired that position,
+with the replacement it offers). Dry runs store nothing.
 
 Evidence never changes what the issuer mints: its scope is the configured
 repository list alone. Activation of a proposal (binding the live UID,

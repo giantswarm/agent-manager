@@ -353,15 +353,16 @@ func (s *Service) requireOrganizationWrite(ctx context.Context, st *site, operat
 // with a pending source is then refused, nothing else written for it. A
 // write that fails after this leaves an abandoned proposal, which expires
 // and, like every proposal, adds no runtime scope. It answers the result's
-// WriteOutcome.SourceEvidence: "" when none applies.
-func (s *Service) recordSourceEvidence(ctx context.Context, st *site, mode string, dryRun bool) (string, error) {
+// WriteOutcome.SourceEvidence: "" when none applies. values is the release's
+// final proposed configuration, which the evidence binds by digest.
+func (s *Service) recordSourceEvidence(ctx context.Context, st *site, mode string, values map[string]any, dryRun bool) (string, error) {
 	pre := st.sources
 	if pre == nil {
 		return "", nil
 	}
 	outcome := ""
 	if s.cfg.SourceEvidence != nil && !dryRun {
-		err := s.putSourceEvidence(ctx, st, mode)
+		err := s.putSourceEvidence(ctx, st, mode, values)
 		switch {
 		case errors.Is(err, sourceevidence.ErrSuperseded):
 			return "", fmt.Errorf("%w: a later proposal of agent %s was validated meanwhile; nothing was written, read the agent again and repeat the call", ErrConflict, st.describe(pre.name))
@@ -377,13 +378,17 @@ func (s *Service) recordSourceEvidence(ctx context.Context, st *site, mode strin
 // evidence was stored before it.
 const SourceEvidenceRecorded = "recorded"
 
-func (s *Service) putSourceEvidence(ctx context.Context, st *site, mode string) error {
+func (s *Service) putSourceEvidence(ctx context.Context, st *site, mode string, values map[string]any) error {
 	pre := st.sources
 	org, err := s.organizationOf(ctx, st)
 	if err != nil {
 		return err
 	}
-	e := sourceevidence.New(org, sourceevidence.Agent{Namespace: st.ns(), Name: pre.agent}, pre.operation, mode, VerifiedRequestedBy(ctx), pre.sources, pre.at)
+	config, err := sourceevidence.ConfigDigest(values)
+	if err != nil {
+		return err
+	}
+	e := sourceevidence.New(org, sourceevidence.Agent{Namespace: st.ns(), Name: pre.agent}, pre.operation, mode, VerifiedRequestedBy(ctx), config, pre.sources, pre.at)
 	return s.cfg.SourceEvidence.Put(ctx, e)
 }
 

@@ -16,7 +16,8 @@
   "writer": "jane@example.com",
   "validatedAt": "2026-12-01T10:00:00Z",
   "expiresAt": "2026-12-01T11:00:00Z",
-  "digest": "sha256:7a05dd7fc18f97275c32ce186726ffed236421ceabe7bd2f334e314c0ee12f7f",
+  "config": "sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+  "digest": "sha256:acc07df819c045a1e71fe71cebbe0e0631b3c63c0a8d9587913aa942c1edc641",
   "sources": [
     {
       "kind": "plugin",
