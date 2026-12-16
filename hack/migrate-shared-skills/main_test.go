@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -55,13 +56,15 @@ type fakeAgent struct {
 	verdicts map[int64]string
 	// agentGen, observed are the Agent object's generation and kagent's.
 	agentGen, observed int64
-	// hrObserved is the HelmRelease Ready condition's observedGeneration.
+	// hrObserved, hrStatus are the HelmRelease Ready condition's
+	// observedGeneration and status.
 	hrObserved int64
+	hrStatus   string
 }
 
 func (f *fakeAPI) add(name, managed string, values map[string]any, opts func(*fakeAgent)) {
-	fa := &fakeAgent{a: agents.Agent{Name: name, Namespace: orgNS, Managed: managed, Generation: 3, Values: values},
-		verdicts: map[int64]string{1: agents.VerdictFailed}, agentGen: 1, observed: 1, hrObserved: 3}
+	fa := &fakeAgent{a: agents.Agent{Name: name, Namespace: orgNS, Managed: managed, Generation: 3, ETag: "e3", Values: values},
+		verdicts: map[int64]string{1: agents.VerdictFailed}, agentGen: 1, observed: 1, hrObserved: 3, hrStatus: "True"}
 	fa.git = values
 	if opts != nil {
 		opts(fa)
@@ -96,7 +99,7 @@ func (f *fakeAPI) Status(_ context.Context, _, name string) (*agents.Status, err
 	}
 	return &agents.Status{Verdict: v, Summary: "Harness: " + v + " fetching https://x-access-token:secret@github.com/example/shared-skills",
 		Agent:       &agents.ObjectStatus{Exists: true, Generation: fa.agentGen, ObservedGeneration: fa.observed},
-		HelmRelease: &agents.HelmReleaseStatus{Exists: true, Conditions: []agents.Condition{{Type: "Ready", Status: "True", ObservedGeneration: fa.hrObserved}}},
+		HelmRelease: &agents.HelmReleaseStatus{Exists: true, Conditions: []agents.Condition{{Type: "Ready", Status: fa.hrStatus, ObservedGeneration: fa.hrObserved}}},
 	}, nil
 }
 
@@ -105,7 +108,7 @@ func (f *fakeAPI) Update(_ context.Context, _, name string, body updateBody) (*a
 	switch {
 	case fa.refuse:
 		return nil, &apiError{Status: 400, Code: "invalid_request", Message: "skills source \"https://github.com/example/private\" cannot be fetched anonymously and is outside the configured shared repositories; no agent or credential was written"}
-	case fa.conflict || body.ExpectedGeneration != fa.a.Generation:
+	case fa.conflict || body.ETag != fa.a.ETag:
 		return nil, &apiError{Status: 409, Code: "conflict", Message: "agent changed since it was read"}
 	case fa.fail != nil:
 		return nil, fa.fail
@@ -134,6 +137,7 @@ func (f *fakeAPI) Update(_ context.Context, _, name string, body updateBody) (*a
 		return res, nil
 	}
 	fa.a.Values, fa.a.Generation = res.After, fa.a.Generation+1
+	fa.a.ETag = fmt.Sprintf("e%d", fa.a.Generation)
 	fa.agentGen++
 	res.Agent = fa.a
 	return res, nil
@@ -165,6 +169,8 @@ func installation() *fakeAPI {
 	f.add("private", agents.ManagedHelmRelease, withRef(false), func(a *fakeAgent) { a.refuse = true })
 	f.add("plain", agents.ManagedHelmRelease, map[string]any{"agent": map[string]any{"name": "plain"}}, nil)
 	f.add("platform", agents.ManagedPlatform, nil, nil)
+	f.add("unconfirmed", agents.ManagedUnconfirmed, withRef(false), nil)
+	f.add("withheld", agents.ManagedUnknown, nil, func(a *fakeAgent) { a.a.ReleaseWithheld = "the caller may not read HelmReleases" })
 	return f
 }
 
@@ -185,10 +191,14 @@ func TestPreviewThenApply(t *testing.T) {
 	assert.Contains(t, got["private"].Detail, "outside the configured shared repositories")
 	assert.Equal(t, StateNotNeeded, got["plain"].State)
 	assert.Equal(t, StateSkipped, got["platform"].State)
+	assert.Equal(t, StateProposed, got["unconfirmed"].State)
+	assert.Equal(t, agents.ModeCommit, got["unconfirmed"].Mode, "Flux may apply it: only git changes it")
+	assert.Equal(t, StateFailed, got["withheld"].State, "an unreadable release is not reported as done")
+	assert.Contains(t, got["withheld"].Detail, "may not read")
 
 	rep, err = Run(context.Background(), f, Options{Apply: true})
 	require.NoError(t, err)
-	assert.Equal(t, []string{"apply:live", "commit:gitops"}, f.writes)
+	assert.Equal(t, []string{"apply:live", "commit:gitops", "commit:unconfirmed"}, f.writes)
 	got = states(rep)
 	assert.Equal(t, StatePreparing, got["live"].State, "the write starts preparation of a new generation")
 	assert.Equal(t, int64(4), got["live"].Generation)
@@ -226,10 +236,16 @@ func TestRerunFollowsTheAppliedGeneration(t *testing.T) {
 	g.hrObserved = 3
 	got = states(must(Run(context.Background(), f, Options{})))
 	assert.Equal(t, StatePreparing, got["gitops"].State)
-	g.hrObserved, g.agentGen, g.verdicts[2] = 4, 2, agents.VerdictReady
+	// Flux is upgrading the new generation; the old Agent is still Ready.
+	g.hrObserved, g.hrStatus, g.verdicts[1] = 4, "Unknown", agents.VerdictReady
+	got = states(must(Run(context.Background(), f, Options{})))
+	assert.Equal(t, StatePreparing, got["gitops"].State, "an upgrade in progress is not completion")
+	// Flux rendered it; kagent still reports the failure of the earlier
+	// Agent generation.
+	g.hrStatus, g.agentGen, g.verdicts[2] = "True", 2, agents.VerdictFailed
 	got = states(must(Run(context.Background(), f, Options{})))
 	assert.Equal(t, StatePreparing, got["gitops"].State, "kagent has not observed the new Agent generation")
-	g.observed = 2
+	g.observed, g.verdicts[2] = 2, agents.VerdictReady
 	got = states(must(Run(context.Background(), f, Options{})))
 	assert.Equal(t, StateCompleted, got["gitops"].State)
 
@@ -301,6 +317,16 @@ func TestSharedModeOffAndCredentialNotReady(t *testing.T) {
 	require.NoError(t, err, "a preview still reports")
 }
 
+// A requested namespace that shared mode does not cover is reported, not
+// dropped, so a typo does not look like a migrated installation.
+func TestUnknownNamespaceIsReported(t *testing.T) {
+	f := installation()
+	rep, err := Run(context.Background(), f, Options{Namespaces: []string{"agents-pya", orgNS}})
+	require.NoError(t, err)
+	assert.Equal(t, Result{Namespace: "agents-pya", State: StateFailed, Detail: "not an organization namespace that get_info.sharedSkills lists"}, rep.Agents[0])
+	assert.Equal(t, StateProposed, states(rep)["live"].State)
+}
+
 // The command calls the REST API with the caller's bearer, previews by
 // default, and exits non-zero when shared mode is off.
 func TestCommandCallsTheRESTAPIAsTheCaller(t *testing.T) {
@@ -316,7 +342,7 @@ func TestCommandCallsTheRESTAPIAsTheCaller(t *testing.T) {
 			_ = json.NewEncoder(w).Encode(sharedInfo())
 		case "GET /api/v1/agents":
 			assert.Equal(t, orgNS, r.URL.Query().Get("namespace"))
-			_ = json.NewEncoder(w).Encode(map[string]any{"agents": []agents.Agent{{Name: "live", Namespace: orgNS, Managed: agents.ManagedHelmRelease, Generation: 2, Values: withRef(false)}}})
+			_ = json.NewEncoder(w).Encode(map[string]any{"agents": []agents.Agent{{Name: "live", Namespace: orgNS, Managed: agents.ManagedHelmRelease, Generation: 2, ETag: "etag-2", Values: withRef(false)}}})
 		case "PATCH /api/v1/agents/" + orgNS + "/live":
 			var body updateBody
 			require.NoError(t, json.NewDecoder(r.Body).Decode(&body))
@@ -330,7 +356,7 @@ func TestCommandCallsTheRESTAPIAsTheCaller(t *testing.T) {
 
 	var out, errOut bytes.Buffer
 	require.Equal(t, 0, run(context.Background(), []string{"--url", srv.URL}, "person-token", &out, &errOut), errOut.String())
-	assert.Equal(t, []updateBody{{ExpectedGeneration: 2, Mode: agents.ModeApply, DryRun: true}}, patches)
+	assert.Equal(t, []updateBody{{ETag: "etag-2", Mode: agents.ModeApply, DryRun: true}}, patches)
 	var rep Report
 	require.NoError(t, json.Unmarshal(out.Bytes(), &rep))
 	assert.Equal(t, StateProposed, rep.Agents[0].State)

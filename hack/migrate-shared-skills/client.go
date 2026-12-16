@@ -24,10 +24,11 @@ type api interface {
 
 // updateBody is update_agent without a field to change: agent-manager adds
 // the shared credential's reference to the listed sources on every save in
-// an organization namespace. ExpectedGeneration refuses the save when the
-// agent changed since it was read.
+// an organization namespace. ETag (ExpectedGeneration from an agent-manager
+// without etags) refuses the save when the agent changed since it was read.
 type updateBody struct {
-	ExpectedGeneration int64  `json:"expectedGeneration"`
+	ETag               string `json:"etag,omitempty"`
+	ExpectedGeneration int64  `json:"expectedGeneration,omitempty"`
 	Mode               string `json:"mode"`
 	DryRun             bool   `json:"dryRun,omitempty"`
 }

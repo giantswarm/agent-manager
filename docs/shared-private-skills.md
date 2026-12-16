@@ -75,13 +75,17 @@ The script calls agent-manager's REST API as the person who runs it. That API
 runs the same service methods as the MCP tools. It adds no tool and stores no
 progress. For each agent in each organization namespace that
 `get_info.sharedSkills` lists (`--namespace` narrows the run), it calls
-`update_agent` with no field to change and with the release generation it read
-(`expectedGeneration`). That save adds the reserved reference to the listed git
-sources and changes nothing else: pins, other sources, settings and other
-credentials stay as they are. A release that Flux applies from git gets a pull
-request opened as the caller (mode `commit`, with the caller's GitHub App
-grant). Every other release is written live with the caller's Kubernetes access
-(mode `apply`). Each write first checks that the namespace's credential is
+`update_agent` with no field to change and with the release `etag` it read.
+That save adds the reserved reference to the listed git sources. Pins, sources,
+settings and the sources' other references stay as they are. Like every save
+in shared mode, it also removes the agent's own skills credential
+(`skillsGitAuthSecretRef`): the listed sources read with the shared
+reference, and every other source must be public. The preview's `changed`
+list names that removal. A release that Flux applies from git, or may apply
+(`managed: unconfirmed`), gets a pull request opened as the caller (mode
+`commit`, with the caller's GitHub App grant). Every other release is written
+live with the caller's Kubernetes access (mode `apply`). A release the caller
+may not read is `failed`. Each write first checks that the namespace's credential is
 published. `--apply` also refuses to start while `get_info.sharedSkills` reports
 an error or no refresh.
 
@@ -93,7 +97,7 @@ The script prints a JSON report with one entry per agent:
 | `pending-review` | A pull request of the agent is open (`pullRequest`). The script never adds a commit to an open pull request, which may hold a person's change. Merge it, or close it, then run again. |
 | `pending-flux` | Git holds the reference; Flux has not applied it to the release yet. |
 | `preparing` | The release holds the reference, and Flux or kagent has not settled its current generation yet. |
-| `completed` | The release holds the reference, Flux applied its current generation, and kagent observed the Agent's current generation and reports it Ready. |
+| `completed` | The release holds the reference, its HelmRelease is Ready at its current generation, and kagent observed the Agent's current generation and reports it Ready. A Ready from an earlier generation does not count. |
 | `failed` | Preparation of the applied generation failed, or a call failed. |
 | `refused` | agent-manager refused the save before any write, for example for a private source outside the shared repositories. The `detail` names the cause. |
 | `conflict` | The agent changed since the run read it; the person's change stays. Run again. |

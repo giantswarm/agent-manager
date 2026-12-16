@@ -101,11 +101,18 @@ func Run(ctx context.Context, c api, o Options) (*Report, error) {
 		// agent-manager checks the namespace's Secret again on each write.
 		return nil, fmt.Errorf("the shared skills credential is not ready (%s): nothing was written; run again once get_info.sharedSkills reports a refresh without an error", orDefault(redact(shared.Error), "never refreshed"))
 	}
+	rep := &Report{Apply: o.Apply, SecretName: shared.SecretName, Agents: []Result{}, Counts: map[string]int{}}
 	namespaces := shared.Namespaces
 	if len(o.Namespaces) > 0 {
-		namespaces = slices.DeleteFunc(slices.Clone(o.Namespaces), func(ns string) bool { return !slices.Contains(shared.Namespaces, ns) })
+		namespaces = nil
+		for _, ns := range o.Namespaces {
+			if !slices.Contains(shared.Namespaces, ns) {
+				rep.add(Result{Namespace: ns, State: StateFailed, Detail: "not an organization namespace that get_info.sharedSkills lists"})
+				continue
+			}
+			namespaces = append(namespaces, ns)
+		}
 	}
-	rep := &Report{Apply: o.Apply, SecretName: shared.SecretName, Agents: []Result{}, Counts: map[string]int{}}
 	for _, ns := range namespaces {
 		list, err := c.List(ctx, ns)
 		if err != nil {
@@ -132,13 +139,19 @@ func migrateOne(ctx context.Context, c api, o Options, secret string, a agents.A
 	case agents.ManagedGitOps:
 		res.Mode = agents.ModeCommit
 	case agents.ManagedUnconfirmed:
-		res.State, res.Detail = StateRefused, "Flux ownership of the release cannot be confirmed yet; run again once Flux applied its Kustomization"
+		// Flux may apply it: agent-manager changes it in git only.
+		res.Mode = agents.ModeCommit
+	case agents.ManagedUnknown:
+		res.State, res.Detail = StateFailed, "the release cannot be read: "+redact(orDefault(a.ReleaseWithheld, "ownership unknown"))
 		return res
 	default:
 		res.State, res.Detail = StateSkipped, "no release agent-manager writes ("+a.Managed+")"
 		return res
 	}
-	body := updateBody{ExpectedGeneration: a.Generation, Mode: res.Mode, DryRun: true}
+	body := updateBody{ETag: a.ETag, Mode: res.Mode, DryRun: true}
+	if a.ETag == "" {
+		body.ExpectedGeneration = a.Generation
+	}
 	preview, err := c.Update(ctx, a.Namespace, a.Name, body)
 	if err != nil {
 		return failure(res, err)
@@ -191,19 +204,32 @@ func preparation(ctx context.Context, c api, res Result, generation int64) Resul
 		return failure(res, err)
 	}
 	res.Detail = redact(st.Summary)
+	var ready *agents.Condition
 	if st.HelmRelease != nil {
-		for _, cond := range st.HelmRelease.Conditions {
-			if cond.Type == "Ready" && cond.ObservedGeneration > 0 && cond.ObservedGeneration < generation {
-				res.State, res.Detail = StatePreparing, fmt.Sprintf("Flux has not applied generation %d of the release yet", generation)
-				return res
+		for i, cond := range st.HelmRelease.Conditions {
+			if cond.Type == "Ready" {
+				ready = &st.HelmRelease.Conditions[i]
 			}
 		}
 	}
-	stale := st.Agent == nil || !st.Agent.Exists || st.Agent.ObservedGeneration < st.Agent.Generation
 	switch {
+	case ready == nil || ready.ObservedGeneration < generation:
+		// Flux has not reconciled the generation that holds the reference:
+		// whatever the Agent reports is of the configuration before it.
+		res.State, res.Detail = StatePreparing, fmt.Sprintf("Flux has not applied generation %d of the release yet", generation)
+	case ready.Status != "True":
+		// Flux is upgrading the release, or failed to.
+		res.State = StatePreparing
+		if st.Verdict == agents.VerdictFailed {
+			res.State = StateFailed
+		}
+	case st.Agent == nil || !st.Agent.Exists || st.Agent.ObservedGeneration < st.Agent.Generation:
+		// kagent has not observed the rendered change: a failure or a Ready
+		// reported now is of the earlier generation.
+		res.State, res.Detail = StatePreparing, "kagent has not observed the Agent's current generation yet"
 	case st.Verdict == agents.VerdictFailed:
 		res.State = StateFailed
-	case st.Verdict == agents.VerdictReady && !stale:
+	case st.Verdict == agents.VerdictReady:
 		res.State = StateCompleted
 	default:
 		res.State = StatePreparing
