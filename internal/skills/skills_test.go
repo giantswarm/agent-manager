@@ -188,26 +188,25 @@ func TestResolverPinsGitRefs(t *testing.T) {
 	// The anonymous visibility check tells "private or missing" (a 404)
 	// from a failed lookup.
 	assert.ErrorIs(t, anonymous.RequireReadable(ctx, "https://github.com/giantswarm/private-skills"), ErrNotFound)
-	// The verdict is cached: configured private repositories do not spend
-	// the anonymous rate limit on every write.
+	// A missing repository is not cached: the in-process pinner sees one
+	// created or made public at once, as before.
 	notFound := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		calls++
 		http.Error(w, `{"message":"Not Found"}`, http.StatusNotFound)
 	}))
 	defer notFound.Close()
-	cached := NewResolver(notFound.URL, nil, nil, nil)
+	uncached := NewResolver(notFound.URL, nil, nil, nil)
 	for range 2 {
-		assert.ErrorIs(t, cached.RequireReadable(ctx, "https://github.com/giantswarm/private-skills"), ErrNotFound)
+		assert.ErrorIs(t, uncached.RequireReadable(ctx, "https://github.com/giantswarm/private-skills"), ErrNotFound)
 	}
-	assert.Equal(t, 1, calls, "one anonymous lookup per TTL")
+	assert.Equal(t, 2, calls, "a not-found answer is asked again")
 	got, err := r.GitHead(ctx, "https://github.com/giantswarm/private-skills", "")
 	require.NoError(t, err)
 	assert.Equal(t, tagCommit, got)
 }
 
-// The check that exempts a source from private checks never reuses a
-// "public" verdict: a repository made private since is seen at once, while
-// a "private" verdict is still cached.
+// The check that decides whether a source skips the private checks caches
+// no verdict: a repository made private, or public again, is seen at once.
 func TestPublicCheckerSeesARepositoryMadePrivate(t *testing.T) {
 	private, calls := false, 0
 	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
@@ -224,8 +223,10 @@ func TestPublicCheckerSeesARepositoryMadePrivate(t *testing.T) {
 	require.NoError(t, checker.RequireReadable(t.Context(), repo))
 	private = true
 	require.ErrorIs(t, checker.RequireReadable(t.Context(), repo), ErrNotFound, "no cached public verdict")
-	require.ErrorIs(t, checker.RequireReadable(t.Context(), repo), ErrNotFound)
-	assert.Equal(t, 2, calls, "the private verdict is cached")
+	// Made public again: seen at once too, never refused from a cache.
+	private = false
+	require.NoError(t, checker.RequireReadable(t.Context(), repo), "no cached private verdict")
+	assert.Equal(t, 3, calls, "every write asks afresh")
 }
 
 // A plugin is Claude-format by kagent's rule: a .claude-plugin/plugin.json

@@ -10,7 +10,10 @@ than bound without the agent's Ask and Block), and get on the releases
 outside them that render an agent into one (platformReleases: the platform's
 default agent).
 */}}
-{{- if and (include "agent-manager.toolApproval" .) .Values.rbac.create }}
+{{- /* The protected namespace also keeps private source evidence
+(skills.sharedCredential), with or without tool approval. */}}
+{{- $grants := or (include "agent-manager.toolApproval" .) .Values.skills.sharedCredential.secretName }}
+{{- if and $grants .Values.rbac.create }}
 {{- if .Values.muster.toolApproval.createGrantsNamespace }}
 apiVersion: v1
 kind: Namespace
@@ -49,6 +52,7 @@ subjects:
   - kind: ServiceAccount
     name: {{ include "agent-manager.serviceAccountName" . }}
     namespace: {{ .Release.Namespace }}
+{{- if include "agent-manager.toolApproval" . }}
 {{- if not (include "agent-manager.serviceAccountRBAC" .) }}
 {{- range $ns := (include "agent-manager.managedNamespaces" . | fromJsonArray) }}
 ---
@@ -81,6 +85,8 @@ subjects:
     namespace: {{ $.Release.Namespace }}
 {{- end }}
 {{- end }}
+{{- end }}
+{{- if include "agent-manager.toolApproval" . }}
 {{- /* Releases outside the managed namespaces that render an agent into
 one (muster.toolApproval.platformReleases): get on each by name, in either
 RBAC mode, since the managed namespaces' Roles do not reach them. */}}
@@ -158,5 +164,6 @@ subjects:
   - kind: ServiceAccount
     name: {{ include "agent-manager.serviceAccountName" $ }}
     namespace: {{ $.Release.Namespace }}
+{{- end }}
 {{- end }}
 {{- end }}

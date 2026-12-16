@@ -49,8 +49,10 @@ removal and `delete_agent` need no read of it. Each private source needs:
   never falls back to the person's token.
 
 Public sources need none of these, configured or not: visibility is checked
-first, and a public source never gets the credential reference. A failed
-anonymous check (rate limit, outage) refuses the request as unavailable.
+first, on every write without a cache (with the runtime App's token, so the
+anonymous rate limit is not spent), and a public source never gets the
+credential reference. A failed visibility check (rate limit, outage) refuses
+the request as unavailable.
 Commit-mode validation checks the sources of the release's file in Git. Any refusal leaves the agent, Git, the
 evidence and the Secret unchanged. An unlisted private source that passes every
 check is **pending**: the request is refused with `source_pending` (a conflict)
@@ -65,9 +67,11 @@ refusal at any of these records and publishes nothing.
 
 Once the write of a request with a successful preflight succeeds, and for a
 pending one before it is refused, agent-manager stores evidence in a ConfigMap
-`source-evidence-<hash>` of the protected grants namespace
-(`--approval-grants-namespace`, required with the shared credential; the chart
-therefore requires `muster.toolApproval`), with its ServiceAccount. A request
+`source-evidence-<hash>` of a protected namespace
+(`--source-evidence-namespace`, else `--approval-grants-namespace`; the chart
+uses the grants namespace, `muster.toolApproval.grantsNamespace`, and creates
+it and the ServiceAccount's ConfigMap Role there with the shared credential
+whether or not tool approval is on), with its ServiceAccount. A request
 refused at any other point stores none. The write result's `sourceEvidence`
 says `recorded`, `superseded` (a proposal validated later is already stored
 and is kept) or `not_recorded`; repeat `update_agent` without changes to
@@ -91,17 +95,12 @@ repository list alone. Activation of a proposal (binding the live UID,
 generation and applied revision) is separate work, and self-service stays
 disabled until then.
 
-**Upgrading.** Releases before this check let `skills.sharedCredential` run
-without `muster.toolApproval`. Such values now fail to render with
-`skills.sharedCredential needs muster.toolApproval`, and `helm upgrade` stops
-before anything changes, so the running release keeps working. To upgrade,
-enable `muster.toolApproval` (with `oauth.enabled`, `kagent.controllerTarget`,
-`muster.bindingsUrl` and `muster.mcpUrl`, and the grants namespace through
-`muster.toolApproval.createGrantsNamespace` or an existing
-`muster.toolApproval.grantsNamespace`) in the same upgrade, or remove
-`skills.sharedCredential` first. A direct binary deployment passes
-`--approval-grants-namespace` with `--skills-shared-secret-name`; the server
-refuses to start without it.
+**Upgrading.** Existing `skills.sharedCredential` values keep rendering, with
+or without `muster.toolApproval`: the chart adds the protected namespace (set
+`muster.toolApproval.createGrantsNamespace: false` where it is provisioned
+beforehand) and `--source-evidence-namespace`. A direct binary deployment
+passes `--source-evidence-namespace` (or `--approval-grants-namespace`) with
+`--skills-shared-secret-name`; the server refuses to start without one.
 
 The reserved Secret uses key `token` and the existing Basic-auth encoding.
 `history.json` is private Secret data used only by the issuer. Admission permits

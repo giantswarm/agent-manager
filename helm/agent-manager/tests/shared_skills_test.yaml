@@ -8,6 +8,7 @@ release:
 templates:
   - templates/deployment.yaml
   - templates/shared-skills-rbac.yaml
+  - templates/tool-approval-rbac.yaml
 set:
   oauth:
     enabled: true
@@ -79,21 +80,47 @@ tests:
     asserts:
       - failedTemplate:
           errorMessage: "skills.sharedCredential needs tenants.enabled: the shared skills credential is kept in the organization namespaces"
-  - it: needs the protected grants namespace for source evidence
+  - it: keeps source evidence in the grants namespace
+    template: templates/deployment.yaml
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].args
+          content: --source-evidence-namespace=RELEASE-NAME-agent-manager-approval-grants
+  - it: keeps working without tool approval, which an existing installation may run without
     template: templates/deployment.yaml
     set:
       muster:
         toolApproval:
           enabled: false
     asserts:
-      - failedTemplate:
-          errorMessage: "skills.sharedCredential needs muster.toolApproval: private source evidence is kept in its protected grants namespace"
-  - it: keeps source evidence in the grants namespace
-    template: templates/deployment.yaml
-    asserts:
       - contains:
           path: spec.template.spec.containers[0].args
+          content: --source-evidence-namespace=RELEASE-NAME-agent-manager-approval-grants
+      - notContains:
+          path: spec.template.spec.containers[0].args
           content: --approval-grants-namespace=RELEASE-NAME-agent-manager-approval-grants
+  - it: protects the evidence namespace without tool approval, and grants nothing of tool approval
+    template: templates/tool-approval-rbac.yaml
+    set:
+      muster:
+        toolApproval:
+          enabled: false
+    asserts:
+      - hasDocuments:
+          count: 3
+      - isKind:
+          of: Namespace
+        documentIndex: 0
+      - equal:
+          path: rules
+          value:
+            - apiGroups: [""]
+              resources: ["configmaps"]
+              verbs: ["get", "list", "create", "update", "delete"]
+        documentIndex: 1
+      - isKind:
+          of: RoleBinding
+        documentIndex: 2
   - it: renders nothing while off
     template: templates/shared-skills-rbac.yaml
     set:

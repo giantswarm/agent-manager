@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -74,6 +75,9 @@ type serveOptions struct {
 	// approvalGrantsNamespace keeps the approval grants (agent-manager's
 	// own namespace).
 	approvalGrantsNamespace string
+	// sourceEvidenceNamespace keeps private source evidence; empty:
+	// approvalGrantsNamespace.
+	sourceEvidenceNamespace string
 	// approvalPlatformAgents are the agents rendered by a release on
 	// another cluster, with that release's approval values (JSON,
 	// agents.PlatformAgent).
@@ -191,6 +195,7 @@ environment variable named next to it; flags win over the environment.`,
 	f.StringVar(&o.approvalPlatformReleases, "approval-platform-releases", envOr("AGENT_MANAGER_APPROVAL_PLATFORM_RELEASES", ""), "JSON list of the HelmReleases the platform renders agents with on this cluster, each {namespace, name, agent: {namespace, name}}: the only release other than the one agent-manager creates for an agent (in its namespace, named after it) whose settings a session binds, and an agent listed here is refused unless its Flux labels name that release (AGENT_MANAGER_APPROVAL_PLATFORM_RELEASES)")
 	f.StringVar(&o.approvalReleaseNamespaces, "approval-release-namespaces", envOr("AGENT_MANAGER_APPROVAL_RELEASE_NAMESPACES", ""), "Comma-separated namespaces whose HelmReleases may carry the tool approval settings of any agent they render, named by the Agent's Flux labels (an installation's own GitOps namespace): whoever may write a release there is trusted like a release listed in --approval-platform-releases; the release must render that very Agent (AGENT_MANAGER_APPROVAL_RELEASE_NAMESPACES)")
 	f.StringVar(&o.approvalGrantsNamespace, "approval-grants-namespace", envOr("AGENT_MANAGER_APPROVAL_GRANTS_NAMESPACE", ""), "agent-manager's own namespace, where it keeps the agents' approval grants (ConfigMaps approval-grants-<agent uid>, written with its ServiceAccount). Empty: no grant is recorded and set_agent_approval refuses one (AGENT_MANAGER_APPROVAL_GRANTS_NAMESPACE)")
+	f.StringVar(&o.sourceEvidenceNamespace, "source-evidence-namespace", envOr("AGENT_MANAGER_SOURCE_EVIDENCE_NAMESPACE", ""), "agent-manager's protected namespace where it keeps private skill source evidence (ConfigMaps source-evidence-<hash>, written with its ServiceAccount); needed with --skills-shared-secret-name. Empty: --approval-grants-namespace (AGENT_MANAGER_SOURCE_EVIDENCE_NAMESPACE)")
 	f.StringVar(&o.workspacesPrefix, "workspaces-tools-prefix", envOr("AGENT_MANAGER_WORKSPACES_TOOLS_PREFIX", ""), "The workspace-manager's tool prefix in muster (x_workspace-manager_). Empty: a start_session on an agent with a default workspace that names no workspace is refused. Needs --muster-mcp-url and --muster-bindings-url (AGENT_MANAGER_WORKSPACES_TOOLS_PREFIX)")
 	f.StringVar(&o.toolchainsPrefix, "toolchains-tools-prefix", envOr("AGENT_MANAGER_TOOLCHAINS_TOOLS_PREFIX", ""), "The toolchain-manager's tool prefix in muster (x_toolchain-manager_): start_session asks its list_toolchains, as the caller, and starts a toolchain only at a version it lists, the newest listed when none is named. Empty: any version the registry carries starts. Needs --muster-mcp-url and --toolchain-repository (AGENT_MANAGER_TOOLCHAINS_TOOLS_PREFIX)")
 	f.StringVar(&o.targetMusterURL, "target-muster-url", envOr("AGENT_TARGET_MUSTER_URL", ""), "The muster MCP URL composed into an agent on a workload cluster: one those clusters reach (the installation's public muster endpoint); empty refuses target clusters (AGENT_TARGET_MUSTER_URL)")
@@ -429,8 +434,8 @@ func runServe(ctx context.Context, o *serveOptions) error {
 		if !o.multiTenant {
 			return fmt.Errorf("--skills-shared-secret-name needs --multi-tenant: the shared skills credential is kept in the organization namespaces")
 		}
-		if o.approvalGrantsNamespace == "" {
-			return fmt.Errorf("--skills-shared-secret-name needs --approval-grants-namespace: private source evidence is kept in the protected grants namespace")
+		if o.evidenceNamespace() == "" {
+			return fmt.Errorf("--skills-shared-secret-name needs --source-evidence-namespace (or --approval-grants-namespace): private source evidence is kept in a protected namespace")
 		}
 		if o.sharedSkillsSecret == o.skillsGitAuth || slices.Contains(splitList(o.skillsGitAuthPrev), o.sharedSkillsSecret) || strings.HasPrefix(o.sharedSkillsSecret, agents.TenantCredentialPrefix) {
 			return fmt.Errorf("--skills-shared-secret-name %q must differ from the installation's skills credential and carry no %s prefix", o.sharedSkillsSecret, agents.TenantCredentialPrefix)
@@ -598,7 +603,7 @@ func runServe(ctx context.Context, o *serveOptions) error {
 		sharedSecret = skills.NewSharedSecret(sharedTokens, clients.Typed(), o.sharedSkillsSecret, o.sharedSkillsRevision, orgNamespaces.Names, log)
 		sourceRuntime = skills.NewRuntimeAccess(o.skillsGitHubAPI, app, nil)
 		orgIdentity = organizationIdentity(orgNamespaces)
-		sourceEvidence = sourceevidence.NewConfigMapStore(clients.Typed().CoreV1().ConfigMaps(o.approvalGrantsNamespace))
+		sourceEvidence = sourceevidence.NewConfigMapStore(clients.Typed().CoreV1().ConfigMaps(o.evidenceNamespace()))
 	}
 	svc := agents.New(provider, resolver, discoverer, pinner, agents.Config{
 		Tags:              tagRule,
@@ -624,7 +629,7 @@ func runServe(ctx context.Context, o *serveOptions) error {
 		},
 		SkillsBootSecret:     bootSecret,
 		SharedSkillsSecret:   sharedSecret,
-		SharedSkillsPublic:   skills.PublicChecker{Resolver: skills.NewResolver(o.skillsGitHubAPI, skills.StaticToken(""), nil, nil)},
+		SharedSkillsPublic:   sharedSkillsPublic(o.skillsGitHubAPI, sharedTokens != nil, app),
 		SourceRuntime:        sourceRuntime,
 		SourceEvidence:       sourceEvidenceOrNil(sourceEvidence),
 		OrganizationIdentity: orgIdentity,
@@ -792,6 +797,21 @@ func tenantSetOrNil(r *organizations.Namespaces) agents.TenantSet {
 		return nil
 	}
 	return r
+}
+
+// sharedSkillsPublic checks whether a skill source is public, fresh on every
+// write: with the runtime skills App's token where the shared credential is
+// on (the App's rate limit, not the anonymous one), anonymously otherwise.
+func sharedSkillsPublic(apiURL string, shared bool, app *skills.App) agents.ReadChecker {
+	if shared && app != nil {
+		return skills.PublicChecker{Resolver: skills.NewResolver(apiURL, app, nil, nil)}
+	}
+	return skills.PublicChecker{Resolver: skills.NewResolver(apiURL, skills.StaticToken(""), nil, nil)}
+}
+
+// evidenceNamespace is where private source evidence is kept.
+func (o *serveOptions) evidenceNamespace() string {
+	return cmp.Or(o.sourceEvidenceNamespace, o.approvalGrantsNamespace)
 }
 
 // sourceEvidenceOrNil keeps a nil store a nil interface.

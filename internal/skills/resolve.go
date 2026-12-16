@@ -80,8 +80,8 @@ func (r *Resolver) RequireReadable(ctx context.Context, repoURL string) error {
 		return e.err
 	}
 	err = r.readable(ctx, repoURL, owner, repo)
-	if err != nil && !errors.Is(err, ErrNotReadable) && !errors.Is(err, ErrNotFound) {
-		return err // a failed lookup is not cached
+	if err != nil && !errors.Is(err, ErrNotReadable) {
+		return err // a failed lookup, a missing repository included, is not cached
 	}
 	r.mu.Lock()
 	r.access[key] = accessEntry{err: err, until: time.Now().Add(accessTTL)}
@@ -89,31 +89,18 @@ func (r *Resolver) RequireReadable(ctx context.Context, repoURL string) error {
 	return err
 }
 
-// RequirePublic is RequireReadable for a decision that exempts a repository
-// from private checks: a cached "private" or "not found" verdict is reused (a
-// private repository stays checked as private), but a "public" verdict is
-// always asked again, so a repository made private since is never taken for
-// public.
+// RequirePublic asks GitHub, every time and without a cache, whether
+// repoURL is public: nil for a public repository, ErrNotReadable for a
+// private one, ErrNotFound for one the token cannot see. A write's decision
+// to exempt a source from the private checks, or to require them, thus
+// follows a visibility change at once in either direction. Asked with the
+// runtime App's token it spends the App's rate limit, not the anonymous one.
 func (r *Resolver) RequirePublic(ctx context.Context, repoURL string) error {
 	owner, repo, err := parseRepoURL(repoURL)
 	if err != nil {
 		return fmt.Errorf("%w: %v", ErrUnresolvable, err)
 	}
-	key := strings.ToLower(owner + "/" + repo)
-	r.mu.Lock()
-	e, ok := r.access[key]
-	r.mu.Unlock()
-	if ok && e.err != nil && time.Now().Before(e.until) {
-		return e.err
-	}
-	err = r.readable(ctx, repoURL, owner, repo)
-	if err != nil && !errors.Is(err, ErrNotReadable) && !errors.Is(err, ErrNotFound) {
-		return err
-	}
-	r.mu.Lock()
-	r.access[key] = accessEntry{err: err, until: time.Now().Add(accessTTL)}
-	r.mu.Unlock()
-	return err
+	return r.readable(ctx, repoURL, owner, repo)
 }
 
 // PublicChecker is a Resolver whose RequireReadable is RequirePublic: the
