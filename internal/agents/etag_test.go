@@ -154,10 +154,15 @@ func TestAStatusChangeAfterTheReadKeepsTheETag(t *testing.T) {
 	require.NoError(t, err)
 
 	hr := a.liveRelease(t)
+	readVersion := hr.GetResourceVersion()
 	require.NoError(t, unstructured.SetNestedField(hr.Object, "rev-2", "status", "lastAttemptedRevision"))
+	// The API server gives a status write a new resourceVersion; the fake
+	// tracker keeps the one it is given.
+	hr.SetResourceVersion(readVersion + "-status")
 	moved, err := a.dyn.Resource(hrGVR).Namespace("kagent").UpdateStatus(t.Context(), hr, metav1.UpdateOptions{})
 	require.NoError(t, err)
 	require.Equal(t, read.Generation, moved.GetGeneration(), "a status write leaves the generation")
+	require.NotEqual(t, readVersion, a.liveRelease(t).GetResourceVersion(), "and moves the resourceVersion")
 
 	_, err = a.svc.UpdateAs(dana(t), "update_agent", Update{Name: "alert-review", Description: new("after status"), ETag: read.ETag})
 	require.NoError(t, err)
