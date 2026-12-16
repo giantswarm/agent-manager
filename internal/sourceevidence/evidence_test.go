@@ -260,9 +260,9 @@ func pagingLists(client *kubefake.Clientset, pages *[]int, expired map[string]bo
 	})
 }
 
-// A pass reads one page and makes at most limit delete attempts, also when
-// fresh records and delete conflicts fill it; later passes continue after
-// it and eventually remove every expired record.
+// A pass reads pages of at most limit records and makes at most limit delete
+// attempts, also when fresh records and delete conflicts fill them; later
+// passes continue and eventually remove every expired record.
 func TestCleanupWorkIsBoundedAndResumes(t *testing.T) {
 	ctx := t.Context()
 	client := kubefake.NewClientset()
@@ -317,17 +317,21 @@ func TestCleanupReachesExpiredRecordsBehindFreshOnes(t *testing.T) {
 	maps := client.CoreV1().ConfigMaps(grants)
 	store := NewConfigMapStore(maps)
 	org := Organization{Name: "pay", Namespace: "org-pay"}
+	// Records are listed by name, a hash of the agent: the two that sort
+	// last are the expired ones, behind two full pages of fresh records.
+	agents := make([]Agent, 6)
+	for i := range agents {
+		agents[i] = Agent{Namespace: "org-pay", Name: fmt.Sprintf("agent-%d", i)}
+	}
+	slices.SortFunc(agents, func(a, b Agent) int { return strings.Compare(Name(a), Name(b)) })
 	var expired []string
-	for i := range 6 {
+	for i, agent := range agents {
 		at := validatedAt.Add(2 * ProposalTTL)
 		if i >= 4 {
 			at = validatedAt
+			expired = append(expired, Name(agent))
 		}
-		e := New(org, Agent{Namespace: "org-pay", Name: fmt.Sprintf("agent-%d", i)}, "create", "apply", "jane@example.com", nil, at)
-		require.NoError(t, store.Put(ctx, e))
-		if i >= 4 {
-			expired = append(expired, Name(e.Agent))
-		}
+		require.NoError(t, store.Put(ctx, New(org, agent, "create", "apply", "jane@example.com", nil, at)))
 	}
 	var pages []int
 	stale := map[string]bool{}
