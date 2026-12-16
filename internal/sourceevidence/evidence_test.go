@@ -356,6 +356,47 @@ func TestCleanupReachesExpiredRecordsBehindFreshOnes(t *testing.T) {
 	}
 }
 
+// More than CleanupPages pages of fresh records precede the expired ones: a
+// pass stops mid-list, the next one follows within CleanupResumeInterval
+// and continues from there, so the expired records behind are removed.
+func TestCleanupWalksPastMoreFreshPagesThanOnePassReads(t *testing.T) {
+	ctx := t.Context()
+	client := kubefake.NewClientset()
+	maps := client.CoreV1().ConfigMaps(grants)
+	store := NewConfigMapStore(maps)
+	org := Organization{Name: "pay", Namespace: "org-pay"}
+	const limit, fresh = 2, 2*2*CleanupPages + 1 // more than two passes of fresh pages
+	agents := make([]Agent, fresh+2)
+	for i := range agents {
+		agents[i] = Agent{Namespace: "org-pay", Name: fmt.Sprintf("agent-%d", i)}
+	}
+	slices.SortFunc(agents, func(a, b Agent) int { return strings.Compare(Name(a), Name(b)) })
+	var expired []string
+	for i, agent := range agents {
+		at := validatedAt.Add(2 * ProposalTTL)
+		if i >= fresh {
+			at = validatedAt
+			expired = append(expired, Name(agent))
+		}
+		require.NoError(t, store.Put(ctx, New(org, agent, "create", "apply", "jane@example.com", nil, at)))
+	}
+	var pages []int
+	pagingLists(client, &pages, nil)
+	now := validatedAt.Add(ProposalTTL + time.Second)
+	_, err := store.Cleanup(ctx, now, limit)
+	require.NoError(t, err)
+	assert.Equal(t, CleanupPages, len(pages), "one pass reads at most CleanupPages pages")
+	assert.Equal(t, CleanupResumeInterval, store.nextPass(), "a walk under way resumes soon")
+	for range 3 {
+		_, err := store.Cleanup(ctx, now, limit)
+		require.NoError(t, err)
+	}
+	for _, name := range expired {
+		_, err := maps.Get(ctx, name, metav1.GetOptions{})
+		assert.True(t, apierrors.IsNotFound(err), "%s is removed", name)
+	}
+}
+
 func TestCleanupRemovesExpiredAndUnreadableProposalsWithinItsBound(t *testing.T) {
 	ctx := t.Context()
 	client := kubefake.NewClientset()

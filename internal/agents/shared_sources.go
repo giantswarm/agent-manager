@@ -346,49 +346,36 @@ func (s *Service) requireOrganizationWrite(ctx context.Context, st *site, operat
 	return nil
 }
 
-// refusePendingSources refuses a proposal with a pending source once every
-// other check before the write passed, storing its evidence first (not on a
-// dry run). Nothing else is written for it. Evidence never adds runtime scope.
-func (s *Service) refusePendingSources(ctx context.Context, st *site, mode string, dryRun bool) error {
+// recordSourceEvidence is the last step before a write with a successful
+// preflight, after every other check passed: it stores the proposal's
+// evidence (not on a dry run) and refuses the write when it cannot, so no
+// write succeeds without its evidence and admission projection. A proposal
+// with a pending source is then refused, nothing else written for it. A
+// write that fails after this leaves an abandoned proposal, which expires
+// and, like every proposal, adds no runtime scope. It answers the result's
+// WriteOutcome.SourceEvidence: "" when none applies.
+func (s *Service) recordSourceEvidence(ctx context.Context, st *site, mode string, dryRun bool) (string, error) {
 	pre := st.sources
-	if pre == nil || len(pre.pendingAt) == 0 {
-		return nil
+	if pre == nil {
+		return "", nil
 	}
-	recorded := false
+	outcome := ""
 	if s.cfg.SourceEvidence != nil && !dryRun {
-		if err := s.putSourceEvidence(ctx, st, mode); err != nil {
-			return err
+		err := s.putSourceEvidence(ctx, st, mode)
+		switch {
+		case errors.Is(err, sourceevidence.ErrSuperseded):
+			return "", fmt.Errorf("%w: a later proposal of agent %s was validated meanwhile; nothing was written, read the agent again and repeat the call", ErrConflict, st.describe(pre.name))
+		case err != nil:
+			return "", fmt.Errorf("%w: the private source evidence of agent %s could not be stored, so nothing was written; try again shortly: %v", skillmanager.ErrUnavailable, st.describe(pre.name), err)
 		}
-		recorded = true
+		outcome = SourceEvidenceRecorded
 	}
-	return pre.pendingError(recorded)
+	return outcome, pre.pendingError(outcome == SourceEvidenceRecorded)
 }
 
-// Source evidence outcomes of a write (WriteOutcome.SourceEvidence).
-const (
-	SourceEvidenceRecorded   = "recorded"
-	SourceEvidenceSuperseded = "superseded"
-	SourceEvidenceFailed     = "not_recorded"
-)
-
-// storeSourceEvidence stores the evidence of a successful write's preflight
-// and answers the outcome the result reports; "" when none applies. The write
-// already happened and is not repeated: a failure is reported, and an
-// unchanged update_agent of the agent records it again.
-func (s *Service) storeSourceEvidence(ctx context.Context, st *site, mode string, dryRun bool) string {
-	if st == nil || st.sources == nil || s.cfg.SourceEvidence == nil || dryRun {
-		return ""
-	}
-	err := s.putSourceEvidence(ctx, st, mode)
-	switch {
-	case err == nil:
-		return SourceEvidenceRecorded
-	case errors.Is(err, sourceevidence.ErrSuperseded):
-		return SourceEvidenceSuperseded
-	}
-	s.log.WarnContext(ctx, "private source evidence was not stored", "namespace", st.ns(), "agent", st.sources.name, "error", err)
-	return SourceEvidenceFailed
-}
+// SourceEvidenceRecorded is WriteOutcome.SourceEvidence of a write whose
+// evidence was stored before it.
+const SourceEvidenceRecorded = "recorded"
 
 func (s *Service) putSourceEvidence(ctx context.Context, st *site, mode string) error {
 	pre := st.sources

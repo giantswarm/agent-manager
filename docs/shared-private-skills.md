@@ -65,17 +65,18 @@ run of the HelmRelease, in commit mode after the pull request's plan, its dry
 run and the file checks on the head of the agent's open pull request. A
 refusal at any of these records and publishes nothing.
 
-Once the write of a request with a successful preflight succeeds, and for a
-pending one before it is refused, agent-manager stores evidence in a ConfigMap
+As the last step before the write of a request with a successful preflight
+(and before a pending one is refused), agent-manager stores evidence in a ConfigMap
 `source-evidence-<hash>` of a protected namespace
 (`--source-evidence-namespace`, else `--approval-grants-namespace`; the chart
 uses the grants namespace, `muster.toolApproval.grantsNamespace`, and creates
 it and the ServiceAccount's ConfigMap Role there with the shared credential
-whether or not tool approval is on), with its ServiceAccount. A request
-refused at any other point stores none. The write result's `sourceEvidence`
-says `recorded`, `superseded` (a proposal validated later is already stored
-and is kept) or `not_recorded`; repeat `update_agent` without changes to
-record it, which writes nothing else. Key
+whether or not tool approval is on), with its ServiceAccount. If it cannot be
+stored, or a later proposal of the agent is already stored, the request is
+refused and nothing is written, so no write succeeds without its evidence;
+the write result's `sourceEvidence` says `recorded`. A request refused
+earlier stores none. A write that fails after the evidence was stored leaves
+an abandoned proposal, which grants nothing and expires. Key
 `evidence.json` is a versioned `SourceEvidence` document bound by digest to its state, the
 Organization (name, UID, namespace), the intended agent, the operation, write
 mode, verified writer (the verified email, else the subject), validation and
@@ -87,8 +88,9 @@ the shared credential for. Pending and public sources are never in it. Both
 contracts are fixed by `internal/sourceevidence/testdata/`. A newer proposal
 of the same agent replaces the older one; proposals expire after an hour, and
 a bounded cleanup removes expired and unreadable records: every ten minutes
-it reads at most ten pages of 100 records and makes at most 100 deletions,
-resuming where the last pass stopped. Dry runs store nothing.
+it reads at most ten pages of 100 records and makes at most 100 deletions;
+a pass that stops mid-list is followed by the next after 30 seconds, which
+continues where it stopped. Dry runs store nothing.
 
 Evidence never changes what the issuer mints: its scope is the configured
 repository list alone. Activation of a proposal (binding the live UID,

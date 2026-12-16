@@ -406,22 +406,37 @@ func (failingEvidenceStore) Put(context.Context, sourceevidence.Evidence) error 
 	return errors.New("grants namespace unavailable")
 }
 
-// A write that succeeded reports evidence it could not record, and an
-// unchanged update records it later without a new agent or Git write.
-func TestPrivateSourceEvidenceFailureIsReported(t *testing.T) {
-	f, _, ctx, _, _ := preflightFixture(t, ModeApply)
-	f.svc.cfg.SourceEvidence = failingEvidenceStore{}
-	res, err := f.svc.Create(ctx, createSpec(ModeApply, Skills{{Name: "private", Git: &GitSkill{URL: skillsRepo, Commit: tagHead}}}))
-	require.NoError(t, err)
-	assert.Equal(t, SourceEvidenceFailed, res.SourceEvidence)
-
-	store := &evidenceStore{}
-	f.svc.cfg.SourceEvidence = store
-	upd, err := f.svc.Update(ctx, Update{Location: In(orgNS), Name: "new-agent", WriteOptions: WriteOptions{Mode: ModeApply}})
-	require.NoError(t, err)
-	assert.Empty(t, upd.Changed, "no agent write is repeated")
-	assert.Equal(t, SourceEvidenceRecorded, upd.SourceEvidence)
-	require.Len(t, store.records, 1)
+// No write succeeds without its evidence: when the evidence cannot be
+// stored, create and update are refused in both modes before the agent, Git
+// or the shared credential change.
+func TestPrivateSourceEvidenceFailureRefusesTheWrite(t *testing.T) {
+	list := Skills{{Name: "private", Git: &GitSkill{URL: skillsRepo, Commit: tagHead}}}
+	for _, mode := range []string{ModeApply, ModeCommit} {
+		for _, operation := range []string{"create", "update"} {
+			t.Run(mode+"/"+operation, func(t *testing.T) {
+				f, remote, ctx, _, _ := preflightFixture(t, mode)
+				if operation == "update" {
+					seedSharedAgent(t, f, remote, mode, BuildValues(Spec{Name: "existing", ModelConfig: "own", Toolset: []string{"preset:read-only"}}, f.svc.cfg.Compose))
+				}
+				f.svc.cfg.SourceEvidence = failingEvidenceStore{}
+				beforeGit := remote.Files(orgRepo, "main")
+				f.dyn.ClearActions()
+				var err error
+				if operation == "create" {
+					_, err = f.svc.Create(ctx, createSpec(mode, list))
+				} else {
+					_, err = f.svc.Update(ctx, Update{Location: In(orgNS), Name: "existing", Skills: &list, WriteOptions: WriteOptions{Mode: mode}})
+				}
+				require.ErrorIs(t, err, skillmanager.ErrUnavailable)
+				assert.Contains(t, err.Error(), "nothing was written")
+				noPersistentWrites(t, f.dyn.Actions())
+				assert.Empty(t, remote.PullRequests())
+				assert.Equal(t, beforeGit, remote.Files(orgRepo, "main"))
+				_, err = f.typed.CoreV1().Secrets(orgNS).Get(ctx, sharedCredentialName, metav1.GetOptions{})
+				assert.True(t, apierrors.IsNotFound(err), "no credential is published")
+			})
+		}
+	}
 }
 
 // pathRefusingPinner refuses every item at path "missing", as skill-manager
@@ -512,6 +527,14 @@ func TestPrivateSourceUpdateRefusalMatrix(t *testing.T) {
 			want: ErrForbidden,
 			says: "private skill sources of",
 		},
+		"retained skill the runtime App cannot read": {
+			skill: Skill{Name: "kept", Git: &GitSkill{URL: skillsRepo, Commit: tagHead}},
+			setup: func(f *fixture) {
+				f.svc.cfg.SourceRuntime = &runtimeApp{hidden: map[string]bool{skillsRepo: true}}
+			},
+			want: ErrForbidden,
+			says: "runtime skills GitHub App cannot read this source",
+		},
 		"retained short commit": {skill: Skill{Name: "kept", Git: &GitSkill{URL: skillsRepo, Commit: "abc123"}}, want: ErrInvalid, says: "skills[0] has no full commit pin"},
 		"retained missing path": {
 			skill: Skill{Name: "kept", Path: "missing", Git: &GitSkill{URL: skillsRepo, Commit: tagHead}},
@@ -543,7 +566,11 @@ func TestPrivateSourceUpdateRefusalMatrix(t *testing.T) {
 				_, err := f.svc.Update(ctx, Update{Location: In(orgNS), Name: "existing", Description: str("changed"), WriteOptions: WriteOptions{Mode: mode}})
 				require.ErrorIs(t, err, c.want)
 				assert.Contains(t, err.Error(), c.says, "refused by the private source preflight")
-				assert.NotContains(t, err.Error(), "runtime skills GitHub App", "the runtime App can read every source here")
+				if !strings.Contains(c.says, "runtime skills GitHub App") {
+					assert.NotContains(t, err.Error(), "runtime skills GitHub App", "the runtime App can read the source here")
+				}
+				_, serr := f.typed.CoreV1().Secrets(orgNS).Get(ctx, sharedCredentialName, metav1.GetOptions{})
+				assert.True(t, apierrors.IsNotFound(serr), "no credential is published")
 				noPersistentWrites(t, f.dyn.Actions())
 				noPersistentWrites(t, f.typed.Actions())
 				assert.Empty(t, remote.PullRequests())
@@ -697,49 +724,55 @@ func TestPrivateSourceCommitPlanRefusalWritesNothing(t *testing.T) {
 // release records no proposal and publishes no credential.
 func TestPrivateSourceReleaseAdmissionRefusalWritesNothing(t *testing.T) {
 	sources := map[string]string{"pending": proposedSource, "configured": skillsRepo}
-	for _, operation := range []string{"create", "update"} {
-		for name, source := range sources {
-			t.Run(operation+"/"+name, func(t *testing.T) {
-				f, remote, ctx, _, store := preflightFixture(t, ModeApply)
-				list := Skills{{Name: "private", Git: &GitSkill{URL: source, Commit: tagHead}}}
-				values := BuildValues(Spec{Name: "existing", ModelConfig: "own", Toolset: []string{"preset:read-only"}}, f.svc.cfg.Compose)
-				if operation == "update" {
-					seedSharedAgent(t, f, remote, ModeApply, values)
-				}
-				verb := operation
-				f.dyn.PrependReactor(verb, "helmreleases", func(a k8stesting.Action) (bool, runtime.Object, error) {
-					var dryRun []string
-					switch a := a.(type) {
-					case k8stesting.CreateActionImpl:
-						dryRun = a.GetCreateOptions().DryRun
-					case k8stesting.UpdateActionImpl:
-						dryRun = a.GetUpdateOptions().DryRun
+	for _, preview := range []bool{false, true} {
+		for _, operation := range []string{"create", "update"} {
+			for name, source := range sources {
+				t.Run(fmt.Sprintf("%s/%s/preview=%v", operation, name, preview), func(t *testing.T) {
+					f, remote, ctx, _, store := preflightFixture(t, ModeApply)
+					list := Skills{{Name: "private", Git: &GitSkill{URL: source, Commit: tagHead}}}
+					values := BuildValues(Spec{Name: "existing", ModelConfig: "own", Toolset: []string{"preset:read-only"}}, f.svc.cfg.Compose)
+					if operation == "update" {
+						seedSharedAgent(t, f, remote, ModeApply, values)
 					}
-					if len(dryRun) == 0 {
-						return false, nil, nil
+					verb := operation
+					f.dyn.PrependReactor(verb, "helmreleases", func(a k8stesting.Action) (bool, runtime.Object, error) {
+						var dryRun []string
+						switch a := a.(type) {
+						case k8stesting.CreateActionImpl:
+							dryRun = a.GetCreateOptions().DryRun
+						case k8stesting.UpdateActionImpl:
+							dryRun = a.GetUpdateOptions().DryRun
+						}
+						if len(dryRun) == 0 {
+							return false, nil, nil
+						}
+						return true, nil, apierrors.NewInvalid(hrGVR.GroupVersion().WithKind("HelmRelease").GroupKind(), "existing", nil)
+					})
+					f.dyn.ClearActions()
+					var err error
+					// A preview (dry run) answers the release's refusal too, not
+					// source_pending ahead of it.
+					if operation == "create" {
+						spec := createSpec(ModeApply, list)
+						spec.DryRun = preview
+						_, err = f.svc.Create(ctx, spec)
+					} else {
+						_, err = f.svc.Update(ctx, Update{Location: In(orgNS), Name: "existing", Skills: &list, WriteOptions: WriteOptions{Mode: ModeApply, DryRun: preview}})
 					}
-					return true, nil, apierrors.NewInvalid(hrGVR.GroupVersion().WithKind("HelmRelease").GroupKind(), "existing", nil)
+					require.Error(t, err)
+					assert.Contains(t, err.Error(), "dry-run "+operation+" HelmRelease", "refused by the release's dry run")
+					assert.NotErrorIs(t, err, ErrSourcePending)
+					assert.Empty(t, store.records, "no proposal is recorded")
+					_, err = f.typed.CoreV1().Secrets(orgNS).Get(ctx, sharedCredentialName, metav1.GetOptions{})
+					assert.True(t, apierrors.IsNotFound(err), "no credential is published")
+					noPersistentWrites(t, f.dyn.Actions())
+					if operation == "update" {
+						live, err := f.dyn.Resource(hrGVR).Namespace(orgNS).Get(ctx, "existing", metav1.GetOptions{})
+						require.NoError(t, err)
+						assert.Equal(t, values, mustValues(live))
+					}
 				})
-				f.dyn.ClearActions()
-				var err error
-				if operation == "create" {
-					_, err = f.svc.Create(ctx, createSpec(ModeApply, list))
-				} else {
-					_, err = f.svc.Update(ctx, Update{Location: In(orgNS), Name: "existing", Skills: &list, WriteOptions: WriteOptions{Mode: ModeApply}})
-				}
-				require.Error(t, err)
-				assert.Contains(t, err.Error(), "dry-run "+operation+" HelmRelease", "refused by the release's dry run")
-				assert.NotErrorIs(t, err, ErrSourcePending)
-				assert.Empty(t, store.records, "no proposal is recorded")
-				_, err = f.typed.CoreV1().Secrets(orgNS).Get(ctx, sharedCredentialName, metav1.GetOptions{})
-				assert.True(t, apierrors.IsNotFound(err), "no credential is published")
-				noPersistentWrites(t, f.dyn.Actions())
-				if operation == "update" {
-					live, err := f.dyn.Resource(hrGVR).Namespace(orgNS).Get(ctx, "existing", metav1.GetOptions{})
-					require.NoError(t, err)
-					assert.Equal(t, values, mustValues(live))
-				}
-			})
+			}
 		}
 	}
 }
@@ -870,9 +903,10 @@ func TestPrivateSourceRefusesACredentialInAnS3Endpoint(t *testing.T) {
 	}
 }
 
-// A write that fails after the preflight passed stores no evidence and keeps
-// the agent's earlier proposal.
-func TestPrivateSourceEvidenceOnlyAfterTheWrite(t *testing.T) {
+// Evidence is stored right before the write: a write that then fails leaves
+// an abandoned proposal, which grants nothing (the shared credential keeps
+// the configured scope) and expires.
+func TestPrivateSourceEvidenceBeforeTheWrite(t *testing.T) {
 	for _, mode := range []string{ModeApply, ModeCommit} {
 		t.Run(mode, func(t *testing.T) {
 			f, remote, ctx, _, store := preflightFixture(t, mode)
@@ -889,7 +923,13 @@ func TestPrivateSourceEvidenceOnlyAfterTheWrite(t *testing.T) {
 			}
 			_, err := f.svc.Create(ctx, createSpec(mode, Skills{{Name: "private", Git: &GitSkill{URL: skillsRepo, Commit: tagHead}}}))
 			require.ErrorContains(t, err, writeErr.Error(), "refused at the write, after the preflight")
-			assert.Empty(t, store.records)
+			require.Len(t, store.records, 1, "the proposal is recorded before the write")
+			assert.Equal(t, sourceevidence.StateProposed, store.records[0].State)
+			assert.False(t, store.records[0].Expired(store.records[0].ValidatedAt.Add(sourceevidence.ProposalTTL-time.Second)))
+			assert.True(t, store.records[0].Expired(store.records[0].ValidatedAt.Add(sourceevidence.ProposalTTL)), "an abandoned proposal expires")
+			if secret, err := f.typed.CoreV1().Secrets(orgNS).Get(ctx, sharedCredentialName, metav1.GetOptions{}); err == nil {
+				assert.Equal(t, "agent-skills", secret.Annotations[skills.SharedSecretRepositoriesAnnotation], "the configured scope only")
+			}
 		})
 	}
 }

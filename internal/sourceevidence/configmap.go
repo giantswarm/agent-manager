@@ -151,10 +151,17 @@ func decode(cm *corev1.ConfigMap) (Evidence, error) {
 // makes at most CleanupLimit delete attempts; one pass every CleanupInterval.
 // The next pass resumes after the last page read, or from the start once the
 // API server has expired that continuation.
+//
+// A pass that stops before the end of the list is followed by the next one
+// after CleanupResumeInterval, well within the API server's continuation
+// lifetime (about five minutes), so a walk of the whole list continues where
+// it stopped rather than starting over, however many fresh records precede
+// the expired ones.
 const (
-	CleanupLimit    = 100
-	CleanupPages    = 10
-	CleanupInterval = 10 * time.Minute
+	CleanupLimit          = 100
+	CleanupPages          = 10
+	CleanupInterval       = 10 * time.Minute
+	CleanupResumeInterval = 30 * time.Second
 )
 
 // Run removes expired and unreadable records until ctx ends.
@@ -166,9 +173,20 @@ func (s *ConfigMapStore) Run(ctx context.Context, log *slog.Logger) {
 		select {
 		case <-ctx.Done():
 			return
-		case <-time.After(CleanupInterval):
+		case <-time.After(s.nextPass()):
 		}
 	}
+}
+
+// nextPass is the wait before the next cleanup pass: short while a walk of
+// the list is under way, so its continuation stays valid.
+func (s *ConfigMapStore) nextPass() time.Duration {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.next != "" {
+		return CleanupResumeInterval
+	}
+	return CleanupInterval
 }
 
 // Cleanup deletes records that are expired at now or fail their checks:
