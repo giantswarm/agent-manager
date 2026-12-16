@@ -5,54 +5,57 @@ import (
 	"net/http/httptest"
 	"testing"
 
-	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"go.opentelemetry.io/otel"
 	sdktrace "go.opentelemetry.io/otel/sdk/trace"
 	"go.opentelemetry.io/otel/sdk/trace/tracetest"
 	"go.opentelemetry.io/otel/trace"
 	"k8s.io/client-go/rest"
 )
 
-func recordSpans(t *testing.T) *tracetest.SpanRecorder {
-	t.Helper()
-	recorder := tracetest.NewSpanRecorder()
-	previous := otel.GetTracerProvider()
-	otel.SetTracerProvider(sdktrace.NewTracerProvider(sdktrace.WithSpanProcessor(recorder)))
-	t.Cleanup(func() { otel.SetTracerProvider(previous) })
-	return recorder
-}
-
-func TestACallerClientRequestIsAChildSpanOfTheCall(t *testing.T) {
-	recorder := recordSpans(t)
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+func TestKubernetesRequestsCreateClientSpans(t *testing.T) {
+	authorization := make(chan string, 2)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, request *http.Request) {
+		authorization <- request.Header.Get("Authorization")
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write([]byte(`{"major":"1","minor":"34","gitVersion":"v1.34.0"}`))
 	}))
-	defer srv.Close()
-	base, err := fromRESTConfig(&rest.Config{Host: srv.URL})
+	t.Cleanup(server.Close)
+
+	sharedClients, err := fromRESTConfig(&rest.Config{Host: server.URL, BearerToken: "service-account-token"})
 	require.NoError(t, err)
-	c, err := base.ForToken("token")
+	callerClients, err := sharedClients.ForToken("caller-token")
 	require.NoError(t, err)
 
-	ctx, call := otel.Tracer("test").Start(t.Context(), "tool.list_agents")
-	_, err = c.Typed().Discovery().RESTClient().Get().AbsPath("/version").Do(ctx).Raw()
-	call.End()
-	require.NoError(t, err)
+	for _, testCase := range []struct {
+		name    string
+		clients *Clients
+		bearer  string
+	}{
+		{"shared", sharedClients, "Bearer service-account-token"},
+		{"caller", callerClients, "Bearer caller-token"},
+	} {
+		t.Run(testCase.name, func(t *testing.T) {
+			recorder := tracetest.NewSpanRecorder()
+			tracerProvider := sdktrace.NewTracerProvider(sdktrace.WithSpanProcessor(recorder))
+			ctx, parent := tracerProvider.Tracer("test").Start(t.Context(), "tool.list_agents")
+			defer parent.End()
 
-	var clientSpans []sdktrace.ReadOnlySpan
-	for _, s := range recorder.Ended() {
-		if s.SpanKind() == trace.SpanKindClient {
-			clientSpans = append(clientSpans, s)
-		}
+			_, err := testCase.clients.Typed().Discovery().RESTClient().Get().AbsPath("/version").Do(ctx).Raw()
+			require.NoError(t, err)
+			require.Len(t, authorization, 1)
+			require.Equal(t, testCase.bearer, <-authorization)
+			spans := recorder.Ended()
+			require.Len(t, spans, 1)
+			require.Equal(t, trace.SpanKindClient, spans[0].SpanKind())
+			require.Equal(t, parent.SpanContext().SpanID(), spans[0].Parent().SpanID())
+		})
 	}
-	require.Len(t, clientSpans, 1)
-	assert.Equal(t, call.SpanContext().SpanID(), clientSpans[0].Parent().SpanID())
 }
 
-func TestTracingDoesNotChangeTheCallersConfig(t *testing.T) {
-	cfg := &rest.Config{Host: "https://example.invalid", QPS: 7, Burst: 9}
-	_, err := fromRESTConfig(cfg)
+func TestKubernetesTracingKeepsRESTConfigsUnwrapped(t *testing.T) {
+	config := &rest.Config{Host: "https://example.invalid", QPS: 7, Burst: 9}
+	clients, err := fromRESTConfig(config)
 	require.NoError(t, err)
-	assert.Nil(t, cfg.WrapTransport)
+	require.Nil(t, config.WrapTransport)
+	require.Nil(t, clients.RESTConfig().WrapTransport)
 }

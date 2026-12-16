@@ -133,24 +133,22 @@ const (
 	clientBurst = 100
 )
 
-// fromRESTConfig sends every request as a client span of the call that makes
-// it. The wrapper is set here, on every config: rest.AnonymousClientConfig,
-// which ForToken builds on, drops the wrapper of the config it copies.
 func fromRESTConfig(restCfg *rest.Config) (*Clients, error) {
-	restCfg = rest.CopyConfig(restCfg)
 	if restCfg.QPS == 0 && restCfg.Burst == 0 && restCfg.RateLimiter == nil {
+		restCfg = rest.CopyConfig(restCfg)
 		restCfg.QPS, restCfg.Burst = clientQPS, clientBurst
 	}
-	restCfg.Wrap(func(rt http.RoundTripper) http.RoundTripper { return otelhttp.NewTransport(rt) })
-	dyn, err := dynamic.NewForConfig(restCfg)
+	clientConfig := rest.CopyConfig(restCfg)
+	clientConfig.Wrap(func(transport http.RoundTripper) http.RoundTripper { return otelhttp.NewTransport(transport) })
+	dyn, err := dynamic.NewForConfig(clientConfig)
 	if err != nil {
 		return nil, fmt.Errorf("dynamic client: %w", err)
 	}
-	disc, err := discovery.NewDiscoveryClientForConfig(restCfg)
+	disc, err := discovery.NewDiscoveryClientForConfig(clientConfig)
 	if err != nil {
 		return nil, fmt.Errorf("discovery client: %w", err)
 	}
-	cs, err := kubernetes.NewForConfig(restCfg)
+	cs, err := kubernetes.NewForConfig(clientConfig)
 	if err != nil {
 		return nil, fmt.Errorf("clientset: %w", err)
 	}
