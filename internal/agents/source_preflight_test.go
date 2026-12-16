@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"testing"
 
 	"github.com/giantswarm/gitops-commit/forge"
@@ -178,10 +179,17 @@ func TestPrivateSourcePreflightStoresBoundEvidence(t *testing.T) {
 // Persisting evidence never widens the runtime credential: after a pending
 // proposal, renewal still issues for the configured repositories only.
 func TestPendingEvidenceCausesNoIssuance(t *testing.T) {
-	f, _, ctx, _, store := preflightFixture(t, ModeApply)
+	f, _, ctx, _, _ := preflightFixture(t, ModeApply)
+	// The real store on the cluster's ConfigMaps: renewal runs with the
+	// pending record present where it is kept.
+	maps := f.typed.CoreV1().ConfigMaps("agent-manager")
+	f.svc.cfg.SourceEvidence = sourceevidence.NewConfigMapStore(maps)
 	_, err := f.svc.Create(ctx, createSpec(ModeApply, Skills{{Name: "proposed", Git: &GitSkill{URL: proposedSource, Commit: tagHead}}}))
 	require.ErrorIs(t, err, ErrSourcePending)
-	require.Len(t, store.records, 1)
+	stored, err := maps.List(ctx, metav1.ListOptions{})
+	require.NoError(t, err)
+	require.Len(t, stored.Items, 1)
+	assert.Contains(t, stored.Items[0].Data[sourceevidence.EvidenceKey], "proposed-skills")
 	require.NoError(t, f.svc.cfg.SharedSkillsSecret.Refresh(ctx))
 	secret, err := f.typed.CoreV1().Secrets(orgNS).Get(ctx, sharedCredentialName, metav1.GetOptions{})
 	require.NoError(t, err)
@@ -294,6 +302,81 @@ func TestPrivateSourceUpdateRefusalMatrix(t *testing.T) {
 				assert.Equal(t, values, mustValues(live))
 			})
 		}
+	}
+}
+
+// Plugins and extraAgentSpec overrides get the same private checks as
+// skills: a configured plugin the runtime App cannot read is refused naming
+// the plugin entry, on create and on an update that retains an override.
+func TestPrivateSourcePreflightCoversPluginsAndOverrides(t *testing.T) {
+	plugin := map[string]any{"source": map[string]any{"git": map[string]any{"url": skillsRepo, "commit": tagHead}}}
+	for _, mode := range []string{ModeApply, ModeCommit} {
+		for _, operation := range []string{"create", "override"} {
+			t.Run(mode+"/"+operation, func(t *testing.T) {
+				f, remote, ctx, app, store := preflightFixture(t, mode)
+				app.hidden[skillsRepo] = true
+				var values map[string]any
+				if operation == "override" {
+					values = BuildValues(Spec{Name: "existing", ModelConfig: "own", Toolset: []string{"preset:read-only"}}, f.svc.cfg.Compose)
+					values["extraAgentSpec"] = map[string]any{"plugins": []any{plugin}}
+					seedSharedAgent(t, f, remote, mode, values)
+				}
+				beforeGit := remote.Files(orgRepo, "main")
+				f.dyn.ClearActions()
+				f.typed.ClearActions()
+				var err error
+				if operation == "create" {
+					spec := createSpec(mode, nil)
+					spec.Plugins = Plugins{{Git: &GitSkill{URL: skillsRepo, Commit: tagHead}}}
+					_, err = f.svc.Create(ctx, spec)
+				} else {
+					_, err = f.svc.Update(ctx, Update{Location: In(orgNS), Name: "existing", Description: str("changed"), WriteOptions: WriteOptions{Mode: mode}})
+				}
+				require.ErrorIs(t, err, ErrForbidden)
+				assert.Contains(t, err.Error(), "plugins[0]")
+				assert.Contains(t, err.Error(), "runtime skills GitHub App")
+				assert.Equal(t, []string{skillsRepo + "@" + tagHead + ":"}, app.calls)
+				noPersistentWrites(t, f.dyn.Actions())
+				noPersistentWrites(t, f.typed.Actions())
+				assert.Empty(t, remote.PullRequests())
+				assert.Equal(t, beforeGit, remote.Files(orgRepo, "main"))
+				assert.Empty(t, store.records)
+			})
+		}
+	}
+}
+
+// Validate reports a pending source as an error and stores nothing; an
+// update that adds one is refused as pending and writes nothing.
+func TestPrivateSourcePendingOnValidateAndUpdate(t *testing.T) {
+	proposed := Skills{{Name: "proposed", Git: &GitSkill{URL: proposedSource, Commit: tagHead}}}
+	for _, mode := range []string{ModeApply, ModeCommit} {
+		t.Run(mode, func(t *testing.T) {
+			f, remote, ctx, _, store := preflightFixture(t, mode)
+			res, err := f.svc.ValidateCreate(ctx, createSpec(mode, proposed))
+			require.NoError(t, err)
+			assert.False(t, res.Valid)
+			assert.Contains(t, strings.Join(res.Errors, "\n"), "source_pending")
+
+			values := BuildValues(Spec{Name: "existing", ModelConfig: "own", Toolset: []string{"preset:read-only"}}, f.svc.cfg.Compose)
+			seedSharedAgent(t, f, remote, mode, values)
+			upd := Update{Location: In(orgNS), Name: "existing", Skills: &proposed, WriteOptions: WriteOptions{Mode: mode}}
+			res, err = f.svc.ValidateUpdate(ctx, upd)
+			require.NoError(t, err)
+			assert.False(t, res.Valid)
+			assert.Contains(t, strings.Join(res.Errors, "\n"), "source_pending")
+			assert.Empty(t, store.records, "validate stores no evidence")
+
+			beforeGit := remote.Files(orgRepo, "main")
+			f.dyn.ClearActions()
+			_, err = f.svc.Update(ctx, upd)
+			require.ErrorIs(t, err, ErrSourcePending)
+			noPersistentWrites(t, f.dyn.Actions())
+			assert.Empty(t, remote.PullRequests())
+			assert.Equal(t, beforeGit, remote.Files(orgRepo, "main"))
+			require.Len(t, store.records, 1)
+			assert.Equal(t, "update", store.records[0].Operation)
+		})
 	}
 }
 
