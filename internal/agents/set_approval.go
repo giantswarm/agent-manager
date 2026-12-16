@@ -108,7 +108,10 @@ func (s *Service) SetApproval(ctx context.Context, in SetApproval) (*SetApproval
 		return nil, err
 	}
 	out := &SetApprovalResult{
-		Agent:   SetApprovalAgent{Agent: approvalgrants.Agent{UID: string(hr.GetUID()), Namespace: st.ns(), Name: in.Name}, ETag: res.Agent.ETag},
+		// The uid and etag of the release the save checked or wrote: both
+		// from Update, so they name the same release even when it was
+		// recreated while the approval was prepared.
+		Agent:   SetApprovalAgent{Agent: approvalgrants.Agent{UID: orDefault(res.Agent.releaseUID, string(hr.GetUID())), Namespace: st.ns(), Name: in.Name}, ETag: res.Agent.ETag},
 		Tools:   *upd.Tools,
 		Default: *upd.Default,
 		Before:  SetApprovalBefore{Tools: before, Default: beforeDef},

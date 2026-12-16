@@ -1929,6 +1929,14 @@ func mergeSkillsGitAuth(values map[string]any, own *string, cfg ComposeConfig) {
 	}
 }
 
+// pinRelease makes a write's answer name hr, the release the write checked or
+// wrote: its etag and its uid, so neither names a release another writer
+// left, or recreated, before the write read the agent again.
+func pinRelease(a *Agent, hr *unstructured.Unstructured) {
+	a.ETag = releaseETag(hr)
+	a.releaseUID = string(hr.GetUID())
+}
+
 // releaseETag is hr's etag (k8s.ETag), or "" for a release composed for a
 // preview or a commit, which has no uid yet: its etag would match no
 // release the API server holds.
@@ -2261,7 +2269,7 @@ func (s *Service) update(ctx context.Context, st *site, upd Update) (*UpdateResu
 		}
 		// The preview is of the release this attempt checked: its etag,
 		// not one another writer left before the read above.
-		agent.ETag = releaseETag(hr)
+		pinRelease(agent, hr)
 		res.Agent = *agent
 		return res, nil
 	}
@@ -2278,7 +2286,7 @@ func (s *Service) update(ctx context.Context, st *site, upd Update) (*UpdateResu
 		if err != nil {
 			return nil, err
 		}
-		agent.ETag = releaseETag(hr)
+		pinRelease(agent, hr)
 		res.Agent = *agent
 		return res, nil
 	}
@@ -2306,7 +2314,7 @@ func (s *Service) update(ctx context.Context, st *site, upd Update) (*UpdateResu
 	// The etag is the release this save wrote, not one a later writer left
 	// before the read above: a next write with it is checked against
 	// exactly what this answer reports as written.
-	agent.ETag = releaseETag(updated)
+	pinRelease(agent, updated)
 	res.Agent = *agent
 	return res, nil
 }
@@ -2334,7 +2342,7 @@ func (s *Service) updateCommit(ctx context.Context, st *site, upd Update, hr *un
 	}
 	// Nothing is written live: the etag stays the one of the release this
 	// save checked, not one another writer left before the read above.
-	agent.ETag = releaseETag(hr)
+	pinRelease(agent, hr)
 	res.Agent = *agent
 	s.log.Info("agent update committed", UserAttr(ctx), "namespace", ns, "name", upd.Name, "changed", res.Changed, "repository", res.Commit.Repository, "pullRequest", res.Commit.PullRequest, "dryRun", upd.DryRun)
 	return res, nil

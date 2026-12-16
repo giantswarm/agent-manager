@@ -255,6 +255,31 @@ func TestSetAgentApprovalRechecksTheETagAfterPreparing(t *testing.T) {
 	assert.Empty(t, a.stored(t), "no grant recorded")
 }
 
+// A release recreated with the same list while set_agent_approval prepares
+// its save is the one the save writes: the answer's uid and etag both name
+// it, not the release the call first read.
+func TestSetAgentApprovalNamesTheReleaseItWrote(t *testing.T) {
+	a := newApprovalFixture(t, nil)
+	a.admins["muster"] = true
+	a.reporter.onCall = func() {
+		a.reporter.onCall = nil
+		old := a.liveRelease(t)
+		require.NoError(t, a.dyn.Tracker().Delete(hrGVR, "kagent", "alert-review"))
+		fresh := old.DeepCopy()
+		fresh.SetUID("uid-recreated")
+		fresh.SetGeneration(1)
+		fresh.SetResourceVersion("")
+		require.NoError(t, a.dyn.Tracker().Create(hrGVR, fresh, "kagent"))
+	}
+	res, err := a.svc.SetApproval(dana(t), SetApproval{Name: "alert-review", Settings: map[string]string{"server:github": "Ask", "tool:x_github_merge_pull_request": "Allow"}})
+	require.NoError(t, err)
+	require.Nil(t, a.reporter.onCall, "the release was recreated while the approval was prepared")
+	written := a.liveRelease(t)
+	require.Equal(t, "uid-recreated", string(written.GetUID()))
+	assert.Equal(t, string(written.GetUID()), res.Agent.UID)
+	assert.Equal(t, toolkitk8s.ETag(written), res.Agent.ETag)
+}
+
 // a start that read the release before a save wrote it never
 // drops the save's newer grant; it only leaves it unbound.
 func TestAStartNeverDropsANewerGrant(t *testing.T) {
