@@ -120,6 +120,18 @@ func TestStoreRefusesATamperedRecordAndSupersedesProposals(t *testing.T) {
 	require.NoError(t, err)
 	assert.Len(t, list.Items, 1)
 
+	// An older proposal stored late leaves the newer evidence and projection.
+	require.ErrorIs(t, store.Put(ctx, e), ErrSuperseded)
+	got, ok, err = store.Get(ctx, e.Agent)
+	require.NoError(t, err)
+	require.True(t, ok)
+	assert.Equal(t, newer, got)
+	cm, err = maps.Get(ctx, Name(e.Agent), metav1.GetOptions{})
+	require.NoError(t, err)
+	var kept Admission
+	require.NoError(t, json.Unmarshal([]byte(cm.Data[AdmissionKey]), &kept))
+	assert.Equal(t, Projection(newer), kept)
+
 	// A record whose sources were edited past its digest holds nothing.
 	cm, err = maps.Get(ctx, Name(e.Agent), metav1.GetOptions{})
 	require.NoError(t, err)

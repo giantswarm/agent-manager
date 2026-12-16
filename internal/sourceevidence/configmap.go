@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"time"
@@ -26,6 +27,9 @@ const (
 	AdmissionKey        = "admission.json"
 	namePrefix          = "source-evidence-"
 )
+
+// ErrSuperseded is a Put of a proposal older than the stored one.
+var ErrSuperseded = errors.New("a newer proposal of the agent is already recorded")
 
 // ConfigMapStore keeps one evidence record per intended agent in a ConfigMap
 // of the protected grants namespace.
@@ -84,6 +88,11 @@ func (s *ConfigMapStore) Put(ctx context.Context, e Evidence) error {
 		case apierrors.IsNotFound(err):
 			_, err = s.maps.Create(ctx, cm, metav1.CreateOptions{})
 		case err == nil:
+			// A proposal validated later is never replaced by an earlier one
+			// stored late; the resource version makes the check atomic.
+			if stored, decodeErr := decode(current); decodeErr == nil && stored.ValidatedAt.After(e.ValidatedAt) {
+				return ErrSuperseded
+			}
 			cm.ResourceVersion = current.ResourceVersion
 			_, err = s.maps.Update(ctx, cm, metav1.UpdateOptions{})
 		}

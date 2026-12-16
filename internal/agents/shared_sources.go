@@ -39,6 +39,9 @@ var ErrSourcePending = errors.New("source_pending")
 // sourcePreflight is what prepareSharedSources found: every effective git
 // source with its access, and which entries are pending.
 type sourcePreflight struct {
+	// at is when the preflight ran: the evidence's validation time, which
+	// orders proposals of the same agent.
+	at        time.Time
 	operation string
 	name      string
 	sources   []sourceevidence.Source
@@ -90,7 +93,7 @@ func (s *Service) prepareSharedSources(ctx context.Context, st *site, values map
 	if extra == nil {
 		extra = map[string]any{}
 	}
-	pre := &sourcePreflight{operation: operation, name: name}
+	pre := &sourcePreflight{at: time.Now(), operation: operation, name: name}
 	var private []privateSource
 	public := map[string]bool{}
 	for _, kind := range []string{skillsValuesKey, pluginsValuesKey} {
@@ -117,23 +120,25 @@ func (s *Service) prepareSharedSources(ctx context.Context, st *site, values map
 			names, _ := item[skillsValuesKey].([]any)
 			candidate := privateSource{at: at, kind: kind, url: raw, commit: commit, path: path, skills: anyStrings(names)}
 			listed := slices.Contains(cfg.SharedSkillsSources, u)
-			isPublic := public[u]
-			if !listed && !isPublic && s.cfg.SharedSkillsPublic != nil {
+			// Visibility comes first: a public repository, configured or
+			// not, needs no private grant and gets no credential.
+			isPublic, known := public[u]
+			if !known && s.cfg.SharedSkillsPublic != nil {
 				var err error
 				if isPublic, err = s.anonymouslyReadable(ctx, raw); err != nil {
 					return fmt.Errorf("%s: %w: whether the source is public could not be checked; try again shortly", at, skillmanager.ErrUnavailable)
 				}
+				public[u] = isPublic
 			}
 			switch {
+			case isPublic:
+				// A public repository grants no private authority.
+				delete(git, "credentialRef")
+				evidence.Access = sourceevidence.AccessPublic
 			case listed:
 				git["credentialRef"] = map[string]any{"name": cfg.SharedSkillsSecretName, "key": "token"}
 				evidence.CredentialRef, evidence.Access = cfg.SharedSkillsSecretName, sourceevidence.AccessShared
 				private = append(private, candidate)
-			case isPublic:
-				public[u] = true
-				// An unlisted public repository grants no private authority.
-				delete(git, "credentialRef")
-				evidence.Access = sourceevidence.AccessPublic
 			case s.cfg.SharedSkillsPublic == nil && s.cfg.SourceRuntime == nil:
 				return invalidf("%s source %q is outside the configured shared repositories and its public access cannot be checked", kind, redactUserinfo(raw))
 			case s.cfg.SourceRuntime == nil:
@@ -282,15 +287,30 @@ func (s *Service) refusePendingSources(ctx context.Context, st *site, mode strin
 	return pre.pendingError(recorded)
 }
 
-// storeSourceEvidence stores the evidence of a successful write's preflight.
-// The write already happened: a failure is logged, not returned.
-func (s *Service) storeSourceEvidence(ctx context.Context, st *site, mode string, dryRun bool) {
+// Source evidence outcomes of a write (WriteOutcome.SourceEvidence).
+const (
+	SourceEvidenceRecorded   = "recorded"
+	SourceEvidenceSuperseded = "superseded"
+	SourceEvidenceFailed     = "not_recorded"
+)
+
+// storeSourceEvidence stores the evidence of a successful write's preflight
+// and answers the outcome the result reports; "" when none applies. The write
+// already happened and is not repeated: a failure is reported, and an
+// unchanged update_agent of the agent records it again.
+func (s *Service) storeSourceEvidence(ctx context.Context, st *site, mode string, dryRun bool) string {
 	if st == nil || st.sources == nil || s.cfg.SourceEvidence == nil || dryRun {
-		return
+		return ""
 	}
-	if err := s.putSourceEvidence(ctx, st, mode); err != nil {
-		s.log.WarnContext(ctx, "private source evidence was not stored", "namespace", st.ns(), "agent", st.sources.name, "error", err)
+	err := s.putSourceEvidence(ctx, st, mode)
+	switch {
+	case err == nil:
+		return SourceEvidenceRecorded
+	case errors.Is(err, sourceevidence.ErrSuperseded):
+		return SourceEvidenceSuperseded
 	}
+	s.log.WarnContext(ctx, "private source evidence was not stored", "namespace", st.ns(), "agent", st.sources.name, "error", err)
+	return SourceEvidenceFailed
 }
 
 func (s *Service) putSourceEvidence(ctx context.Context, st *site, mode string) error {
@@ -299,7 +319,7 @@ func (s *Service) putSourceEvidence(ctx context.Context, st *site, mode string) 
 	if err != nil {
 		return err
 	}
-	e := sourceevidence.New(org, sourceevidence.Agent{Namespace: st.ns(), Name: pre.name}, pre.operation, mode, RequestedBy(ctx), pre.sources, time.Now())
+	e := sourceevidence.New(org, sourceevidence.Agent{Namespace: st.ns(), Name: pre.name}, pre.operation, mode, RequestedBy(ctx), pre.sources, pre.at)
 	return s.cfg.SourceEvidence.Put(ctx, e)
 }
 

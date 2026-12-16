@@ -48,7 +48,10 @@ removal and `delete_agent` need no read of it. Each private source needs:
   own token. Its refusal names the entry only, never GitHub's answer, and
   never falls back to the person's token.
 
-Public sources need none of these. Any refusal leaves the agent, Git, the
+Public sources need none of these, configured or not: visibility is checked
+first, and a public source never gets the credential reference. A failed
+anonymous check (rate limit, outage) refuses the request as unavailable.
+Commit-mode validation checks the sources of the release's file in Git. Any refusal leaves the agent, Git, the
 evidence and the Secret unchanged. An unlisted private source that passes every
 check is **pending**: the request is refused with `source_pending` (a conflict)
 and writes nothing, because the runtime credential covers configured
@@ -59,7 +62,10 @@ pending one before it is refused, agent-manager stores evidence in a ConfigMap
 `source-evidence-<hash>` of the protected grants namespace
 (`--approval-grants-namespace`, required with the shared credential; the chart
 therefore requires `muster.toolApproval`), with its ServiceAccount. A request
-refused at any other point stores none. Key
+refused at any other point stores none. The write result's `sourceEvidence`
+says `recorded`, `superseded` (a proposal validated later is already stored
+and is kept) or `not_recorded`; repeat `update_agent` without changes to
+record it, which writes nothing else. Key
 `evidence.json` is a versioned `SourceEvidence` document bound by digest to its state, the
 Organization (name, UID, namespace), the intended agent, the operation, write
 mode, writer, validation and expiry time and every source (canonical repository, path,

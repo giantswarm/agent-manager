@@ -25,6 +25,12 @@ func TestRuntimeAccessChecksTheAppAtThePinAndPath(t *testing.T) {
 		case strings.HasPrefix(r.URL.Path, "/repos/example/limited/"):
 			w.Header().Set("X-RateLimit-Remaining", "0")
 			http.Error(w, "API rate limit exceeded", http.StatusForbidden)
+		case strings.HasPrefix(r.URL.Path, "/repos/example/secondary/"):
+			w.Header().Set("X-RateLimit-Remaining", "4000")
+			http.Error(w, `{"message":"You have exceeded a secondary rate limit. Please wait a few minutes before you try again."}`, http.StatusForbidden)
+		case strings.HasPrefix(r.URL.Path, "/repos/example/denied/"):
+			w.Header().Set("X-RateLimit-Remaining", "4000")
+			http.Error(w, `{"message":"Resource not accessible by integration"}`, http.StatusForbidden)
 		case strings.HasPrefix(r.URL.Path, "/repos/example/broken/"):
 			http.Error(w, "upstream secret detail", http.StatusBadGateway)
 		default:
@@ -58,4 +64,12 @@ func TestRuntimeAccessChecksTheAppAtThePinAndPath(t *testing.T) {
 	err = access.RequireRuntimeReadable(ctx, "https://github.com/example/limited", runtimeCommit, "")
 	require.Error(t, err)
 	assert.NotErrorIs(t, err, ErrRuntimeInaccessible, "a rate-limited 403 is unavailable, not inaccessible")
+
+	err = access.RequireRuntimeReadable(ctx, "https://github.com/example/secondary", runtimeCommit, "")
+	require.Error(t, err)
+	assert.NotErrorIs(t, err, ErrRuntimeInaccessible, "a headerless secondary rate limit is unavailable too")
+	assert.NotContains(t, err.Error(), "secondary rate limit", "GitHub's answer is not disclosed")
+
+	err = access.RequireRuntimeReadable(ctx, "https://github.com/example/denied", runtimeCommit, "")
+	require.ErrorIs(t, err, ErrRuntimeInaccessible, "a genuine access denial stays inaccessible")
 }

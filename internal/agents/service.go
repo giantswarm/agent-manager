@@ -1202,7 +1202,7 @@ func (s *Service) guardUpdate(ctx context.Context, st *site, upd Update, before,
 	var accepted Plugins
 	sameHarness := s.releaseHarnessName(before) == s.releaseHarnessName(after)
 	if sameHarness {
-		accepted = pluginsFromValues(before)
+		accepted = effectivePlugins(before)
 	}
 	errs = append(errs, s.checkPlugins(ctx, harness, h, after, accepted)...)
 	if upd.DefaultToolchains != nil || !sameHarness {
@@ -1600,6 +1600,16 @@ func (s *Service) validateUpdate(ctx context.Context, upd Update, approval *Appr
 	}
 	res := &ValidateResult{Mode: "update"}
 	live, _, _ := unstructured.NestedMap(hr.Object, "spec", "values")
+	if upd.Mode == ModeCommit && st.compose.SharedSkillsHere && st.compose.SharedSkillsSecretName != "" {
+		// The private source preflight checks what the commit would write:
+		// the values of the release's file in Git, which may hold sources
+		// Flux has not applied yet.
+		_, _, inGit, err := s.releaseInGit(ctx, st, hr, upd.WriteOptions)
+		if err != nil {
+			return nil, fmt.Errorf("the release's values in Git, which the private source checks need in mode commit, could not be read: %w", err)
+		}
+		live = inGit
+	}
 	values, before, err := s.mergedValues(ctx, st, upd, hr, live)
 	if err != nil {
 		if !isDomainError(err) {
@@ -1702,7 +1712,7 @@ func (s *Service) Create(ctx context.Context, spec Spec) (*CreateResult, error) 
 	if err != nil {
 		return nil, err
 	}
-	s.storeSourceEvidence(ctx, st, res.Mode, spec.DryRun)
+	res.SourceEvidence = s.storeSourceEvidence(ctx, st, res.Mode, spec.DryRun)
 	return res, nil
 }
 
@@ -2280,7 +2290,7 @@ func (s *Service) Update(ctx context.Context, upd Update) (*UpdateResult, error)
 		return nil, err
 	}
 	// The evidence of the preflight is stored only once the write succeeded.
-	s.storeSourceEvidence(ctx, st, upd.Mode, upd.DryRun)
+	res.SourceEvidence = s.storeSourceEvidence(ctx, st, upd.Mode, upd.DryRun)
 	return res, nil
 }
 

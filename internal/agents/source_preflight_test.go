@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 
@@ -225,6 +226,112 @@ func TestPrivateSourceUpdateChecksRemainingSourcesOnly(t *testing.T) {
 			}
 		})
 	}
+}
+
+// countingPinner records every personal source lookup.
+type countingPinner struct {
+	SkillPinner
+	lookups []string
+}
+
+func (p *countingPinner) RequireReadable(ctx context.Context, repoURL string) error {
+	p.lookups = append(p.lookups, "read "+repoURL)
+	return p.SkillPinner.(ReadChecker).RequireReadable(ctx, repoURL)
+}
+
+func (p *countingPinner) Resolve(ctx context.Context, sk, pl []skillmanager.Item) ([]skillmanager.Item, []skillmanager.Item, error) {
+	for _, it := range append(slices.Clone(sk), pl...) {
+		if it.Git != nil {
+			p.lookups = append(p.lookups, "resolve "+it.Git.URL)
+		}
+	}
+	return p.SkillPinner.Resolve(ctx, sk, pl)
+}
+
+// An agent that still references a source the person can no longer read is
+// deleted without any personal lookup of it, in both modes.
+func TestPrivateSourceDeleteNeedsNoPersonalRead(t *testing.T) {
+	for _, mode := range []string{ModeApply, ModeCommit} {
+		t.Run(mode, func(t *testing.T) {
+			f, remote, ctx, app, _ := preflightFixture(t, mode)
+			values := BuildValues(Spec{Name: "existing", ModelConfig: "own", Toolset: []string{"preset:read-only"}, Skills: Skills{
+				{Name: "lost", Git: &GitSkill{URL: privateSkillsRepo, Commit: tagHead}},
+			}}, f.svc.cfg.Compose)
+			seedSharedAgent(t, f, remote, mode, values)
+			pinner := &countingPinner{SkillPinner: f.svc.pinner}
+			f.svc.pinner = pinner
+			res, err := f.svc.Delete(ctx, In(orgNS), "existing", false, WriteOptions{Mode: mode})
+			require.NoError(t, err)
+			assert.Empty(t, pinner.lookups, "no personal source lookup")
+			assert.Empty(t, app.calls)
+			if mode == ModeCommit {
+				require.NotNil(t, res.Commit)
+				require.Len(t, remote.PullRequests(), 1, "the removal is proposed")
+			} else {
+				_, err = f.dyn.Resource(hrGVR).Namespace(orgNS).Get(ctx, "existing", metav1.GetOptions{})
+				assert.True(t, apierrors.IsNotFound(err))
+			}
+		})
+	}
+}
+
+// A configured repository that is public needs no private grant: no runtime
+// App lookup, no credential reference and no admission entry.
+func TestPrivateSourceConfiguredPublicRepositoryNeedsNoGrant(t *testing.T) {
+	f, _, ctx, app, store := preflightFixture(t, ModeApply)
+	f.svc.cfg.Compose.SharedSkillsSources = append(f.svc.cfg.Compose.SharedSkillsSources, NormalizeSkillSourceURL(publicSource))
+	app.hidden[publicSource] = true
+	res, err := f.svc.Create(ctx, createSpec(ModeApply, Skills{{Name: "public", Git: &GitSkill{URL: publicSource, Commit: tagHead}}}))
+	require.NoError(t, err)
+	assert.Empty(t, app.calls)
+	assert.NotContains(t, res.Manifests.HelmRelease, sharedCredentialName)
+	require.Len(t, store.records, 1)
+	assert.Equal(t, sourceevidence.AccessPublic, store.records[0].Sources[0].Access)
+	assert.Empty(t, sourceevidence.Projection(store.records[0]).Sources)
+}
+
+// Commit-mode validation checks the sources of the release's file in Git,
+// which may hold a source Flux has not applied yet.
+func TestPrivateSourceCommitValidationReadsGit(t *testing.T) {
+	f, remote, ctx, _, _ := preflightFixture(t, ModeCommit)
+	live := BuildValues(Spec{Name: "existing", ModelConfig: "own", Toolset: []string{"preset:read-only"}}, f.svc.cfg.Compose)
+	inGit := BuildValues(Spec{Name: "existing", ModelConfig: "own", Toolset: []string{"preset:read-only"}, Skills: Skills{
+		{Name: "lost", Git: &GitSkill{URL: privateSkillsRepo, Commit: tagHead}},
+	}}, f.svc.cfg.Compose)
+	flux := map[string]any{KustomizationNameLabel: orgNS, KustomizationNamespaceLabel: "flux-giantswarm"}
+	refuse(f, "get", ksGVR)
+	remote.AddBranch(orgRepo, "main", map[string][]byte{
+		orgContent + "/kustomization.yaml":               []byte("resources:\n- agent-manager\n"),
+		orgContent + "/agent-manager/kustomization.yaml": []byte("resources:\n- existing.yaml\n"),
+		orgContent + "/agent-manager/existing.yaml":      []byte(ToYAML(helmRelease(orgNS, "existing", inGit, true, flux))),
+	})
+	mustCreate(t, f, hrGVR, helmRelease(orgNS, "existing", live, true, flux))
+	_, err := f.svc.ValidateUpdate(ctx, Update{Location: In(orgNS), Name: "existing", Description: str("changed"), WriteOptions: WriteOptions{Mode: ModeCommit}})
+	require.ErrorIs(t, err, ErrForbidden, "the source only in Git is checked")
+}
+
+type failingEvidenceStore struct{}
+
+func (failingEvidenceStore) Put(context.Context, sourceevidence.Evidence) error {
+	return errors.New("grants namespace unavailable")
+}
+
+// A write that succeeded reports evidence it could not record, and an
+// unchanged update records it later without a new agent or Git write.
+func TestPrivateSourceEvidenceFailureIsReported(t *testing.T) {
+	f, _, ctx, _, _ := preflightFixture(t, ModeApply)
+	f.svc.cfg.SourceEvidence = failingEvidenceStore{}
+	res, err := f.svc.Create(ctx, createSpec(ModeApply, Skills{{Name: "private", Git: &GitSkill{URL: skillsRepo, Commit: tagHead}}}))
+	require.NoError(t, err)
+	assert.Equal(t, SourceEvidenceFailed, res.SourceEvidence)
+
+	store := &evidenceStore{}
+	f.svc.cfg.SourceEvidence = store
+	upd, err := f.svc.Update(ctx, Update{Location: In(orgNS), Name: "new-agent", WriteOptions: WriteOptions{Mode: ModeApply}})
+	require.NoError(t, err)
+	assert.Empty(t, upd.Changed, "no agent write is repeated")
+	assert.Equal(t, SourceEvidenceRecorded, upd.SourceEvidence)
+	require.Len(t, store.records, 1)
 }
 
 // pathRefusingPinner refuses every item at path "missing", as skill-manager
