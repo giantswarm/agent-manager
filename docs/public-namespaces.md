@@ -161,9 +161,9 @@ an MCP server where it belongs, with its credential entered again.
 
 The answer, and its dry run, say what the move ends and what stays behind:
 
-- `sessions`: kagent deletes the Sessions of a deleted Agent, running and
-  stopped ones, so the agent's Sessions in the source go, the caller's and
-  every other person's, in both directions. `sessions.yours` names the
+- `sessions`: the agent's Sessions in the source end when the agent leaves
+  it, running and stopped ones, the caller's and every other person's, in
+  both directions. `sessions.yours` names the
   caller's own, as kagent lists them to the caller. `sessions.others` counts
   every other person's, running and stopped, with no name and no content, as
   `delete_organization`'s preview counts them: agent-manager asks kagent as

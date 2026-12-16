@@ -28,7 +28,7 @@ import (
 	"google.golang.org/grpc/test/bufconn"
 	"google.golang.org/protobuf/proto"
 
-	apiv1alpha1 "github.com/giantswarm/agent-manager/internal/kagent/gen/kagent/api/v1alpha1"
+	apiv1 "github.com/giantswarm/agent-manager/internal/kagent/gen/kagent/api/v1"
 )
 
 // Creator is the creator the fake records on every session it creates.
@@ -43,7 +43,7 @@ type Call struct {
 
 // Controller is the fake's state. Seed it before the calls; read it after.
 type Controller struct {
-	apiv1alpha1.UnimplementedSessionServiceServer
+	apiv1.UnimplementedSessionServiceServer
 	a2apb.UnimplementedA2AServiceServer
 
 	// NotReady holds the tenants (<namespace>/<name>) whose CreateSession
@@ -54,15 +54,7 @@ type Controller struct {
 	// Admission decides a CreateSession that names a volume source or carries
 	// an admission token, as the controller's configured admission does: its
 	// error is the refusal. Nil admits every such request.
-	Admission func(req *apiv1alpha1.CreateSessionRequest) error
-	// Providers are what the admission admits a session with a volume source
-	// to, kept on the session as the controller keeps them.
-	Providers []*apiv1alpha1.SessionProvider
-	// ActorJWTProviders are what the controller gives a session with a volume
-	// source, and one without whose creator binds its actor (bind_actor): the
-	// provider instances that verify the actor's own JWT (muster), after an
-	// admitted session's Providers.
-	ActorJWTProviders []*apiv1alpha1.SessionProvider
+	Admission func(req *apiv1.CreateSessionRequest) error
 	// WithoutToolImages makes CreateSession ignore a request's tool images,
 	// as a controller without session tool images does: the session lists
 	// none.
@@ -70,7 +62,7 @@ type Controller struct {
 	// Prepare runs before CreateSession creates a session, as the controller
 	// prepares a toolset no session has used yet: its error is the answer,
 	// nil lets the create go on. Nil prepares nothing.
-	Prepare func(ctx context.Context, req *apiv1alpha1.CreateSessionRequest) error
+	Prepare func(ctx context.Context, req *apiv1.CreateSessionRequest) error
 	// LongTurns keeps a turn WORKING after its client hangs up, as a turn
 	// that runs for minutes does; the turn never finishes.
 	LongTurns bool
@@ -80,7 +72,7 @@ type Controller struct {
 	Decide func(paused *a2apb.Task, msg *a2apb.Message) error
 
 	mu        sync.Mutex
-	sessions  []*apiv1alpha1.Session
+	sessions  []*apiv1.Session
 	requests  map[string]string
 	tasks     map[string][]*a2apb.Task
 	calls     []Call
@@ -112,7 +104,7 @@ func New(t *testing.T) (*Controller, *grpc.ClientConn) {
 	}
 	lis := bufconn.Listen(1 << 20)
 	srv := grpc.NewServer()
-	apiv1alpha1.RegisterSessionServiceServer(srv, c)
+	apiv1.RegisterSessionServiceServer(srv, c)
 	a2apb.RegisterA2AServiceServer(srv, c)
 	go func() { _ = srv.Serve(lis) }()
 	conn, err := grpc.NewClient("passthrough:///kagent",
@@ -128,7 +120,7 @@ func New(t *testing.T) (*Controller, *grpc.ClientConn) {
 
 // AddSession seeds a READY session of agent and its tasks; it answers the
 // session.
-func (c *Controller) AddSession(namespace, name string, tasks ...*a2apb.Task) *apiv1alpha1.Session {
+func (c *Controller) AddSession(namespace, name string, tasks ...*a2apb.Task) *apiv1.Session {
 	return c.AddSessionOf(Creator, namespace, name, tasks...)
 }
 
@@ -136,10 +128,10 @@ func (c *Controller) AddSession(namespace, name string, tasks ...*a2apb.Task) *a
 // caller is always Creator: a session of another creator is answered, as the
 // controller answers it, only to ListSessions with all_creators and is not
 // found otherwise.
-func (c *Controller) AddSessionOf(creator, namespace, name string, tasks ...*a2apb.Task) *apiv1alpha1.Session {
+func (c *Controller) AddSessionOf(creator, namespace, name string, tasks ...*a2apb.Task) *apiv1.Session {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	s := c.newSession(namespace, name, "", nil, false)
+	s := c.newSession(namespace, name, "", nil)
 	s.Creator = creator
 	for _, task := range tasks {
 		task.ContextId = s.GetContextId()
@@ -166,24 +158,22 @@ func (c *Controller) Tasks(contextID string) []*a2apb.Task {
 // hung up, and the fake finishes the turn regardless, as the gateway does.
 func (c *Controller) TurnEnded() <-chan struct{} { return c.turnEnded }
 
-func (c *Controller) newSession(namespace, name, sessionName string, volume *apiv1alpha1.SessionVolumeSource, bindActor bool) *apiv1alpha1.Session {
+// AgentUID is the uid the fake records for the Agent namespace/name.
+func AgentUID(namespace, name string) string {
+	return uuid.NewSHA1(uuid.NameSpaceURL, []byte(namespace+"/"+name)).String()
+}
+
+func (c *Controller) newSession(namespace, name, sessionName string, volume *apiv1.SessionVolumeSource) *apiv1.Session {
 	id := uuid.NewString()
-	s := &apiv1alpha1.Session{
+	s := &apiv1.Session{
 		Id: id, ContextId: id, Creator: Creator, Name: sessionName,
-		Agent:        &apiv1alpha1.ResourceReference{Namespace: namespace, Name: name},
-		State:        apiv1alpha1.RuntimeState_RUNTIME_STATE_READY,
+		Agent: &apiv1.AgentProvenance{
+			Ref: &apiv1.ResourceReference{Namespace: namespace, Name: name},
+			Uid: AgentUID(namespace, name),
+		},
+		State:        apiv1.RuntimeState_RUNTIME_STATE_READY,
 		VolumeSource: volume,
 		A2AAuthority: ActorAuthority(id),
-	}
-	if volume != nil {
-		for _, p := range c.Providers {
-			s.Providers = append(s.Providers, proto.Clone(p).(*apiv1alpha1.SessionProvider))
-		}
-	}
-	if volume != nil || bindActor {
-		for _, p := range c.ActorJWTProviders {
-			s.Providers = append(s.Providers, proto.Clone(p).(*apiv1alpha1.SessionProvider))
-		}
 	}
 	c.sessions = append(c.sessions, s)
 	return s
@@ -219,7 +209,7 @@ func checkA2AVersion(ctx context.Context) error {
 
 // session is the caller's live session id: a deleted session or another
 // creator's is not found, as on the controller.
-func (c *Controller) session(id string) *apiv1alpha1.Session {
+func (c *Controller) session(id string) *apiv1.Session {
 	for _, s := range c.sessions {
 		if s.GetId() == id && visible(s, false) {
 			return s
@@ -230,11 +220,11 @@ func (c *Controller) session(id string) *apiv1alpha1.Session {
 
 // visible says whether the caller sees s: not deleted, and the caller's own
 // unless allCreators.
-func visible(s *apiv1alpha1.Session, allCreators bool) bool {
-	return s.GetState() != apiv1alpha1.RuntimeState_RUNTIME_STATE_DELETED && (allCreators || s.GetCreator() == Creator)
+func visible(s *apiv1.Session, allCreators bool) bool {
+	return s.GetState() != apiv1.RuntimeState_RUNTIME_STATE_DELETED && (allCreators || s.GetCreator() == Creator)
 }
 
-func tenantOf(ref *apiv1alpha1.ResourceReference) string {
+func tenantOf(ref *apiv1.ResourceReference) string {
 	return ref.GetNamespace() + "/" + ref.GetName()
 }
 
@@ -260,15 +250,15 @@ func page[T any](items []T, token string, limit int) ([]T, string, error) {
 }
 
 // ListSessions implements SessionService.
-func (c *Controller) ListSessions(ctx context.Context, req *apiv1alpha1.ListSessionsRequest) (*apiv1alpha1.ListSessionsResponse, error) {
+func (c *Controller) ListSessions(ctx context.Context, req *apiv1.ListSessionsRequest) (*apiv1.ListSessionsResponse, error) {
 	if err := c.record(ctx, "ListSessions", req); err != nil {
 		return nil, err
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	var matched []*apiv1alpha1.Session
+	var matched []*apiv1.Session
 	for _, s := range c.sessions {
-		if visible(s, req.GetAllCreators()) && (req.GetAgent() == nil || tenantOf(s.GetAgent()) == tenantOf(req.GetAgent())) {
+		if visible(s, req.GetAllCreators()) && (req.GetAgent() == nil || tenantOf(s.GetAgent().GetRef()) == tenantOf(req.GetAgent())) {
 			matched = append(matched, s)
 		}
 	}
@@ -276,11 +266,11 @@ func (c *Controller) ListSessions(ctx context.Context, req *apiv1alpha1.ListSess
 	if err != nil {
 		return nil, err
 	}
-	return &apiv1alpha1.ListSessionsResponse{Sessions: items, Page: &apiv1alpha1.PageResponse{NextPageToken: next}}, nil
+	return &apiv1.ListSessionsResponse{Sessions: items, Page: &apiv1.PageResponse{NextPageToken: next}}, nil
 }
 
 // GetSession implements SessionService.
-func (c *Controller) GetSession(ctx context.Context, req *apiv1alpha1.GetSessionRequest) (*apiv1alpha1.GetSessionResponse, error) {
+func (c *Controller) GetSession(ctx context.Context, req *apiv1.GetSessionRequest) (*apiv1.GetSessionResponse, error) {
 	if err := c.record(ctx, "GetSession", req); err != nil {
 		return nil, err
 	}
@@ -293,14 +283,14 @@ func (c *Controller) GetSession(ctx context.Context, req *apiv1alpha1.GetSession
 	if s == nil {
 		return nil, status.Error(codes.NotFound, "session not found")
 	}
-	return &apiv1alpha1.GetSessionResponse{Session: s}, nil
+	return &apiv1.GetSessionResponse{Session: s}, nil
 }
 
 // CreateSession implements SessionService: idempotent on request_id, refused
 // for a NotReady Agent, a volume source admitted by Admission and kept on the
 // session (the admission token never is, as on the controller), the tool
 // images kept on it unless WithoutToolImages.
-func (c *Controller) CreateSession(ctx context.Context, req *apiv1alpha1.CreateSessionRequest) (*apiv1alpha1.CreateSessionResponse, error) {
+func (c *Controller) CreateSession(ctx context.Context, req *apiv1.CreateSessionRequest) (*apiv1.CreateSessionResponse, error) {
 	if err := c.record(ctx, "CreateSession", req); err != nil {
 		return nil, err
 	}
@@ -320,28 +310,28 @@ func (c *Controller) CreateSession(ctx context.Context, req *apiv1alpha1.CreateS
 	}
 	if id, ok := c.requests[req.GetRequestId()]; ok {
 		s := c.session(id)
-		if s == nil || s.GetState() == apiv1alpha1.RuntimeState_RUNTIME_STATE_DELETED {
+		if s == nil || s.GetState() == apiv1.RuntimeState_RUNTIME_STATE_DELETED {
 			// kagent's own answer: a request id names its Session for good.
 			return nil, status.Error(codes.FailedPrecondition, "request_id belongs to a deleted Session")
 		}
-		return &apiv1alpha1.CreateSessionResponse{Session: s}, nil
+		return &apiv1.CreateSessionResponse{Session: s}, nil
 	}
 	if (req.GetVolumeSource() != nil || req.GetAdmissionToken() != "") && c.Admission != nil {
 		if err := c.Admission(req); err != nil {
 			return nil, err
 		}
 	}
-	s := c.newSession(req.GetAgent().GetNamespace(), req.GetAgent().GetName(), req.GetName(), req.GetVolumeSource(), req.GetBindActor())
+	s := c.newSession(req.GetAgent().GetNamespace(), req.GetAgent().GetName(), req.GetName(), req.GetVolumeSource())
 	if !c.WithoutToolImages {
 		s.ToolImages = req.GetToolImages()
 	}
 	c.requests[req.GetRequestId()] = s.GetId()
-	return &apiv1alpha1.CreateSessionResponse{Session: s}, nil
+	return &apiv1.CreateSessionResponse{Session: s}, nil
 }
 
 // DeleteSession implements SessionService: the caller's session ends in
 // RUNTIME_STATE_DELETED and is gone from every read, its tasks with it.
-func (c *Controller) DeleteSession(ctx context.Context, req *apiv1alpha1.DeleteSessionRequest) (*apiv1alpha1.DeleteSessionResponse, error) {
+func (c *Controller) DeleteSession(ctx context.Context, req *apiv1.DeleteSessionRequest) (*apiv1.DeleteSessionResponse, error) {
 	if err := c.record(ctx, "DeleteSession", req); err != nil {
 		return nil, err
 	}
@@ -354,14 +344,14 @@ func (c *Controller) DeleteSession(ctx context.Context, req *apiv1alpha1.DeleteS
 	if s == nil {
 		return nil, status.Error(codes.NotFound, "Session not found")
 	}
-	s.State, s.A2AAuthority = apiv1alpha1.RuntimeState_RUNTIME_STATE_DELETED, ""
+	s.State, s.A2AAuthority = apiv1.RuntimeState_RUNTIME_STATE_DELETED, ""
 	delete(c.tasks, s.GetContextId())
-	return &apiv1alpha1.DeleteSessionResponse{Session: proto.Clone(s).(*apiv1alpha1.Session)}, nil
+	return &apiv1.DeleteSessionResponse{Session: proto.Clone(s).(*apiv1.Session)}, nil
 }
 
 // UpdateSessionName implements SessionService: the caller's own session only,
 // as on the controller.
-func (c *Controller) UpdateSessionName(ctx context.Context, req *apiv1alpha1.UpdateSessionNameRequest) (*apiv1alpha1.UpdateSessionNameResponse, error) {
+func (c *Controller) UpdateSessionName(ctx context.Context, req *apiv1.UpdateSessionNameRequest) (*apiv1.UpdateSessionNameResponse, error) {
 	if err := c.record(ctx, "UpdateSessionName", req); err != nil {
 		return nil, err
 	}
@@ -375,17 +365,17 @@ func (c *Controller) UpdateSessionName(ctx context.Context, req *apiv1alpha1.Upd
 		return nil, status.Error(codes.NotFound, "session not found")
 	}
 	s.Name = req.GetName()
-	return &apiv1alpha1.UpdateSessionNameResponse{Session: proto.Clone(s).(*apiv1alpha1.Session)}, nil
+	return &apiv1.UpdateSessionNameResponse{Session: proto.Clone(s).(*apiv1.Session)}, nil
 }
 
 // routed is the session a call addresses: the tenant must be the session's
 // Agent, as the gateway resolves it.
-func (c *Controller) routed(tenant, contextID string) (*apiv1alpha1.Session, error) {
+func (c *Controller) routed(tenant, contextID string) (*apiv1.Session, error) {
 	if tenant == "" {
 		return nil, status.Error(codes.InvalidArgument, "tenant is required")
 	}
 	s := c.session(contextID)
-	if s == nil || tenantOf(s.GetAgent()) != tenant {
+	if s == nil || tenantOf(s.GetAgent().GetRef()) != tenant {
 		return nil, status.Error(codes.NotFound, "session not found")
 	}
 	return s, nil

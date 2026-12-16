@@ -3,7 +3,6 @@ package agents
 import (
 	"errors"
 	"testing"
-	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -13,17 +12,13 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	dynamicfake "k8s.io/client-go/dynamic/fake"
 	k8stesting "k8s.io/client-go/testing"
-
-	apiv1alpha1 "github.com/giantswarm/agent-manager/internal/kagent/gen/kagent/api/v1alpha1"
-	"github.com/giantswarm/agent-manager/internal/kagent/kagenttest"
 )
 
 // startBound starts a session of agent name where muster verifies the actor's
 // own JWT and answers the binding it was bound with.
 func startBound(t *testing.T, objs []runtime.Object, name string) ([]string, *SessionStart) {
 	t.Helper()
-	svc, ctrl, bindings := newBoundSessionFixtureWith(t, objs...)
-	ctrl.ActorJWTProviders = []*apiv1alpha1.SessionProvider{musterProvider()}
+	svc, _, bindings := newBoundSessionFixtureWith(t, objs...)
 	started, err := svc.StartSession(asPerson(t.Context(), "admin@lab.local"), StartSession{Name: name, Message: "hello"})
 	require.NoError(t, err)
 	require.Len(t, bindings.Bound, 1)
@@ -51,25 +46,11 @@ func TestASessionOfAnImplicitFullAccessAgentIsBoundToNoToolset(t *testing.T) {
 	assert.Nil(t, started.Toolset)
 }
 
-// A workspace provider alone carries no toolset: the sandbox does not call
-// muster with its own JWT, and the agent is not read.
-func TestAWorkspaceOnlyBindingCarriesNoToolset(t *testing.T) {
-	svc, ctrl, bindings := newBoundSessionFixtureWith(t)
-	ctrl.Providers = githubProviders()
-	ctx := asPerson(t.Context(), "admin@lab.local")
-	grant := kagenttest.NewSigner(t).Sign(t, "admin@lab.local", 5*time.Minute, kagenttest.WorkspaceGrant())
-	_, err := svc.StartSession(ctx, StartSession{Name: "absent", Message: "hello", WorkspaceGrant: grant})
-	require.NoError(t, err)
-	require.Len(t, bindings.Bound, 1)
-	assert.Nil(t, bindings.Bound[0].Binding.Toolset)
-}
-
 // The toolset is the one the agent runs with at the session's start: a
 // change applies to sessions started once its release is rendered, and a
 // running session's binding is left alone.
 func TestAToolsetChangeAppliesToNewSessions(t *testing.T) {
-	svc, ctrl, bindings := newBoundSessionFixture(t)
-	ctrl.ActorJWTProviders = []*apiv1alpha1.SessionProvider{musterProvider()}
+	svc, _, bindings := newBoundSessionFixture(t)
 	ctx := asPerson(t.Context(), "admin@lab.local")
 	_, err := svc.StartSession(ctx, StartSession{Name: "sre", Message: "hello"})
 	require.NoError(t, err)
@@ -104,7 +85,6 @@ func TestAToolsetChangeAppliesToNewSessions(t *testing.T) {
 func TestASessionWhoseAgentsServerIsMissingIsNotStarted(t *testing.T) {
 	objs := sessionAgent("sre", []any{"preset:read-only"})
 	svc, ctrl, bindings := newBoundSessionFixtureWith(t, objs[:2]...)
-	ctrl.ActorJWTProviders = []*apiv1alpha1.SessionProvider{musterProvider()}
 	ctx := asPerson(t.Context(), "admin@lab.local")
 	_, err := svc.StartSession(ctx, StartSession{Name: "sre", Message: "hello"})
 	require.ErrorIs(t, err, ErrConflict)
@@ -119,8 +99,7 @@ func TestASessionWhoseAgentsServerIsMissingIsNotStarted(t *testing.T) {
 func TestASessionIsBoundForACallerWhoMayNotReadHelmReleases(t *testing.T) {
 	objs := append(sessionAgent("sre", []any{"preset:read-only", "tool:x_gh_issues"}), sessionAgent("legacy", nil)...)
 	objs = append(objs, sessionAgent("chat", []any{"preset:none"})...)
-	svc, ctrl, bindings := newBoundSessionFixtureWith(t, objs...)
-	ctrl.ActorJWTProviders = []*apiv1alpha1.SessionProvider{musterProvider()}
+	svc, _, bindings := newBoundSessionFixtureWith(t, objs...)
 	editor := asPerson(t.Context(), "admin@lab.local")
 	reported := map[string][]string{}
 	for _, name := range []string{"sre", "legacy", "chat"} {
@@ -148,7 +127,6 @@ func TestASessionIsBoundForACallerWhoMayNotReadHelmReleases(t *testing.T) {
 // deleted again, as after a refused bind.
 func TestASessionWhoseAgentCannotBeReadIsNotStarted(t *testing.T) {
 	svc, ctrl, bindings := newBoundSessionFixtureWith(t)
-	ctrl.ActorJWTProviders = []*apiv1alpha1.SessionProvider{musterProvider()}
 	ctx := asPerson(t.Context(), "admin@lab.local")
 	_, err := svc.StartSession(ctx, StartSession{Name: "ghost", Message: "hello"})
 	require.ErrorIs(t, err, ErrNotFound)

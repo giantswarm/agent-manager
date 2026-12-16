@@ -8,7 +8,6 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 
-	apiv1alpha1 "github.com/giantswarm/agent-manager/internal/kagent/gen/kagent/api/v1alpha1"
 	"github.com/giantswarm/agent-manager/internal/muster"
 )
 
@@ -149,9 +148,8 @@ func TestAStartIsRefusedWhenTheRendererIsUnknown(t *testing.T) {
 func TestARetryOfARefusedStartNeedsANewRequestID(t *testing.T) {
 	a := newApprovalFixture(t, nil)
 	a.relabel(t, "agent-platform", "default-agent")
-	svc, ctrl, _ := newBoundSessionFixtureWithService(t, a.fixture)
+	svc, _, _ := newBoundSessionFixtureWithService(t, a.fixture)
 	svc.cfg.Bindings = a.bindings
-	ctrl.ActorJWTProviders = []*apiv1alpha1.SessionProvider{musterProvider()}
 
 	_, err := svc.StartSession(dana(t), StartSession{Name: "alert-review", RequestID: "req-1"})
 	require.ErrorIs(t, err, ErrApprovalUnavailable)

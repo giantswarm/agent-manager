@@ -26,7 +26,6 @@ import (
 	"github.com/giantswarm/agent-manager/internal/approvalgrants"
 	"github.com/giantswarm/agent-manager/internal/chart"
 	"github.com/giantswarm/agent-manager/internal/kagent"
-	apiv1alpha1 "github.com/giantswarm/agent-manager/internal/kagent/gen/kagent/api/v1alpha1"
 	"github.com/giantswarm/agent-manager/internal/kagent/kagenttest"
 	"github.com/giantswarm/agent-manager/internal/kube"
 	"github.com/giantswarm/agent-manager/internal/muster"
@@ -579,13 +578,11 @@ func TestDeleteRemovesTheGrants(t *testing.T) {
 	assert.Empty(t, a.stored(t))
 }
 
-// startApproval starts a session of alert-review as dana, kagent admitting
-// it to muster's actor bearer.
+// start starts a session of alert-review as dana and answers its binding.
 func (a *approvalFixture) start(t *testing.T) muster.Binding {
 	t.Helper()
-	svc, ctrl, _ := newBoundSessionFixtureWithService(t, a.fixture)
+	svc, _, _ := newBoundSessionFixtureWithService(t, a.fixture)
 	svc.cfg.Bindings = a.bindings
-	ctrl.ActorJWTProviders = []*apiv1alpha1.SessionProvider{musterProvider()}
 	_, err := svc.StartSession(dana(t), StartSession{Name: "alert-review", Message: "hello"})
 	require.NoError(t, err)
 	require.NotEmpty(t, a.bindings.Bound)

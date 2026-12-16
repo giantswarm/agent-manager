@@ -1515,7 +1515,7 @@ components:
               fetchedAt: { type: string, format: date-time }
     Session:
       type: object
-      description: A kagent.api.v1alpha1.Session in proto3 JSON, as the controller answers it
+      description: A kagent.api.v1.Session in proto3 JSON, as the controller answers it
       additionalProperties: true
       properties:
         id: { type: string }
@@ -1524,9 +1524,14 @@ components:
         name: { type: string }
         agent:
           type: object
+          description: The Agent the session runs, as its pinned revision recorded it
           properties:
-            namespace: { type: string }
-            name: { type: string }
+            ref:
+              type: object
+              properties:
+                namespace: { type: string }
+                name: { type: string }
+            uid: { type: string, description: The Agent object's uid; a re-created Agent of the same name has another }
         state:
           type: string
           enum: [RUNTIME_STATE_UNSPECIFIED, RUNTIME_STATE_CREATING, RUNTIME_STATE_READY, RUNTIME_STATE_SUSPENDED, RUNTIME_STATE_FAILED, RUNTIME_STATE_DELETING, RUNTIME_STATE_DELETED]

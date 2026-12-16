@@ -21,7 +21,7 @@ import (
 	"github.com/giantswarm/agent-manager/internal/agents"
 	"github.com/giantswarm/agent-manager/internal/idtoken"
 	"github.com/giantswarm/agent-manager/internal/kagent"
-	apiv1alpha1 "github.com/giantswarm/agent-manager/internal/kagent/gen/kagent/api/v1alpha1"
+	apiv1 "github.com/giantswarm/agent-manager/internal/kagent/gen/kagent/api/v1"
 	"github.com/giantswarm/agent-manager/internal/kube"
 )
 
@@ -454,9 +454,9 @@ func (s *Service) erasedSessions(ctx context.Context, ns string, agentNames []st
 		count := AgentSessions{Agent: name}
 		for _, session := range page.Sessions {
 			switch session.GetState() {
-			case apiv1alpha1.RuntimeState_RUNTIME_STATE_CREATING, apiv1alpha1.RuntimeState_RUNTIME_STATE_READY:
+			case apiv1.RuntimeState_RUNTIME_STATE_CREATING, apiv1.RuntimeState_RUNTIME_STATE_READY:
 				count.Running++
-			case apiv1alpha1.RuntimeState_RUNTIME_STATE_SUSPENDED, apiv1alpha1.RuntimeState_RUNTIME_STATE_FAILED:
+			case apiv1.RuntimeState_RUNTIME_STATE_SUSPENDED, apiv1.RuntimeState_RUNTIME_STATE_FAILED:
 				count.Stopped++
 			}
 		}

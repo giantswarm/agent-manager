@@ -10,7 +10,7 @@ import (
 	"google.golang.org/grpc/status"
 
 	"github.com/giantswarm/agent-manager/internal/kagent"
-	apiv1alpha1 "github.com/giantswarm/agent-manager/internal/kagent/gen/kagent/api/v1alpha1"
+	apiv1 "github.com/giantswarm/agent-manager/internal/kagent/gen/kagent/api/v1"
 )
 
 // Progress tells the caller of a long operation that it is still working.
@@ -52,7 +52,7 @@ var (
 // the start; an attempt kagent answers Unavailable or DeadlineExceeded is
 // repeated with the same request id, which kagent keys the Session on, until
 // sessionCreateBudget has passed.
-func (s *Service) createSession(ctx context.Context, token string, in kagent.SessionCreate) (*apiv1alpha1.Session, error) {
+func (s *Service) createSession(ctx context.Context, token string, in kagent.SessionCreate) (*apiv1.Session, error) {
 	ctx, cancel := context.WithTimeout(ctx, sessionCreateBudget)
 	defer cancel()
 	stop := heartbeat(ctx, ProgressFrom(ctx), sessionCreateHeartbeat)

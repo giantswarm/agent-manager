@@ -7,7 +7,7 @@ import (
 	"github.com/go-jose/go-jose/v4"
 	"github.com/go-jose/go-jose/v4/jwt"
 
-	apiv1alpha1 "github.com/giantswarm/agent-manager/internal/kagent/gen/kagent/api/v1alpha1"
+	apiv1 "github.com/giantswarm/agent-manager/internal/kagent/gen/kagent/api/v1"
 )
 
 // A workspace grant is the short-lived JWT a workspace manager's
@@ -59,7 +59,7 @@ type Workspace struct {
 	Name string
 	// Volume is the Session's volume source: the grant's volume, its
 	// directories at kagent's fixed layout.
-	Volume *apiv1alpha1.SessionVolumeSource
+	Volume *apiv1.SessionVolumeSource
 }
 
 // workspaceGrant decodes raw without verifying it, refuses a grant kagent
@@ -94,15 +94,15 @@ func workspaceGrant(ctx context.Context, raw string, now time.Time) (*Workspace,
 	case claims.Volume.Driver == "" || claims.Volume.Handle == "":
 		return nil, invalidf("the workspace grant names no volume")
 	}
-	source := &apiv1alpha1.SessionVolumeSource{
-		Volume: &apiv1alpha1.SessionVolume{CsiDriver: claims.Volume.Driver, VolumeHandle: claims.Volume.Handle},
+	source := &apiv1.SessionVolumeSource{
+		Volume: &apiv1.SessionVolume{CsiDriver: claims.Volume.Driver, VolumeHandle: claims.Volume.Handle},
 	}
 	readWrite, readOnly := 0, 0
 	for _, m := range claims.Mounts {
 		if m.SubPath == "" {
 			return nil, invalidf("the workspace grant allows a mount without a directory (sub_path)")
 		}
-		mount := &apiv1alpha1.SessionVolumeMount{SubPath: m.SubPath, MountPath: WorkspaceMountPath, ReadOnly: m.ReadOnly}
+		mount := &apiv1.SessionVolumeMount{SubPath: m.SubPath, MountPath: WorkspaceMountPath, ReadOnly: m.ReadOnly}
 		if m.ReadOnly {
 			mount.MountPath = MirrorsMountPath
 			readOnly++

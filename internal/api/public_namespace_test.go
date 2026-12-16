@@ -27,7 +27,7 @@ import (
 	"github.com/giantswarm/agent-manager/internal/chart"
 	"github.com/giantswarm/agent-manager/internal/idtoken"
 	"github.com/giantswarm/agent-manager/internal/kagent"
-	apiv1alpha1 "github.com/giantswarm/agent-manager/internal/kagent/gen/kagent/api/v1alpha1"
+	apiv1 "github.com/giantswarm/agent-manager/internal/kagent/gen/kagent/api/v1"
 	"github.com/giantswarm/agent-manager/internal/kagent/kagenttest"
 	"github.com/giantswarm/agent-manager/internal/muster"
 	"github.com/giantswarm/agent-manager/internal/organizations"
@@ -223,6 +223,9 @@ func TestPublicReachesThePublicNamespaceOnEveryTool(t *testing.T) {
 			f := newPublicFixture(t, model("claude", false), in(model("claude", false), pubNS), gh, in(gh, pubNS), claudeSecret.DeepCopy())
 			ctrl := withSessionTools(t, f)
 			createSRE(t, f)
+			if tool == ToolStartSession {
+				renderAgent(t, f.dyn, pubNS, "sre")
+			}
 			clearActions(f)
 			args := map[string]any{"organization": "payments", "public": true}
 			for k, v := range publicCallArgs[tool] {
@@ -256,7 +259,7 @@ func TestPublicReachesThePublicNamespaceOnEveryTool(t *testing.T) {
 				var agentsCalled []string
 				for _, call := range ctrl.Calls() {
 					if r, ok := call.Request.(interface {
-						GetAgent() *apiv1alpha1.ResourceReference
+						GetAgent() *apiv1.ResourceReference
 					}); ok {
 						agentsCalled = append(agentsCalled, r.GetAgent().GetNamespace()+"/"+r.GetAgent().GetName())
 					}
