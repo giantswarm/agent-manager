@@ -298,7 +298,11 @@ func segment(what, name string) error {
 // read reads and parses a file of the base branch; nil when it does not
 // carry it.
 func (c *orgCommit) read(ctx context.Context, p string) (*unstructured.Unstructured, error) {
-	raw, err := c.remote.ReadFile(ctx, c.cfg.Objects.Repository, c.cfg.Objects.Branch, p)
+	return c.readAt(ctx, c.cfg.Objects.Branch, p)
+}
+
+func (c *orgCommit) readAt(ctx context.Context, ref, p string) (*unstructured.Unstructured, error) {
+	raw, err := c.remote.ReadFile(ctx, c.cfg.Objects.Repository, ref, p)
 	if errors.Is(err, forge.ErrFileNotFound) {
 		return nil, nil
 	}
@@ -331,7 +335,11 @@ func (c *orgCommit) existsAt(ctx context.Context, ref, p string) (bool, error) {
 
 // list lists every file under dir on the base branch.
 func (c *orgCommit) list(ctx context.Context, dir string) ([]string, error) {
-	files, err := c.remote.ListFiles(ctx, c.cfg.Objects.Repository, c.cfg.Objects.Branch, dir)
+	return c.listAt(ctx, c.cfg.Objects.Branch, dir)
+}
+
+func (c *orgCommit) listAt(ctx context.Context, ref, dir string) ([]string, error) {
+	files, err := c.remote.ListFiles(ctx, c.cfg.Objects.Repository, ref, dir)
 	if err != nil {
 		return nil, commitError(c.gh, err)
 	}
@@ -786,10 +794,11 @@ func fromGit(obj *unstructured.Unstructured) bool {
 // live in apply mode; in commit mode as files of the organization's content
 // path, after the same dry run as the caller.
 type contentWriter struct {
-	mode   string
-	org    Namespace
-	commit *orgCommit
-	dir    layout.Directory
+	credentialConsumerRevision string
+	mode                       string
+	org                        Namespace
+	commit                     *orgCommit
+	dir                        layout.Directory
 	// flux decides whether Flux applies an existing object (owned).
 	flux fluxGate
 }

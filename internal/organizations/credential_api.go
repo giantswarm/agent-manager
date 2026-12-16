@@ -302,7 +302,16 @@ func (s *Service) consumers(ctx context.Context, caller kube.Client, w *contentW
 	if w.mode != agents.ModeCommit {
 		return live, nil
 	}
-	files, err := w.commit.list(ctx, w.dir.Path())
+	if w.credentialConsumerRevision == "" {
+		location := w.commit.cfg.Objects
+		revision, err := w.commit.remote.Head(ctx, location.Repository, location.Branch)
+		if err != nil {
+			return nil, commitError(w.commit.gh, err)
+		}
+		w.credentialConsumerRevision = revision
+	}
+	revision := w.credentialConsumerRevision
+	files, err := w.commit.listAt(ctx, revision, w.dir.Path())
 	if err != nil {
 		return nil, err
 	}
@@ -314,9 +323,9 @@ func (s *Service) consumers(ctx context.Context, caller kube.Client, w *contentW
 			continue
 		}
 		reads.Go(func() error {
-			object, err := w.commit.read(readContext, file)
+			object, err := w.commit.readAt(readContext, revision, file)
 			if err == nil && object == nil {
-				return fmt.Errorf("%w: %s disappeared from the base branch while checking credential consumers; retry the request", agents.ErrConflict, file)
+				return fmt.Errorf("%w: %s is missing at commit %s while checking credential consumers", agents.ErrConflict, file, revision)
 			}
 			manifests[index] = object
 			return err
