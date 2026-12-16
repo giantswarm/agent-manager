@@ -2259,6 +2259,9 @@ func (s *Service) update(ctx context.Context, st *site, upd Update) (*UpdateResu
 		if err != nil {
 			return nil, err
 		}
+		// The preview is of the release this attempt checked: its etag,
+		// not one another writer left before the read above.
+		agent.ETag = releaseETag(hr)
 		res.Agent = *agent
 		return res, nil
 	}

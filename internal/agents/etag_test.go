@@ -249,6 +249,35 @@ func TestACommitUpdateReturnsTheETagItChecked(t *testing.T) {
 	assert.Equal(t, checked, res.Agent.ETag)
 }
 
+// A dry run answers the etag of the release its preview was computed from,
+// even when another writer saves before its read of the agent, so applying
+// the preview with it is refused.
+func TestADryRunReturnsTheETagItPreviewed(t *testing.T) {
+	a := newApprovalFixture(t, nil)
+	checked := toolkitk8s.ETag(a.liveRelease(t))
+	reads, moved := 0, false
+	a.dyn.PrependReactor("get", "helmreleases", func(k8stesting.Action) (bool, runtime.Object, error) {
+		reads++
+		if reads == 2 && !moved {
+			moved = true
+			cur, err := a.dyn.Tracker().Get(hrGVR, "kagent", "alert-review")
+			require.NoError(t, err)
+			other := cur.(*unstructured.Unstructured).DeepCopy()
+			other.SetGeneration(other.GetGeneration() + 1)
+			require.NoError(t, a.dyn.Tracker().Update(hrGVR, other, "kagent"))
+		}
+		return false, nil, nil
+	})
+
+	res, err := a.svc.UpdateAs(dana(t), "update_agent", Update{Name: "alert-review", Description: new("preview"), ETag: checked, WriteOptions: WriteOptions{DryRun: true}})
+	require.NoError(t, err)
+	require.True(t, moved, "another writer saved after the preview's read")
+	assert.Equal(t, checked, res.Agent.ETag)
+
+	_, err = a.svc.UpdateAs(dana(t), "update_agent", Update{Name: "alert-review", Description: new("preview"), ETag: res.Agent.ETag})
+	require.ErrorIs(t, err, ErrConflict)
+}
+
 // A setting for an entry another writer removed after the read is a
 // conflict that sends the caller back to get_agent, not a complaint about
 // the entry, and nothing is written.
