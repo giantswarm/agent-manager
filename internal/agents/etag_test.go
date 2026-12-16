@@ -218,6 +218,37 @@ func TestSetApprovalReturnsTheETagOfItsOwnWrite(t *testing.T) {
 	assert.NotEqual(t, toolkitk8s.ETag(a.liveRelease(t)), res.Agent.ETag)
 }
 
+// An update in mode commit writes nothing live: the etag it answers is the
+// one of the release it checked, even when Flux applies another change
+// before its read of the agent.
+func TestACommitUpdateReturnsTheETagItChecked(t *testing.T) {
+	f, fake, ctx := gitOpsFixture(t, true)
+	hr, err := f.dyn.Resource(hrGVR).Namespace("kagent").Get(ctx, "gitops", metav1.GetOptions{})
+	require.NoError(t, err)
+	hr.SetUID("uid-gitops")
+	hr.SetGeneration(3)
+	require.NoError(t, f.dyn.Tracker().Update(hrGVR, hr, "kagent"))
+	checked := toolkitk8s.ETag(hr)
+	moved := false
+	f.dyn.PrependReactor("get", "helmreleases", func(k8stesting.Action) (bool, runtime.Object, error) {
+		if len(fake.PullRequests()) > 0 && !moved {
+			moved = true
+			cur, err := f.dyn.Tracker().Get(hrGVR, "kagent", "gitops")
+			require.NoError(t, err)
+			other := cur.(*unstructured.Unstructured).DeepCopy()
+			other.SetGeneration(other.GetGeneration() + 1)
+			require.NoError(t, f.dyn.Tracker().Update(hrGVR, other, "kagent"))
+		}
+		return false, nil, nil
+	})
+
+	res, err := f.svc.Update(ctx, Update{Name: "gitops", Description: str("reviews"), ETag: checked, WriteOptions: WriteOptions{Mode: ModeCommit}})
+	require.NoError(t, err)
+	require.NotEmpty(t, res.Commit.PullRequest)
+	require.True(t, moved, "Flux applied another change after the pull request opened")
+	assert.Equal(t, checked, res.Agent.ETag)
+}
+
 // A setting for an entry another writer removed after the read is a
 // conflict that sends the caller back to get_agent, not a complaint about
 // the entry, and nothing is written.

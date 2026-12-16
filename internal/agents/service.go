@@ -2329,6 +2329,9 @@ func (s *Service) updateCommit(ctx context.Context, st *site, upd Update, hr *un
 	if err != nil {
 		return nil, err
 	}
+	// Nothing is written live: the etag stays the one of the release this
+	// save checked, not one another writer left before the read above.
+	agent.ETag = releaseETag(hr)
 	res.Agent = *agent
 	s.log.Info("agent update committed", UserAttr(ctx), "namespace", ns, "name", upd.Name, "changed", res.Changed, "repository", res.Commit.Repository, "pullRequest", res.Commit.PullRequest, "dryRun", upd.DryRun)
 	return res, nil
