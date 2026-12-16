@@ -17,6 +17,7 @@ import (
 	"github.com/giantswarm/gitops-commit/layout"
 	"github.com/giantswarm/gitops-commit/sopsenc"
 	"github.com/giantswarm/mcp-oauth/providers"
+	"golang.org/x/sync/errgroup"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 
 	"github.com/giantswarm/agent-manager/internal/agents"
@@ -310,14 +311,29 @@ func (s *Service) consumers(ctx context.Context, caller kube.Client, w *contentW
 	if err != nil {
 		return nil, err
 	}
-	var planned []write
-	for _, file := range files {
+	manifests := make([]*unstructured.Unstructured, len(files))
+	reads, readContext := errgroup.WithContext(ctx)
+	reads.SetLimit(8)
+	for index, file := range files {
 		if !w.holdsConsumer(file) {
 			continue
 		}
-		object, err := w.commit.read(ctx, file)
-		if err != nil {
-			return nil, err
+		reads.Go(func() error {
+			object, err := w.commit.read(readContext, file)
+			if err == nil && object == nil {
+				return fmt.Errorf("%w: %s disappeared from the base branch while checking credential consumers; retry the request", agents.ErrConflict, file)
+			}
+			manifests[index] = object
+			return err
+		})
+	}
+	if err := reads.Wait(); err != nil {
+		return nil, err
+	}
+	var planned []write
+	for index, object := range manifests {
+		if object == nil {
+			continue
 		}
 		info, sends := consumerKinds[object.GetKind()]
 		if !sends || len(secretRefs(object.Object)) == 0 || slices.ContainsFunc(writes, func(planned write) bool {
@@ -333,7 +349,7 @@ func (s *Service) consumers(ctx context.Context, caller kube.Client, w *contentW
 			op = opUpdate
 		}
 		object.SetNamespace(w.org.Name)
-		planned = append(planned, write{gvr: s.kagentGVR(info.resource), kind: info.kubeKind, op: op, obj: object.Object, ns: w.org.Name, name: object.GetName(), what: objectName(info.kubeKind, w.org.Name, object.GetName()) + " from " + file, reason: s.wayIn(w.org.Name)})
+		planned = append(planned, write{gvr: s.kagentGVR(info.resource), kind: info.kubeKind, op: op, obj: object.Object, ns: w.org.Name, name: object.GetName(), what: objectName(info.kubeKind, w.org.Name, object.GetName()) + " from " + files[index], reason: s.wayIn(w.org.Name)})
 	}
 	return admit(ctx, caller, planned)
 }
@@ -627,9 +643,9 @@ func credentialAPIError(err error) error {
 
 func credentialInputMessage(result *ResourceResult, credential Credential) string {
 	if result.Kind == KindCredential {
-		return fmt.Sprintf("Enter a new value of credential %s on credential-api's page, which lists every object that uses it.", credential.Secret)
+		return fmt.Sprintf("Review the resources shown for credential %s and enter its new value.", credential.Secret)
 	}
-	return fmt.Sprintf("Enter the credential that %s %s uses on credential-api's page.", result.Kind, result.Name)
+	return fmt.Sprintf("Enter the credential for %s %s.", result.Kind, result.Name)
 }
 
 // admit dry-runs writes as the caller and returns the objects as the API

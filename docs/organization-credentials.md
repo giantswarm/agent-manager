@@ -32,7 +32,7 @@ create as the caller, which also refuses a caller who may not create it.
 
 agent-manager opens the operation through
 [`credential-api/client`](https://github.com/giantswarm/credential-api/tree/main/client),
-naming the person, the namespace, every object that uses the credential (kind
+naming the person, the namespace, the ModelConfig and EgressPolicy consumers it finds (kind
 and name, shown on the page as text), and the keys to ask for, from the
 objects as the API server admits them (defaults included). The call then
 answers pending, writing nothing:
