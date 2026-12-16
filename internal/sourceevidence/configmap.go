@@ -146,11 +146,14 @@ func decode(cm *corev1.ConfigMap) (Evidence, error) {
 	return e, nil
 }
 
-// Cleanup bounds: each pass reads one page of at most CleanupLimit records
-// and so makes at most CleanupLimit delete attempts, one pass every
-// CleanupInterval; the next pass resumes after that page.
+// Cleanup bounds: each pass reads at most CleanupPages pages of CleanupLimit
+// records, one right after another while their continuation is fresh, and
+// makes at most CleanupLimit delete attempts; one pass every CleanupInterval.
+// The next pass resumes after the last page read, or from the start once the
+// API server has expired that continuation.
 const (
 	CleanupLimit    = 100
+	CleanupPages    = 10
 	CleanupInterval = 10 * time.Minute
 )
 
@@ -168,10 +171,10 @@ func (s *ConfigMapStore) Run(ctx context.Context, log *slog.Logger) {
 	}
 }
 
-// Cleanup reads one page of at most limit records, resuming after the page of
-// the previous pass, and deletes those that are expired at now or fail their
-// checks: abandoned, expired and unreadable proposals. Records read and
-// delete attempts are both bounded by limit. It answers how many it deleted.
+// Cleanup deletes records that are expired at now or fail their checks:
+// abandoned, expired and unreadable proposals. It reads at most CleanupPages
+// pages of limit records, resuming after the last page of the previous pass,
+// and makes at most limit delete attempts. It answers how many it deleted.
 func (s *ConfigMapStore) Cleanup(ctx context.Context, now time.Time, limit int) (int, error) {
 	if limit <= 0 {
 		return 0, nil
@@ -179,37 +182,49 @@ func (s *ConfigMapStore) Cleanup(ctx context.Context, now time.Time, limit int) 
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	sel := labels.Set{LabelEvidence: "v1"}.AsSelector().String()
-	list, err := s.maps.List(ctx, metav1.ListOptions{LabelSelector: sel, Limit: int64(limit), Continue: s.next})
-	if apierrors.IsResourceExpired(err) {
-		// The continuation is too old: start over.
-		s.next = ""
-		list, err = s.maps.List(ctx, metav1.ListOptions{LabelSelector: sel, Limit: int64(limit)})
-	}
-	if err != nil {
-		return 0, fmt.Errorf("list source evidence: %w", err)
-	}
-	s.next = list.Continue
-	items := list.Items
-	if len(items) > limit {
-		// A server that ignores the limit is still read no further.
-		items = items[:limit]
-		s.next = ""
-	}
-	deleted := 0
-	for i := range items {
-		cm := &items[i]
-		if e, err := decode(cm); err == nil && !e.Expired(now) {
-			continue
+	deleted, attempts := 0, 0
+	for page := 0; page < CleanupPages && attempts < limit; page++ {
+		at := s.next
+		list, err := s.maps.List(ctx, metav1.ListOptions{LabelSelector: sel, Limit: int64(limit), Continue: s.next})
+		if apierrors.IsResourceExpired(err) {
+			// The continuation is too old: start over.
+			s.next = ""
+			list, err = s.maps.List(ctx, metav1.ListOptions{LabelSelector: sel, Limit: int64(limit)})
 		}
-		version := cm.ResourceVersion
-		err := s.maps.Delete(ctx, cm.Name, metav1.DeleteOptions{Preconditions: &metav1.Preconditions{ResourceVersion: &version}})
-		switch {
-		case err == nil:
-			deleted++
-		case apierrors.IsNotFound(err), apierrors.IsConflict(err):
-			// Gone, or superseded by a newer proposal since the list.
-		default:
-			return deleted, fmt.Errorf("delete source evidence %s: %w", cm.Name, err)
+		if err != nil {
+			return deleted, fmt.Errorf("list source evidence: %w", err)
+		}
+		s.next = list.Continue
+		items := list.Items
+		if len(items) > limit {
+			// A server that ignores the limit is still read no further.
+			items = items[:limit]
+			s.next = ""
+		}
+		for i := range items {
+			if attempts >= limit {
+				// The next pass reads this page again for the rest of it.
+				s.next = at
+				break
+			}
+			cm := &items[i]
+			if e, err := decode(cm); err == nil && !e.Expired(now) {
+				continue
+			}
+			attempts++
+			version := cm.ResourceVersion
+			err := s.maps.Delete(ctx, cm.Name, metav1.DeleteOptions{Preconditions: &metav1.Preconditions{ResourceVersion: &version}})
+			switch {
+			case err == nil:
+				deleted++
+			case apierrors.IsNotFound(err), apierrors.IsConflict(err):
+				// Gone, or superseded by a newer proposal since the list.
+			default:
+				return deleted, fmt.Errorf("delete source evidence %s: %w", cm.Name, err)
+			}
+		}
+		if s.next == "" {
+			break
 		}
 	}
 	return deleted, nil

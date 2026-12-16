@@ -82,8 +82,9 @@ credential reference, access). Key `admission.json` is the
 the shared credential for. Pending and public sources are never in it. Both
 contracts are fixed by `internal/sourceevidence/testdata/`. A newer proposal
 of the same agent replaces the older one; proposals expire after an hour, and
-a bounded cleanup (100 records every ten minutes) removes expired and
-unreadable records. Dry runs store nothing.
+a bounded cleanup removes expired and unreadable records: every ten minutes
+it reads at most ten pages of 100 records and makes at most 100 deletions,
+resuming where the last pass stopped. Dry runs store nothing.
 
 Evidence never changes what the issuer mints: its scope is the configured
 repository list alone. Activation of a proposal (binding the live UID,

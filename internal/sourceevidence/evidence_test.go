@@ -224,9 +224,12 @@ func TestStoreKeepsTheNewerProposalWhenFirstWritesRace(t *testing.T) {
 // pagingLists makes the fake client's ConfigMap lists honour Limit and
 // Continue, sorted by name as the API server's pages are, and records the
 // number of items each list returned.
-func pagingLists(client *kubefake.Clientset, pages *[]int) {
+func pagingLists(client *kubefake.Clientset, pages *[]int, expired map[string]bool) {
 	client.PrependReactor("list", "configmaps", func(a k8stesting.Action) (bool, runtime.Object, error) {
 		list := a.(k8stesting.ListActionImpl)
+		if expired[list.ListOptions.Continue] {
+			return true, nil, apierrors.NewResourceExpired("continuation expired")
+		}
 		obj, err := client.Tracker().List(schema.GroupVersionResource{Version: "v1", Resource: "configmaps"}, schema.GroupVersionKind{Version: "v1", Kind: "ConfigMap"}, list.GetNamespace())
 		if err != nil {
 			return true, nil, err
@@ -279,7 +282,7 @@ func TestCleanupWorkIsBoundedAndResumes(t *testing.T) {
 		}
 	}
 	var pages []int
-	pagingLists(client, &pages)
+	pagingLists(client, &pages, nil)
 	deletes, conflicts := 0, 1
 	client.PrependReactor("delete", "configmaps", func(k8stesting.Action) (bool, runtime.Object, error) {
 		deletes++
@@ -302,6 +305,50 @@ func TestCleanupWorkIsBoundedAndResumes(t *testing.T) {
 	for _, name := range expired {
 		_, err := maps.Get(ctx, name, metav1.GetOptions{})
 		assert.True(t, apierrors.IsNotFound(err), "%s is removed eventually", name)
+	}
+}
+
+// The API server expires a continuation long before the next pass: a pass
+// that starts over still pages past fresh records filling the first page
+// and removes the expired ones behind them.
+func TestCleanupReachesExpiredRecordsBehindFreshOnes(t *testing.T) {
+	ctx := t.Context()
+	client := kubefake.NewClientset()
+	maps := client.CoreV1().ConfigMaps(grants)
+	store := NewConfigMapStore(maps)
+	org := Organization{Name: "pay", Namespace: "org-pay"}
+	var expired []string
+	for i := range 6 {
+		at := validatedAt.Add(2 * ProposalTTL)
+		if i >= 4 {
+			at = validatedAt
+		}
+		e := New(org, Agent{Namespace: "org-pay", Name: fmt.Sprintf("agent-%d", i)}, "create", "apply", "jane@example.com", nil, at)
+		require.NoError(t, store.Put(ctx, e))
+		if i >= 4 {
+			expired = append(expired, Name(e.Agent))
+		}
+	}
+	var pages []int
+	stale := map[string]bool{}
+	pagingLists(client, &pages, stale)
+	now := validatedAt.Add(ProposalTTL + time.Second)
+	for range 3 {
+		// Every continuation of an earlier pass has expired by now.
+		store.mu.Lock()
+		if store.next != "" {
+			stale[store.next] = true
+		}
+		store.mu.Unlock()
+		_, err := store.Cleanup(ctx, now, 2)
+		require.NoError(t, err)
+	}
+	for _, name := range expired {
+		_, err := maps.Get(ctx, name, metav1.GetOptions{})
+		assert.True(t, apierrors.IsNotFound(err), "%s is removed", name)
+	}
+	for _, n := range pages {
+		assert.LessOrEqual(t, n, 2, "records read per list")
 	}
 }
 
