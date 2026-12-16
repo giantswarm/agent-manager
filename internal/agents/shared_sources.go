@@ -115,11 +115,14 @@ func (s *Service) prepareSharedSources(ctx context.Context, st *site, values map
 			if kind == pluginsValuesKey {
 				sourceKind = sourceevidence.KindPlugin
 			}
+			mount, _ := item["name"].(string)
+			path, _ := source["path"].(string)
 			if git == nil {
-				// OCI sources take no credential, but they are part of the
-				// proposal the evidence binds.
-				if ref, _ := source["oci"].(string); ref != "" {
-					pre.sources = append(pre.sources, sourceevidence.Source{Kind: sourceKind, OCI: ref, Skills: anyStrings(names), Access: sourceevidence.AccessOCI})
+				// OCI and bucket sources take no credential, but they are
+				// part of the proposal the evidence binds.
+				if s, ok := otherSource(source); ok {
+					s.Kind, s.Name, s.Path, s.Skills = sourceKind, mount, path, anyStrings(names)
+					pre.sources = append(pre.sources, s)
 				}
 				continue
 			}
@@ -129,9 +132,8 @@ func (s *Service) prepareSharedSources(ctx context.Context, st *site, values map
 				return invalidf("%s source %q must be a canonical HTTPS GitHub repository URL while shared credentials are enabled", kind, redactUserinfo(raw))
 			}
 			at := fmt.Sprintf("%s[%d]", kind, i)
-			path, _ := source["path"].(string)
 			commit, _ := git["commit"].(string)
-			evidence := sourceevidence.Source{Kind: sourceKind, Repository: u, Path: path, Commit: commit, Skills: anyStrings(names)}
+			evidence := sourceevidence.Source{Kind: sourceKind, Name: mount, Repository: u, Path: path, Commit: commit, Skills: anyStrings(names)}
 			candidate := privateSource{at: at, kind: kind, url: raw, commit: commit, path: path, skills: anyStrings(names)}
 			listed := slices.Contains(cfg.SharedSkillsSources, u)
 			// Visibility comes first: a public repository, configured or
@@ -193,6 +195,23 @@ func (s *Service) anonymouslyReadable(ctx context.Context, raw string) (bool, er
 		return false, nil
 	}
 	return false, err
+}
+
+// otherSource is the evidence of an artifact source that is not git: an OCI
+// image reference or an S3 object version. ok is false for none of them.
+func otherSource(source map[string]any) (sourceevidence.Source, bool) {
+	if ref, _ := source["oci"].(string); ref != "" {
+		return sourceevidence.Source{OCI: ref, Access: sourceevidence.AccessOCI}, true
+	}
+	bucket, _ := source["bucket"].(map[string]any)
+	s3, _ := bucket["s3"].(map[string]any)
+	if s3 == nil {
+		return sourceevidence.Source{}, false
+	}
+	str := func(k string) string { v, _ := s3[k].(string); return v }
+	return sourceevidence.Source{Bucket: &sourceevidence.Bucket{
+		Endpoint: str("endpoint"), Region: str("region"), Bucket: str("bucket"), Key: str("key"), VersionID: str("versionId"),
+	}, Access: sourceevidence.AccessBucket}, true
 }
 
 func anyStrings(list []any) []string {

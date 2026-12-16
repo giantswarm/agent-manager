@@ -36,8 +36,9 @@ func fixtureEvidence() Evidence {
 		Agent{Namespace: "org-pay", Name: "sre"}, "create", "apply", "jane@example.com",
 		[]Source{
 			{Kind: KindPlugin, Repository: "https://github.com/example/shared-skills", Path: "bundles/sre", Commit: commitB, Skills: []string{"triage"}, CredentialRef: "agent-platform-shared-skills-token", Access: AccessShared},
-			{Kind: KindSkill, OCI: "ghcr.io/example/kubectl@sha256:" + strings.Repeat("b", 64), Access: AccessOCI},
-			{Kind: KindSkill, Repository: "https://github.com/Example/Shared-Skills.git", Path: "runbooks", Commit: commitA, CredentialRef: "agent-platform-shared-skills-token", Access: AccessShared},
+			{Kind: KindSkill, Name: "kubectl", OCI: "ghcr.io/example/kubectl@sha256:" + strings.Repeat("b", 64), Path: "skills/kubectl", Access: AccessOCI},
+			{Kind: KindPlugin, Bucket: &Bucket{Endpoint: "https://s3.example.com", Bucket: "plugins", Key: "sre.tar.gz", VersionID: "v1"}, Skills: []string{"oncall"}, Access: AccessBucket},
+			{Kind: KindSkill, Name: "runbooks", Repository: "https://github.com/Example/Shared-Skills.git", Path: "runbooks", Commit: commitA, CredentialRef: "agent-platform-shared-skills-token", Access: AccessShared},
 			{Kind: KindSkill, Repository: "https://github.com/example/public-skills", Commit: commitA, Access: AccessPublic},
 			{Kind: KindSkill, Repository: "https://github.com/example/proposed-skills", Commit: commitA, Access: AccessPending},
 		}, validatedAt)
@@ -73,7 +74,25 @@ func TestProjectionListsOnlySourcesWithTheConfiguredCredential(t *testing.T) {
 
 func TestDigestBindsTheFullProposedConfiguration(t *testing.T) {
 	base := fixtureEvidence()
+	by := func(e *Evidence, access string) *Source {
+		for i := range e.Sources {
+			if e.Sources[i].Access == access {
+				return &e.Sources[i]
+			}
+		}
+		t.Fatalf("no %s source", access)
+		return nil
+	}
 	changes := map[string]func(*Evidence){
+		"mount name":    func(e *Evidence) { by(e, AccessShared).Name = "other" },
+		"oci path":      func(e *Evidence) { by(e, AccessOCI).Path = "skills/other" },
+		"oci reference": func(e *Evidence) { by(e, AccessOCI).OCI = "ghcr.io/example/kubectl@sha256:" + strings.Repeat("c", 64) },
+		"bucket version": func(e *Evidence) {
+			b := *by(e, AccessBucket).Bucket
+			b.VersionID = "v2"
+			by(e, AccessBucket).Bucket = &b
+		},
+		"bucket skills":    func(e *Evidence) { by(e, AccessBucket).Skills = []string{"other"} },
 		"organization uid": func(e *Evidence) { e.Organization.UID = "other" },
 		"agent":            func(e *Evidence) { e.Agent.Name = "other" },
 		"operation":        func(e *Evidence) { e.Operation = "update" },

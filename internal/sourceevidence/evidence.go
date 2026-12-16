@@ -34,6 +34,7 @@ const (
 	AccessPublic   = "public"
 	AccessPending  = "pending"
 	AccessOCI      = "oci"
+	AccessBucket   = "bucket"
 	KindSkill      = "skill"
 	KindPlugin     = "plugin"
 	maxSources     = 500
@@ -57,22 +58,39 @@ type Agent struct {
 func (a Agent) Key() string { return a.Namespace + "/" + a.Name }
 
 // Source is one effective skill or plugin source of the proposed
-// configuration: a git repository at a commit (Repository, Path, Commit) or an
-// OCI image by digest (OCI, access "oci"). Skills is a plugin's selection of
-// its skills. CredentialRef is the Secret name it gets, empty for none.
+// configuration: a git repository at a commit (Repository, Path, Commit), an
+// OCI image by digest (OCI, access "oci") or an object-store object version
+// (Bucket, access "bucket"). Name is a skill's mount name, Path the directory
+// within the artifact, Skills a plugin's selection of its skills.
+// CredentialRef is the Secret name it gets, empty for none.
 type Source struct {
 	Kind          string   `json:"kind"`
+	Name          string   `json:"name,omitempty"`
 	Repository    string   `json:"repository,omitempty"`
 	Path          string   `json:"path,omitempty"`
 	Commit        string   `json:"commit,omitempty"`
 	OCI           string   `json:"oci,omitempty"`
+	Bucket        *Bucket  `json:"bucket,omitempty"`
 	Skills        []string `json:"skills,omitempty"`
 	CredentialRef string   `json:"credentialRef,omitempty"`
 	Access        string   `json:"access"`
 }
 
+// Bucket is one immutable S3 object version.
+type Bucket struct {
+	Endpoint  string `json:"endpoint"`
+	Region    string `json:"region,omitempty"`
+	Bucket    string `json:"bucket"`
+	Key       string `json:"key"`
+	VersionID string `json:"versionId"`
+}
+
 func (s Source) key() string {
-	return strings.Join([]string{s.Kind, s.Repository, s.Path, s.Commit, s.OCI, strings.Join(s.Skills, "\x01"), s.CredentialRef, s.Access}, "\x00")
+	var bucket []string
+	if s.Bucket != nil {
+		bucket = []string{s.Bucket.Endpoint, s.Bucket.Region, s.Bucket.Bucket, s.Bucket.Key, s.Bucket.VersionID}
+	}
+	return strings.Join([]string{s.Kind, s.Name, s.Repository, s.Path, s.Commit, s.OCI, strings.Join(bucket, "\x01"), strings.Join(s.Skills, "\x01"), s.CredentialRef, s.Access}, "\x00")
 }
 
 // Evidence is the stored document. It holds no token or secret value.

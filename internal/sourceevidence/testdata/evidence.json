@@ -16,8 +16,21 @@
   "writer": "jane@example.com",
   "validatedAt": "2026-12-01T10:00:00Z",
   "expiresAt": "2026-12-01T11:00:00Z",
-  "digest": "sha256:b0d8c80b6eef99c1c3ea2b8e12b151da4f5386df8860fc43996bd4f627a8332e",
+  "digest": "sha256:7a05dd7fc18f97275c32ce186726ffed236421ceabe7bd2f334e314c0ee12f7f",
   "sources": [
+    {
+      "kind": "plugin",
+      "bucket": {
+        "endpoint": "https://s3.example.com",
+        "bucket": "plugins",
+        "key": "sre.tar.gz",
+        "versionId": "v1"
+      },
+      "skills": [
+        "oncall"
+      ],
+      "access": "bucket"
+    },
     {
       "kind": "plugin",
       "repository": "https://github.com/example/shared-skills",
@@ -28,11 +41,6 @@
       ],
       "credentialRef": "agent-platform-shared-skills-token",
       "access": "shared"
-    },
-    {
-      "kind": "skill",
-      "oci": "ghcr.io/example/kubectl@sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
-      "access": "oci"
     },
     {
       "kind": "skill",
@@ -48,6 +56,14 @@
     },
     {
       "kind": "skill",
+      "name": "kubectl",
+      "path": "skills/kubectl",
+      "oci": "ghcr.io/example/kubectl@sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "access": "oci"
+    },
+    {
+      "kind": "skill",
+      "name": "runbooks",
       "repository": "https://github.com/example/shared-skills",
       "path": "runbooks",
       "commit": "1111111111111111111111111111111111111111",

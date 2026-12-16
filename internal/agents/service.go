@@ -1825,6 +1825,14 @@ func (s *Service) create(ctx context.Context, spec Spec, out **site) (*CreateRes
 	if mode == ModeCommit {
 		return s.createCommit(ctx, st, spec, values, res, beforeWrite)
 	}
+	if !spec.DryRun && st.sources != nil {
+		// The API server's answer for the release itself comes before
+		// pending evidence and the shared credential.
+		hr := st.helmRelease(spec.Name, values)
+		if _, err := st.flux.Resource(s.helmReleaseGVR()).Namespace(st.fluxNS).Create(ctx, hr, metav1.CreateOptions{FieldManager: FieldManager, DryRun: []string{metav1.DryRunAll}}); err != nil {
+			return nil, wrapKube(err, fmt.Sprintf("dry-run create HelmRelease %s/%s", st.fluxNS, hr.GetName()))
+		}
+	}
 	if err := beforeWrite(); err != nil {
 		return nil, err
 	}
@@ -1932,9 +1940,10 @@ func (s *Service) createCommit(ctx context.Context, st *site, spec Spec, values 
 	body := fmt.Sprintf("Adds the agent `%s` to namespace `%s`: a HelmRelease of the agent chart (`%s`, range `%s`) with model config `%s` and toolset `%s`. Flux applies it after the merge, and the agent's Harness compiles it.",
 		spec.Name, ns, s.cfg.Compose.ChartOCIURL, s.cfg.Compose.ChartSemver, spec.ModelConfig, strings.Join(spec.Toolset, ", "))
 	if !spec.DryRun && st.sources != nil {
-		// Plan and dry-run the pull request before evidence or the shared
-		// credential change; nothing is written by this.
-		if _, err := c.open(ctx, st, write, nil, commitBranch("create", ns, spec.Name), title, body, true); err != nil {
+		// Plan and dry-run the pull request, and check the head of its open
+		// one, before evidence or the shared credential change; nothing is
+		// written by this.
+		if err := c.precheck(ctx, st, write, nil, commitBranch("create", ns, spec.Name)); err != nil {
 			return nil, err
 		}
 	}
@@ -2366,11 +2375,19 @@ func (s *Service) update(ctx context.Context, st *site, upd Update) (*UpdateResu
 	res := &UpdateResult{Before: before, After: after, Changed: changed, RequestedBy: RequestedBy(ctx), WriteOutcome: WriteOutcome{Mode: upd.Mode, DryRun: upd.DryRun}}
 	res.Manifests = st.manifests(upd.Name, after)
 	// Pending evidence and the shared credential are the last steps before
-	// the write: in mode commit, after the pull request's planning and its
-	// dry-run of the release passed.
-	if upd.Mode == ModeCommit && !upd.DryRun && st.sources != nil {
-		if _, err := c.open(ctx, st, map[string][]byte{file: []byte(res.Manifests.HelmRelease)}, nil, commitBranch("update", ns, upd.Name), "", "", true); err != nil {
-			return nil, err
+	// the write: in mode commit, after the pull request's planning, its
+	// dry-run of the release and the checks on the head of its open one
+	// passed (precheck); in mode apply, after the API server accepted the
+	// release's dry run.
+	if !upd.DryRun && st.sources != nil {
+		if upd.Mode == ModeCommit {
+			if err := c.precheck(ctx, st, map[string][]byte{file: []byte(res.Manifests.HelmRelease)}, nil, commitBranch("update", ns, upd.Name)); err != nil {
+				return nil, err
+			}
+		} else if len(changed) > 0 {
+			if err := s.dryRunReleaseUpdate(ctx, st, hr, after); err != nil {
+				return nil, err
+			}
 		}
 	}
 	if err := s.refusePendingSources(ctx, st, upd.Mode, upd.DryRun); err != nil {
@@ -2444,6 +2461,20 @@ func (s *Service) update(ctx context.Context, st *site, upd Update) (*UpdateResu
 // updateCommit is Update in commit mode: the release's file p in
 // agent-manager's directory of c's target (releaseInGit), rewritten with the
 // merged values, in one pull request as the caller. Nothing is written live.
+// dryRunReleaseUpdate asks the API server, as the caller, whether it takes
+// hr with values: the release's own admission answer, before anything the
+// write depends on is written.
+func (s *Service) dryRunReleaseUpdate(ctx context.Context, st *site, hr *unstructured.Unstructured, values map[string]any) error {
+	proposed := hr.DeepCopy()
+	if err := unstructured.SetNestedMap(proposed.Object, values, "spec", "values"); err != nil {
+		return fmt.Errorf("set values: %w", err)
+	}
+	if _, err := st.flux.Resource(s.helmReleaseGVR()).Namespace(proposed.GetNamespace()).Update(ctx, proposed, metav1.UpdateOptions{FieldManager: FieldManager, DryRun: []string{metav1.DryRunAll}}); err != nil {
+		return wrapKube(err, fmt.Sprintf("dry-run update HelmRelease %s/%s", proposed.GetNamespace(), proposed.GetName()))
+	}
+	return nil
+}
+
 func (s *Service) updateCommit(ctx context.Context, st *site, upd Update, hr *unstructured.Unstructured, c *agentCommit, p string, res *UpdateResult) (*UpdateResult, error) {
 	ns := st.ns()
 	title := fmt.Sprintf("chore(agents): update agent %s in %s", upd.Name, ns)

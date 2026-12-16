@@ -1494,6 +1494,44 @@ func (c *agentCommit) land(ctx context.Context, planners []*planner, object, tit
 	return out, nil
 }
 
+// precheck runs, writing nothing, the checks the write of object would run
+// before its commit: the plan and its dry run at the base (land), and the
+// file checks of c on the head of the object's open pull request, which the
+// commit would go on (commitOn). A write that must not leave anything behind
+// on a refusal, such as the shared credential, runs this first.
+func (c *agentCommit) precheck(ctx context.Context, st *site, write map[string][]byte, removed map[string]*unstructured.Unstructured, object string) error {
+	if _, err := c.open(ctx, st, write, removed, object, "", "", true); err != nil {
+		return err
+	}
+	open, err := PullRequestsOf(ctx, c.remote, c.loc.Repository, object)
+	if err != nil {
+		return commitError(c.gh, err)
+	}
+	if len(open) == 0 || len(c.rechecks) == 0 {
+		return nil
+	}
+	head := open[0].Head
+	sha, err := c.remote.Head(ctx, c.loc.Repository, head)
+	if err != nil {
+		return commitError(c.gh, err)
+	}
+	changes, _, intended, err := planAll(ctx, []*planner{c.planner(st, write, removed)}, sha)
+	if err != nil {
+		return err
+	}
+	files := map[string][]byte{}
+	for _, ch := range changes {
+		maps.Copy(files, ch.Files)
+	}
+	b := branchRead{agentCommit: c.at(sha, head), base: c.loc.Branch, files: files, intended: intended, reused: true}
+	for _, check := range c.rechecks {
+		if err := check(ctx, b); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // commitFiles are files as the answer names them, with their content on a
 // dry run.
 func commitFiles(files []layout.File, dryRun bool) []CommitFile {

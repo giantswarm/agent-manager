@@ -57,10 +57,11 @@ check is **pending**: the request is refused with `source_pending` (a conflict)
 and writes nothing, because the runtime credential covers configured
 repositories only. A private source is admitted only on the API server's
 dry-run answer for the Agent that names it: where the caller's RBAC leaves the
-Agent to Flux, a request with a private source is refused. In commit mode the
-pull request's plan and its dry run of the release come before pending
-evidence and the shared credential, so a refused plan records and publishes
-nothing.
+Agent to Flux, a request with a private source is refused. Pending evidence
+and the shared credential come last: in apply mode after the API server's dry
+run of the HelmRelease, in commit mode after the pull request's plan, its dry
+run and the file checks on the head of the agent's open pull request. A
+refusal at any of these records and publishes nothing.
 
 Once the write of a request with a successful preflight succeeds, and for a
 pending one before it is refused, agent-manager stores evidence in a ConfigMap
@@ -74,8 +75,9 @@ record it, which writes nothing else. Key
 `evidence.json` is a versioned `SourceEvidence` document bound by digest to its state, the
 Organization (name, UID, namespace), the intended agent, the operation, write
 mode, verified writer (the verified email, else the subject), validation and
-expiry time and every source (canonical repository, path, commit or OCI
-digest reference, a plugin's enabled skills, credential reference, access). Key `admission.json` is the
+expiry time and every source (mount name, canonical repository, path, commit,
+OCI digest reference or S3 object version, a plugin's enabled skills,
+credential reference, access). Key `admission.json` is the
 `SourceAdmission` projection: only the repositories the agent may reference
 the shared credential for. Pending and public sources are never in it. Both
 contracts are fixed by `internal/sourceevidence/testdata/`. A newer proposal

@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/giantswarm/gitops-commit/forge"
 	"github.com/giantswarm/gitops-commit/forge/forgetest"
@@ -31,6 +32,9 @@ import (
 // proposedSource is an unlisted private repository: the person and the
 // runtime App read it, the shared credential does not cover it yet.
 const proposedSource = "https://github.com/example/proposed-skills"
+
+// ociSkill is an OCI skill by digest: no credential, but bound by evidence.
+const ociSkill = "gsoci.azurecr.io/s@sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
 
 type runtimeApp struct {
 	hidden map[string]bool
@@ -149,6 +153,7 @@ func TestPrivateSourcePreflightStoresBoundEvidence(t *testing.T) {
 			list := Skills{
 				{Name: "private", Path: "runbooks", Git: &GitSkill{URL: skillsRepo, Commit: tagHead}},
 				{Name: "public", Git: &GitSkill{URL: publicSource, Commit: mainHead}},
+				{Name: "kubectl", OCI: ociSkill},
 			}
 			dry := createSpec(mode, list)
 			dry.DryRun = true
@@ -166,8 +171,9 @@ func TestPrivateSourcePreflightStoresBoundEvidence(t *testing.T) {
 			assert.Equal(t, mode, e.Mode)
 			assert.Equal(t, "jane@example.com", e.Writer)
 			assert.Equal(t, []sourceevidence.Source{
-				{Kind: sourceevidence.KindSkill, Repository: NormalizeSkillSourceURL(publicSource), Commit: mainHead, Access: sourceevidence.AccessPublic},
-				{Kind: sourceevidence.KindSkill, Repository: NormalizeSkillSourceURL(skillsRepo), Path: "runbooks", Commit: tagHead, CredentialRef: sharedCredentialName, Access: sourceevidence.AccessShared},
+				{Kind: sourceevidence.KindSkill, Name: "kubectl", OCI: ociSkill, Access: sourceevidence.AccessOCI},
+				{Kind: sourceevidence.KindSkill, Name: "private", Repository: NormalizeSkillSourceURL(skillsRepo), Path: "runbooks", Commit: tagHead, CredentialRef: sharedCredentialName, Access: sourceevidence.AccessShared},
+				{Kind: sourceevidence.KindSkill, Name: "public", Repository: NormalizeSkillSourceURL(publicSource), Commit: mainHead, Access: sourceevidence.AccessPublic},
 			}, e.Sources, "every effective source, in canonical order")
 			assert.Equal(t, []sourceevidence.AdmissionSource{{Repository: NormalizeSkillSourceURL(skillsRepo), CredentialRef: sharedCredentialName}}, sourceevidence.Projection(e).Sources)
 			// The rendered Agent, credential reference included, is validated
@@ -234,6 +240,9 @@ func TestPrivateSourceNeedsTheAgentDryRun(t *testing.T) {
 // proposal, renewal still issues for the configured repositories only.
 func TestPendingEvidenceCausesNoIssuance(t *testing.T) {
 	f, _, ctx, _, _ := preflightFixture(t, ModeApply)
+	issuer := &recordingTokens{sharedRequestTokens: sharedRequestTokens{token: "shared-test-token", repositories: []string{"agent-skills"}}}
+	f.svc.cfg.SharedSkillsSecret = skills.NewSharedSecret(issuer, f.typed, sharedCredentialName, 1,
+		func(context.Context) ([]string, error) { return []string{orgNS}, nil }, nil)
 	// The real store on the cluster's ConfigMaps: renewal runs with the
 	// pending record present where it is kept.
 	maps := f.typed.CoreV1().ConfigMaps("agent-manager")
@@ -244,11 +253,30 @@ func TestPendingEvidenceCausesNoIssuance(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, stored.Items, 1)
 	assert.Contains(t, stored.Items[0].Data[sourceevidence.EvidenceKey], "proposed-skills")
+	assert.Zero(t, issuer.tokens, "persisting pending evidence requests no token")
 	require.NoError(t, f.svc.cfg.SharedSkillsSecret.Refresh(ctx))
+	assert.Positive(t, issuer.tokens, "renewal requests a token")
+	for _, scope := range issuer.scopes {
+		assert.Equal(t, []string{"agent-skills"}, scope, "renewal requests the configured scope only")
+	}
 	secret, err := f.typed.CoreV1().Secrets(orgNS).Get(ctx, sharedCredentialName, metav1.GetOptions{})
 	require.NoError(t, err)
 	assert.Equal(t, "agent-skills", secret.Annotations[skills.SharedSecretRepositoriesAnnotation])
 	assert.NotContains(t, secret.Annotations[skills.SharedSecretRepositoriesAnnotation], "proposed")
+}
+
+// recordingTokens is a scoped issuer that records each token request and
+// the repository scope it is asked for at that moment.
+type recordingTokens struct {
+	sharedRequestTokens
+	tokens int
+	scopes [][]string
+}
+
+func (r *recordingTokens) TokenValidFor(ctx context.Context, d time.Duration) (string, time.Time, error) {
+	r.tokens++
+	r.scopes = append(r.scopes, slices.Clone(r.Repositories()))
+	return r.sharedRequestTokens.TokenValidFor(ctx, d)
 }
 
 // A merged update checks every remaining private source, unchanged ones
@@ -388,17 +416,30 @@ func TestPrivateSourceEvidenceFailureIsReported(t *testing.T) {
 }
 
 // pathRefusingPinner refuses every item at path "missing", as skill-manager
-// refuses a path that does not exist at the pin.
-type pathRefusingPinner struct{ SkillPinner }
+// refuses a path that does not exist at the pin or that the caller's grant
+// does not cover, while the repository itself is readable. It records the
+// plugin items it is asked to resolve.
+type pathRefusingPinner struct {
+	SkillPinner
+	plugins *[]skillmanager.Item
+}
 
 func (p pathRefusingPinner) RequireReadable(ctx context.Context, repoURL string) error {
 	return p.SkillPinner.(ReadChecker).RequireReadable(ctx, repoURL)
 }
 
 func (p pathRefusingPinner) Resolve(ctx context.Context, sk, pl []skillmanager.Item) ([]skillmanager.Item, []skillmanager.Item, error) {
+	if p.plugins != nil {
+		*p.plugins = append(*p.plugins, pl...)
+	}
 	for i, it := range sk {
 		if it.Path == "missing" {
 			return nil, nil, &itemError{list: skillmanager.ListSkills, item: i, err: fmt.Errorf("%w: path missing does not exist", skills.ErrUnresolvable)}
+		}
+	}
+	for i, it := range pl {
+		if it.Path == "missing" {
+			return nil, nil, &itemError{list: skillmanager.ListPlugins, item: i, err: fmt.Errorf("%w: path missing does not exist", skills.ErrUnresolvable)}
 		}
 	}
 	return p.SkillPinner.Resolve(ctx, sk, pl)
@@ -416,15 +457,24 @@ func TestPrivateSourceUpdateRefusalMatrix(t *testing.T) {
 		want     error
 		says     string
 	}{
+		// The repository is readable to the person and the runtime App; the
+		// person's pinner refuses the plugin's exact pin and path.
+		"retained plugin override refused at its pin and path": {
+			override: map[string]any{"source": map[string]any{"path": "missing", "git": map[string]any{"url": skillsRepo, "commit": tagHead}}},
+			setup:    func(f *fixture) { f.svc.pinner = pathRefusingPinner{SkillPinner: f.svc.pinner} },
+			want:     ErrInvalid,
+			says:     "plugins[0]",
+		},
+		"retained plugin refused at its pin and path": {
+			plugin: &Plugin{Path: "missing", Git: &GitSkill{URL: skillsRepo, Commit: tagHead}},
+			setup:  func(f *fixture) { f.svc.pinner = pathRefusingPinner{SkillPinner: f.svc.pinner} },
+			want:   ErrInvalid,
+			says:   "plugins[0]",
+		},
 		"retained plugin override without personal read": {
 			override: map[string]any{"source": map[string]any{"git": map[string]any{"url": privateSkillsRepo, "commit": tagHead}}},
 			want:     ErrForbidden,
 			says:     "plugins[0]",
-		},
-		"retained plugin without personal read": {
-			plugin: &Plugin{Git: &GitSkill{URL: privateSkillsRepo, Commit: tagHead}},
-			want:   ErrForbidden,
-			says:   "plugins[0]",
 		},
 		"no update on the release": {
 			skill: Skill{Name: "kept", Git: &GitSkill{URL: skillsRepo, Commit: tagHead}},
@@ -443,7 +493,7 @@ func TestPrivateSourceUpdateRefusalMatrix(t *testing.T) {
 		"retained short commit": {skill: Skill{Name: "kept", Git: &GitSkill{URL: skillsRepo, Commit: "abc123"}}, want: ErrInvalid, says: "skills[0] has no full commit pin"},
 		"retained missing path": {
 			skill: Skill{Name: "kept", Path: "missing", Git: &GitSkill{URL: skillsRepo, Commit: tagHead}},
-			setup: func(f *fixture) { f.svc.pinner = pathRefusingPinner{f.svc.pinner} },
+			setup: func(f *fixture) { f.svc.pinner = pathRefusingPinner{SkillPinner: f.svc.pinner} },
 			want:  ErrInvalid,
 			says:  "path missing does not exist",
 		},
@@ -617,6 +667,89 @@ func TestPrivateSourceCommitPlanRefusalWritesNothing(t *testing.T) {
 				assert.Equal(t, beforeGit, remote.Files(orgRepo, "main"))
 			})
 		}
+	}
+}
+
+// In mode apply the API server's dry run of the release comes before the
+// pending evidence and the shared credential: an admission refusal of the
+// release records no proposal and publishes no credential.
+func TestPrivateSourceReleaseAdmissionRefusalWritesNothing(t *testing.T) {
+	sources := map[string]string{"pending": proposedSource, "configured": skillsRepo}
+	for _, operation := range []string{"create", "update"} {
+		for name, source := range sources {
+			t.Run(operation+"/"+name, func(t *testing.T) {
+				f, remote, ctx, _, store := preflightFixture(t, ModeApply)
+				list := Skills{{Name: "private", Git: &GitSkill{URL: source, Commit: tagHead}}}
+				values := BuildValues(Spec{Name: "existing", ModelConfig: "own", Toolset: []string{"preset:read-only"}}, f.svc.cfg.Compose)
+				if operation == "update" {
+					seedSharedAgent(t, f, remote, ModeApply, values)
+				}
+				verb := operation
+				f.dyn.PrependReactor(verb, "helmreleases", func(a k8stesting.Action) (bool, runtime.Object, error) {
+					var dryRun []string
+					switch a := a.(type) {
+					case k8stesting.CreateActionImpl:
+						dryRun = a.GetCreateOptions().DryRun
+					case k8stesting.UpdateActionImpl:
+						dryRun = a.GetUpdateOptions().DryRun
+					}
+					if len(dryRun) == 0 {
+						return false, nil, nil
+					}
+					return true, nil, apierrors.NewInvalid(hrGVR.GroupVersion().WithKind("HelmRelease").GroupKind(), "existing", nil)
+				})
+				f.dyn.ClearActions()
+				var err error
+				if operation == "create" {
+					_, err = f.svc.Create(ctx, createSpec(ModeApply, list))
+				} else {
+					_, err = f.svc.Update(ctx, Update{Location: In(orgNS), Name: "existing", Skills: &list, WriteOptions: WriteOptions{Mode: ModeApply}})
+				}
+				require.Error(t, err)
+				assert.Contains(t, err.Error(), "dry-run "+operation+" HelmRelease", "refused by the release's dry run")
+				assert.NotErrorIs(t, err, ErrSourcePending)
+				assert.Empty(t, store.records, "no proposal is recorded")
+				_, err = f.typed.CoreV1().Secrets(orgNS).Get(ctx, sharedCredentialName, metav1.GetOptions{})
+				assert.True(t, apierrors.IsNotFound(err), "no credential is published")
+				noPersistentWrites(t, f.dyn.Actions())
+				if operation == "update" {
+					live, err := f.dyn.Resource(hrGVR).Namespace(orgNS).Get(ctx, "existing", metav1.GetOptions{})
+					require.NoError(t, err)
+					assert.Equal(t, values, mustValues(live))
+				}
+			})
+		}
+	}
+}
+
+// The commit's file checks on the head of the agent's open pull request run
+// before the pending evidence and the shared credential: an open update that
+// removed the release's file refuses the write with both left as they were.
+func TestPrivateSourceOpenPullRequestRefusalWritesNothing(t *testing.T) {
+	sources := map[string]string{"pending": proposedSource, "configured": skillsRepo}
+	for name, source := range sources {
+		t.Run(name, func(t *testing.T) {
+			f, remote, ctx, _, store := preflightFixture(t, ModeCommit)
+			seedSharedAgent(t, f, remote, ModeCommit, BuildValues(Spec{Name: "existing", ModelConfig: "own", Toolset: []string{"preset:read-only"}}, f.svc.cfg.Compose))
+			head := commitBranch("update", orgNS, "existing") + HeadSeparator + "earlier"
+			require.NoError(t, remote.CreateBranch(ctx, orgRepo, head, "main"))
+			require.NoError(t, remote.Commit(ctx, orgRepo, head, "earlier", map[string][]byte{orgContent + "/agent-manager/existing.yaml": nil}))
+			_, err := remote.OpenPullRequest(ctx, orgRepo, head, "main", "earlier", "")
+			require.NoError(t, err)
+			beforeGit := remote.Files(orgRepo, "main")
+			beforeHead := remote.Files(orgRepo, head)
+
+			list := Skills{{Name: "private", Git: &GitSkill{URL: source, Commit: tagHead}}}
+			_, err = f.svc.Update(ctx, Update{Location: In(orgNS), Name: "existing", Skills: &list, WriteOptions: WriteOptions{Mode: ModeCommit}})
+			require.Error(t, err)
+			assert.NotErrorIs(t, err, ErrSourcePending)
+			assert.Empty(t, store.records, "no proposal is recorded")
+			_, err = f.typed.CoreV1().Secrets(orgNS).Get(ctx, sharedCredentialName, metav1.GetOptions{})
+			assert.True(t, apierrors.IsNotFound(err), "no credential is published")
+			assert.Len(t, remote.PullRequests(), 1, "no other pull request")
+			assert.Equal(t, beforeGit, remote.Files(orgRepo, "main"))
+			assert.Equal(t, beforeHead, remote.Files(orgRepo, head))
+		})
 	}
 }
 
