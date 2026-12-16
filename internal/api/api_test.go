@@ -86,6 +86,13 @@ func newServiceAllowed(t *testing.T, allowed bool) (*agents.Service, *dynamicfak
 
 func newServiceWithChart(t *testing.T, allowed bool, source agents.ChartSource) (*agents.Service, *dynamicfake.FakeDynamicClient) {
 	t.Helper()
+	return newServiceWithPinner(t, allowed, source, agents.InProcessPinner(pinner{}), agents.Config{DefaultNamespace: "kagent", Version: "test", Tags: tagstest.Rule()})
+}
+
+// newServiceWithPinner is newServiceWithChart pinning sources with p and
+// configured by cfg.
+func newServiceWithPinner(t *testing.T, allowed bool, source agents.ChartSource, p agents.SkillPinner, cfg agents.Config) (*agents.Service, *dynamicfake.FakeDynamicClient) {
+	t.Helper()
 	mc := &unstructured.Unstructured{Object: map[string]any{
 		"apiVersion": "api.kagent.dev/v1alpha3", "kind": "ModelConfig",
 		"metadata": map[string]any{"name": "default-model-config", "namespace": "kagent"},
@@ -108,7 +115,7 @@ func newServiceWithChart(t *testing.T, allowed bool, source agents.ChartSource) 
 		return true, review, nil
 	})
 	client := kube.FromInterfaces(dyn, typed, typed.Discovery())
-	svc := agents.New(kube.NewServiceAccountProvider(client), source, nil, agents.InProcessPinner(pinner{}), agents.Config{DefaultNamespace: "kagent", Version: "test", Tags: tagstest.Rule()}, nil)
+	svc := agents.New(kube.NewServiceAccountProvider(client), source, nil, p, cfg, nil)
 	return svc, dyn
 }
 
@@ -151,6 +158,7 @@ func TestRESTLifecycle(t *testing.T) {
 	mux.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, Prefix+"/openapi.yaml", nil))
 	assert.Equal(t, http.StatusOK, rec.Code)
 	assert.Contains(t, rec.Body.String(), "x-mcp-tool: create_agent")
+	assert.Contains(t, rec.Body.String(), `expectedGeneration: { type: integer, description: "Replaced by etag; this argument will be removed. The generation`)
 
 	readOnly := []string{"preset:read-only"}
 	code, body := do(t, mux, http.MethodPost, Prefix+"/agents", map[string]any{"name": "sre", "modelConfig": "nope", "toolset": readOnly})

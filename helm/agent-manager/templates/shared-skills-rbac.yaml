@@ -1,0 +1,43 @@
+{{- /*
+The shared skills credential (skills.sharedCredential): agent-manager creates
+the Secret skills.sharedCredential.secretName in every organization namespace,
+which agent-platform-operator creates as organizations come, and keeps it
+filled. RBAC cannot narrow a create by name, so the ServiceAccount may create
+Secrets in every namespace and get and update only that name; the Agent
+Platform chart's admission (agent-platform-shared-skills-credential) refuses
+it any other Secret it creates and refuses everyone else a write of that
+Secret in an organization namespace. It reads no other Secret.
+*/}}
+{{- with .Values.skills.sharedCredential.secretName }}
+{{- $sa := include "agent-manager.serviceAccountName" $ }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: {{ include "agent-manager.fullname" $ }}-shared-skills
+  labels:
+    {{- include "agent-manager.labels" $ | nindent 4 }}
+rules:
+  - apiGroups: [""]
+    resources: ["secrets"]
+    verbs: ["create"]
+  - apiGroups: [""]
+    resources: ["secrets"]
+    resourceNames: [{{ . | quote }}]
+    verbs: ["get", "update"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: {{ include "agent-manager.fullname" $ }}-shared-skills
+  labels:
+    {{- include "agent-manager.labels" $ | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: {{ include "agent-manager.fullname" $ }}-shared-skills
+subjects:
+  - kind: ServiceAccount
+    name: {{ $sa }}
+    namespace: {{ $.Release.Namespace }}
+{{- end }}

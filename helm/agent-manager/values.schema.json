@@ -219,7 +219,7 @@
             "properties": {
                 "egress": {
                     "type": "object",
-                    "description": "The origins a coding agent (on a Harness whose runtime is not kagent: claude, codex, byo) reaches, by Harness name: the installation's forge and git hosts. agent-manager writes the list into the Agent's `spec.egress` and refuses any other origin; an agent on a coding Harness without an entry is refused, an empty list reaches none. Origins are `http(s)://host[:port]`, a host may start with `*.`. A toolchain's registries are not listed here: a session reaches the origins its toolchains declare (`toolchains.repository`).",
+                    "description": "The origins a coding agent (on a Harness whose runtime is not kagent: claude, codex, byo) reaches, by Harness name: the installation's forge and git hosts. agent-manager writes the list into the Agent's `spec.egress` and refuses any other origin; an agent on a coding Harness without an entry is refused, an empty list reaches none. Origins are `http(s)://host[:port]`, a host may start with `*.`. A toolchain's registries are not listed here: a session reaches the origins its toolchains declare (`toolchains.repository`). The codex default includes https://files.openai.com, where Codex uploads the files an Apps tool takes as arguments; the host accepts a PUT to any signed URL, from any OpenAI account, so an installation that does not use such tools can set its codex list without it.",
                     "additionalProperties": true,
                     "properties": {
                         "claude": {
@@ -1445,6 +1445,24 @@
                     "description": "GitHub repositories whose SKILL.md files list_skills offers (the same list the portal's create flow reads), each with the head commit an agent pins. Empty turns the skills capability off; skills given by URL are still resolved through the GitHub API. Unused when `skillManager.url` is set. Deprecated: skill-manager's sources replace it.",
                     "items": {
                         "type": "string"
+                    }
+                },
+                "sharedCredential": {
+                    "type": "object",
+                    "description": "Opt-in shared private repositories for all Organization namespaces. Needs github.app.secretName, tenants.enabled and replicaCount=1. The chart uses Recreate and passes its Helm release revision to fence older issuers. A contents:read token and its protected retirement history are kept in the reserved Secret. Additions and renewal preserve overlap tokens; removals retire all unexpired tokens with removed access, retrying after restart. Private sources outside this list are refused before writes; public sources fetch anonymously, using selective extraAgentSpec credential references. Everyone who may write or run a consuming agent can read the shared files. See docs/shared-private-skills.md. get_info reports sharedSkills health.",
+                    "additionalProperties": false,
+                    "properties": {
+                        "repositories": {
+                            "type": "array",
+                            "description": "`https://github.com/<owner>/<repository>` URLs, all of the skills GitHub App installation's account and installed there.",
+                            "items": {
+                                "type": "string"
+                            }
+                        },
+                        "secretName": {
+                            "type": "string",
+                            "description": "The Secret's name; never under the `tenant-credential-` prefix and never the installation's skills credential. Empty: off."
+                        }
                     }
                 }
             }
