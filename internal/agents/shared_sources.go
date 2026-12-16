@@ -2,16 +2,81 @@ package agents
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"slices"
+	"strings"
+	"time"
 
+	authorizationv1 "k8s.io/api/authorization/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+
+	"github.com/giantswarm/agent-manager/internal/skillmanager"
+	"github.com/giantswarm/agent-manager/internal/skills"
+	"github.com/giantswarm/agent-manager/internal/sourceevidence"
 )
+
+// RuntimeSourceChecker checks a source with the runtime installation App, never
+// with a caller's token (skills.RuntimeAccess).
+type RuntimeSourceChecker interface {
+	// RequireRuntimeReadable refuses a source the App cannot read at commit
+	// and path: skills.ErrRuntimeInaccessible.
+	RequireRuntimeReadable(ctx context.Context, repoURL, commit, path string) error
+}
+
+// SourceEvidenceStore keeps the evidence of a successful private source
+// preflight (sourceevidence.ConfigMapStore).
+type SourceEvidenceStore interface {
+	Put(ctx context.Context, e sourceevidence.Evidence) error
+}
+
+// ErrSourcePending marks a source that passed every check but that the
+// runtime credential does not cover yet: it is provisionable, not
+// inaccessible. Nothing is written for it.
+var ErrSourcePending = errors.New("source_pending")
+
+// sourcePreflight is what prepareSharedSources found: every effective git
+// source with its access, and which entries are pending.
+type sourcePreflight struct {
+	operation string
+	name      string
+	sources   []sourceevidence.Source
+	pendingAt []string
+}
+
+// pendingError refuses a proposal with a pending source; nil for none.
+func (p *sourcePreflight) pendingError() error {
+	if p == nil || len(p.pendingAt) == 0 {
+		return nil
+	}
+	return fmt.Errorf("%w: %w: %s passed the access checks, but the runtime skills credential does not cover it yet; nothing was written. The validation is recorded: ask a platform admin to add the repository to the shared skills repositories", ErrConflict, ErrSourcePending, strings.Join(p.pendingAt, ", "))
+}
+
+// privateSource is an effective git source that needs a private grant.
+type privateSource struct {
+	at     string
+	kind   string
+	url    string
+	commit string
+	path   string
+	skills []string
+}
 
 // prepareSharedSources checks the effective template, including retained
 // sources and extraAgentSpec overrides, before any persistent write. The
 // generic chart already supports extraAgentSpec: use it to put credentials
 // only on configured sources, while public sources fetch anonymously.
-func (s *Service) prepareSharedSources(ctx context.Context, st *site, values map[string]any) error {
+//
+// Every effective private source (configured, or unlisted and not anonymously
+// readable) needs the caller's write authority over the agent's release, the
+// caller's own read of the repository at its pin and path, and, with
+// SourceRuntime, the runtime App's read of it. A source removed by the
+// request is no longer effective and is not checked. An unlisted private
+// source that passes every check is pending: the runtime credential covers
+// configured repositories only.
+func (s *Service) prepareSharedSources(ctx context.Context, st *site, values map[string]any, operation, name string) error {
+	st.sources = nil
 	cfg := st.compose
 	if !cfg.SharedSkillsHere || cfg.SharedSkillsSecretName == "" {
 		return nil
@@ -20,10 +85,12 @@ func (s *Service) prepareSharedSources(ctx context.Context, st *site, values map
 	if extra == nil {
 		extra = map[string]any{}
 	}
+	pre := &sourcePreflight{operation: operation, name: name}
+	var private []privateSource
 	public := map[string]bool{}
-	for _, kind := range []string{skillsValuesKey, "plugins"} {
+	for _, kind := range []string{skillsValuesKey, pluginsValuesKey} {
 		list := effectiveArtifactSources(values, extra, kind)
-		for _, entry := range list {
+		for i, entry := range list {
 			item, _ := entry.(map[string]any)
 			source, _ := item["source"].(map[string]any)
 			git, _ := source["git"].(map[string]any)
@@ -35,32 +102,186 @@ func (s *Service) prepareSharedSources(ctx context.Context, st *site, values map
 			if u == "" {
 				return invalidf("%s source %q must be a canonical HTTPS GitHub repository URL while shared credentials are enabled", kind, redactUserinfo(raw))
 			}
-			if slices.Contains(cfg.SharedSkillsSources, u) {
+			at := fmt.Sprintf("%s[%d]", kind, i)
+			path, _ := source["path"].(string)
+			commit, _ := git["commit"].(string)
+			evidence := sourceevidence.Source{Kind: sourceevidence.KindSkill, Repository: u, Path: path, Commit: commit}
+			if kind == pluginsValuesKey {
+				evidence.Kind = sourceevidence.KindPlugin
+			}
+			names, _ := item[skillsValuesKey].([]any)
+			candidate := privateSource{at: at, kind: kind, url: raw, commit: commit, path: path, skills: anyStrings(names)}
+			switch {
+			case slices.Contains(cfg.SharedSkillsSources, u):
 				git["credentialRef"] = map[string]any{"name": cfg.SharedSkillsSecretName, "key": "token"}
-				continue
-			}
-			if !public[u] {
-				if s.cfg.SharedSkillsPublic == nil {
-					return invalidf("%s source %q is outside the configured shared repositories and its public access cannot be checked", kind, redactUserinfo(raw))
-				}
-				if err := s.cfg.SharedSkillsPublic.RequireReadable(ctx, raw); err != nil {
-					return invalidf("%s source %q cannot be fetched anonymously and is outside the configured shared repositories; no agent or credential was written", kind, redactUserinfo(raw))
-				}
+				evidence.CredentialRef, evidence.Access = cfg.SharedSkillsSecretName, sourceevidence.AccessShared
+				private = append(private, candidate)
+			case public[u] || s.anonymouslyReadable(ctx, raw):
 				public[u] = true
+				// An unlisted public repository grants no private authority.
+				delete(git, "credentialRef")
+				evidence.Access = sourceevidence.AccessPublic
+			case s.cfg.SharedSkillsPublic == nil && s.cfg.SourceRuntime == nil:
+				return invalidf("%s source %q is outside the configured shared repositories and its public access cannot be checked", kind, redactUserinfo(raw))
+			case s.cfg.SourceRuntime == nil:
+				return invalidf("%s source %q cannot be fetched anonymously and is outside the configured shared repositories; no agent or credential was written", kind, redactUserinfo(raw))
+			default:
+				delete(git, "credentialRef")
+				evidence.Access = sourceevidence.AccessPending
+				pre.pendingAt = append(pre.pendingAt, at)
+				private = append(private, candidate)
 			}
-			// An unlisted public repository grants no private authority.
-			delete(git, "credentialRef")
+			pre.sources = append(pre.sources, evidence)
 		}
 		if len(list) > 0 {
 			extra[kind] = list
 		}
+	}
+	if err := s.requirePrivateSources(ctx, st, operation, name, private); err != nil {
+		return err
 	}
 	if len(extra) > 0 {
 		values["extraAgentSpec"] = extra
 	}
 	// The chart's global reference would also reach unlisted public sources.
 	delete(values, SkillsGitAuthValuesKey)
+	st.sources = pre
 	return nil
+}
+
+// anonymouslyReadable reports whether SharedSkillsPublic reads raw without a
+// token.
+func (s *Service) anonymouslyReadable(ctx context.Context, raw string) bool {
+	return s.cfg.SharedSkillsPublic != nil && s.cfg.SharedSkillsPublic.RequireReadable(ctx, raw) == nil
+}
+
+func anyStrings(list []any) []string {
+	var out []string
+	for _, v := range list {
+		if s, ok := v.(string); ok {
+			out = append(out, s)
+		}
+	}
+	return out
+}
+
+// requirePrivateSources runs the checks of every private source: the caller's
+// write authority, the caller's read at each pin and path (the pinner, as for
+// a new source), then the runtime App's read. A refusal names the entry and
+// never what GitHub answered the App.
+func (s *Service) requirePrivateSources(ctx context.Context, st *site, operation, name string, private []privateSource) error {
+	if len(private) == 0 {
+		return nil
+	}
+	if err := s.requireOrganizationWrite(ctx, st, operation, name); err != nil {
+		return err
+	}
+	seen := map[string]bool{}
+	var skillItems, pluginItems []skillmanager.Item
+	var skillAt, pluginAt []string
+	for _, p := range private {
+		if err := requireReadableRepo(ctx, s.pinner, seen, p.url, p.at); err != nil {
+			return err
+		}
+		if !skills.CommitPattern.MatchString(p.commit) {
+			return invalidf("%s has no full commit pin", p.at)
+		}
+		it := skillmanager.Item{Git: &skillmanager.Git{URL: p.url, Commit: p.commit}, Path: p.path}
+		if p.kind == pluginsValuesKey {
+			it.Skills = p.skills
+			pluginItems, pluginAt = append(pluginItems, it), append(pluginAt, p.at)
+		} else {
+			skillItems, skillAt = append(skillItems, it), append(skillAt, p.at)
+		}
+	}
+	gotSkills, gotPlugins, err := s.pinner.Resolve(ctx, skillItems, pluginItems)
+	if err != nil {
+		return pinError(err, func(i int) string { return skillAt[i] }, func(i int) string { return pluginAt[i] }, len(skillAt), len(pluginAt))
+	}
+	if len(gotSkills) != len(skillItems) || len(gotPlugins) != len(pluginItems) {
+		return fmt.Errorf("%w: the pinner answered other items than it was asked", skillmanager.ErrUnavailable)
+	}
+	for i, got := range append(slices.Clone(gotSkills), gotPlugins...) {
+		want := append(slices.Clone(skillItems), pluginItems...)[i]
+		if got.Git == nil || !strings.EqualFold(got.Git.Commit, want.Git.Commit) {
+			return invalidf("%s: commit %s could not be confirmed", append(slices.Clone(skillAt), pluginAt...)[i], want.Git.Commit)
+		}
+	}
+	if s.cfg.SourceRuntime == nil {
+		return nil
+	}
+	for _, p := range private {
+		err := s.cfg.SourceRuntime.RequireRuntimeReadable(ctx, p.url, p.commit, p.path)
+		switch {
+		case err == nil:
+		case errors.Is(err, skills.ErrRuntimeInaccessible):
+			return fmt.Errorf("%w: %s: the platform's runtime skills GitHub App cannot read this source at its pin; no agent, commit or credential was written", ErrForbidden, p.at)
+		default:
+			return fmt.Errorf("%s: %w: the runtime skills GitHub App could not be asked", p.at, skillmanager.ErrUnavailable)
+		}
+	}
+	return nil
+}
+
+// requireOrganizationWrite refuses a caller who may not write the agent's
+// release in the Organization's namespace, in both write modes: create on
+// HelmReleases for a new agent, update on the release for an existing one.
+func (s *Service) requireOrganizationWrite(ctx context.Context, st *site, operation, name string) error {
+	if operation == "create" {
+		return s.requireCreate(ctx, st, name)
+	}
+	access := s.createAccess(st.fluxNS)
+	access.Verb, access.Name = verbUpdate, st.releaseName(name)
+	review := &authorizationv1.SelfSubjectAccessReview{Spec: authorizationv1.SelfSubjectAccessReviewSpec{ResourceAttributes: access}}
+	answer, err := st.fluxClient.Typed().AuthorizationV1().SelfSubjectAccessReviews().Create(ctx, review, metav1.CreateOptions{})
+	if err != nil {
+		return wrapKube(err, "review update access to HelmRelease")
+	}
+	if !answer.Status.Allowed {
+		return forbiddenf("private skill sources of %s need update access to HelmRelease %s/%s", st.describe(name), st.fluxNS, st.releaseName(name))
+	}
+	return nil
+}
+
+// recordSourceEvidence stores the evidence of the request's preflight once
+// every other check passed, and refuses a proposal with a pending source. A
+// dry run stores nothing. Evidence never adds runtime scope.
+func (s *Service) recordSourceEvidence(ctx context.Context, st *site, mode string, dryRun bool) error {
+	pre := st.sources
+	if pre == nil {
+		return nil
+	}
+	if s.cfg.SourceEvidence != nil && !dryRun {
+		org, err := s.organizationOf(ctx, st)
+		if err != nil {
+			return err
+		}
+		e := sourceevidence.New(org, sourceevidence.Agent{Namespace: st.ns(), Name: pre.name}, pre.operation, mode, RequestedBy(ctx), pre.sources, time.Now())
+		if err := s.cfg.SourceEvidence.Put(ctx, e); err != nil {
+			return err
+		}
+	}
+	return pre.pendingError()
+}
+
+// organizationOf is the Organization of the site's namespace.
+func (s *Service) organizationOf(ctx context.Context, st *site) (sourceevidence.Organization, error) {
+	if s.cfg.OrganizationIdentity != nil {
+		org, err := s.cfg.OrganizationIdentity(ctx, st.ns())
+		if err != nil {
+			return sourceevidence.Organization{}, fmt.Errorf("%w: the organization of %s could not be read: %v", ErrUnsupported, st.ns(), err)
+		}
+		return org, nil
+	}
+	org := sourceevidence.Organization{Namespace: st.ns()}
+	if s.cfg.Tenants != nil {
+		owners, err := s.cfg.Tenants.Owners(ctx)
+		if err != nil {
+			return sourceevidence.Organization{}, fmt.Errorf("%w: the organization of %s could not be read: %v", ErrUnsupported, st.ns(), err)
+		}
+		org.Name = owners[st.ns()]
+	}
+	return org, nil
 }
 
 func effectiveArtifactSources(values, extra map[string]any, kind string) []any {
@@ -99,7 +320,7 @@ func (s *Service) refreshSharedOverrides(ctx context.Context, st *site, values m
 	}
 	extra, _ := values["extraAgentSpec"].(map[string]any)
 	skillList, hasSkills := extra[skillsValuesKey].([]any)
-	pluginList, hasPlugins := extra["plugins"].([]any)
+	pluginList, hasPlugins := extra[pluginsValuesKey].([]any)
 	hasSkills = hasSkills && upd.Skills == nil
 	hasPlugins = hasPlugins && upd.Plugins == nil
 	template := map[string]any{}
@@ -107,7 +328,7 @@ func (s *Service) refreshSharedOverrides(ctx context.Context, st *site, values m
 		template[skillsValuesKey] = skillList
 	}
 	if hasPlugins {
-		template["plugins"] = pluginList
+		template[pluginsValuesKey] = pluginList
 	}
 	// These are the same source shapes read from a rendered Agent. Reuse
 	// those readers and the existing pinning path; leave non-git sources and
@@ -124,9 +345,9 @@ func (s *Service) refreshSharedOverrides(ctx context.Context, st *site, values m
 		pins[skillsValuesKey] = append(pins[skillsValuesKey], item.Git.Commit)
 	}
 	for _, item := range pinnedPlugins {
-		pins["plugins"] = append(pins["plugins"], item.Git.Commit)
+		pins[pluginsValuesKey] = append(pins[pluginsValuesKey], item.Git.Commit)
 	}
-	for _, kind := range []string{skillsValuesKey, "plugins"} {
+	for _, kind := range []string{skillsValuesKey, pluginsValuesKey} {
 		list, _ := template[kind].([]any)
 		index := 0
 		for _, entry := range list {
@@ -146,7 +367,7 @@ func (s *Service) requireSharedCredential(ctx context.Context, st *site, values 
 		return nil
 	}
 	extra, _ := values["extraAgentSpec"].(map[string]any)
-	for _, kind := range []string{skillsValuesKey, "plugins"} {
+	for _, kind := range []string{skillsValuesKey, pluginsValuesKey} {
 		for _, entry := range effectiveArtifactSources(values, extra, kind) {
 			item, _ := entry.(map[string]any)
 			name, _, _ := unstructured.NestedString(item, "source", "git", "credentialRef", "name")

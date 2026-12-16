@@ -1,0 +1,182 @@
+package sourceevidence
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"log/slog"
+	"time"
+
+	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/labels"
+	typedcorev1 "k8s.io/client-go/kubernetes/typed/core/v1"
+	"k8s.io/client-go/util/retry"
+)
+
+// Labels and data keys of an evidence ConfigMap.
+const (
+	LabelManagedBy      = "app.kubernetes.io/managed-by"
+	LabelEvidence       = "evidence.agent-manager.giantswarm.io/sources"
+	LabelAgentNamespace = "evidence.agent-manager.giantswarm.io/agent-namespace"
+	EvidenceKey         = "evidence.json"
+	AdmissionKey        = "admission.json"
+	namePrefix          = "source-evidence-"
+)
+
+// ConfigMapStore keeps one evidence record per intended agent in a ConfigMap
+// of the protected grants namespace.
+type ConfigMapStore struct {
+	maps typedcorev1.ConfigMapInterface
+}
+
+// NewConfigMapStore is the store over the ConfigMaps of one namespace.
+func NewConfigMapStore(maps typedcorev1.ConfigMapInterface) *ConfigMapStore {
+	return &ConfigMapStore{maps: maps}
+}
+
+// Name is the ConfigMap holding an agent's evidence. The agent may not exist
+// yet, so it is named by its namespace and name rather than a UID.
+func Name(agent Agent) string {
+	sum := sha256.Sum256([]byte(agent.Key()))
+	return namePrefix + hex.EncodeToString(sum[:])[:40]
+}
+
+func labelValue(v string) string {
+	if len(v) <= 63 {
+		return v
+	}
+	sum := sha256.Sum256([]byte(v))
+	return "h-" + hex.EncodeToString(sum[:])[:40]
+}
+
+// Put stores e and its admission projection, replacing (superseding) any
+// earlier proposal of the same agent.
+func (s *ConfigMapStore) Put(ctx context.Context, e Evidence) error {
+	if len(e.Sources) > maxSources {
+		return fmt.Errorf("source evidence of %s has more than %d sources", e.Agent.Key(), maxSources)
+	}
+	data, err := json.Marshal(e)
+	if err != nil {
+		return fmt.Errorf("encode source evidence: %w", err)
+	}
+	projection, err := json.Marshal(Projection(e))
+	if err != nil {
+		return fmt.Errorf("encode source admission: %w", err)
+	}
+	if len(data)+len(projection) > maxRecordBytes {
+		return fmt.Errorf("source evidence of %s exceeds %d bytes", e.Agent.Key(), maxRecordBytes)
+	}
+	cm := &corev1.ConfigMap{
+		ObjectMeta: metav1.ObjectMeta{Name: Name(e.Agent), Labels: map[string]string{
+			LabelManagedBy:      "agent-manager",
+			LabelEvidence:       "v1",
+			LabelAgentNamespace: labelValue(e.Agent.Namespace),
+		}},
+		Data: map[string]string{EvidenceKey: string(data), AdmissionKey: string(projection)},
+	}
+	return retry.RetryOnConflict(retry.DefaultRetry, func() error {
+		current, err := s.maps.Get(ctx, cm.Name, metav1.GetOptions{})
+		switch {
+		case apierrors.IsNotFound(err):
+			_, err = s.maps.Create(ctx, cm, metav1.CreateOptions{})
+		case err == nil:
+			cm.ResourceVersion = current.ResourceVersion
+			_, err = s.maps.Update(ctx, cm, metav1.UpdateOptions{})
+		}
+		if err != nil {
+			return fmt.Errorf("write source evidence of %s: %w", e.Agent.Key(), err)
+		}
+		return nil
+	})
+}
+
+// Get reads an agent's evidence; ok is false when there is none, or when the
+// stored record fails its checks (it then holds nothing).
+func (s *ConfigMapStore) Get(ctx context.Context, agent Agent) (Evidence, bool, error) {
+	cm, err := s.maps.Get(ctx, Name(agent), metav1.GetOptions{})
+	if apierrors.IsNotFound(err) {
+		return Evidence{}, false, nil
+	}
+	if err != nil {
+		return Evidence{}, false, fmt.Errorf("read source evidence of %s: %w", agent.Key(), err)
+	}
+	e, err := decode(cm)
+	if err != nil || e.Agent != agent {
+		return Evidence{}, false, nil
+	}
+	return e, true, nil
+}
+
+// decode reads a record and checks its version, its name and its digest.
+func decode(cm *corev1.ConfigMap) (Evidence, error) {
+	var e Evidence
+	if err := json.Unmarshal([]byte(cm.Data[EvidenceKey]), &e); err != nil {
+		return Evidence{}, fmt.Errorf("source evidence %s is unreadable: %w", cm.Name, err)
+	}
+	switch {
+	case e.APIVersion != APIVersion || e.Kind != Kind:
+		return Evidence{}, fmt.Errorf("source evidence %s is %s %s", cm.Name, e.APIVersion, e.Kind)
+	case cm.Name != Name(e.Agent) || cm.Labels[LabelEvidence] != "v1" || cm.Labels[LabelAgentNamespace] != labelValue(e.Agent.Namespace):
+		return Evidence{}, fmt.Errorf("source evidence %s does not name agent %s", cm.Name, e.Agent.Key())
+	case e.Digest != digest(e):
+		return Evidence{}, fmt.Errorf("source evidence %s does not match its digest", cm.Name)
+	}
+	return e, nil
+}
+
+// Cleanup bounds: each pass deletes at most CleanupLimit records, one pass
+// every CleanupInterval.
+const (
+	CleanupLimit    = 100
+	CleanupInterval = 10 * time.Minute
+)
+
+// Run removes expired and unreadable records until ctx ends.
+func (s *ConfigMapStore) Run(ctx context.Context, log *slog.Logger) {
+	for {
+		if _, err := s.Cleanup(ctx, time.Now(), CleanupLimit); err != nil && ctx.Err() == nil && log != nil {
+			log.Warn("source evidence cleanup failed", "error", err)
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(CleanupInterval):
+		}
+	}
+}
+
+// Cleanup deletes at most limit records that are expired at now or fail their
+// checks: abandoned, expired and unreadable proposals. It answers how many it
+// deleted.
+func (s *ConfigMapStore) Cleanup(ctx context.Context, now time.Time, limit int) (int, error) {
+	sel := labels.Set{LabelEvidence: "v1"}.AsSelector().String()
+	list, err := s.maps.List(ctx, metav1.ListOptions{LabelSelector: sel})
+	if err != nil {
+		return 0, fmt.Errorf("list source evidence: %w", err)
+	}
+	deleted := 0
+	for i := range list.Items {
+		if deleted >= limit {
+			break
+		}
+		cm := &list.Items[i]
+		if e, err := decode(cm); err == nil && !e.Expired(now) {
+			continue
+		}
+		version := cm.ResourceVersion
+		err := s.maps.Delete(ctx, cm.Name, metav1.DeleteOptions{Preconditions: &metav1.Preconditions{ResourceVersion: &version}})
+		switch {
+		case err == nil:
+			deleted++
+		case apierrors.IsNotFound(err), apierrors.IsConflict(err):
+			// Gone, or superseded by a newer proposal since the list.
+		default:
+			return deleted, fmt.Errorf("delete source evidence %s: %w", cm.Name, err)
+		}
+	}
+	return deleted, nil
+}

@@ -32,6 +32,47 @@ still applies. `valuesFrom` cannot hide sources from this check. Private sources
 get the reserved reference through the chart's existing `extraAgentSpec` field;
 unlisted public sources receive no reference and do not widen token scope.
 
+## Private source preflight and evidence
+
+With the shared credential enabled, create and update (apply and commit mode,
+`validate_agent` included) check every effective private source: configured
+ones, and unlisted ones that cannot be read anonymously. Unchanged entries of a
+merged update are checked again; a source the request removes is not, so
+removal and `delete_agent` need no read of it. Each private source needs:
+
+- write authority in the Organization: create on HelmReleases for a new agent,
+  update on the agent's release otherwise;
+- the person's read of the repository at its pin and path, through
+  skill-manager (or the in-process pinner);
+- the runtime skills GitHub App's read of the commit and path, with the App's
+  own token. Its refusal names the entry only, never GitHub's answer, and
+  never falls back to the person's token.
+
+Public sources need none of these. Any refusal leaves the agent, Git, the
+evidence and the Secret unchanged. An unlisted private source that passes every
+check is **pending**: the request is refused with `source_pending` (a conflict)
+and writes nothing, because the runtime credential covers configured
+repositories only.
+
+After a successful preflight, and for a pending one, agent-manager stores
+evidence in a ConfigMap `source-evidence-<hash>` of the protected grants
+namespace (`--approval-grants-namespace`), with its ServiceAccount. Key
+`evidence.json` is a versioned `SourceEvidence` document bound by digest to the
+Organization (name, UID, namespace), the intended agent, the operation, write
+mode, writer, validation time and every source (canonical repository, path,
+commit, credential reference, access). Key `admission.json` is the
+`SourceAdmission` projection: only the repositories the agent may reference
+the shared credential for. Pending and public sources are never in it. Both
+contracts are fixed by `internal/sourceevidence/testdata/`. A newer proposal
+of the same agent replaces the older one; proposals expire after an hour, and
+a bounded cleanup (100 records every ten minutes) removes expired and
+unreadable records. Dry runs store nothing.
+
+Evidence never changes what the issuer mints: its scope is the configured
+repository list alone. Activation of a proposal (binding the live UID,
+generation and applied revision) is separate work, and self-service stays
+disabled until then.
+
 The reserved Secret uses key `token` and the existing Basic-auth encoding.
 `history.json` is private Secret data used only by the issuer. Admission permits
 only key `token` for an approved artifact URL and denies other consumers,

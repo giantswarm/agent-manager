@@ -157,7 +157,10 @@ const TenantCredentialPrefix = "tenant-credential-" // #nosec G101 -- a Secret n
 // out to every git skill and git plugin: {name: <Secret>}.
 const SkillsGitAuthValuesKey = "skillsGitAuthSecretRef"
 
-const skillsValuesKey = "skills"
+const (
+	skillsValuesKey  = "skills"
+	pluginsValuesKey = "plugins"
+)
 
 // IsInstallationSkillsGitAuth reports whether name is the installation's
 // skills credential, under its current or a previous name.

@@ -54,7 +54,7 @@ func noPersistentWrites(t *testing.T, actions []ktesting.Action) {
 	for _, a := range actions {
 		switch a.GetVerb() {
 		case "create", "update", "patch", "delete":
-			if a.GetResource().Resource == "selfsubjectaccessreviews" {
+			if r := a.GetResource().Resource; r == "selfsubjectaccessreviews" || r == "selfsubjectreviews" {
 				continue
 			}
 			if create, ok := a.(interface{ GetCreateOptions() metav1.CreateOptions }); ok && len(create.GetCreateOptions().DryRun) > 0 {

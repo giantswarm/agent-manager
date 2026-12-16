@@ -40,6 +40,7 @@ import (
 	"github.com/giantswarm/agent-manager/internal/server"
 	"github.com/giantswarm/agent-manager/internal/skillmanager"
 	"github.com/giantswarm/agent-manager/internal/skills"
+	"github.com/giantswarm/agent-manager/internal/sourceevidence"
 	"github.com/giantswarm/agent-manager/internal/toolchainmanager"
 	"github.com/giantswarm/agent-manager/internal/workspaces"
 )
@@ -581,8 +582,21 @@ func runServe(ctx context.Context, o *serveOptions) error {
 	}
 
 	var sharedSecret *skills.SharedSecret
+	// With the shared credential, every private source is checked with the
+	// runtime App too, and a successful preflight's evidence is kept beside
+	// the approval grants. Neither widens the credential's scope.
+	var (
+		sourceRuntime  agents.RuntimeSourceChecker
+		sourceEvidence *sourceevidence.ConfigMapStore
+		orgIdentity    func(context.Context, string) (sourceevidence.Organization, error)
+	)
 	if sharedTokens != nil {
 		sharedSecret = skills.NewSharedSecret(sharedTokens, clients.Typed(), o.sharedSkillsSecret, o.sharedSkillsRevision, orgNamespaces.Names, log)
+		sourceRuntime = skills.NewRuntimeAccess(o.skillsGitHubAPI, app, nil)
+		orgIdentity = organizationIdentity(orgNamespaces)
+		if o.approvalGrantsNamespace != "" {
+			sourceEvidence = sourceevidence.NewConfigMapStore(clients.Typed().CoreV1().ConfigMaps(o.approvalGrantsNamespace))
+		}
 	}
 	svc := agents.New(provider, resolver, discoverer, pinner, agents.Config{
 		Tags:              tagRule,
@@ -606,29 +620,32 @@ func runServe(ctx context.Context, o *serveOptions) error {
 			SharedSkillsSecretName:           o.sharedSkillsSecret,
 			SharedSkillsSources:              sharedSources,
 		},
-		SkillsBootSecret:   bootSecret,
-		SharedSkillsSecret: sharedSecret,
-		SharedSkillsPublic: skills.NewResolver(o.skillsGitHubAPI, skills.StaticToken(""), nil, nil),
-		KagentAPIVersion:   kagentVersion,
-		Version:            build.Version,
-		GitHub:             gitHubRemote(resolveGitHub != nil, o.githubAPIURL),
-		GitHubUser:         resolveGitHub,
-		Sessions:           sessions,
-		Bindings:           bindings,
-		Workspaces:         workspaceManager,
-		ToolchainCatalog:   toolchainCatalog,
-		ToolsetBound:       o.musterActorBearer,
-		HarnessEgress:      harnessEgress,
-		Toolchains:         toolchains,
-		Tenants:            tenantSetOrNil(orgNamespaces),
-		SkillManager:       skillManager,
-		Installation:       o.installation,
-		Approvals:          approvals,
-		Grants:             grants,
-		ApprovalReader:     approvalReader,
-		PlatformAgents:     platformAgents,
-		PlatformReleases:   platformReleases,
-		ReleaseNamespaces:  splitList(o.approvalReleaseNamespaces),
+		SkillsBootSecret:     bootSecret,
+		SharedSkillsSecret:   sharedSecret,
+		SharedSkillsPublic:   skills.NewResolver(o.skillsGitHubAPI, skills.StaticToken(""), nil, nil),
+		SourceRuntime:        sourceRuntime,
+		SourceEvidence:       sourceEvidenceOrNil(sourceEvidence),
+		OrganizationIdentity: orgIdentity,
+		KagentAPIVersion:     kagentVersion,
+		Version:              build.Version,
+		GitHub:               gitHubRemote(resolveGitHub != nil, o.githubAPIURL),
+		GitHubUser:           resolveGitHub,
+		Sessions:             sessions,
+		Bindings:             bindings,
+		Workspaces:           workspaceManager,
+		ToolchainCatalog:     toolchainCatalog,
+		ToolsetBound:         o.musterActorBearer,
+		HarnessEgress:        harnessEgress,
+		Toolchains:           toolchains,
+		Tenants:              tenantSetOrNil(orgNamespaces),
+		SkillManager:         skillManager,
+		Installation:         o.installation,
+		Approvals:            approvals,
+		Grants:               grants,
+		ApprovalReader:       approvalReader,
+		PlatformAgents:       platformAgents,
+		PlatformReleases:     platformReleases,
+		ReleaseNamespaces:    splitList(o.approvalReleaseNamespaces),
 		// Every listing reports the default agent: read it once per
 		// caller and quarter minute, not per call.
 		DefaultAgentTTL: 15 * time.Second,
@@ -688,6 +705,9 @@ func runServe(ctx context.Context, o *serveOptions) error {
 	}
 	if sharedSecret != nil {
 		go sharedSecret.Run(ctx)
+	}
+	if sourceEvidence != nil {
+		go sourceEvidence.Run(ctx, log)
 	}
 	if o.defaultModelAgent != "" {
 		go agents.NewDefaultModelFollower(clients.Dynamic(), kagentVersion, o.kagentNamespace, o.defaultModelAgent, log).Run(ctx)
@@ -770,6 +790,40 @@ func tenantSetOrNil(r *organizations.Namespaces) agents.TenantSet {
 		return nil
 	}
 	return r
+}
+
+// sourceEvidenceOrNil keeps a nil store a nil interface.
+func sourceEvidenceOrNil(s *sourceevidence.ConfigMapStore) agents.SourceEvidenceStore {
+	if s == nil {
+		return nil
+	}
+	return s
+}
+
+// organizationIdentity names the Organization of an organization namespace,
+// by its owner label, and its UID, read with the ServiceAccount.
+func organizationIdentity(r *organizations.Namespaces) func(context.Context, string) (sourceevidence.Organization, error) {
+	if r == nil {
+		return nil
+	}
+	return func(ctx context.Context, ns string) (sourceevidence.Organization, error) {
+		owners, err := r.Owners(ctx)
+		if err != nil {
+			return sourceevidence.Organization{}, err
+		}
+		name := owners[ns]
+		if name == "" {
+			return sourceevidence.Organization{}, fmt.Errorf("namespace %s names no organization", ns)
+		}
+		org, ok, err := r.Organization(ctx, name)
+		if err != nil {
+			return sourceevidence.Organization{}, err
+		}
+		if !ok {
+			return sourceevidence.Organization{}, fmt.Errorf("organization %s does not exist", name)
+		}
+		return sourceevidence.Organization{Name: name, UID: string(org.UID), Namespace: ns}, nil
+	}
 }
 
 // organizationContentOrNil is the content path finder of the organization

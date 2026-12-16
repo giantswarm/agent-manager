@@ -26,6 +26,7 @@ import (
 	"github.com/giantswarm/agent-manager/internal/chart"
 	"github.com/giantswarm/agent-manager/internal/kube"
 	"github.com/giantswarm/agent-manager/internal/skills"
+	"github.com/giantswarm/agent-manager/internal/sourceevidence"
 	"github.com/giantswarm/agent-manager/internal/tags"
 )
 
@@ -66,6 +67,16 @@ type Config struct {
 	// SharedSkillsPublic checks unlisted repositories anonymously. It cannot
 	// grant private access or widen the configured runtime App scope.
 	SharedSkillsPublic ReadChecker
+	// SourceRuntime checks every private source with the runtime
+	// installation App. Nil: configured sources are not checked with it, and
+	// an unlisted private source is refused as before rather than pending.
+	SourceRuntime RuntimeSourceChecker
+	// SourceEvidence keeps the evidence of each successful private source
+	// preflight; nil: none is kept.
+	SourceEvidence SourceEvidenceStore
+	// OrganizationIdentity names the Organization (name and UID) of an
+	// organization namespace for the evidence. Nil: Tenants' owner name only.
+	OrganizationIdentity func(ctx context.Context, ns string) (sourceevidence.Organization, error)
 	// Sessions is the kagent controller the session operations call through
 	// agentgateway as the caller. Nil: they are refused as unsupported.
 	Sessions SessionClient
@@ -1332,7 +1343,7 @@ func (s *Service) ValidateCreateWithApproval(ctx context.Context, spec Spec, app
 		spec.Skills, spec.Plugins = sk, pl
 	}
 	values := BuildValues(spec, st.compose)
-	if err := s.prepareSharedSources(ctx, st, values); err != nil {
+	if err := s.prepareSharedSources(ctx, st, values, "create", spec.Name); err != nil {
 		res.addError(err)
 	}
 	takes, version := s.sourceTakesTools(ctx, st)
@@ -1368,6 +1379,9 @@ func (s *Service) ValidateCreateWithApproval(ctx context.Context, spec Spec, app
 	res.Errors = append(res.Errors, check.violations...)
 	res.Notes = append(res.Notes, check.notes...)
 	res.SchemaVersion, res.SchemaSource = check.schema.Version, check.schema.Source
+	if err := st.sources.pendingError(); err != nil {
+		res.addError(err)
+	}
 	res.Manifests = st.manifests(spec.Name, values)
 	if approval != nil && len(res.Errors) == 0 {
 		err := s.validateApprovalForProposedAgent(ctx, st, spec, *approval, values, mode)
@@ -1652,6 +1666,9 @@ func (s *Service) validateUpdate(ctx context.Context, upd Update, approval *Appr
 	res.Errors = append(res.Errors, check.violations...)
 	res.Notes = append(res.Notes, check.notes...)
 	res.SchemaVersion, res.SchemaSource = check.schema.Version, check.schema.Source
+	if err := st.sources.pendingError(); err != nil {
+		res.addError(err)
+	}
 	res.Manifests = st.manifests(upd.Name, values)
 	res.Valid = len(res.Errors) == 0
 	if res.Valid {
@@ -1749,7 +1766,7 @@ func (s *Service) Create(ctx context.Context, spec Spec) (*CreateResult, error) 
 		return nil, err
 	}
 	values := BuildValues(spec, st.compose)
-	if err := s.prepareSharedSources(ctx, st, values); err != nil {
+	if err := s.prepareSharedSources(ctx, st, values, "create", spec.Name); err != nil {
 		return nil, err
 	}
 	takes, version := s.sourceTakesTools(ctx, st)
@@ -1779,6 +1796,9 @@ func (s *Service) Create(ctx context.Context, spec Spec) (*CreateResult, error) 
 		return nil, err
 	}
 
+	if err := s.recordSourceEvidence(ctx, st, mode, spec.DryRun); err != nil {
+		return nil, err
+	}
 	res := &CreateResult{RequestedBy: RequestedBy(ctx), ModelConfig: mc.Name, ModelConfigFromDefault: fromDefault, WriteOutcome: WriteOutcome{Mode: mode, DryRun: spec.DryRun}}
 	if err := s.requireSharedCredential(ctx, st, values, spec.DryRun); err != nil {
 		return nil, err
@@ -2091,7 +2111,7 @@ func (s *Service) mergedValues(ctx context.Context, st *site, upd Update, hr *un
 		if refs, _, _ := unstructured.NestedSlice(hr.Object, "spec", "valuesFrom"); len(refs) > 0 {
 			return after, before, invalidf("shared skill sources cannot be checked under valuesFrom; put the effective sources in the agent values")
 		}
-		if err := s.prepareSharedSources(ctx, st, after); err != nil {
+		if err := s.prepareSharedSources(ctx, st, after, "update", upd.Name); err != nil {
 			return after, before, err
 		}
 	}
@@ -2258,6 +2278,9 @@ func (s *Service) update(ctx context.Context, st *site, upd Update) (*UpdateResu
 	changed := changedPaths("", before, after)
 	if changed == nil {
 		changed = []string{}
+	}
+	if err := s.recordSourceEvidence(ctx, st, upd.Mode, upd.DryRun); err != nil {
+		return nil, err
 	}
 	res := &UpdateResult{Before: before, After: after, Changed: changed, RequestedBy: RequestedBy(ctx), WriteOutcome: WriteOutcome{Mode: upd.Mode, DryRun: upd.DryRun}}
 	if err := s.requireSharedCredential(ctx, st, after, upd.DryRun); err != nil {

@@ -1,0 +1,167 @@
+package sourceevidence
+
+import (
+	"encoding/json"
+	"flag"
+	"os"
+	"path/filepath"
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	kubefake "k8s.io/client-go/kubernetes/fake"
+)
+
+const (
+	commitA = "1111111111111111111111111111111111111111"
+	commitB = "2222222222222222222222222222222222222222"
+	grants  = "agent-manager"
+)
+
+var update = flag.Bool("update", false, "rewrite the testdata fixtures")
+
+var validatedAt = time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)
+
+func fixtureEvidence() Evidence {
+	return New(
+		Organization{Name: "pay", UID: "6f0c1d2e-0000-4000-8000-000000000001", Namespace: "org-pay"},
+		Agent{Namespace: "org-pay", Name: "sre"}, "create", "apply", "jane@example.com",
+		[]Source{
+			{Kind: KindPlugin, Repository: "https://github.com/example/shared-skills", Path: "bundles/sre", Commit: commitB, CredentialRef: "agent-platform-shared-skills-token", Access: AccessShared},
+			{Kind: KindSkill, Repository: "https://github.com/Example/Shared-Skills.git", Path: "runbooks", Commit: commitA, CredentialRef: "agent-platform-shared-skills-token", Access: AccessShared},
+			{Kind: KindSkill, Repository: "https://github.com/example/public-skills", Commit: commitA, Access: AccessPublic},
+			{Kind: KindSkill, Repository: "https://github.com/example/proposed-skills", Commit: commitA, Access: AccessPending},
+		}, validatedAt)
+}
+
+// The fixtures are the published contract: the platform's admission policy
+// consumes admission.json, and evidence.json is the stored schema.
+func TestFixturesAreTheEvidenceAndAdmissionContract(t *testing.T) {
+	e := fixtureEvidence()
+	for file, value := range map[string]any{"evidence.json": e, "admission-projection.json": Projection(e)} {
+		t.Run(file, func(t *testing.T) {
+			got, err := json.MarshalIndent(value, "", "  ")
+			require.NoError(t, err)
+			if *update {
+				require.NoError(t, os.WriteFile(filepath.Join("testdata", file), append(got, '\n'), 0o600))
+			}
+			want, err := os.ReadFile(filepath.Join("testdata", file)) //nolint:gosec // fixed fixture names
+			require.NoError(t, err)
+			assert.JSONEq(t, string(want), string(got))
+		})
+	}
+}
+
+func TestProjectionListsOnlySourcesWithTheConfiguredCredential(t *testing.T) {
+	p := Projection(fixtureEvidence())
+	assert.Equal(t, []AdmissionSource{{Repository: "https://github.com/example/shared-skills", CredentialRef: "agent-platform-shared-skills-token"}}, p.Sources)
+	assert.True(t, fixtureEvidence().Pending())
+	data, err := json.Marshal(p)
+	require.NoError(t, err)
+	assert.NotContains(t, string(data), "proposed-skills", "a pending source adds no admission scope")
+	assert.NotContains(t, string(data), "public-skills", "a public source needs no credential")
+}
+
+func TestDigestBindsTheFullProposedConfiguration(t *testing.T) {
+	base := fixtureEvidence()
+	changes := map[string]func(*Evidence){
+		"organization uid": func(e *Evidence) { e.Organization.UID = "other" },
+		"agent":            func(e *Evidence) { e.Agent.Name = "other" },
+		"operation":        func(e *Evidence) { e.Operation = "update" },
+		"mode":             func(e *Evidence) { e.Mode = "commit" },
+		"writer":           func(e *Evidence) { e.Writer = "mallory@example.com" },
+		"commit":           func(e *Evidence) { e.Sources[0].Commit = commitA },
+		"path":             func(e *Evidence) { e.Sources[0].Path = "other" },
+		"credential":       func(e *Evidence) { e.Sources[0].CredentialRef = "other" },
+		"repository":       func(e *Evidence) { e.Sources[0].Repository = "https://github.com/example/other" },
+	}
+	for name, change := range changes {
+		t.Run(name, func(t *testing.T) {
+			e := fixtureEvidence()
+			e.Sources = append([]Source(nil), base.Sources...)
+			change(&e)
+			assert.NotEqual(t, base.Digest, digest(e))
+		})
+	}
+}
+
+func TestStoreRefusesATamperedRecordAndSupersedesProposals(t *testing.T) {
+	ctx := t.Context()
+	maps := kubefake.NewClientset().CoreV1().ConfigMaps(grants)
+	store := NewConfigMapStore(maps)
+	e := fixtureEvidence()
+	require.NoError(t, store.Put(ctx, e))
+	got, ok, err := store.Get(ctx, e.Agent)
+	require.NoError(t, err)
+	require.True(t, ok)
+	assert.Equal(t, e, got)
+
+	cm, err := maps.Get(ctx, Name(e.Agent), metav1.GetOptions{})
+	require.NoError(t, err)
+	var admission Admission
+	require.NoError(t, json.Unmarshal([]byte(cm.Data[AdmissionKey]), &admission))
+	assert.Equal(t, Projection(e), admission)
+	assert.NotContains(t, cm.Data[EvidenceKey], "x-access-token", "evidence holds no secret")
+
+	// A newer proposal of the same agent replaces the earlier one.
+	newer := New(e.Organization, e.Agent, "update", "commit", e.Writer, e.Sources[:1], validatedAt.Add(time.Minute))
+	require.NoError(t, store.Put(ctx, newer))
+	got, ok, err = store.Get(ctx, e.Agent)
+	require.NoError(t, err)
+	require.True(t, ok)
+	assert.Equal(t, newer, got)
+	list, err := maps.List(ctx, metav1.ListOptions{})
+	require.NoError(t, err)
+	assert.Len(t, list.Items, 1)
+
+	// A record whose sources were edited past its digest holds nothing.
+	cm, err = maps.Get(ctx, Name(e.Agent), metav1.GetOptions{})
+	require.NoError(t, err)
+	var doc Evidence
+	require.NoError(t, json.Unmarshal([]byte(cm.Data[EvidenceKey]), &doc))
+	doc.Sources[0].Repository = "https://github.com/example/injected"
+	data, err := json.Marshal(doc)
+	require.NoError(t, err)
+	cm.Data[EvidenceKey] = string(data)
+	_, err = maps.Update(ctx, cm, metav1.UpdateOptions{})
+	require.NoError(t, err)
+	_, ok, err = store.Get(ctx, e.Agent)
+	require.NoError(t, err)
+	assert.False(t, ok)
+}
+
+func TestCleanupRemovesExpiredAndUnreadableProposalsWithinItsBound(t *testing.T) {
+	ctx := t.Context()
+	client := kubefake.NewClientset()
+	maps := client.CoreV1().ConfigMaps(grants)
+	store := NewConfigMapStore(maps)
+	for _, name := range []string{"a", "b", "c"} {
+		e := New(Organization{Name: "pay", Namespace: "org-pay"}, Agent{Namespace: "org-pay", Name: name}, "create", "apply", "jane@example.com", nil, validatedAt)
+		require.NoError(t, store.Put(ctx, e))
+	}
+	fresh := New(Organization{Name: "pay", Namespace: "org-pay"}, Agent{Namespace: "org-pay", Name: "fresh"}, "create", "apply", "jane@example.com", nil, validatedAt.Add(ProposalTTL))
+	require.NoError(t, store.Put(ctx, fresh))
+	_, err := maps.Create(ctx, &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: "source-evidence-garbage", Labels: map[string]string{LabelEvidence: "v1"}}, Data: map[string]string{EvidenceKey: "{"}}, metav1.CreateOptions{})
+	require.NoError(t, err)
+	_, err = maps.Create(ctx, &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: "unrelated"}}, metav1.CreateOptions{})
+	require.NoError(t, err)
+
+	now := validatedAt.Add(ProposalTTL + time.Second)
+	deleted, err := store.Cleanup(ctx, now, 2)
+	require.NoError(t, err)
+	assert.Equal(t, 2, deleted, "one pass deletes at most its limit")
+	deleted, err = store.Cleanup(ctx, now, 10)
+	require.NoError(t, err)
+	assert.Equal(t, 2, deleted)
+
+	list, err := maps.List(ctx, metav1.ListOptions{})
+	require.NoError(t, err)
+	var names []string
+	for _, cm := range list.Items {
+		names = append(names, cm.Name)
+	}
+	assert.ElementsMatch(t, []string{Name(fresh.Agent), "unrelated"}, names)
+}

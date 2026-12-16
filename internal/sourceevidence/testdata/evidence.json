@@ -1,0 +1,50 @@
+{
+  "apiVersion": "evidence.agent-manager.giantswarm.io/v1",
+  "kind": "SourceEvidence",
+  "state": "proposed",
+  "organization": {
+    "name": "pay",
+    "uid": "6f0c1d2e-0000-4000-8000-000000000001",
+    "namespace": "org-pay"
+  },
+  "agent": {
+    "namespace": "org-pay",
+    "name": "sre"
+  },
+  "operation": "create",
+  "mode": "apply",
+  "writer": "jane@example.com",
+  "validatedAt": "2026-12-01T10:00:00Z",
+  "expiresAt": "2026-12-01T11:00:00Z",
+  "digest": "sha256:52be5f5f8fef2d87d26a4c5ac0682ef7494a3a0fbc73bf73640469b0fa64d8ee",
+  "sources": [
+    {
+      "kind": "plugin",
+      "repository": "https://github.com/example/shared-skills",
+      "path": "bundles/sre",
+      "commit": "2222222222222222222222222222222222222222",
+      "credentialRef": "agent-platform-shared-skills-token",
+      "access": "shared"
+    },
+    {
+      "kind": "skill",
+      "repository": "https://github.com/example/proposed-skills",
+      "commit": "1111111111111111111111111111111111111111",
+      "access": "pending"
+    },
+    {
+      "kind": "skill",
+      "repository": "https://github.com/example/public-skills",
+      "commit": "1111111111111111111111111111111111111111",
+      "access": "public"
+    },
+    {
+      "kind": "skill",
+      "repository": "https://github.com/example/shared-skills",
+      "path": "runbooks",
+      "commit": "1111111111111111111111111111111111111111",
+      "credentialRef": "agent-platform-shared-skills-token",
+      "access": "shared"
+    }
+  ]
+}

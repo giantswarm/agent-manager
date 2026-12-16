@@ -1,0 +1,216 @@
+package agents
+
+import (
+	"context"
+	"testing"
+
+	"github.com/giantswarm/gitops-commit/forge/forgetest"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+	authorizationv1 "k8s.io/api/authorization/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
+	k8stesting "k8s.io/client-go/testing"
+
+	"github.com/giantswarm/agent-manager/internal/skills"
+	"github.com/giantswarm/agent-manager/internal/sourceevidence"
+)
+
+// proposedSource is an unlisted private repository: the person and the
+// runtime App read it, the shared credential does not cover it yet.
+const proposedSource = "https://github.com/example/proposed-skills"
+
+type runtimeApp struct {
+	hidden map[string]bool
+	calls  []string
+}
+
+func (r *runtimeApp) RequireRuntimeReadable(_ context.Context, repoURL, commit, path string) error {
+	r.calls = append(r.calls, repoURL+"@"+commit+":"+path)
+	if r.hidden[repoURL] {
+		return skills.ErrRuntimeInaccessible
+	}
+	return nil
+}
+
+type evidenceStore struct{ records []sourceevidence.Evidence }
+
+func (e *evidenceStore) Put(_ context.Context, ev sourceevidence.Evidence) error {
+	e.records = append(e.records, ev)
+	return nil
+}
+
+func preflightFixture(t *testing.T, mode string) (*fixture, *forgetest.Remote, context.Context, *runtimeApp, *evidenceStore) {
+	t.Helper()
+	f, remote, _ := organizationFixture(t)
+	sharedSourcesFixture(t, f)
+	f.svc.cfg.Compose.SharedSkillsSources = append(f.svc.cfg.Compose.SharedSkillsSources, NormalizeSkillSourceURL(privateSkillsRepo))
+	app := &runtimeApp{hidden: map[string]bool{}}
+	store := &evidenceStore{}
+	f.svc.cfg.SourceRuntime, f.svc.cfg.SourceEvidence = app, store
+	f.svc.cfg.OrganizationIdentity = func(_ context.Context, ns string) (sourceevidence.Organization, error) {
+		return sourceevidence.Organization{Name: "pay", UID: "org-uid", Namespace: ns}, nil
+	}
+	mustCreate(t, f, ociGVR, ociRepository(orgNS, "2.x"))
+	if mode == ModeCommit {
+		remote.AddBranch(orgRepo, "main", map[string][]byte{orgContent + "/kustomization.yaml": []byte("resources: []\n")})
+	}
+	return f, remote, asPerson(context.Background(), "jane@example.com"), app, store
+}
+
+func createSpec(mode string, skillList Skills) Spec {
+	return Spec{Location: In(orgNS), Name: "new-agent", ModelConfig: "own", Toolset: []string{"preset:read-only"}, Skills: skillList, WriteOptions: WriteOptions{Mode: mode}}
+}
+
+func denyWrites(f *fixture) {
+	f.typed.PrependReactor("create", "selfsubjectaccessreviews", func(a k8stesting.Action) (bool, runtime.Object, error) {
+		review := a.(k8stesting.CreateAction).GetObject().(*authorizationv1.SelfSubjectAccessReview)
+		review.Status.Allowed = false
+		return true, review, nil
+	})
+}
+
+// Every refusal of a private source leaves the agent, Git, the evidence and
+// the shared credential Secret as they were, in both modes; a source that
+// passed every check but has no runtime credential yet is pending.
+func TestPrivateSourcePreflightRefusalMatrix(t *testing.T) {
+	cases := map[string]struct {
+		source  string
+		setup   func(*fixture, *runtimeApp)
+		want    error
+		pending bool
+	}{
+		"no organization write":      {source: skillsRepo, setup: func(f *fixture, _ *runtimeApp) { denyWrites(f) }, want: ErrForbidden},
+		"no personal read":           {source: privateSkillsRepo, want: ErrForbidden},
+		"runtime app cannot read":    {source: skillsRepo, setup: func(_ *fixture, app *runtimeApp) { app.hidden[skillsRepo] = true }, want: ErrForbidden},
+		"pending runtime credential": {source: proposedSource, want: ErrSourcePending, pending: true},
+	}
+	for _, mode := range []string{ModeApply, ModeCommit} {
+		for name, c := range cases {
+			t.Run(mode+"/"+name, func(t *testing.T) {
+				f, remote, ctx, app, store := preflightFixture(t, mode)
+				if c.setup != nil {
+					c.setup(f, app)
+				}
+				beforeGit := remote.Files(orgRepo, "main")
+				f.dyn.ClearActions()
+				f.typed.ClearActions()
+				_, err := f.svc.Create(ctx, createSpec(mode, Skills{{Name: "private", Git: &GitSkill{URL: c.source, Commit: tagHead}}}))
+				require.ErrorIs(t, err, c.want)
+				assert.NotContains(t, err.Error(), "Not Found")
+				noPersistentWrites(t, f.dyn.Actions())
+				noPersistentWrites(t, f.typed.Actions())
+				assert.Empty(t, remote.PullRequests())
+				assert.Equal(t, beforeGit, remote.Files(orgRepo, "main"))
+				_, err = f.typed.CoreV1().Secrets(orgNS).Get(ctx, sharedCredentialName, metav1.GetOptions{})
+				assert.True(t, apierrors.IsNotFound(err), "no credential is published")
+				if c.pending {
+					require.Len(t, store.records, 1, "the validation of a pending source is recorded")
+					assert.True(t, store.records[0].Pending())
+					assert.Empty(t, sourceevidence.Projection(store.records[0]).Sources, "a pending source adds no admission scope")
+				} else {
+					assert.Empty(t, store.records)
+				}
+			})
+		}
+	}
+}
+
+// The runtime App's refusal names the entry, never the repository or what
+// GitHub answered, and no caller token is tried instead.
+func TestPrivateSourceRuntimeRefusalDisclosesNothing(t *testing.T) {
+	f, _, ctx, app, _ := preflightFixture(t, ModeApply)
+	app.hidden[skillsRepo] = true
+	_, err := f.svc.Create(ctx, createSpec(ModeApply, Skills{{Name: "private", Path: "runbooks", Git: &GitSkill{URL: skillsRepo, Commit: tagHead}}}))
+	require.ErrorIs(t, err, ErrForbidden)
+	assert.NotContains(t, err.Error(), "agent-skills")
+	assert.Contains(t, err.Error(), "skills[0]")
+	assert.Equal(t, []string{skillsRepo + "@" + tagHead + ":runbooks"}, app.calls, "checked at its pin and path, once")
+}
+
+// A successful preflight stores evidence bound to the full proposal; a dry
+// run stores none; a public source needs no private check.
+func TestPrivateSourcePreflightStoresBoundEvidence(t *testing.T) {
+	for _, mode := range []string{ModeApply, ModeCommit} {
+		t.Run(mode, func(t *testing.T) {
+			f, _, ctx, app, store := preflightFixture(t, mode)
+			list := Skills{
+				{Name: "private", Path: "runbooks", Git: &GitSkill{URL: skillsRepo, Commit: tagHead}},
+				{Name: "public", Git: &GitSkill{URL: publicSource, Commit: mainHead}},
+			}
+			dry := createSpec(mode, list)
+			dry.DryRun = true
+			_, err := f.svc.Create(ctx, dry)
+			require.NoError(t, err)
+			assert.Empty(t, store.records, "a dry run stores no evidence")
+
+			_, err = f.svc.Create(ctx, createSpec(mode, list))
+			require.NoError(t, err)
+			require.Len(t, store.records, 1)
+			e := store.records[0]
+			assert.Equal(t, sourceevidence.Organization{Name: "pay", UID: "org-uid", Namespace: orgNS}, e.Organization)
+			assert.Equal(t, sourceevidence.Agent{Namespace: orgNS, Name: "new-agent"}, e.Agent)
+			assert.Equal(t, "create", e.Operation)
+			assert.Equal(t, mode, e.Mode)
+			assert.Equal(t, "jane@example.com", e.Writer)
+			assert.Equal(t, []sourceevidence.Source{
+				{Kind: sourceevidence.KindSkill, Repository: NormalizeSkillSourceURL(publicSource), Commit: mainHead, Access: sourceevidence.AccessPublic},
+				{Kind: sourceevidence.KindSkill, Repository: NormalizeSkillSourceURL(skillsRepo), Path: "runbooks", Commit: tagHead, CredentialRef: sharedCredentialName, Access: sourceevidence.AccessShared},
+			}, e.Sources, "every effective source, in canonical order")
+			assert.Equal(t, []sourceevidence.AdmissionSource{{Repository: NormalizeSkillSourceURL(skillsRepo), CredentialRef: sharedCredentialName}}, sourceevidence.Projection(e).Sources)
+			// The rendered Agent, credential reference included, is validated
+			// by the API server's dry run, not by a local copy of its rules.
+			agent := f.dryRuns.last("Agent")
+			require.NotNil(t, agent, "the rendered Agent is dry-run")
+			assert.Contains(t, ToYAML(agent), sharedCredentialName)
+			for _, call := range app.calls {
+				assert.NotContains(t, call, publicSource, "a public source needs no private grant")
+			}
+		})
+	}
+}
+
+// Persisting evidence never widens the runtime credential: after a pending
+// proposal, renewal still issues for the configured repositories only.
+func TestPendingEvidenceCausesNoIssuance(t *testing.T) {
+	f, _, ctx, _, store := preflightFixture(t, ModeApply)
+	_, err := f.svc.Create(ctx, createSpec(ModeApply, Skills{{Name: "proposed", Git: &GitSkill{URL: proposedSource, Commit: tagHead}}}))
+	require.ErrorIs(t, err, ErrSourcePending)
+	require.Len(t, store.records, 1)
+	require.NoError(t, f.svc.cfg.SharedSkillsSecret.Refresh(ctx))
+	secret, err := f.typed.CoreV1().Secrets(orgNS).Get(ctx, sharedCredentialName, metav1.GetOptions{})
+	require.NoError(t, err)
+	assert.Equal(t, "agent-skills", secret.Annotations[skills.SharedSecretRepositoriesAnnotation])
+	assert.NotContains(t, secret.Annotations[skills.SharedSecretRepositoriesAnnotation], "proposed")
+}
+
+// A merged update checks every remaining private source, unchanged ones
+// included; removing a source the person can no longer read, and deleting
+// the agent, need no read of it.
+func TestPrivateSourceUpdateChecksRemainingSourcesOnly(t *testing.T) {
+	for _, mode := range []string{ModeApply, ModeCommit} {
+		t.Run(mode, func(t *testing.T) {
+			f, remote, ctx, app, _ := preflightFixture(t, mode)
+			values := BuildValues(Spec{Name: "existing", ModelConfig: "own", Toolset: []string{"preset:read-only"}, Skills: Skills{
+				{Name: "lost", Git: &GitSkill{URL: privateSkillsRepo, Commit: tagHead}},
+				{Name: "kept", Git: &GitSkill{URL: skillsRepo, Commit: tagHead}},
+			}}, f.svc.cfg.Compose)
+			seedSharedAgent(t, f, remote, mode, values)
+
+			_, err := f.svc.Update(ctx, Update{Location: In(orgNS), Name: "existing", Description: str("changed"), WriteOptions: WriteOptions{Mode: mode}})
+			require.ErrorIs(t, err, ErrForbidden, "an unchanged entry is checked again")
+
+			kept := Skills{{Name: "kept", Git: &GitSkill{URL: skillsRepo, Commit: tagHead}}}
+			app.calls = nil
+			_, err = f.svc.Update(ctx, Update{Location: In(orgNS), Name: "existing", Skills: &kept, WriteOptions: WriteOptions{Mode: mode}})
+			require.NoError(t, err, "removal needs no read of the removed source")
+			assert.Equal(t, []string{skillsRepo + "@" + tagHead + ":"}, app.calls, "the remaining private source is checked")
+
+			if mode == ModeApply {
+				_, err = f.svc.Delete(ctx, In(orgNS), "existing", false, WriteOptions{})
+				require.NoError(t, err)
+			}
+		})
+	}
+}
