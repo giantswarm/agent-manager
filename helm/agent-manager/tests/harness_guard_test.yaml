@@ -54,6 +54,12 @@ tests:
           pattern: '"codex":\[[^]]*"https://\*\.githubusercontent\.com"'
       - matchRegex:
           path: spec.template.spec.containers[0].args[?(@ =~ /^--harness-egress=/)]
+          pattern: '"codex":\[[^]]*"https://files\.openai\.com"'
+      - notMatchRegex:
+          path: spec.template.spec.containers[0].args[?(@ =~ /^--harness-egress=/)]
+          pattern: '"claude":\[[^]]*"https://files\.openai\.com"'
+      - matchRegex:
+          path: spec.template.spec.containers[0].args[?(@ =~ /^--harness-egress=/)]
           pattern: '"omp":\[[^]]*"https://github\.com"'
       - matchRegex:
           path: spec.template.spec.containers[0].args[?(@ =~ /^--harness-egress=/)]
