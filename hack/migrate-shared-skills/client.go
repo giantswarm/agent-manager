@@ -38,6 +38,9 @@ type updateBody struct {
 	// the agent's own (a source's credentialRef, or skillsGitAuthSecretRef
 	// while a source would not get the shared reference instead).
 	KeepCredentials bool `json:"keepCredentials,omitempty"`
+	// KeepGrants refuses a save that would drop an approval grant of the
+	// agent, such as one the caller is no connector admin for.
+	KeepGrants bool `json:"keepGrants,omitempty"`
 }
 
 // apiError is agent-manager's error answer: a stable code and a message.

@@ -403,12 +403,18 @@ type Update struct {
 	// NewPullRequest, in mode commit, refuses the write as a conflict when a
 	// pull request of the agent is open, instead of adding to it: that pull
 	// request may hold a change the write, planned on the base, would undo.
+	// A write whose values the file already holds then commits nothing and
+	// answers without commit.
 	NewPullRequest bool `json:"newPullRequest,omitempty"`
 	// KeepCredentials, while shared credentials are enabled, refuses the save
 	// when it would replace a source's own credentialRef, or remove the
 	// agent's skillsGitAuthSecretRef while a git source would not get the
 	// shared reference in its place.
 	KeepCredentials bool `json:"keepCredentials,omitempty"`
+	// KeepGrants refuses the save, at a dry run and at the write, when it
+	// would drop an approval grant of the agent (one the caller may not keep,
+	// such as a connector's grant without connector-admin rights).
+	KeepGrants bool `json:"keepGrants,omitempty"`
 	// Removed arguments: see Spec.
 	RemovedToolNames json.RawMessage `json:"toolNames,omitempty"`
 	RemovedRuntime   json.RawMessage `json:"runtime,omitempty"`
@@ -944,7 +950,10 @@ type Status struct {
 
 // HelmReleaseStatus is the release's conditions and recent history.
 type HelmReleaseStatus struct {
-	Exists                bool                 `json:"exists"`
+	Exists bool `json:"exists"`
+	// Generation is the release's metadata.generation as read: a Ready
+	// condition observed at an earlier one describes an earlier spec.
+	Generation            int64                `json:"generation,omitempty"`
 	Ready                 *bool                `json:"ready"`
 	Suspended             bool                 `json:"suspended"`
 	GitOpsOwned           bool                 `json:"gitOpsOwned"`
@@ -960,8 +969,8 @@ type HelmReleaseStatus struct {
 
 // KustomizationStatus is the Ready state of the Flux Kustomization that
 // applies a release from git. Where agent-manager read an organization's own
-// Kustomization for a caller who may not, only Ready and Reason are given:
-// its message and revisions concern every object it applies.
+// Kustomization for a caller who may not, Message is left out: it may concern
+// every object the Kustomization applies.
 type KustomizationStatus struct {
 	Name                  string `json:"name"`
 	Namespace             string `json:"namespace"`

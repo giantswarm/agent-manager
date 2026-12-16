@@ -2330,10 +2330,16 @@ func (s *Service) update(ctx context.Context, st *site, upd Update) (*UpdateResu
 		return nil, err
 	}
 	res.Manifests = st.manifests(upd.Name, after)
-	if upd.DryRun {
-		res.Grants, res.Dropped, err = s.previewGrants(ctx, grantSaveForUpdate(st, upd, hr, after, upd.Mode == ModeCommit), nil)
+	if upd.DryRun || upd.KeepGrants {
+		grants, dropped, err := s.previewGrants(ctx, grantSaveForUpdate(st, upd, hr, after, upd.Mode == ModeCommit), nil)
 		if err != nil {
 			return nil, err
+		}
+		if upd.KeepGrants && len(dropped) > 0 {
+			return nil, keptGrantsRefusal(st, upd.Name, dropped)
+		}
+		if upd.DryRun {
+			res.Grants, res.Dropped = grants, dropped
 		}
 	}
 	if upd.Mode == ModeCommit {
@@ -2392,6 +2398,16 @@ func (s *Service) update(ctx context.Context, st *site, upd Update) (*UpdateResu
 	return res, nil
 }
 
+// keptGrantsRefusal refuses a save with Update.KeepGrants that would drop
+// approval grants of the agent, naming them.
+func keptGrantsRefusal(st *site, name string, dropped []DroppedGrant) error {
+	names := make([]string, 0, len(dropped))
+	for _, d := range dropped {
+		names = append(names, fmt.Sprintf("%s on %s (%s)", d.Entry, d.Server, d.Reason))
+	}
+	return invalidf("this save would drop approval grants of agent %s: %s; nothing was written. A connector admin of their connectors can save the agent, or grant them again afterwards", st.describe(name), strings.Join(names, "; "))
+}
+
 // updateCommit is Update in commit mode: the release's file p in
 // agent-manager's directory of c's target (releaseInGit), rewritten with the
 // merged values, in one pull request as the caller. Nothing is written live.
@@ -2405,6 +2421,16 @@ func (s *Service) updateCommit(ctx context.Context, st *site, upd Update, hr *un
 		res.Manifests.HelmRelease = ToYAML(keepReleaseFile(st.helmRelease(upd.Name, res.After), c.release))
 	}
 	c.newPullRequest = upd.NewPullRequest
+	if upd.NewPullRequest && !upd.DryRun && len(res.Changed) == 0 {
+		// The file's values already are the save's: a rewrite of the file
+		// would only change its formatting. Write nothing.
+		agent, err := s.agentOfRelease(ctx, st, upd.Name, hr, true)
+		if err != nil {
+			return nil, err
+		}
+		res.Agent = *agent
+		return res, nil
+	}
 	var err error
 	if res.Commit, err = c.open(ctx, st, map[string][]byte{p: []byte(res.Manifests.HelmRelease)}, nil, commitBranch("update", ns, upd.Name), title, body, upd.DryRun); err != nil {
 		return nil, err

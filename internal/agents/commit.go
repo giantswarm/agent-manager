@@ -83,6 +83,9 @@ type CommitResult struct {
 	// Repository is owner/name, Base the branch the change goes to.
 	Repository string `json:"repository"`
 	Base       string `json:"base"`
+	// BaseRevision is the commit of Base the write was planned on, read
+	// after the files it starts from: it holds at least what they held.
+	BaseRevision string `json:"baseRevision,omitempty"`
 	// Directory is where the files go: CommitDirectory under the
 	// Kustomization's path (or the path the caller named).
 	Directory string `json:"directory"`
@@ -1535,6 +1538,7 @@ func (c *agentCommit) land(ctx context.Context, planners []*planner, object, tit
 	out := &CommitResult{
 		Repository: c.loc.Repository.String(), Base: c.loc.Branch, Directory: c.loc.directory().Path(),
 		Kustomization: c.loc.kustomization, Prune: c.loc.prune, Branch: Head(object), Author: c.gh.Login,
+		BaseRevision: base,
 	}
 	out.Files = commitFiles(files, dryRun)
 	if len(changes) == 0 {

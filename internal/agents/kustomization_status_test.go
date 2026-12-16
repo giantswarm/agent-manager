@@ -31,9 +31,9 @@ func failedKustomization(namespace, name string) *unstructured.Unstructured {
 // get_agent_status reports the Flux Kustomization that applies a release from
 // git, so a change merged to git that Flux fails to apply reads as failed
 // rather than waiting. An organization's own Kustomization, which its members
-// may not read, is read by agent-manager's ServiceAccount and gives only its
-// Ready state and reason: its message and revisions concern every object it
-// applies.
+// may not read, is read by agent-manager's ServiceAccount and gives no
+// message, which may concern every object it applies. The release's own
+// generation is reported.
 func TestStatusReportsTheReleasesKustomization(t *testing.T) {
 	t.Run("read as the caller", func(t *testing.T) {
 		f, _, ctx := gitOpsFixture(t, true)
@@ -64,16 +64,22 @@ func TestStatusReportsTheReleasesKustomization(t *testing.T) {
 		require.NotNil(t, st.HelmRelease)
 		got := st.HelmRelease.Kustomization
 		require.NotNil(t, got)
-		assert.Equal(t, KustomizationStatus{Name: orgNS, Namespace: "flux-giantswarm", Ready: boolPtr(false), Reason: "ReconciliationFailed"}, *got)
+		assert.Equal(t, KustomizationStatus{Name: orgNS, Namespace: "flux-giantswarm", Ready: boolPtr(false), Reason: "ReconciliationFailed", LastAppliedRevision: "main@sha1:aaa", LastAttemptedRevision: "main@sha1:bbb"}, *got)
 	})
 
 	t.Run("no labels", func(t *testing.T) {
 		f, remote, ctx := organizationFixture(t)
 		mustCreate(t, f, ociGVR, ociRepository(orgNS, "2.x"))
 		seedSharedAgent(t, f, remote, ModeApply, migrationValues(f))
+		hr, err := f.dyn.Resource(hrGVR).Namespace(orgNS).Get(ctx, "existing", metav1.GetOptions{})
+		require.NoError(t, err)
+		hr.SetGeneration(9)
+		_, err = f.dyn.Resource(hrGVR).Namespace(orgNS).Update(ctx, hr, metav1.UpdateOptions{})
+		require.NoError(t, err)
 		st, err := f.svc.Status(ctx, In(orgNS), "existing")
 		require.NoError(t, err)
 		require.NotNil(t, st.HelmRelease)
 		assert.Nil(t, st.HelmRelease.Kustomization)
+		assert.Equal(t, int64(9), st.HelmRelease.Generation, "the release's own generation, which a Ready condition may lag")
 	})
 }

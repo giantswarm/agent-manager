@@ -62,6 +62,9 @@ func TestSharedMigrationUpdateAddsOnlyTheReference(t *testing.T) {
 			if mode == ModeCommit {
 				assert.Empty(t, preview.Commit.OpenPullRequest)
 				assert.Empty(t, remote.PullRequests())
+				head, err := remote.Head(ctx, orgRepo, "main")
+				require.NoError(t, err)
+				assert.Equal(t, head, preview.Commit.BaseRevision, "the commit the preview read the file at")
 			}
 
 			f.dyn.ClearActions()
@@ -287,6 +290,58 @@ func TestSharedMigrationKeepsOwnCredentials(t *testing.T) {
 		delete(want, SkillsGitAuthValuesKey)
 		assert.Equal(t, want, res.After, "the shared reference replaces the agent's own")
 	})
+}
+
+// With keepGrants, the migration's save by a person who is no connector admin
+// of a granted connector is refused, at the preview and at the write: the
+// stored grant, the running sessions' marks and the release stay.
+func TestSharedMigrationKeepsApprovalGrants(t *testing.T) {
+	a := newApprovalFixture(t, nil)
+	a.grantMerge()
+	ctx := asPerson(t.Context(), "bob@example.com")
+	before := a.values(t)
+	stored := a.stored(t)
+	for _, dryRun := range []bool{true, false} {
+		_, err := a.svc.UpdateAs(ctx, "update_agent", Update{Name: "alert-review", KeepGrants: true, WriteOptions: WriteOptions{DryRun: dryRun}})
+		require.ErrorIs(t, err, ErrInvalid)
+		assert.Contains(t, err.Error(), "tool:x_github_merge_pull_request on github")
+		assert.Contains(t, err.Error(), "not a connector admin of github")
+	}
+	assert.Equal(t, stored, a.stored(t))
+	assert.Empty(t, a.bindings.drops, "running sessions keep the mark")
+	assert.Equal(t, before, a.values(t))
+
+	a.admins["muster"] = true
+	res, err := a.svc.UpdateAs(ctx, "update_agent", Update{Name: "alert-review", KeepGrants: true})
+	require.NoError(t, err, "a connector admin's save keeps the grant")
+	assert.Empty(t, res.Dropped)
+}
+
+// A migration merged to git between the preview and the write, in a file
+// formatted otherwise (a comment), leaves the write nothing to do: it opens no
+// branch or pull request for formatting alone.
+func TestSharedMigrationMergedMeanwhileCommitsNothing(t *testing.T) {
+	f, remote, ctx := organizationFixture(t)
+	sharedSourcesFixture(t, f)
+	mustCreate(t, f, ociGVR, ociRepository(orgNS, "2.x"))
+	values := migrationValues(f)
+	seedSharedAgent(t, f, remote, ModeCommit, values)
+	file := orgContent + "/agent-manager/existing.yaml"
+	obj := &unstructured.Unstructured{}
+	require.NoError(t, yaml.Unmarshal(remote.Files(orgRepo, "main")[file], &obj.Object))
+	require.NoError(t, unstructured.SetNestedMap(obj.Object, migratedValues(values), "spec", "values"))
+	merged := []byte("# migrated by a person's pull request\n" + ToYAML(obj))
+	require.NoError(t, remote.Commit(ctx, orgRepo, "main", "the migration, merged", map[string][]byte{file: merged}))
+	commits := len(remote.Commits(orgRepo, "main"))
+
+	res, err := f.svc.Update(ctx, Update{Location: In(orgNS), Name: "existing", KeepCredentials: true, NewPullRequest: true, WriteOptions: WriteOptions{Mode: ModeCommit}})
+	require.NoError(t, err)
+	assert.Empty(t, res.Changed)
+	assert.Nil(t, res.Commit, "nothing is committed")
+	assert.Empty(t, remote.PullRequests())
+	assert.Len(t, remote.Commits(orgRepo, "main"), commits)
+	assert.Empty(t, remote.Files(orgRepo, Head(commitBranch("update", orgNS, "existing"))), "no branch")
+	assert.Equal(t, merged, remote.Files(orgRepo, "main")[file])
 }
 
 // A valuesFrom in the release's file, which Flux has not applied to the

@@ -134,8 +134,9 @@ func (s *Service) sourceFailure(ctx context.Context, site *site, hr *unstructure
 // kustomizationStatus is the state of the Flux Kustomization that hr's Flux
 // labels name, read as the caller; an organization's own Kustomization, which
 // its members may not read, is read with agent-manager's ServiceAccount, and
-// then gives only Ready and Reason. nil without labels, or where it cannot be
-// read.
+// then gives no message, which may concern every object it applies; its
+// revisions are commits of the repository the caller's commit mode writes to.
+// nil without labels, or where it cannot be read.
 func (s *Service) kustomizationStatus(ctx context.Context, site *site, hr *unstructured.Unstructured) *KustomizationStatus {
 	if hr == nil || site.flux == nil {
 		return nil
@@ -162,10 +163,8 @@ func (s *Service) kustomizationStatus(ctx context.Context, site *site, hr *unstr
 			out.Message = c.Message
 		}
 	}
-	if full {
-		out.LastAppliedRevision, _, _ = unstructured.NestedString(ks.Object, "status", "lastAppliedRevision")
-		out.LastAttemptedRevision, _, _ = unstructured.NestedString(ks.Object, "status", "lastAttemptedRevision")
-	}
+	out.LastAppliedRevision, _, _ = unstructured.NestedString(ks.Object, "status", "lastAppliedRevision")
+	out.LastAttemptedRevision, _, _ = unstructured.NestedString(ks.Object, "status", "lastAttemptedRevision")
 	return out
 }
 
@@ -204,7 +203,7 @@ func helmReleaseStatus(hr *unstructured.Unstructured, own releaseOwnership) *Hel
 		return &HelmReleaseStatus{Exists: false}
 	}
 	conds := conditionsOfObject(hr)
-	out := &HelmReleaseStatus{Exists: true, Conditions: conds, Ready: conditionStatus(conds, conditionReady), GitOpsOwned: own.gitOps, GitOpsUnconfirmed: own.unconfirmed, Deleting: hr.GetDeletionTimestamp() != nil}
+	out := &HelmReleaseStatus{Exists: true, Generation: hr.GetGeneration(), Conditions: conds, Ready: conditionStatus(conds, conditionReady), GitOpsOwned: own.gitOps, GitOpsUnconfirmed: own.unconfirmed, Deleting: hr.GetDeletionTimestamp() != nil}
 	out.Suspended, _, _ = unstructured.NestedBool(hr.Object, "spec", "suspend")
 	out.LastAttemptedRevision, _, _ = unstructured.NestedString(hr.Object, "status", "lastAttemptedRevision")
 	if history, found, _ := unstructured.NestedSlice(hr.Object, "status", "history"); found {

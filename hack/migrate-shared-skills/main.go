@@ -26,6 +26,7 @@ import (
 	"os"
 	"regexp"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/giantswarm/agent-manager/internal/agents"
@@ -150,9 +151,10 @@ func migrateOne(ctx context.Context, c api, o Options, secret string, a agents.A
 		return res
 	}
 	// newPullRequest: never add to a pull request opened after the preview.
-	// keepCredentials: agent-manager refuses, at the preview and again at the
-	// write, a save that would take away a credential of the agent's own.
-	body := updateBody{ETag: a.ETag, Mode: res.Mode, DryRun: true, NewPullRequest: res.Mode == agents.ModeCommit, KeepCredentials: true}
+	// keepCredentials, keepGrants: agent-manager refuses, at the preview and
+	// again at the write, a save that would take away a credential of the
+	// agent's own or one of its approval grants.
+	body := updateBody{ETag: a.ETag, Mode: res.Mode, DryRun: true, NewPullRequest: res.Mode == agents.ModeCommit, KeepCredentials: true, KeepGrants: true}
 	if a.ETag == "" {
 		body.ExpectedGeneration = a.Generation
 	}
@@ -170,7 +172,11 @@ func migrateOne(ctx context.Context, c api, o Options, secret string, a agents.A
 	if contains(references(preview.Before, secret), want) {
 		if !contains(references(a.Values, secret), want) {
 			// Git holds every reference, the release not yet.
-			return pendingFlux(ctx, c, res)
+			revision := ""
+			if preview.Commit != nil {
+				revision = preview.Commit.BaseRevision
+			}
+			return pendingFlux(ctx, c, res, revision)
 		}
 		return preparation(ctx, c, res, a.Generation)
 	}
@@ -221,16 +227,25 @@ func afterMerge(ctx context.Context, c api, res Result, secret string, want map[
 		if contains(references(a.Values, secret), want) {
 			return preparation(ctx, c, res, a.Generation)
 		}
-		return pendingFlux(ctx, c, res)
+		// No commit of git that holds the references is known here: a
+		// failure Flux reports may be of an earlier one. A rerun knows it.
+		return pendingFlux(ctx, c, res, "")
 	}
 	res.State, res.Detail = StateFailed, "the agent is no longer listed"
 	return res
 }
 
+// waitingReasons are the reasons of a Kustomization's Ready False that wait
+// rather than fail: Flux applies once they clear.
+var waitingReasons = []string{"DependencyNotReady", "Progressing", "ProgressingWithRetry", "ArtifactFailed", "SourceNotReady"}
+
 // pendingFlux reports an agent whose git file holds the references and whose
-// release does not yet: failed where the Flux Kustomization that applies it
-// reports a failed apply, otherwise waiting on Flux.
-func pendingFlux(ctx context.Context, c api, res Result) Result {
+// release does not yet. It is failed only where the Flux Kustomization that
+// applies the release failed its attempt at revision, a commit that holds
+// the references (CommitResult.BaseRevision of the preview that saw them).
+// A failure of another revision, possibly an earlier one, or a reason that
+// waits, stays pending-flux with the Kustomization's state in the detail.
+func pendingFlux(ctx context.Context, c api, res Result, revision string) Result {
 	res.State, res.Detail = StatePendingFlux, "git holds the references; Flux has not applied them all to the release yet"
 	st, err := c.Status(ctx, res.Namespace, res.Name)
 	if err != nil {
@@ -239,13 +254,23 @@ func pendingFlux(ctx context.Context, c api, res Result) Result {
 	if st.HelmRelease == nil || st.HelmRelease.Kustomization == nil {
 		return res
 	}
-	if k := st.HelmRelease.Kustomization; k.Ready != nil && !*k.Ready {
-		res.State = StateFailed
-		res.Detail = fmt.Sprintf("git holds the references, and the Flux Kustomization %s/%s that applies the release failed (%s)", k.Namespace, k.Name, orDefault(k.Reason, "not ready"))
-		if k.Message != "" {
-			res.Detail += ": " + redact(k.Message)
-		}
+	k := st.HelmRelease.Kustomization
+	if k.Ready == nil || *k.Ready {
+		return res
 	}
+	what := fmt.Sprintf("the Flux Kustomization %s/%s that applies the release is not ready (%s", k.Namespace, k.Name, orDefault(k.Reason, "no reason"))
+	if k.LastAttemptedRevision != "" {
+		what += ", attempted " + k.LastAttemptedRevision
+	}
+	what += ")"
+	if k.Message != "" {
+		what += ": " + redact(k.Message)
+	}
+	if revision != "" && strings.HasSuffix(k.LastAttemptedRevision, revision) && !slices.Contains(waitingReasons, k.Reason) {
+		res.State, res.Detail = StateFailed, "git holds the references, and "+what
+		return res
+	}
+	res.Detail += "; " + what
 	return res
 }
 
@@ -301,9 +326,11 @@ func releaseApplied(st *agents.Status, res Result, generation int64) (bool, Resu
 		}
 	}
 	switch {
+	case st.HelmRelease != nil && st.HelmRelease.Generation > generation:
+		// Another save changed the release since this run read it, whatever
+		// Flux has observed yet: its state is not the migration's.
+		res.State, res.Detail = StateConflict, fmt.Sprintf("the release changed since this run read generation %d (now %d); run again", generation, st.HelmRelease.Generation)
 	case ready != nil && ready.ObservedGeneration > generation:
-		// Another save changed the release since this run read it: its
-		// state is not the migration's.
 		res.State, res.Detail = StateConflict, fmt.Sprintf("the release changed since this run read generation %d (Flux observed %d); run again", generation, ready.ObservedGeneration)
 	case ready == nil || ready.ObservedGeneration < generation:
 		res.State, res.Detail = StatePreparing, fmt.Sprintf("Flux has not applied generation %d of the release yet", generation)
