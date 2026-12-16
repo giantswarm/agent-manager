@@ -1202,7 +1202,11 @@ func (s *Service) guardUpdate(ctx context.Context, st *site, upd Update, before,
 	var accepted Plugins
 	sameHarness := s.releaseHarnessName(before) == s.releaseHarnessName(after)
 	if sameHarness {
-		accepted = effectivePlugins(before)
+		// A private plugin's format is part of its preflight: it is checked
+		// again even where the Harness and the pin are unchanged.
+		accepted = slices.DeleteFunc(effectivePlugins(before), func(p Plugin) bool {
+			return p.Git != nil && st.sources.privatePlugin(p.Git.URL, p.Git.Commit, p.Path)
+		})
 	}
 	errs = append(errs, s.checkPlugins(ctx, harness, h, after, accepted)...)
 	if upd.DefaultToolchains != nil || !sameHarness {

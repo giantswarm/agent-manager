@@ -480,6 +480,19 @@ func TestPrivateSourceUpdateRefusalMatrix(t *testing.T) {
 			want:   ErrInvalid,
 			says:   "plugins[0]",
 		},
+		// The Harness and the pin are unchanged; the private plugin's
+		// format is still checked.
+		"retained Claude-format private plugin override": {
+			override: map[string]any{"source": map[string]any{"path": "claude-format", "git": map[string]any{"url": skillsRepo, "commit": tagHead}}},
+			setup: func(f *fixture) {
+				h := harness(orgNS, DefaultHarnessName, KagentRuntime)
+				if _, err := f.dyn.Resource(f.svc.harnessGVR()).Namespace(orgNS).Create(context.Background(), h, metav1.CreateOptions{}); err != nil {
+					panic(err)
+				}
+			},
+			want: ErrInvalid,
+			says: "is a Claude-format plugin",
+		},
 		"retained plugin override without personal read": {
 			override: map[string]any{"source": map[string]any{"git": map[string]any{"url": privateSkillsRepo, "commit": tagHead}}},
 			want:     ErrForbidden,

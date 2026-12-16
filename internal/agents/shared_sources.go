@@ -60,6 +60,19 @@ func (p *sourcePreflight) needsAdmission() bool {
 	})
 }
 
+// privatePlugin reports whether the proposal holds the git plugin at url,
+// commit and path as a private source, shared or pending.
+func (p *sourcePreflight) privatePlugin(url, commit, path string) bool {
+	if p == nil {
+		return false
+	}
+	u := NormalizeSkillSourceURL(url)
+	return slices.ContainsFunc(p.sources, func(s sourceevidence.Source) bool {
+		return s.Kind == sourceevidence.KindPlugin && (s.Access == sourceevidence.AccessShared || s.Access == sourceevidence.AccessPending) &&
+			strings.EqualFold(s.Repository, u) && strings.EqualFold(s.Commit, commit) && strings.Trim(s.Path, "/") == strings.Trim(path, "/")
+	})
+}
+
 // pendingError refuses a proposal with a pending source; nil for none.
 // recorded says whether its evidence was stored.
 func (p *sourcePreflight) pendingError(recorded bool) error {
