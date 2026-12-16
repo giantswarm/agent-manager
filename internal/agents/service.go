@@ -1929,6 +1929,16 @@ func mergeSkillsGitAuth(values map[string]any, own *string, cfg ComposeConfig) {
 	}
 }
 
+// releaseETag is hr's etag (k8s.ETag), or "" for a release composed for a
+// preview or a commit, which has no uid yet: its etag would match no
+// release the API server holds.
+func releaseETag(hr *unstructured.Unstructured) string {
+	if hr == nil || hr.GetUID() == "" {
+		return ""
+	}
+	return toolkitk8s.ETag(hr)
+}
+
 // checkReleaseRead refuses an Update whose caller read the agent's release
 // before its last change: an etag other than the live release's (k8s.ETag,
 // from its uid and generation, so a status write leaves it), or, without an
@@ -2265,6 +2275,7 @@ func (s *Service) update(ctx context.Context, st *site, upd Update) (*UpdateResu
 		if err != nil {
 			return nil, err
 		}
+		agent.ETag = releaseETag(hr)
 		res.Agent = *agent
 		return res, nil
 	}
@@ -2289,6 +2300,10 @@ func (s *Service) update(ctx context.Context, st *site, upd Update) (*UpdateResu
 		applyHelmRelease(agent, updated, s.ownership(ctx, st, updated), s.cfg.Tags)
 		s.effectiveDefaultToolchains(agent)
 	}
+	// The etag is the release this save wrote, not one a later writer left
+	// before the read above: a next write with it is checked against
+	// exactly what this answer reports as written.
+	agent.ETag = releaseETag(updated)
 	res.Agent = *agent
 	return res, nil
 }
@@ -2771,11 +2786,7 @@ func applyHelmRelease(a *Agent, hr *unstructured.Unstructured, own releaseOwners
 	a.HelmRelease = ref
 	a.releaseUID, a.releaseGeneration = string(hr.GetUID()), hr.GetGeneration()
 	a.Generation = hr.GetGeneration()
-	// A release composed for a preview or a commit has no uid yet: its etag
-	// would match no release the API server holds.
-	if hr.GetUID() != "" {
-		a.ETag = toolkitk8s.ETag(hr)
-	}
+	a.ETag = releaseETag(hr)
 	if from, _, _ := unstructured.NestedSlice(hr.Object, "spec", "valuesFrom"); len(from) > 0 {
 		a.releaseValuesFrom = true
 	}

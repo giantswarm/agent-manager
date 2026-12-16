@@ -1175,6 +1175,7 @@ components:
         toolset: { $ref: "#/components/schemas/Toolset" }
         connectors: { $ref: "#/components/schemas/Connectors" }
         implicitFullAccess: { type: boolean }
+        etag: { type: string, description: "Agent.etag: the owning HelmRelease's opaque etag, which a PATCH takes back as etag; absent for a bare Agent" }
         ready: { type: [boolean, "null"] }
         managed: { type: string, enum: [helmrelease, gitops, unconfirmed, platform, none, unknown] }
         default: { type: boolean, description: "The installation's default agent (label agent-platform.giantswarm.io/default); clients preselect it. Absent when not" }

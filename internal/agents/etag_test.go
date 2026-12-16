@@ -1,6 +1,7 @@
 package agents
 
 import (
+	"encoding/json"
 	"testing"
 
 	toolkitk8s "github.com/giantswarm/mcp-toolkit/k8s"
@@ -63,6 +64,15 @@ func TestAgentsReportTheirReleaseETag(t *testing.T) {
 	assert.Equal(t, want, listed["alert-review"])
 	assert.Contains(t, listed, "bare")
 	assert.Empty(t, listed["bare"])
+
+	// The bare Agent's answers carry no etag property at all.
+	for name, v := range map[string]any{"get_agent": bare, "list_agents": bare.Summary()} {
+		raw, err := json.Marshal(v)
+		require.NoError(t, err)
+		var doc map[string]any
+		require.NoError(t, json.Unmarshal(raw, &doc))
+		assert.NotContains(t, doc, "etag", name)
+	}
 }
 
 // An update with the current etag writes, and the agent it returns carries
@@ -168,6 +178,44 @@ func TestSetApprovalReturnsTheNewETag(t *testing.T) {
 	assert.Equal(t, written, res.Agent.ETag)
 	assert.Equal(t, "alert-review", res.Agent.Name)
 	assert.Equal(t, alertUID, res.Agent.UID)
+}
+
+// Another writer's save between set_agent_approval's write and its read of
+// the agent leaves the answer's etag the one of the release it wrote, so the
+// caller's next write with it is refused rather than overwriting a change
+// the caller never saw.
+func TestSetApprovalReturnsTheETagOfItsOwnWrite(t *testing.T) {
+	a := newApprovalFixture(t, nil)
+	var written *unstructured.Unstructured
+	a.dyn.PrependReactor("update", "helmreleases", func(act k8stesting.Action) (bool, runtime.Object, error) {
+		if act.GetSubresource() == "" && written == nil {
+			obj := act.(k8stesting.UpdateAction).GetObject().(*unstructured.Unstructured)
+			obj.SetGeneration(obj.GetGeneration() + 1)
+			written = obj.DeepCopy()
+		}
+		return false, nil, nil
+	})
+	moved := false
+	otherWriter := func(k8stesting.Action) (bool, runtime.Object, error) {
+		if written != nil && !moved {
+			moved = true
+			cur, err := a.dyn.Tracker().Get(hrGVR, "kagent", "alert-review")
+			require.NoError(t, err)
+			other := cur.(*unstructured.Unstructured).DeepCopy()
+			require.NoError(t, unstructured.SetNestedSlice(other.Object, []any{map[string]any{"server:github": "Block"}}, "spec", "values", ToolsValuesKey))
+			other.SetGeneration(other.GetGeneration() + 1)
+			require.NoError(t, a.dyn.Tracker().Update(hrGVR, other, "kagent"))
+		}
+		return false, nil, nil
+	}
+	a.dyn.PrependReactor("get", "helmreleases", otherWriter)
+	a.dyn.PrependReactor("list", "helmreleases", otherWriter)
+
+	res, err := a.svc.SetApproval(dana(t), SetApproval{Name: "alert-review", Settings: map[string]string{"server:github": "Ask"}})
+	require.NoError(t, err)
+	require.True(t, moved, "the other writer saved after this write")
+	assert.Equal(t, toolkitk8s.ETag(written), res.Agent.ETag, "the etag of the release this save wrote")
+	assert.NotEqual(t, toolkitk8s.ETag(a.liveRelease(t)), res.Agent.ETag)
 }
 
 // A setting for an entry another writer removed after the read is a
