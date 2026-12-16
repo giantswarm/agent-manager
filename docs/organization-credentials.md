@@ -70,6 +70,8 @@ credential Secret (a ModelConfig or an EgressPolicy).
 
 ## Apply and commit mode
 
+In commit mode, a credential request lists and reads its consumer manifests at a single Git commit.
+
 In apply mode credential-api writes the Secret as the person; agent-manager
 writes the objects after the repeated call.
 
