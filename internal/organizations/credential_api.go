@@ -14,10 +14,10 @@ import (
 	"strings"
 
 	"github.com/giantswarm/credential-api/client"
+	"github.com/giantswarm/gitops-commit/forge"
 	"github.com/giantswarm/gitops-commit/layout"
 	"github.com/giantswarm/gitops-commit/sopsenc"
 	"github.com/giantswarm/mcp-oauth/providers"
-	"golang.org/x/sync/errgroup"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 
 	"github.com/giantswarm/agent-manager/internal/agents"
@@ -315,29 +315,19 @@ func (s *Service) consumers(ctx context.Context, caller kube.Client, w *contentW
 	if err != nil {
 		return nil, err
 	}
-	manifests := make([]*unstructured.Unstructured, len(files))
-	reads, readContext := errgroup.WithContext(ctx)
-	reads.SetLimit(8)
-	for index, file := range files {
-		if !w.holdsConsumer(file) {
-			continue
-		}
-		reads.Go(func() error {
-			object, err := w.commit.readAt(readContext, revision, file)
-			if err == nil && object == nil {
-				return fmt.Errorf("%w: %s is missing at commit %s while checking credential consumers", agents.ErrConflict, file, revision)
-			}
-			manifests[index] = object
-			return err
-		})
+	files = slices.DeleteFunc(slices.Clone(files), func(file string) bool { return !w.holdsConsumer(file) })
+	manifests, err := forge.ReadFilesAt(ctx, w.commit.remote, w.commit.cfg.Objects.Repository, revision, files, 8)
+	if errors.Is(err, forge.ErrFileNotFound) {
+		return nil, fmt.Errorf("%w: could not read a credential consumer at the listed revision: %w", agents.ErrConflict, err)
 	}
-	if err := reads.Wait(); err != nil {
-		return nil, err
+	if err != nil {
+		return nil, commitError(w.commit.gh, err)
 	}
 	var planned []write
-	for index, object := range manifests {
-		if object == nil {
-			continue
+	for index, manifest := range manifests {
+		object, err := w.commit.parseObject(files[index], manifest)
+		if err != nil {
+			return nil, err
 		}
 		info, sends := consumerKinds[object.GetKind()]
 		if !sends || len(secretRefs(object.Object)) == 0 || slices.ContainsFunc(writes, func(planned write) bool {

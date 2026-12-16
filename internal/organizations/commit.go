@@ -309,6 +309,10 @@ func (c *orgCommit) readAt(ctx context.Context, ref, p string) (*unstructured.Un
 	if err != nil {
 		return nil, commitError(c.gh, err)
 	}
+	return c.parseObject(p, raw)
+}
+
+func (c *orgCommit) parseObject(p string, raw []byte) (*unstructured.Unstructured, error) {
 	obj := map[string]any{}
 	if err := yaml.Unmarshal(raw, &obj); err != nil {
 		return nil, fmt.Errorf("%w: %s in %s does not parse as one object: %v", agents.ErrConflict, p, c.cfg.Objects.Repository, err)
