@@ -10,6 +10,11 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime"
+	apitypes "k8s.io/apimachinery/pkg/types"
+	dynamicfake "k8s.io/client-go/dynamic/fake"
+	k8stesting "k8s.io/client-go/testing"
 )
 
 // update_agent, update_agent_access, set_agent_approval and validate_agent
@@ -48,12 +53,25 @@ func TestTheWriteToolsTakeAnOptionalETag(t *testing.T) {
 	assert.Equal(t, len(want), seen)
 }
 
+// withUIDs gives a created HelmRelease a uid and generation 1, as the API
+// server does; the fake client does neither.
+func withUIDs(dyn *dynamicfake.FakeDynamicClient) {
+	dyn.PrependReactor("create", "helmreleases", func(act k8stesting.Action) (bool, runtime.Object, error) {
+		if obj, ok := act.(k8stesting.CreateAction).GetObject().(*unstructured.Unstructured); ok && obj.GetUID() == "" {
+			obj.SetUID(apitypes.UID("uid-" + obj.GetName()))
+			obj.SetGeneration(1)
+		}
+		return false, nil, nil
+	})
+}
+
 // PATCH takes etag in its body: a stale one is 409 conflict and writes
 // nothing, the current one writes.
 func TestPatchAgentChecksTheETag(t *testing.T) {
 	svc, dyn := newService(t)
 	mux := http.NewServeMux()
 	NewREST(svc, nil).Register(mux)
+	withUIDs(dyn)
 	code, body := do(t, mux, http.MethodPost, Prefix+"/agents", map[string]any{"name": "sre", "modelConfig": "default-model-config", "toolset": []string{"preset:read-only"}})
 	require.Equal(t, http.StatusCreated, code, body)
 
@@ -76,4 +94,26 @@ func TestPatchAgentChecksTheETag(t *testing.T) {
 	code, body = do(t, mux, http.MethodPatch, Prefix+"/agents/kagent/sre", map[string]any{"description": "current", "etag": etag})
 	assert.Equal(t, http.StatusOK, code, body)
 	assert.Equal(t, "current", description())
+}
+
+// The MCP write tools bind etag and check it: a stale one is a conflict.
+func TestTheWriteToolsRefuseAStaleETag(t *testing.T) {
+	svc, dyn := newService(t)
+	mux := http.NewServeMux()
+	NewREST(svc, nil).Register(mux)
+	withUIDs(dyn)
+	code, body := do(t, mux, http.MethodPost, Prefix+"/agents", map[string]any{"name": "sre", "modelConfig": "default-model-config", "toolset": []string{"preset:read-only"}})
+	require.Equal(t, http.StatusCreated, code, body)
+	srv := NewMCPServer(svc, "test")
+
+	for tool, args := range map[string]map[string]any{
+		ToolUpdateAgent:       {"name": "sre", "description": "x", "etag": "W/stale"},
+		ToolUpdateAgentAccess: {"name": "sre", "egress": []string{"https://example.com"}, "etag": "W/stale"},
+		ToolSetAgentApproval:  {"name": "sre", "settings": map[string]string{"preset:read-only": "Ask"}, "etag": "W/stale"},
+	} {
+		text, isErr := callTool(t, srv, tool, args)
+		require.True(t, isErr, "%s: %s", tool, text)
+		assert.Contains(t, text, "conflict", tool)
+		assert.Contains(t, text, "read it again with get_agent", tool)
+	}
 }

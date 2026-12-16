@@ -37,9 +37,16 @@ type SetApprovalBefore struct {
 	Default string   `json:"defaultApproval,omitempty"`
 }
 
+// SetApprovalAgent is the agent set_agent_approval saved: who it is, and the
+// etag of the release the save left, for the caller's next write.
+type SetApprovalAgent struct {
+	approvalgrants.Agent
+	ETag string `json:"etag,omitempty"`
+}
+
 // SetApprovalResult is set_agent_approval's answer.
 type SetApprovalResult struct {
-	Agent approvalgrants.Agent `json:"agent"`
+	Agent SetApprovalAgent `json:"agent"`
 	// Tools and Default are the list and its default after the save, named
 	// as get_agent names them.
 	Tools   ToolList          `json:"toolSettings"`
@@ -75,6 +82,11 @@ func (s *Service) SetApproval(ctx context.Context, in SetApproval) (*SetApproval
 	if err != nil {
 		return nil, err
 	}
+	// A stale read is a conflict before the settings are checked against a
+	// list the caller never saw; Update checks it again on every attempt.
+	if err := s.checkReleaseRead(Update{Name: in.Name, ETag: in.ETag, ExpectedGeneration: in.ExpectedGeneration}, hr); err != nil {
+		return nil, err
+	}
 	values, _, _ := unstructured.NestedMap(hr.Object, "spec", "values")
 	if mode == ModeCommit {
 		// The save starts from the release's file in git (Update), so the
@@ -93,7 +105,7 @@ func (s *Service) SetApproval(ctx context.Context, in SetApproval) (*SetApproval
 		return nil, err
 	}
 	out := &SetApprovalResult{
-		Agent:   approvalgrants.Agent{UID: string(hr.GetUID()), Namespace: st.ns(), Name: in.Name},
+		Agent:   SetApprovalAgent{Agent: approvalgrants.Agent{UID: string(hr.GetUID()), Namespace: st.ns(), Name: in.Name}, ETag: res.Agent.ETag},
 		Tools:   *upd.Tools,
 		Default: *upd.Default,
 		Before:  SetApprovalBefore{Tools: before, Default: beforeDef},

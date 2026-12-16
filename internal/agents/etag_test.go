@@ -9,6 +9,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
+	apitypes "k8s.io/apimachinery/pkg/types"
 	k8stesting "k8s.io/client-go/testing"
 )
 
@@ -151,6 +152,65 @@ func TestAStatusChangeAfterTheReadKeepsTheETag(t *testing.T) {
 	_, err = a.svc.UpdateAs(dana(t), "update_agent", Update{Name: "alert-review", Description: new("after status"), ETag: read.ETag})
 	require.NoError(t, err)
 	assert.Equal(t, "after status", a.values(t)["agent"].(map[string]any)["description"])
+}
+
+// set_agent_approval returns the etag of the release its save left, for the
+// caller's next write.
+func TestSetApprovalReturnsTheNewETag(t *testing.T) {
+	a := newApprovalFixture(t, nil)
+	a.bumpGenerationOnSpecWrites()
+	read := toolkitk8s.ETag(a.liveRelease(t))
+
+	res, err := a.svc.SetApproval(dana(t), SetApproval{Name: "alert-review", Settings: map[string]string{"server:github": "Ask"}, ETag: read})
+	require.NoError(t, err)
+	written := toolkitk8s.ETag(a.liveRelease(t))
+	assert.NotEqual(t, read, written)
+	assert.Equal(t, written, res.Agent.ETag)
+	assert.Equal(t, "alert-review", res.Agent.Name)
+	assert.Equal(t, alertUID, res.Agent.UID)
+}
+
+// A setting for an entry another writer removed after the read is a
+// conflict that sends the caller back to get_agent, not a complaint about
+// the entry, and nothing is written.
+func TestSetApprovalWithAStaleETagIsAConflictBeforeItsEntriesAreChecked(t *testing.T) {
+	a := newApprovalFixture(t, nil)
+	read := toolkitk8s.ETag(a.liveRelease(t))
+	hr := a.liveRelease(t)
+	require.NoError(t, unstructured.SetNestedSlice(hr.Object, []any{map[string]any{"tool:x_github_merge_pull_request": "Allow"}}, "spec", "values", ToolsValuesKey))
+	hr.SetGeneration(hr.GetGeneration() + 1)
+	_, err := a.dyn.Resource(hrGVR).Namespace("kagent").Update(t.Context(), hr, metav1.UpdateOptions{})
+	require.NoError(t, err)
+	before := a.liveRelease(t)
+
+	_, err = a.svc.SetApproval(dana(t), SetApproval{Name: "alert-review", Settings: map[string]string{"server:github": "Ask"}, ETag: read})
+	require.ErrorIs(t, err, ErrConflict)
+	assert.Contains(t, err.Error(), "read it again with get_agent")
+	assert.Equal(t, before.GetResourceVersion(), a.liveRelease(t).GetResourceVersion(), "nothing written")
+}
+
+// A create returns the etag of the release the API server persisted; a
+// preview, whose release does not exist yet, returns none.
+func TestOnlyAPersistedCreateCarriesAnETag(t *testing.T) {
+	a := newApprovalFixture(t, nil)
+	a.dyn.PrependReactor("create", "helmreleases", func(act k8stesting.Action) (bool, runtime.Object, error) {
+		if obj, ok := act.(k8stesting.CreateAction).GetObject().(*unstructured.Unstructured); ok && obj.GetUID() == "" {
+			obj.SetUID(apitypes.UID("uid-" + obj.GetName()))
+			obj.SetGeneration(1)
+		}
+		return false, nil, nil
+	})
+
+	preview, err := a.svc.Create(dana(t), Spec{Name: "fresh", ModelConfig: "default-model-config", Toolset: []string{"preset:read-only"}, WriteOptions: WriteOptions{DryRun: true}})
+	require.NoError(t, err)
+	assert.Empty(t, preview.Agent.ETag)
+
+	created, err := a.svc.Create(dana(t), Spec{Name: "fresh", ModelConfig: "default-model-config", Toolset: []string{"preset:read-only"}})
+	require.NoError(t, err)
+	hr, err := a.dyn.Resource(hrGVR).Namespace("kagent").Get(t.Context(), "fresh", metav1.GetOptions{})
+	require.NoError(t, err)
+	require.NotEmpty(t, hr.GetUID())
+	assert.Equal(t, toolkitk8s.ETag(hr), created.Agent.ETag)
 }
 
 // expectedGeneration still refuses a stale write without an etag; with an

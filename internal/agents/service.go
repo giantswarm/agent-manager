@@ -2771,7 +2771,11 @@ func applyHelmRelease(a *Agent, hr *unstructured.Unstructured, own releaseOwners
 	a.HelmRelease = ref
 	a.releaseUID, a.releaseGeneration = string(hr.GetUID()), hr.GetGeneration()
 	a.Generation = hr.GetGeneration()
-	a.ETag = toolkitk8s.ETag(hr)
+	// A release composed for a preview or a commit has no uid yet: its etag
+	// would match no release the API server holds.
+	if hr.GetUID() != "" {
+		a.ETag = toolkitk8s.ETag(hr)
+	}
 	if from, _, _ := unstructured.NestedSlice(hr.Object, "spec", "valuesFrom"); len(from) > 0 {
 		a.releaseValuesFrom = true
 	}
