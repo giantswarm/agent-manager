@@ -67,6 +67,9 @@ func noPersistentWrites(t *testing.T, actions []ktesting.Action) {
 			if update, ok := a.(interface{ GetUpdateOptions() metav1.UpdateOptions }); ok && len(update.GetUpdateOptions().DryRun) > 0 {
 				continue
 			}
+			if patch, ok := a.(interface{ GetPatchOptions() metav1.PatchOptions }); ok && len(patch.GetPatchOptions().DryRun) > 0 {
+				continue
+			}
 			t.Errorf("unexpected persistent %s on %s", a.GetVerb(), a.GetResource().Resource)
 		}
 	}

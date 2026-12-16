@@ -48,6 +48,14 @@ type sourcePreflight struct {
 	pendingAt []string
 }
 
+// needsAdmission reports whether the proposal has a private source, shared or
+// pending, which admission must decide on.
+func (p *sourcePreflight) needsAdmission() bool {
+	return p != nil && slices.ContainsFunc(p.sources, func(s sourceevidence.Source) bool {
+		return s.Access == sourceevidence.AccessShared || s.Access == sourceevidence.AccessPending
+	})
+}
+
 // pendingError refuses a proposal with a pending source; nil for none.
 // recorded says whether its evidence was stored.
 func (p *sourcePreflight) pendingError(recorded bool) error {
@@ -102,7 +110,17 @@ func (s *Service) prepareSharedSources(ctx context.Context, st *site, values map
 			item, _ := entry.(map[string]any)
 			source, _ := item["source"].(map[string]any)
 			git, _ := source["git"].(map[string]any)
+			names, _ := item[skillsValuesKey].([]any)
+			sourceKind := sourceevidence.KindSkill
+			if kind == pluginsValuesKey {
+				sourceKind = sourceevidence.KindPlugin
+			}
 			if git == nil {
+				// OCI sources take no credential, but they are part of the
+				// proposal the evidence binds.
+				if ref, _ := source["oci"].(string); ref != "" {
+					pre.sources = append(pre.sources, sourceevidence.Source{Kind: sourceKind, OCI: ref, Skills: anyStrings(names), Access: sourceevidence.AccessOCI})
+				}
 				continue
 			}
 			raw, _ := git["url"].(string)
@@ -113,11 +131,7 @@ func (s *Service) prepareSharedSources(ctx context.Context, st *site, values map
 			at := fmt.Sprintf("%s[%d]", kind, i)
 			path, _ := source["path"].(string)
 			commit, _ := git["commit"].(string)
-			evidence := sourceevidence.Source{Kind: sourceevidence.KindSkill, Repository: u, Path: path, Commit: commit}
-			if kind == pluginsValuesKey {
-				evidence.Kind = sourceevidence.KindPlugin
-			}
-			names, _ := item[skillsValuesKey].([]any)
+			evidence := sourceevidence.Source{Kind: sourceKind, Repository: u, Path: path, Commit: commit, Skills: anyStrings(names)}
 			candidate := privateSource{at: at, kind: kind, url: raw, commit: commit, path: path, skills: anyStrings(names)}
 			listed := slices.Contains(cfg.SharedSkillsSources, u)
 			// Visibility comes first: a public repository, configured or
@@ -319,7 +333,7 @@ func (s *Service) putSourceEvidence(ctx context.Context, st *site, mode string) 
 	if err != nil {
 		return err
 	}
-	e := sourceevidence.New(org, sourceevidence.Agent{Namespace: st.ns(), Name: pre.name}, pre.operation, mode, RequestedBy(ctx), pre.sources, pre.at)
+	e := sourceevidence.New(org, sourceevidence.Agent{Namespace: st.ns(), Name: pre.name}, pre.operation, mode, VerifiedRequestedBy(ctx), pre.sources, pre.at)
 	return s.cfg.SourceEvidence.Put(ctx, e)
 }
 

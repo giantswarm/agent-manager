@@ -10,14 +10,19 @@ import (
 
 	"github.com/giantswarm/gitops-commit/forge"
 	"github.com/giantswarm/gitops-commit/forge/forgetest"
+	"github.com/giantswarm/mcp-oauth/handler"
+	"github.com/giantswarm/mcp-oauth/providers"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	authorizationv1 "k8s.io/api/authorization/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	k8stesting "k8s.io/client-go/testing"
 
+	"github.com/giantswarm/agent-manager/internal/idtoken"
 	"github.com/giantswarm/agent-manager/internal/skillmanager"
 	"github.com/giantswarm/agent-manager/internal/skills"
 	"github.com/giantswarm/agent-manager/internal/sourceevidence"
@@ -173,6 +178,54 @@ func TestPrivateSourcePreflightStoresBoundEvidence(t *testing.T) {
 			for _, call := range app.calls {
 				assert.NotContains(t, call, publicSource, "a public source needs no private grant")
 			}
+		})
+	}
+}
+
+// The evidence names the writer by a verified identity only: an email the
+// identity provider did not verify is not taken, the subject is.
+func TestPrivateSourceEvidenceNamesTheVerifiedWriter(t *testing.T) {
+	f, _, _, _, store := preflightFixture(t, ModeApply)
+	ctx := idtoken.ContextWith(handler.ContextWithUserInfo(context.Background(), &providers.UserInfo{ID: "dex-jane", Email: "admin@example.com"}), callerToken)
+	_, err := f.svc.Create(ctx, createSpec(ModeApply, Skills{{Name: "private", Git: &GitSkill{URL: skillsRepo, Commit: tagHead}}}))
+	require.NoError(t, err)
+	require.Len(t, store.records, 1)
+	assert.Equal(t, "dex-jane", store.records[0].Writer)
+}
+
+// A private source is admitted only on the API server's answer for the
+// Agent that names it: where the caller's RBAC leaves the Agent's dry run to
+// Flux, a write with a private source is refused, in both modes, and nothing
+// is written or recorded.
+func TestPrivateSourceNeedsTheAgentDryRun(t *testing.T) {
+	for _, mode := range []string{ModeApply, ModeCommit} {
+		t.Run(mode, func(t *testing.T) {
+			f, remote, ctx, _, store := preflightFixture(t, mode)
+			f.dryRuns.Refuse = func(obj *unstructured.Unstructured) error {
+				if obj.GetKind() != "Agent" {
+					return nil
+				}
+				return apierrors.NewForbidden(schema.GroupResource{Group: "kagent.dev", Resource: "agents"}, obj.GetName(), errors.New("denied"))
+			}
+			f.typed.PrependReactor("create", "selfsubjectaccessreviews", func(a k8stesting.Action) (bool, runtime.Object, error) {
+				review := a.(k8stesting.CreateAction).GetObject().(*authorizationv1.SelfSubjectAccessReview)
+				review.Status.Allowed = review.Spec.ResourceAttributes.Resource != "agents"
+				return true, review, nil
+			})
+			beforeGit := remote.Files(orgRepo, "main")
+			f.dyn.ClearActions()
+			_, err := f.svc.Create(ctx, createSpec(mode, Skills{{Name: "private", Git: &GitSkill{URL: skillsRepo, Commit: tagHead}}}))
+			require.ErrorIs(t, err, ErrInvalid)
+			assert.Contains(t, err.Error(), "private skill sources need the API server's admission answer for the Agent")
+			noPersistentWrites(t, f.dyn.Actions())
+			assert.Empty(t, remote.PullRequests())
+			assert.Equal(t, beforeGit, remote.Files(orgRepo, "main"))
+			assert.Empty(t, store.records)
+
+			// A public source needs no admission answer: the Agent is left to
+			// Flux as before.
+			_, err = f.svc.Create(ctx, createSpec(mode, Skills{{Name: "public", Git: &GitSkill{URL: publicSource, Commit: tagHead}}}))
+			require.NoError(t, err)
 		})
 	}
 }
@@ -356,11 +409,17 @@ func (p pathRefusingPinner) Resolve(ctx context.Context, sk, pl []skillmanager.I
 // path the pinner refuses are refused before any write, in both modes.
 func TestPrivateSourceUpdateRefusalMatrix(t *testing.T) {
 	cases := map[string]struct {
-		skill Skill
-		setup func(*fixture)
-		want  error
-		says  string
+		skill  Skill
+		plugin *Plugin
+		setup  func(*fixture)
+		want   error
+		says   string
 	}{
+		"retained plugin without personal read": {
+			plugin: &Plugin{Git: &GitSkill{URL: privateSkillsRepo, Commit: tagHead}},
+			want:   ErrForbidden,
+			says:   "plugins[0]",
+		},
 		"no update on the release": {
 			skill: Skill{Name: "kept", Git: &GitSkill{URL: skillsRepo, Commit: tagHead}},
 			setup: func(f *fixture) {
@@ -388,7 +447,11 @@ func TestPrivateSourceUpdateRefusalMatrix(t *testing.T) {
 			t.Run(mode+"/"+name, func(t *testing.T) {
 				f, remote, ctx, _, store := preflightFixture(t, mode)
 				values := BuildValues(Spec{Name: "existing", ModelConfig: "own", Toolset: []string{"preset:read-only"}}, f.svc.cfg.Compose)
-				values["skills"] = skillsValues(Skills{c.skill})
+				if c.plugin != nil {
+					values[pluginsValuesKey] = pluginsValues(Plugins{*c.plugin})
+				} else {
+					values[skillsValuesKey] = skillsValues(Skills{c.skill})
+				}
 				seedSharedAgent(t, f, remote, mode, values)
 				if c.setup != nil {
 					c.setup(f)
@@ -504,6 +567,46 @@ func TestPrivateSourcePublicCheckOutageIsUnavailable(t *testing.T) {
 			noPersistentWrites(t, f.dyn.Actions())
 			assert.Empty(t, remote.PullRequests())
 		})
+	}
+}
+
+// In mode commit the pull request's plan and its dry run come before the
+// pending evidence and the shared credential: a refused plan records no
+// proposal and publishes no credential, on create and on update.
+func TestPrivateSourceCommitPlanRefusalWritesNothing(t *testing.T) {
+	sources := map[string]string{"pending": proposedSource, "configured": skillsRepo}
+	for _, operation := range []string{"create", "update"} {
+		for name, source := range sources {
+			t.Run(operation+"/"+name, func(t *testing.T) {
+				f, remote, ctx, _, store := preflightFixture(t, ModeCommit)
+				list := Skills{{Name: "private", Git: &GitSkill{URL: source, Commit: tagHead}}}
+				if operation == "update" {
+					seedSharedAgent(t, f, remote, ModeCommit, BuildValues(Spec{Name: "existing", ModelConfig: "own", Toolset: []string{"preset:read-only"}}, f.svc.cfg.Compose))
+				}
+				// The cluster refuses the pull request's change of the release.
+				f.dyn.PrependReactor("patch", "helmreleases", func(a k8stesting.Action) (bool, runtime.Object, error) {
+					if patch, ok := a.(interface{ GetPatchOptions() metav1.PatchOptions }); ok && len(patch.GetPatchOptions().DryRun) > 0 {
+						return true, nil, apierrors.NewForbidden(hrGVR.GroupResource(), "", errors.New("denied"))
+					}
+					return false, nil, nil
+				})
+				beforeGit := remote.Files(orgRepo, "main")
+				var err error
+				if operation == "create" {
+					_, err = f.svc.Create(ctx, createSpec(ModeCommit, list))
+				} else {
+					_, err = f.svc.Update(ctx, Update{Location: In(orgNS), Name: "existing", Skills: &list, WriteOptions: WriteOptions{Mode: ModeCommit}})
+				}
+				require.ErrorIs(t, err, ErrForbidden)
+				assert.NotErrorIs(t, err, ErrSourcePending)
+				assert.Contains(t, err.Error(), "commit mode opens the pull request only for a change the cluster accepts", "refused by the plan's dry run")
+				assert.Empty(t, store.records, "no proposal is recorded")
+				_, err = f.typed.CoreV1().Secrets(orgNS).Get(ctx, sharedCredentialName, metav1.GetOptions{})
+				assert.True(t, apierrors.IsNotFound(err), "no credential is published")
+				assert.Empty(t, remote.PullRequests())
+				assert.Equal(t, beforeGit, remote.Files(orgRepo, "main"))
+			})
+		}
 	}
 }
 

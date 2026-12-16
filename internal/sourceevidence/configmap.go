@@ -82,10 +82,14 @@ func (s *ConfigMapStore) Put(ctx context.Context, e Evidence) error {
 		}},
 		Data: map[string]string{EvidenceKey: string(data), AdmissionKey: string(projection)},
 	}
-	return retry.RetryOnConflict(retry.DefaultRetry, func() error {
+	// A competing first write (AlreadyExists) is retried like a conflict: the
+	// next attempt reads it and applies the supersession rule.
+	retriable := func(err error) bool { return apierrors.IsConflict(err) || apierrors.IsAlreadyExists(err) }
+	return retry.OnError(retry.DefaultRetry, retriable, func() error {
 		current, err := s.maps.Get(ctx, cm.Name, metav1.GetOptions{})
 		switch {
 		case apierrors.IsNotFound(err):
+			cm.ResourceVersion = ""
 			_, err = s.maps.Create(ctx, cm, metav1.CreateOptions{})
 		case err == nil:
 			// A proposal validated later is never replaced by an earlier one

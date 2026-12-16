@@ -33,6 +33,7 @@ const (
 	AccessShared   = "shared"
 	AccessPublic   = "public"
 	AccessPending  = "pending"
+	AccessOCI      = "oci"
 	KindSkill      = "skill"
 	KindPlugin     = "plugin"
 	maxSources     = 500
@@ -55,15 +56,23 @@ type Agent struct {
 // Key is <namespace>/<name>.
 func (a Agent) Key() string { return a.Namespace + "/" + a.Name }
 
-// Source is one effective git source of the proposed configuration.
-// CredentialRef is the Secret name it gets, empty for none.
+// Source is one effective skill or plugin source of the proposed
+// configuration: a git repository at a commit (Repository, Path, Commit) or an
+// OCI image by digest (OCI, access "oci"). Skills is a plugin's selection of
+// its skills. CredentialRef is the Secret name it gets, empty for none.
 type Source struct {
-	Kind          string `json:"kind"`
-	Repository    string `json:"repository"`
-	Path          string `json:"path,omitempty"`
-	Commit        string `json:"commit"`
-	CredentialRef string `json:"credentialRef,omitempty"`
-	Access        string `json:"access"`
+	Kind          string   `json:"kind"`
+	Repository    string   `json:"repository,omitempty"`
+	Path          string   `json:"path,omitempty"`
+	Commit        string   `json:"commit,omitempty"`
+	OCI           string   `json:"oci,omitempty"`
+	Skills        []string `json:"skills,omitempty"`
+	CredentialRef string   `json:"credentialRef,omitempty"`
+	Access        string   `json:"access"`
+}
+
+func (s Source) key() string {
+	return strings.Join([]string{s.Kind, s.Repository, s.Path, s.Commit, s.OCI, strings.Join(s.Skills, "\x01"), s.CredentialRef, s.Access}, "\x00")
 }
 
 // Evidence is the stored document. It holds no token or secret value.
@@ -108,10 +117,8 @@ func canonical(sources []Source) []Source {
 	for i := range out {
 		out[i].Repository = strings.ToLower(strings.TrimSuffix(strings.TrimRight(out[i].Repository, "/"), ".git"))
 	}
-	slices.SortFunc(out, func(a, b Source) int {
-		return strings.Compare(a.Kind+"\x00"+a.Repository+"\x00"+a.Path+"\x00"+a.Commit, b.Kind+"\x00"+b.Repository+"\x00"+b.Path+"\x00"+b.Commit)
-	})
-	return slices.Compact(out)
+	slices.SortFunc(out, func(a, b Source) int { return strings.Compare(a.key(), b.key()) })
+	return slices.CompactFunc(out, func(a, b Source) bool { return a.key() == b.key() })
 }
 
 // digest is the SHA-256 of the bound fields in a fixed encoding.

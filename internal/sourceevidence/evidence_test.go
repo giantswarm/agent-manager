@@ -5,14 +5,19 @@ import (
 	"flag"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	kubefake "k8s.io/client-go/kubernetes/fake"
+	k8stesting "k8s.io/client-go/testing"
 )
 
 const (
@@ -30,7 +35,8 @@ func fixtureEvidence() Evidence {
 		Organization{Name: "pay", UID: "6f0c1d2e-0000-4000-8000-000000000001", Namespace: "org-pay"},
 		Agent{Namespace: "org-pay", Name: "sre"}, "create", "apply", "jane@example.com",
 		[]Source{
-			{Kind: KindPlugin, Repository: "https://github.com/example/shared-skills", Path: "bundles/sre", Commit: commitB, CredentialRef: "agent-platform-shared-skills-token", Access: AccessShared},
+			{Kind: KindPlugin, Repository: "https://github.com/example/shared-skills", Path: "bundles/sre", Commit: commitB, Skills: []string{"triage"}, CredentialRef: "agent-platform-shared-skills-token", Access: AccessShared},
+			{Kind: KindSkill, OCI: "ghcr.io/example/kubectl@sha256:" + strings.Repeat("b", 64), Access: AccessOCI},
 			{Kind: KindSkill, Repository: "https://github.com/Example/Shared-Skills.git", Path: "runbooks", Commit: commitA, CredentialRef: "agent-platform-shared-skills-token", Access: AccessShared},
 			{Kind: KindSkill, Repository: "https://github.com/example/public-skills", Commit: commitA, Access: AccessPublic},
 			{Kind: KindSkill, Repository: "https://github.com/example/proposed-skills", Commit: commitA, Access: AccessPending},
@@ -80,6 +86,10 @@ func TestDigestBindsTheFullProposedConfiguration(t *testing.T) {
 		"path":             func(e *Evidence) { e.Sources[0].Path = "other" },
 		"credential":       func(e *Evidence) { e.Sources[0].CredentialRef = "other" },
 		"repository":       func(e *Evidence) { e.Sources[0].Repository = "https://github.com/example/other" },
+		"plugin skills":    func(e *Evidence) { e.Sources[0].Skills = []string{"other"} },
+		"oci digest": func(e *Evidence) {
+			e.Sources = append(e.Sources, Source{Kind: KindSkill, OCI: "ghcr.io/example/skill@sha256:" + strings.Repeat("a", 64), Access: AccessOCI})
+		},
 	}
 	for name, change := range changes {
 		t.Run(name, func(t *testing.T) {
@@ -146,6 +156,46 @@ func TestStoreRefusesATamperedRecordAndSupersedesProposals(t *testing.T) {
 	_, ok, err = store.Get(ctx, e.Agent)
 	require.NoError(t, err)
 	assert.False(t, ok)
+}
+
+// Two first writes race: the older proposal creates the record between the
+// newer one's read and create. The newer proposal still ends up stored.
+func TestStoreKeepsTheNewerProposalWhenFirstWritesRace(t *testing.T) {
+	ctx := t.Context()
+	client := kubefake.NewClientset()
+	maps := client.CoreV1().ConfigMaps(grants)
+	store := NewConfigMapStore(maps)
+	older := fixtureEvidence()
+	newer := New(older.Organization, older.Agent, "update", "apply", older.Writer, older.Sources[:1], validatedAt.Add(time.Minute))
+	// The competing request's record, as the store writes it.
+	other := kubefake.NewClientset().CoreV1().ConfigMaps(grants)
+	require.NoError(t, NewConfigMapStore(other).Put(ctx, older))
+	competing, err := other.Get(ctx, Name(older.Agent), metav1.GetOptions{})
+	require.NoError(t, err)
+	competing.ResourceVersion = ""
+	raced := false
+	client.PrependReactor("create", "configmaps", func(k8stesting.Action) (bool, runtime.Object, error) {
+		if raced {
+			return false, nil, nil
+		}
+		raced = true
+		// The competing request lands first. The tracker is written
+		// directly because the fake client is locked during a reactor.
+		if err := client.Tracker().Add(competing); err != nil {
+			return true, nil, err
+		}
+		return true, nil, apierrors.NewAlreadyExists(schema.GroupResource{Resource: "configmaps"}, Name(older.Agent))
+	})
+	require.NoError(t, store.Put(ctx, newer))
+	got, ok, err := store.Get(ctx, older.Agent)
+	require.NoError(t, err)
+	require.True(t, ok)
+	assert.Equal(t, newer, got)
+	cm, err := maps.Get(ctx, Name(older.Agent), metav1.GetOptions{})
+	require.NoError(t, err)
+	var admission Admission
+	require.NoError(t, json.Unmarshal([]byte(cm.Data[AdmissionKey]), &admission))
+	assert.Equal(t, Projection(newer), admission)
 }
 
 func TestCleanupRemovesExpiredAndUnreadableProposalsWithinItsBound(t *testing.T) {

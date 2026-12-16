@@ -141,6 +141,12 @@ func (s *Service) checkValues(ctx context.Context, st *site, name string, values
 			c.violations = append(c.violations, violation)
 		}
 		if note != "" {
+			if obj.GetKind() == "Agent" && st.sources.needsAdmission() {
+				// A private source is admitted only on the API server's
+				// answer for the Agent that names it; none is no answer.
+				c.violations = append(c.violations, note+"; private skill sources need the API server's admission answer for the Agent, so this write is refused")
+				continue
+			}
 			c.notes = append(c.notes, note)
 		}
 	}

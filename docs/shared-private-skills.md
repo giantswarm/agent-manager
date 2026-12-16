@@ -55,7 +55,12 @@ Commit-mode validation checks the sources of the release's file in Git. Any refu
 evidence and the Secret unchanged. An unlisted private source that passes every
 check is **pending**: the request is refused with `source_pending` (a conflict)
 and writes nothing, because the runtime credential covers configured
-repositories only.
+repositories only. A private source is admitted only on the API server's
+dry-run answer for the Agent that names it: where the caller's RBAC leaves the
+Agent to Flux, a request with a private source is refused. In commit mode the
+pull request's plan and its dry run of the release come before pending
+evidence and the shared credential, so a refused plan records and publishes
+nothing.
 
 Once the write of a request with a successful preflight succeeds, and for a
 pending one before it is refused, agent-manager stores evidence in a ConfigMap
@@ -68,8 +73,9 @@ and is kept) or `not_recorded`; repeat `update_agent` without changes to
 record it, which writes nothing else. Key
 `evidence.json` is a versioned `SourceEvidence` document bound by digest to its state, the
 Organization (name, UID, namespace), the intended agent, the operation, write
-mode, writer, validation and expiry time and every source (canonical repository, path,
-commit, credential reference, access). Key `admission.json` is the
+mode, verified writer (the verified email, else the subject), validation and
+expiry time and every source (canonical repository, path, commit or OCI
+digest reference, a plugin's enabled skills, credential reference, access). Key `admission.json` is the
 `SourceAdmission` projection: only the repositories the agent may reference
 the shared credential for. Pending and public sources are never in it. Both
 contracts are fixed by `internal/sourceevidence/testdata/`. A newer proposal
@@ -81,6 +87,18 @@ Evidence never changes what the issuer mints: its scope is the configured
 repository list alone. Activation of a proposal (binding the live UID,
 generation and applied revision) is separate work, and self-service stays
 disabled until then.
+
+**Upgrading.** Releases before this check let `skills.sharedCredential` run
+without `muster.toolApproval`. Such values now fail to render with
+`skills.sharedCredential needs muster.toolApproval`, and `helm upgrade` stops
+before anything changes, so the running release keeps working. To upgrade,
+enable `muster.toolApproval` (with `oauth.enabled`, `kagent.controllerTarget`,
+`muster.bindingsUrl` and `muster.mcpUrl`, and the grants namespace through
+`muster.toolApproval.createGrantsNamespace` or an existing
+`muster.toolApproval.grantsNamespace`) in the same upgrade, or remove
+`skills.sharedCredential` first. A direct binary deployment passes
+`--approval-grants-namespace` with `--skills-shared-secret-name`; the server
+refuses to start without it.
 
 The reserved Secret uses key `token` and the existing Basic-auth encoding.
 `history.json` is private Secret data used only by the issuer. Admission permits

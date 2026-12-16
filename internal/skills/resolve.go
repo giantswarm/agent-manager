@@ -80,7 +80,7 @@ func (r *Resolver) RequireReadable(ctx context.Context, repoURL string) error {
 		return e.err
 	}
 	err = r.readable(ctx, repoURL, owner, repo)
-	if err != nil && !errors.Is(err, ErrNotReadable) {
+	if err != nil && !errors.Is(err, ErrNotReadable) && !errors.Is(err, ErrNotFound) {
 		return err // a failed lookup is not cached
 	}
 	r.mu.Lock()

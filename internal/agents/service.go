@@ -1811,16 +1811,22 @@ func (s *Service) create(ctx context.Context, spec Spec, out **site) (*CreateRes
 		return nil, err
 	}
 
-	if err := s.refusePendingSources(ctx, st, mode, spec.DryRun); err != nil {
-		return nil, err
-	}
 	res := &CreateResult{RequestedBy: RequestedBy(ctx), ModelConfig: mc.Name, ModelConfigFromDefault: fromDefault, WriteOutcome: WriteOutcome{Mode: mode, DryRun: spec.DryRun}}
-	if err := s.requireSharedCredential(ctx, st, values, spec.DryRun); err != nil {
-		return nil, err
-	}
 	res.Manifests = st.manifests(spec.Name, values)
+	// Pending evidence and the shared credential are the last steps before
+	// the write; in mode commit, after the target and the pull request's plan
+	// passed (createCommit).
+	beforeWrite := func() error {
+		if err := s.refusePendingSources(ctx, st, mode, spec.DryRun); err != nil {
+			return err
+		}
+		return s.requireSharedCredential(ctx, st, values, spec.DryRun)
+	}
 	if mode == ModeCommit {
-		return s.createCommit(ctx, st, spec, values, res)
+		return s.createCommit(ctx, st, spec, values, res, beforeWrite)
+	}
+	if err := beforeWrite(); err != nil {
+		return nil, err
 	}
 
 	// The chart source is shared per namespace: create it once, reuse it after.
@@ -1882,7 +1888,7 @@ func (s *Service) create(ctx context.Context, spec Spec, out **site) (*CreateRes
 // (writeChartSource). An organization's content path never takes the chart
 // source: the namespace must have agent-platform-operator's. Nothing is
 // written live.
-func (s *Service) createCommit(ctx context.Context, st *site, spec Spec, values map[string]any, res *CreateResult) (*CreateResult, error) {
+func (s *Service) createCommit(ctx context.Context, st *site, spec Spec, values map[string]any, res *CreateResult, beforeWrite func() error) (*CreateResult, error) {
 	ns, dyn := st.fluxNS, st.flux
 	if err := s.requireOwnFile(st.releaseName(spec.Name)); err != nil {
 		return nil, err
@@ -1925,6 +1931,18 @@ func (s *Service) createCommit(ctx context.Context, st *site, spec Spec, values 
 	title := fmt.Sprintf("feat(agents): add agent %s in %s", spec.Name, ns)
 	body := fmt.Sprintf("Adds the agent `%s` to namespace `%s`: a HelmRelease of the agent chart (`%s`, range `%s`) with model config `%s` and toolset `%s`. Flux applies it after the merge, and the agent's Harness compiles it.",
 		spec.Name, ns, s.cfg.Compose.ChartOCIURL, s.cfg.Compose.ChartSemver, spec.ModelConfig, strings.Join(spec.Toolset, ", "))
+	if !spec.DryRun && st.sources != nil {
+		// Plan and dry-run the pull request before evidence or the shared
+		// credential change; nothing is written by this.
+		if _, err := c.open(ctx, st, write, nil, commitBranch("create", ns, spec.Name), title, body, true); err != nil {
+			return nil, err
+		}
+	}
+	if beforeWrite != nil {
+		if err := beforeWrite(); err != nil {
+			return nil, err
+		}
+	}
 	if res.Commit, err = c.open(ctx, st, write, nil, commitBranch("create", ns, spec.Name), title, body, spec.DryRun); err != nil {
 		return nil, err
 	}
@@ -2345,14 +2363,22 @@ func (s *Service) update(ctx context.Context, st *site, upd Update) (*UpdateResu
 	if changed == nil {
 		changed = []string{}
 	}
+	res := &UpdateResult{Before: before, After: after, Changed: changed, RequestedBy: RequestedBy(ctx), WriteOutcome: WriteOutcome{Mode: upd.Mode, DryRun: upd.DryRun}}
+	res.Manifests = st.manifests(upd.Name, after)
+	// Pending evidence and the shared credential are the last steps before
+	// the write: in mode commit, after the pull request's planning and its
+	// dry-run of the release passed.
+	if upd.Mode == ModeCommit && !upd.DryRun && st.sources != nil {
+		if _, err := c.open(ctx, st, map[string][]byte{file: []byte(res.Manifests.HelmRelease)}, nil, commitBranch("update", ns, upd.Name), "", "", true); err != nil {
+			return nil, err
+		}
+	}
 	if err := s.refusePendingSources(ctx, st, upd.Mode, upd.DryRun); err != nil {
 		return nil, err
 	}
-	res := &UpdateResult{Before: before, After: after, Changed: changed, RequestedBy: RequestedBy(ctx), WriteOutcome: WriteOutcome{Mode: upd.Mode, DryRun: upd.DryRun}}
 	if err := s.requireSharedCredential(ctx, st, after, upd.DryRun); err != nil {
 		return nil, err
 	}
-	res.Manifests = st.manifests(upd.Name, after)
 	if upd.DryRun {
 		res.Grants, res.Dropped, err = s.previewGrants(ctx, grantSaveForUpdate(st, upd, hr, after, upd.Mode == ModeCommit), nil)
 		if err != nil {

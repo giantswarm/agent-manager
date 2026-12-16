@@ -162,6 +162,7 @@ func TestListRejectsNonGitHubRepositoriesAndReportsUnreadableOnes(t *testing.T) 
 
 func TestResolverPinsGitRefs(t *testing.T) {
 	ts, _ := fakeGitHub(t)
+	calls := 0
 	ctx := context.Background()
 	r := NewResolver(ts.URL, StaticToken("secret"), nil, nil)
 	repo := "https://github.com/giantswarm/agent-skills"
@@ -187,6 +188,18 @@ func TestResolverPinsGitRefs(t *testing.T) {
 	// The anonymous visibility check tells "private or missing" (a 404)
 	// from a failed lookup.
 	assert.ErrorIs(t, anonymous.RequireReadable(ctx, "https://github.com/giantswarm/private-skills"), ErrNotFound)
+	// The verdict is cached: configured private repositories do not spend
+	// the anonymous rate limit on every write.
+	notFound := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		calls++
+		http.Error(w, `{"message":"Not Found"}`, http.StatusNotFound)
+	}))
+	defer notFound.Close()
+	cached := NewResolver(notFound.URL, nil, nil, nil)
+	for range 2 {
+		assert.ErrorIs(t, cached.RequireReadable(ctx, "https://github.com/giantswarm/private-skills"), ErrNotFound)
+	}
+	assert.Equal(t, 1, calls, "one anonymous lookup per TTL")
 	got, err := r.GitHead(ctx, "https://github.com/giantswarm/private-skills", "")
 	require.NoError(t, err)
 	assert.Equal(t, tagCommit, got)

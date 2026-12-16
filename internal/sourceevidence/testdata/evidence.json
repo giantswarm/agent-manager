@@ -16,15 +16,23 @@
   "writer": "jane@example.com",
   "validatedAt": "2026-12-01T10:00:00Z",
   "expiresAt": "2026-12-01T11:00:00Z",
-  "digest": "sha256:702c07a88689aa252929adc17038821f71f6f0310de2edc9614060d864dbd7dc",
+  "digest": "sha256:b0d8c80b6eef99c1c3ea2b8e12b151da4f5386df8860fc43996bd4f627a8332e",
   "sources": [
     {
       "kind": "plugin",
       "repository": "https://github.com/example/shared-skills",
       "path": "bundles/sre",
       "commit": "2222222222222222222222222222222222222222",
+      "skills": [
+        "triage"
+      ],
       "credentialRef": "agent-platform-shared-skills-token",
       "access": "shared"
+    },
+    {
+      "kind": "skill",
+      "oci": "ghcr.io/example/kubectl@sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "access": "oci"
     },
     {
       "kind": "skill",
