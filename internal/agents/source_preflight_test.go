@@ -409,12 +409,18 @@ func (p pathRefusingPinner) Resolve(ctx context.Context, sk, pl []skillmanager.I
 // path the pinner refuses are refused before any write, in both modes.
 func TestPrivateSourceUpdateRefusalMatrix(t *testing.T) {
 	cases := map[string]struct {
-		skill  Skill
-		plugin *Plugin
-		setup  func(*fixture)
-		want   error
-		says   string
+		skill    Skill
+		plugin   *Plugin
+		override map[string]any
+		setup    func(*fixture)
+		want     error
+		says     string
 	}{
+		"retained plugin override without personal read": {
+			override: map[string]any{"source": map[string]any{"git": map[string]any{"url": privateSkillsRepo, "commit": tagHead}}},
+			want:     ErrForbidden,
+			says:     "plugins[0]",
+		},
 		"retained plugin without personal read": {
 			plugin: &Plugin{Git: &GitSkill{URL: privateSkillsRepo, Commit: tagHead}},
 			want:   ErrForbidden,
@@ -447,9 +453,12 @@ func TestPrivateSourceUpdateRefusalMatrix(t *testing.T) {
 			t.Run(mode+"/"+name, func(t *testing.T) {
 				f, remote, ctx, _, store := preflightFixture(t, mode)
 				values := BuildValues(Spec{Name: "existing", ModelConfig: "own", Toolset: []string{"preset:read-only"}}, f.svc.cfg.Compose)
-				if c.plugin != nil {
+				switch {
+				case c.override != nil:
+					values["extraAgentSpec"] = map[string]any{pluginsValuesKey: []any{c.override}}
+				case c.plugin != nil:
 					values[pluginsValuesKey] = pluginsValues(Plugins{*c.plugin})
-				} else {
+				default:
 					values[skillsValuesKey] = skillsValues(Skills{c.skill})
 				}
 				seedSharedAgent(t, f, remote, mode, values)
@@ -462,6 +471,7 @@ func TestPrivateSourceUpdateRefusalMatrix(t *testing.T) {
 				_, err := f.svc.Update(ctx, Update{Location: In(orgNS), Name: "existing", Description: str("changed"), WriteOptions: WriteOptions{Mode: mode}})
 				require.ErrorIs(t, err, c.want)
 				assert.Contains(t, err.Error(), c.says, "refused by the private source preflight")
+				assert.NotContains(t, err.Error(), "runtime skills GitHub App", "the runtime App can read every source here")
 				noPersistentWrites(t, f.dyn.Actions())
 				noPersistentWrites(t, f.typed.Actions())
 				assert.Empty(t, remote.PullRequests())
