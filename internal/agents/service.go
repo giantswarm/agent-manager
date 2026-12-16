@@ -1336,7 +1336,7 @@ func (s *Service) ValidateCreateWithApproval(ctx context.Context, spec Spec, app
 		spec.Skills, spec.Plugins = sk, pl
 	}
 	values := BuildValues(spec, st.compose)
-	if err := s.prepareSharedSources(ctx, st, values, "create", spec.Name); err != nil {
+	if err := s.prepareSharedSources(ctx, st, values, "create", spec.Name, nil); err != nil {
 		res.addError(err)
 	}
 	takes, version := s.sourceTakesTools(ctx, st)
@@ -1781,7 +1781,7 @@ func (s *Service) create(ctx context.Context, spec Spec, out **site) (*CreateRes
 		return nil, err
 	}
 	values := BuildValues(spec, st.compose)
-	if err := s.prepareSharedSources(ctx, st, values, "create", spec.Name); err != nil {
+	if err := s.prepareSharedSources(ctx, st, values, "create", spec.Name, nil); err != nil {
 		return nil, err
 	}
 	takes, version := s.sourceTakesTools(ctx, st)
@@ -2194,7 +2194,7 @@ func (s *Service) mergedValues(ctx context.Context, st *site, upd Update, hr *un
 		if refs, _, _ := unstructured.NestedSlice(hr.Object, "spec", "valuesFrom"); len(refs) > 0 {
 			return after, before, invalidf("shared skill sources cannot be checked under valuesFrom; put the effective sources in the agent values")
 		}
-		if err := s.prepareSharedSources(ctx, st, after, "update", upd.Name); err != nil {
+		if err := s.prepareSharedSources(ctx, st, after, "update", upd.Name, hr); err != nil {
 			return after, before, err
 		}
 	}

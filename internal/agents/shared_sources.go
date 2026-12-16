@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/url"
 	"slices"
 	"strings"
 	"time"
@@ -44,6 +45,9 @@ type sourcePreflight struct {
 	at        time.Time
 	operation string
 	name      string
+	// agent is the name of the Agent the values render: agent.name where
+	// set, the request's name otherwise.
+	agent     string
 	sources   []sourceevidence.Source
 	pendingAt []string
 }
@@ -91,7 +95,10 @@ type privateSource struct {
 // request is no longer effective and is not checked. An unlisted private
 // source that passes every check is pending: the runtime credential covers
 // configured repositories only.
-func (s *Service) prepareSharedSources(ctx context.Context, st *site, values map[string]any, operation, name string) error {
+//
+// release is the live HelmRelease an update writes, whose own namespace and
+// name the caller's update access is reviewed on; nil for a create.
+func (s *Service) prepareSharedSources(ctx context.Context, st *site, values map[string]any, operation, name string, release *unstructured.Unstructured) error {
 	st.sources = nil
 	cfg := st.compose
 	if !cfg.SharedSkillsHere || cfg.SharedSkillsSecretName == "" {
@@ -101,7 +108,12 @@ func (s *Service) prepareSharedSources(ctx context.Context, st *site, values map
 	if extra == nil {
 		extra = map[string]any{}
 	}
-	pre := &sourcePreflight{at: time.Now(), operation: operation, name: name}
+	pre := &sourcePreflight{at: time.Now(), operation: operation, name: name, agent: name}
+	if block, _ := values["agent"].(map[string]any); block != nil {
+		if rendered, _ := block["name"].(string); rendered != "" {
+			pre.agent = rendered
+		}
+	}
 	var private []privateSource
 	public := map[string]bool{}
 	for _, kind := range []string{skillsValuesKey, pluginsValuesKey} {
@@ -120,7 +132,11 @@ func (s *Service) prepareSharedSources(ctx context.Context, st *site, values map
 			if git == nil {
 				// OCI and bucket sources take no credential, but they are
 				// part of the proposal the evidence binds.
-				if s, ok := otherSource(source); ok {
+				s, ok, err := otherSource(source, fmt.Sprintf("%s[%d]", kind, i))
+				if err != nil {
+					return err
+				}
+				if ok {
 					s.Kind, s.Name, s.Path, s.Skills = sourceKind, mount, path, anyStrings(names)
 					pre.sources = append(pre.sources, s)
 				}
@@ -171,7 +187,7 @@ func (s *Service) prepareSharedSources(ctx context.Context, st *site, values map
 			extra[kind] = list
 		}
 	}
-	if err := s.requirePrivateSources(ctx, st, operation, name, private); err != nil {
+	if err := s.requirePrivateSources(ctx, st, operation, name, release, private); err != nil {
 		return err
 	}
 	if len(extra) > 0 {
@@ -198,20 +214,30 @@ func (s *Service) anonymouslyReadable(ctx context.Context, raw string) (bool, er
 }
 
 // otherSource is the evidence of an artifact source that is not git: an OCI
-// image reference or an S3 object version. ok is false for none of them.
-func otherSource(source map[string]any) (sourceevidence.Source, bool) {
+// image reference or an S3 object version. ok is false for none of them. An
+// S3 endpoint that carries credentials (userinfo, a query or a fragment) is
+// refused without echoing it: evidence holds no secret.
+func otherSource(source map[string]any, at string) (sourceevidence.Source, bool, error) {
 	if ref, _ := source["oci"].(string); ref != "" {
-		return sourceevidence.Source{OCI: ref, Access: sourceevidence.AccessOCI}, true
+		if registry, _, _ := strings.Cut(ref, "/"); strings.Contains(registry, "@") {
+			return sourceevidence.Source{}, false, invalidf("%s: the OCI reference must not carry credentials", at)
+		}
+		return sourceevidence.Source{OCI: ref, Access: sourceevidence.AccessOCI}, true, nil
 	}
 	bucket, _ := source["bucket"].(map[string]any)
 	s3, _ := bucket["s3"].(map[string]any)
 	if s3 == nil {
-		return sourceevidence.Source{}, false
+		return sourceevidence.Source{}, false, nil
 	}
 	str := func(k string) string { v, _ := s3[k].(string); return v }
+	endpoint := str("endpoint")
+	u, err := url.Parse(endpoint)
+	if err != nil || u.User != nil || u.RawQuery != "" || u.Fragment != "" || strings.Contains(endpoint, "#") {
+		return sourceevidence.Source{}, false, invalidf("%s: the S3 endpoint must be a plain HTTP(S) URL without credentials, query or fragment", at)
+	}
 	return sourceevidence.Source{Bucket: &sourceevidence.Bucket{
-		Endpoint: str("endpoint"), Region: str("region"), Bucket: str("bucket"), Key: str("key"), VersionID: str("versionId"),
-	}, Access: sourceevidence.AccessBucket}, true
+		Endpoint: endpoint, Region: str("region"), Bucket: str("bucket"), Key: str("key"), VersionID: str("versionId"),
+	}, Access: sourceevidence.AccessBucket}, true, nil
 }
 
 func anyStrings(list []any) []string {
@@ -228,11 +254,11 @@ func anyStrings(list []any) []string {
 // write authority, the caller's read at each pin and path (the pinner, as for
 // a new source), then the runtime App's read. A refusal names the entry and
 // never what GitHub answered the App.
-func (s *Service) requirePrivateSources(ctx context.Context, st *site, operation, name string, private []privateSource) error {
+func (s *Service) requirePrivateSources(ctx context.Context, st *site, operation, name string, release *unstructured.Unstructured, private []privateSource) error {
 	if len(private) == 0 {
 		return nil
 	}
-	if err := s.requireOrganizationWrite(ctx, st, operation, name); err != nil {
+	if err := s.requireOrganizationWrite(ctx, st, operation, name, release); err != nil {
 		return err
 	}
 	seen := map[string]bool{}
@@ -284,20 +310,25 @@ func (s *Service) requirePrivateSources(ctx context.Context, st *site, operation
 
 // requireOrganizationWrite refuses a caller who may not write the agent's
 // release in the Organization's namespace, in both write modes: create on
-// HelmReleases for a new agent, update on the release for an existing one.
-func (s *Service) requireOrganizationWrite(ctx context.Context, st *site, operation, name string) error {
+// HelmReleases for a new agent, update on the release for an existing one:
+// release, the one the update writes, else the release the name maps to.
+func (s *Service) requireOrganizationWrite(ctx context.Context, st *site, operation, name string, release *unstructured.Unstructured) error {
 	if operation == "create" {
 		return s.requireCreate(ctx, st, name)
 	}
-	access := s.createAccess(st.fluxNS)
-	access.Verb, access.Name = verbUpdate, st.releaseName(name)
+	ns, rel := st.fluxNS, st.releaseName(name)
+	if release != nil {
+		ns, rel = release.GetNamespace(), release.GetName()
+	}
+	access := s.createAccess(ns)
+	access.Verb, access.Name = verbUpdate, rel
 	review := &authorizationv1.SelfSubjectAccessReview{Spec: authorizationv1.SelfSubjectAccessReviewSpec{ResourceAttributes: access}}
 	answer, err := st.fluxClient.Typed().AuthorizationV1().SelfSubjectAccessReviews().Create(ctx, review, metav1.CreateOptions{})
 	if err != nil {
 		return wrapKube(err, "review update access to HelmRelease")
 	}
 	if !answer.Status.Allowed {
-		return forbiddenf("private skill sources of %s need update access to HelmRelease %s/%s", st.describe(name), st.fluxNS, st.releaseName(name))
+		return forbiddenf("private skill sources of %s need update access to HelmRelease %s/%s", st.describe(name), ns, rel)
 	}
 	return nil
 }
@@ -352,7 +383,7 @@ func (s *Service) putSourceEvidence(ctx context.Context, st *site, mode string) 
 	if err != nil {
 		return err
 	}
-	e := sourceevidence.New(org, sourceevidence.Agent{Namespace: st.ns(), Name: pre.name}, pre.operation, mode, VerifiedRequestedBy(ctx), pre.sources, pre.at)
+	e := sourceevidence.New(org, sourceevidence.Agent{Namespace: st.ns(), Name: pre.agent}, pre.operation, mode, VerifiedRequestedBy(ctx), pre.sources, pre.at)
 	return s.cfg.SourceEvidence.Put(ctx, e)
 }
 

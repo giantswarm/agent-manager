@@ -753,6 +753,82 @@ func TestPrivateSourceOpenPullRequestRefusalWritesNothing(t *testing.T) {
 	}
 }
 
+// An update reviews update access on the release that owns the Agent, not
+// one named after the Agent, and evidence names the rendered Agent.
+func TestPrivateSourceUpdateReviewsTheOwningRelease(t *testing.T) {
+	onlyRelease := func(f *fixture, release string) *[]string {
+		var reviewed []string
+		f.typed.PrependReactor("create", "selfsubjectaccessreviews", func(a k8stesting.Action) (bool, runtime.Object, error) {
+			review := a.(k8stesting.CreateAction).GetObject().(*authorizationv1.SelfSubjectAccessReview)
+			attrs := review.Spec.ResourceAttributes
+			if attrs.Resource == "helmreleases" && attrs.Verb == verbUpdate {
+				reviewed = append(reviewed, attrs.Name)
+				review.Status.Allowed = attrs.Name == release
+			} else {
+				review.Status.Allowed = true
+			}
+			return true, review, nil
+		})
+		return &reviewed
+	}
+	kept := Skills{{Name: "private", Git: &GitSkill{URL: skillsRepo, Commit: tagHead}}}
+
+	t.Run("addressed by the Agent", func(t *testing.T) {
+		f, _, ctx, _, store := preflightFixture(t, ModeApply)
+		values := BuildValues(Spec{Name: "assistant", ModelConfig: "own", Toolset: []string{"preset:read-only"}}, f.svc.cfg.Compose)
+		mustCreate(t, f, hrGVR, helmRelease(orgNS, "owner-release", values, false, nil))
+		mustCreate(t, f, agentGVR, agentObject(orgNS, "assistant", "owner-release", orgNS, true, false))
+		reviewed := onlyRelease(f, "owner-release")
+		_, err := f.svc.Update(ctx, Update{Location: In(orgNS), Name: "assistant", Skills: &kept, WriteOptions: WriteOptions{Mode: ModeApply}})
+		require.NoError(t, err)
+		assert.Equal(t, []string{"owner-release"}, slices.Compact(*reviewed))
+		require.Len(t, store.records, 1)
+		assert.Equal(t, sourceevidence.Agent{Namespace: orgNS, Name: "assistant"}, store.records[0].Agent)
+	})
+
+	t.Run("addressed by the release", func(t *testing.T) {
+		f, _, ctx, _, store := preflightFixture(t, ModeApply)
+		values := BuildValues(Spec{Name: "rendered", ModelConfig: "own", Toolset: []string{"preset:read-only"}}, f.svc.cfg.Compose)
+		mustCreate(t, f, hrGVR, helmRelease(orgNS, "release-only", values, false, nil))
+		onlyRelease(f, "release-only")
+		_, err := f.svc.Update(ctx, Update{Location: In(orgNS), Name: "release-only", Skills: &kept, WriteOptions: WriteOptions{Mode: ModeApply}})
+		require.NoError(t, err)
+		require.Len(t, store.records, 1)
+		assert.Equal(t, sourceevidence.Agent{Namespace: orgNS, Name: "rendered"}, store.records[0].Agent)
+		assert.Equal(t, "rendered", store.records[0].Agent.Name, "the ConfigMap key and projection follow the rendered Agent")
+	})
+}
+
+// A retained S3 plugin override whose endpoint carries credentials is
+// refused before any write, and the credential reaches neither the error
+// nor evidence.
+func TestPrivateSourceRefusesACredentialInAnS3Endpoint(t *testing.T) {
+	const credential = "AKIAEXAMPLE:s3cr3t-value" //nolint:gosec // a synthetic test credential
+	for _, mode := range []string{ModeApply, ModeCommit} {
+		t.Run(mode, func(t *testing.T) {
+			f, remote, ctx, _, store := preflightFixture(t, mode)
+			values := BuildValues(Spec{Name: "existing", ModelConfig: "own", Toolset: []string{"preset:read-only"}}, f.svc.cfg.Compose)
+			values["extraAgentSpec"] = map[string]any{pluginsValuesKey: []any{map[string]any{"source": map[string]any{"bucket": map[string]any{"s3": map[string]any{
+				"endpoint": "https://" + credential + "@s3.example.com", "bucket": "plugins", "key": "sre.tar.gz", "versionId": "v1",
+			}}}}}}
+			seedSharedAgent(t, f, remote, mode, values)
+			beforeGit := remote.Files(orgRepo, "main")
+			f.dyn.ClearActions()
+			f.typed.ClearActions()
+			_, err := f.svc.Update(ctx, Update{Location: In(orgNS), Name: "existing", Description: str("changed"), WriteOptions: WriteOptions{Mode: mode}})
+			require.ErrorIs(t, err, ErrInvalid)
+			assert.Contains(t, err.Error(), "plugins[0]")
+			assert.NotContains(t, err.Error(), "s3cr3t")
+			assert.NotContains(t, err.Error(), "AKIA")
+			assert.Empty(t, store.records)
+			noPersistentWrites(t, f.dyn.Actions())
+			noPersistentWrites(t, f.typed.Actions())
+			assert.Empty(t, remote.PullRequests())
+			assert.Equal(t, beforeGit, remote.Files(orgRepo, "main"))
+		})
+	}
+}
+
 // A write that fails after the preflight passed stores no evidence and keeps
 // the agent's earlier proposal.
 func TestPrivateSourceEvidenceOnlyAfterTheWrite(t *testing.T) {
