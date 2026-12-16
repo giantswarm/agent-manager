@@ -204,6 +204,11 @@ func migrateOne(ctx context.Context, c api, o Options, secret string, a agents.A
 			// No pull request: git held the change by the write (a merge
 			// since the preview). Flux may have applied it since the
 			// listing: read the release again.
+			// The references are the ones of the file the write read, which
+			// may hold a pin merged since the preview.
+			if read := references(done.After, secret); len(read) > 0 {
+				want = read
+			}
 			return afterMerge(ctx, c, res, secret, want)
 		}
 		res.State, res.PullRequest = StatePendingReview, done.Commit.PullRequest

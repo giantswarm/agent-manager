@@ -63,6 +63,9 @@ type fakeAgent struct {
 	// pull request; appliedMeanwhile: Flux applied it too before the call
 	// returned.
 	mergedMeanwhile, appliedMeanwhile bool
+	// merged, where set, is what git holds by the write instead of the
+	// preview's change (a person's merge with another pin).
+	merged map[string]any
 	// afterWrite runs after a write.
 	afterWrite func()
 	// ksReady, ksReason, ksMessage, ksAttempted are the Ready state, its
@@ -179,6 +182,9 @@ func (f *fakeAPI) Update(_ context.Context, _, name string, body updateBody) (*a
 		defer fa.afterWrite()
 	}
 	if body.Mode == agents.ModeCommit && fa.mergedMeanwhile {
+		if fa.merged != nil {
+			res.Before, res.After, res.Changed = fa.merged, fa.merged, []string{}
+		}
 		fa.git = res.After
 		f.writes = append(f.writes, "nothing-to-commit:"+name)
 		if fa.appliedMeanwhile {
@@ -580,6 +586,19 @@ func TestMergedBetweenPreviewAndWrite(t *testing.T) {
 	assert.Empty(t, got["gitops"].PullRequest)
 	assert.Equal(t, StateCompleted, got["applied"].State, "the listing's values were read before Flux applied the merge")
 	assert.Equal(t, int64(4), got["applied"].Generation)
+
+	// A person's merge with another pin and its reference, applied before
+	// the write returns: the release holds the references of the file the
+	// write read, not the preview's.
+	repinned := withRef(true)
+	repinned["extraAgentSpec"].(map[string]any)["skills"].([]any)[0].(map[string]any)["source"].(map[string]any)["git"].(map[string]any)["commit"] = "fedcba9876543210fedcba9876543210fedcba98"
+	f = &fakeAPI{info: sharedInfo()}
+	f.add("repinned", agents.ManagedGitOps, withRef(false), func(a *fakeAgent) {
+		a.mergedMeanwhile, a.appliedMeanwhile, a.merged, a.verdicts[2] = true, true, repinned, agents.VerdictReady
+	})
+	rep, err = Run(context.Background(), f, Options{Apply: true})
+	require.NoError(t, err)
+	assert.Equal(t, StateCompleted, rep.Agents[0].State)
 }
 
 // A merge Flux fails to apply is reported failed, with the Kustomization's
