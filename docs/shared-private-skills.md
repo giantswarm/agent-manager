@@ -89,13 +89,25 @@ may not read is `failed`. Each write first checks that the namespace's credentia
 published. `--apply` also refuses to start while `get_info.sharedSkills` reports
 an error or no refresh.
 
+The script writes an agent only where the save adds a reference that the
+values it starts from lack: the live values in mode `apply`, the file in git
+in mode `commit`. A save that would change other values alone is not made.
+In mode `commit` the write passes `newPullRequest: true`, so it never adds
+to a pull request of the agent opened after the preview; that write answers
+`conflict` instead. Like every `update_agent` in mode `commit`, it keeps
+what the release's file sets besides `spec.values` (other spec fields,
+labels, annotations), and it is refused with `conflict` when the file's
+values change on the base between its read and its commit. The script needs
+an agent-manager release that takes `newPullRequest`: an older one refuses
+the field (`refused`, `invalid_request`).
+
 The script prints a JSON report with one entry per agent:
 
 | State | Meaning |
 |---|---|
 | `proposed` | A preview found the change; nothing was written. |
 | `pending-review` | A pull request of the agent is open (`pullRequest`). The script never adds a commit to an open pull request, which may hold a person's change. Merge it, or close it, then run again. |
-| `pending-flux` | Git holds the reference; Flux has not applied it to the release yet. |
+| `pending-flux` | Git holds the references; Flux has not applied all of them, with their pins, to the release yet. |
 | `preparing` | The release holds the reference, and Flux or kagent has not settled its current generation yet. |
 | `completed` | The release holds the reference, its HelmRelease is Ready at its current generation, and kagent observed the Agent's current generation and reports it Ready. A Ready from an earlier generation does not count. |
 | `failed` | Preparation of the applied generation failed, or a call failed. |
@@ -107,7 +119,8 @@ The script exits non-zero when an entry is `failed` or `conflict`. It also
 exits non-zero, without reporting any agent, when shared mode is off: it never
 claims a migration for an installation without the credential. A rerun computes
 the report again from the agents, their open pull requests and their status. It
-writes only agents still `proposed`, so completed work is never repeated.
+writes only agents still `proposed`, so completed work is never repeated. The
+report drops credentials and query strings from every URL it prints.
 
 The changed configuration lets kagent prepare the Agent again, with its own
 retries. The script adds no forced retry. A `failed` entry stays failed until

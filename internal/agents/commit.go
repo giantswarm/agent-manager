@@ -23,9 +23,11 @@ import (
 	"github.com/giantswarm/gitops-commit/layout"
 	"github.com/giantswarm/gitops-commit/provenance"
 	goyaml "go.yaml.in/yaml/v2"
+	"k8s.io/apimachinery/pkg/api/equality"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"sigs.k8s.io/yaml"
 )
@@ -661,6 +663,12 @@ type agentCommit struct {
 	// again on the branch that the write commits to, before the commit
 	// (commitOn): the base read is the early answer, and the branch decides.
 	rechecks []branchCheck
+	// newPullRequest refuses a write while a pull request of the object is
+	// open, instead of adding to it (Update.NewPullRequest).
+	newPullRequest bool
+	// release is the release's object in its file on the base
+	// (releaseFileValues): a write keeps everything of it but spec.values.
+	release *unstructured.Unstructured
 }
 
 // branchCheck is a file check of a write in mode commit, run again on b,
@@ -966,7 +974,26 @@ func (c *agentCommit) releaseFileValues(ctx context.Context, hr *unstructured.Un
 	if err != nil {
 		return "", nil, c.releaseFileRefused(p, hr, err, why)
 	}
+	c.release, _ = decodeRelease(content, hr, c.loc)
 	c.recheckRelease(p, hr, why)
+	read := runtime.DeepCopyJSON(values)
+	c.recheck(func(ctx context.Context, b branchRead) error {
+		// A head cut from the base must still hold the values the write
+		// started from: a change merged since then would be overwritten. The
+		// head of an open pull request carries that pull request's commits.
+		if b.reused {
+			return nil
+		}
+		content, err := b.remote.ReadFile(ctx, b.loc.Repository, b.loc.Branch, p)
+		if err != nil {
+			return nil // recheckRelease answers a missing or unreadable file.
+		}
+		now, err := decodeReleaseValues(content, hr, b.loc)
+		if err != nil || equality.Semantic.DeepEqual(now, read) {
+			return nil
+		}
+		return conflictf("%s in %s changed on %s while this write read it: a change merged meanwhile would be overwritten. Call again: agent-manager then starts from the file as it is now; nothing was written", p, b.loc.Repository, b.base)
+	})
 	return p, values, nil
 }
 
@@ -994,6 +1021,38 @@ func (c *agentCommit) recheckRelease(p string, hr *unstructured.Unstructured, wh
 		}
 		return nil
 	})
+}
+
+// keepReleaseFile is composed, the release rewritten with new values, with
+// what file, the release's file in git, sets besides spec.values: its other
+// spec fields and its labels and annotations, where composed has another
+// value or none. An update in mode apply changes the live release's
+// spec.values alone; in mode commit it leaves the rest of the file so too.
+func keepReleaseFile(composed, file *unstructured.Unstructured) *unstructured.Unstructured {
+	out := composed.DeepCopy()
+	spec, _, _ := unstructured.NestedMap(file.Object, "spec")
+	for k, v := range spec {
+		if k != "values" {
+			out.Object["spec"].(map[string]any)[k] = runtime.DeepCopyJSONValue(v)
+		}
+	}
+	for _, field := range []string{"labels", "annotations"} {
+		kept, _, _ := unstructured.NestedStringMap(file.Object, "metadata", field)
+		if len(kept) == 0 {
+			continue
+		}
+		merged, _, _ := unstructured.NestedStringMap(out.Object, "metadata", field)
+		if merged == nil {
+			merged = map[string]string{}
+		}
+		for k, v := range kept {
+			if _, set := merged[k]; !set {
+				merged[k] = v
+			}
+		}
+		_ = unstructured.SetNestedStringMap(out.Object, merged, "metadata", field)
+	}
+	return out
 }
 
 // releaseFileRefused is the conflict that refuses p, hr's file on the branch
@@ -1484,6 +1543,9 @@ func (c *agentCommit) land(ctx context.Context, planners []*planner, object, tit
 		return nil, commitError(c.gh, err)
 	}
 	if len(open) > 0 {
+		if c.newPullRequest {
+			return nil, conflictf("the pull request %s of this agent is open, and this write asks for a pull request of its own: merge or close %s, then call again; nothing was written", open[0].URL, open[0].URL)
+		}
 		out.Branch = open[0].Head
 	}
 	pr, landed, err := c.commitOn(ctx, out.Branch, len(open) > 0, planners, title, body+"\n\nOpened by agent-manager as @"+c.gh.Login+".", others)

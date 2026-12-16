@@ -31,6 +31,9 @@ type updateBody struct {
 	ExpectedGeneration int64  `json:"expectedGeneration,omitempty"`
 	Mode               string `json:"mode"`
 	DryRun             bool   `json:"dryRun,omitempty"`
+	// NewPullRequest refuses a commit while a pull request of the agent is
+	// open, rather than adding to it.
+	NewPullRequest bool `json:"newPullRequest,omitempty"`
 }
 
 // apiError is agent-manager's error answer: a stable code and a message.

@@ -148,7 +148,8 @@ func migrateOne(ctx context.Context, c api, o Options, secret string, a agents.A
 		res.State, res.Detail = StateSkipped, "no release agent-manager writes ("+a.Managed+")"
 		return res
 	}
-	body := updateBody{ETag: a.ETag, Mode: res.Mode, DryRun: true}
+	// newPullRequest: never add to a pull request opened after the preview.
+	body := updateBody{ETag: a.ETag, Mode: res.Mode, DryRun: true, NewPullRequest: res.Mode == agents.ModeCommit}
 	if a.ETag == "" {
 		body.ExpectedGeneration = a.Generation
 	}
@@ -156,14 +157,17 @@ func migrateOne(ctx context.Context, c api, o Options, secret string, a agents.A
 	if err != nil {
 		return failure(res, err)
 	}
-	if len(preview.Changed) == 0 {
-		switch {
-		case !hasReference(preview.After, secret):
-			res.State, res.Detail = StateNotNeeded, "no git source of the shared repositories"
-			return res
-		case !hasReference(a.Values, secret):
-			// Mode commit reads git: the merge holds it, the release not yet.
-			res.State, res.Detail = StatePendingFlux, "git holds the reference; Flux has not applied it to the release yet"
+	// The save starts from preview.Before: the live values in mode apply,
+	// the file in git in mode commit. Write only where it adds a reference.
+	want := references(preview.After, secret)
+	if len(want) == 0 {
+		res.State, res.Detail = StateNotNeeded, "no git source of the shared repositories; nothing written"
+		return res
+	}
+	if contains(references(preview.Before, secret), want) {
+		if !contains(references(a.Values, secret), want) {
+			// Git holds every reference, the release not yet.
+			res.State, res.Detail = StatePendingFlux, "git holds the references; Flux has not applied them all to the release yet"
 			return res
 		}
 		return preparation(ctx, c, res, a.Generation)
@@ -254,9 +258,11 @@ func failure(res Result, err error) Result {
 	return res
 }
 
-// hasReference reports whether a git skill or plugin of the values'
-// overrides reads with the shared credential.
-func hasReference(values map[string]any, secret string) bool {
+// references are the git skills and plugins of the values' overrides that
+// read with the shared credential, each as its whole entry (source, pin and
+// all), so a reference on another pin or source does not count.
+func references(values map[string]any, secret string) map[string]bool {
+	out := map[string]bool{}
 	extra, _ := values["extraAgentSpec"].(map[string]any)
 	for _, kind := range []string{"skills", "plugins"} {
 		list, _ := extra[kind].([]any)
@@ -266,18 +272,36 @@ func hasReference(values map[string]any, secret string) bool {
 			git, _ := source["git"].(map[string]any)
 			ref, _ := git["credentialRef"].(map[string]any)
 			if name, _ := ref["name"].(string); name == secret {
-				return true
+				key, _ := json.Marshal(item)
+				out[kind+":"+string(key)] = true
 			}
 		}
 	}
-	return false
+	return out
 }
 
-// userinfo is the credentials part of a URL.
-var userinfo = regexp.MustCompile(`://[^/\s@]+@`)
+// contains reports whether have holds every entry of want.
+func contains(have, want map[string]bool) bool {
+	for k := range want {
+		if !have[k] {
+			return false
+		}
+	}
+	return true
+}
 
-// redact drops URL credentials from text the report prints.
-func redact(s string) string { return userinfo.ReplaceAllString(s, "://") }
+// userinfo is the credentials part of a URL; query the query string and
+// fragment, which can carry tokens too.
+var (
+	userinfo = regexp.MustCompile(`://[^/\s@]+@`)
+	query    = regexp.MustCompile(`(://[^\s"'?#]*)[?#][^\s"']*`)
+)
+
+// redact drops URL credentials and query strings from text the report
+// prints.
+func redact(s string) string {
+	return query.ReplaceAllString(userinfo.ReplaceAllString(s, "://"), "${1}?[redacted]")
+}
 
 func orDefault(s, def string) string {
 	if s == "" {

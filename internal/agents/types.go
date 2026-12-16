@@ -400,6 +400,10 @@ type Update struct {
 	// Skills or Plugins with a Ref goes to that ref's head — and changes
 	// nothing else on the release.
 	RefreshSkills bool `json:"refreshSkills,omitempty"`
+	// NewPullRequest, in mode commit, refuses the write as a conflict when a
+	// pull request of the agent is open, instead of adding to it: that pull
+	// request may hold a change the write, planned on the base, would undo.
+	NewPullRequest bool `json:"newPullRequest,omitempty"`
 	// Removed arguments: see Spec.
 	RemovedToolNames json.RawMessage `json:"toolNames,omitempty"`
 	RemovedRuntime   json.RawMessage `json:"runtime,omitempty"`

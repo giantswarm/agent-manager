@@ -6,7 +6,9 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
+	"sigs.k8s.io/yaml"
 )
 
 // migrationValues are an agent saved before shared credentials: a pinned git
@@ -25,11 +27,23 @@ func migrationValues(f *fixture) map[string]any {
 	return values
 }
 
+// migratedValues are migrationValues with the reference the save adds.
+func migratedValues(values map[string]any) map[string]any {
+	want := runtime.DeepCopyJSON(values)
+	want["extraAgentSpec"] = map[string]any{skillsValuesKey: []any{
+		map[string]any{"name": "runbooks", "source": map[string]any{"path": "runbooks", "git": map[string]any{
+			"url": skillsRepo, "commit": tagHead, "credentialRef": map[string]any{"name": sharedCredentialName, "key": "token"},
+		}}},
+		map[string]any{"name": "kubectl", "source": map[string]any{"oci": kubectlRef + "@" + kubectlSum}},
+	}}
+	return want
+}
+
 // The bulk migration's write is update_agent without fields: the existing
-// admitted path adds only the reserved reference, keeps pins and every other
-// value, writes live in mode apply and opens a pull request in mode commit.
-// A preview of an agent whose pull request is open names it, and a second
-// proposal does not open another one.
+// admitted path adds only the reference, keeps pins and every other value,
+// writes live in mode apply and opens a pull request in mode commit, writing
+// nothing live there. A preview of an agent whose pull request is open names
+// it, and a second proposal does not open another one.
 func TestSharedMigrationUpdateAddsOnlyTheReference(t *testing.T) {
 	for _, mode := range []string{ModeApply, ModeCommit} {
 		t.Run(mode, func(t *testing.T) {
@@ -50,29 +64,25 @@ func TestSharedMigrationUpdateAddsOnlyTheReference(t *testing.T) {
 				assert.Empty(t, remote.PullRequests())
 			}
 
-			res, err := f.svc.Update(ctx, Update{Location: In(orgNS), Name: "existing", ExpectedGeneration: &generation, WriteOptions: WriteOptions{Mode: mode}})
+			f.dyn.ClearActions()
+			res, err := f.svc.Update(ctx, Update{Location: In(orgNS), Name: "existing", ExpectedGeneration: &generation, NewPullRequest: mode == ModeCommit, WriteOptions: WriteOptions{Mode: mode}})
 			require.NoError(t, err)
-			want := runtime.DeepCopyJSON(values)
-			want["extraAgentSpec"] = map[string]any{skillsValuesKey: []any{
-				map[string]any{"name": "runbooks", "source": map[string]any{"path": "runbooks", "git": map[string]any{
-					"url": skillsRepo, "commit": tagHead, "credentialRef": map[string]any{"name": sharedCredentialName, "key": "token"},
-				}}},
-				map[string]any{"name": "kubectl", "source": map[string]any{"oci": kubectlRef + "@" + kubectlSum}},
-			}}
+			want := migratedValues(values)
 			assert.Equal(t, want, res.After, "only the reference is added; pins and settings stay")
 			for _, path := range res.Changed {
 				assert.Regexp(t, `^extraAgentSpec\.`, path)
 			}
 
+			live, err = f.dyn.Resource(hrGVR).Namespace(orgNS).Get(ctx, "existing", metav1.GetOptions{})
+			require.NoError(t, err)
 			if mode == ModeApply {
-				live, err = f.dyn.Resource(hrGVR).Namespace(orgNS).Get(ctx, "existing", metav1.GetOptions{})
-				require.NoError(t, err)
 				assert.Equal(t, want, mustValues(live))
 				return
 			}
+			noPersistentWrites(t, f.dyn.Actions())
+			assert.Equal(t, values, mustValues(live), "mode commit writes nothing live: Flux applies the merge")
 			require.Len(t, remote.PullRequests(), 1)
 			pr := remote.PullRequests()[0]
-			assert.Equal(t, values, mustValues(live), "mode commit writes nothing live: Flux applies the merge")
 			again, err := f.svc.Update(ctx, Update{Location: In(orgNS), Name: "existing", WriteOptions: WriteOptions{Mode: mode, DryRun: true}})
 			require.NoError(t, err)
 			assert.Equal(t, pr.URL, again.Commit.OpenPullRequest, "a preview names the pending pull request")
@@ -97,4 +107,81 @@ func TestSharedMigrationRefusesAConcurrentEdit(t *testing.T) {
 	live, err := f.dyn.Resource(hrGVR).Namespace(orgNS).Get(ctx, "existing", metav1.GetOptions{})
 	require.NoError(t, err)
 	assert.Equal(t, values, mustValues(live))
+}
+
+// A write in mode commit keeps what the release's file sets besides
+// spec.values, as mode apply keeps the live release's.
+func TestSharedMigrationKeepsTheReleaseFile(t *testing.T) {
+	f, remote, ctx := organizationFixture(t)
+	sharedSourcesFixture(t, f)
+	mustCreate(t, f, ociGVR, ociRepository(orgNS, "2.x"))
+	values := migrationValues(f)
+	seedSharedAgent(t, f, remote, ModeCommit, values)
+	file := orgContent + "/agent-manager/existing.yaml"
+	obj := &unstructured.Unstructured{}
+	require.NoError(t, yaml.Unmarshal(remote.Files(orgRepo, "main")[file], &obj.Object))
+	require.NoError(t, unstructured.SetNestedField(obj.Object, "30m", "spec", "interval"))
+	require.NoError(t, unstructured.SetNestedField(obj.Object, int64(5), "spec", "install", "remediation", "retries"))
+	require.NoError(t, unstructured.SetNestedField(obj.Object, "on-call", "metadata", "labels", "team"))
+	require.NoError(t, remote.Commit(ctx, orgRepo, "main", "a person's settings", map[string][]byte{file: []byte(ToYAML(obj))}))
+
+	_, err := f.svc.Update(ctx, Update{Location: In(orgNS), Name: "existing", NewPullRequest: true, WriteOptions: WriteOptions{Mode: ModeCommit}})
+	require.NoError(t, err)
+	require.Len(t, remote.PullRequests(), 1)
+	written := &unstructured.Unstructured{}
+	require.NoError(t, yaml.Unmarshal(remote.Files(orgRepo, remote.PullRequests()[0].Head)[file], &written.Object))
+	want := obj.DeepCopy()
+	require.NoError(t, unstructured.SetNestedMap(want.Object, migratedValues(values), "spec", "values"))
+	// The file of an agent-manager release carries no status; its label
+	// is agent-manager's.
+	delete(want.Object, "status")
+	require.NoError(t, unstructured.SetNestedField(want.Object, ManagedByValue, "metadata", "labels", ManagedByLabel))
+	wantFile := map[string]any{}
+	require.NoError(t, yaml.Unmarshal([]byte(ToYAML(want)), &wantFile))
+	assert.Equal(t, wantFile, written.Object, "only spec.values changes")
+}
+
+// With newPullRequest, a write never adds to the agent's open pull request,
+// which may hold a change it would undo: it is refused and writes nothing.
+func TestSharedMigrationRefusesAnOpenPullRequest(t *testing.T) {
+	f, remote, ctx := organizationFixture(t)
+	sharedSourcesFixture(t, f)
+	mustCreate(t, f, ociGVR, ociRepository(orgNS, "2.x"))
+	seedSharedAgent(t, f, remote, ModeCommit, migrationValues(f))
+	desc := "a person's pending change"
+	_, err := f.svc.Update(ctx, Update{Location: In(orgNS), Name: "existing", Description: &desc, WriteOptions: WriteOptions{Mode: ModeCommit}})
+	require.NoError(t, err)
+	require.Len(t, remote.PullRequests(), 1)
+	pr := remote.PullRequests()[0]
+	before := remote.Files(orgRepo, pr.Head)
+
+	_, err = f.svc.Update(ctx, Update{Location: In(orgNS), Name: "existing", NewPullRequest: true, WriteOptions: WriteOptions{Mode: ModeCommit}})
+	require.ErrorIs(t, err, ErrConflict)
+	assert.Contains(t, err.Error(), pr.URL)
+	assert.Len(t, remote.PullRequests(), 1)
+	assert.Equal(t, before, remote.Files(orgRepo, pr.Head), "the open pull request is not written to")
+}
+
+// A change merged to the base after the write read the release's file and
+// before it commits is not overwritten: the write is refused.
+func TestSharedMigrationRefusesAChangeMergedMeanwhile(t *testing.T) {
+	f, remote, ctx := organizationFixture(t)
+	sharedSourcesFixture(t, f)
+	mustCreate(t, f, ociGVR, ociRepository(orgNS, "2.x"))
+	values := migrationValues(f)
+	seedSharedAgent(t, f, remote, ModeCommit, values)
+	file := orgContent + "/agent-manager/existing.yaml"
+	merged := runtime.DeepCopyJSON(values)
+	merged["agent"].(map[string]any)["description"] = "merged meanwhile"
+	moving := &baseMovingForge{Remote: remote, object: commitBranch("update", orgNS, "existing"), change: func(map[string][]byte) map[string][]byte {
+		return map[string][]byte{file: []byte(ToYAML(helmRelease(orgNS, "existing", merged, true, map[string]any{KustomizationNameLabel: orgNS, KustomizationNamespaceLabel: "flux-giantswarm"})))}
+	}}
+	f.svc.cfg.GitHub = func(string) (GitHubRemote, error) { return moving, nil }
+
+	_, err := f.svc.Update(ctx, Update{Location: In(orgNS), Name: "existing", NewPullRequest: true, WriteOptions: WriteOptions{Mode: ModeCommit}})
+	require.ErrorIs(t, err, ErrConflict)
+	assert.Contains(t, err.Error(), "changed on main")
+	assert.Empty(t, remote.PullRequests())
+	require.NotEmpty(t, moving.cut)
+	assert.Equal(t, remote.Files(orgRepo, "main"), remote.Files(orgRepo, moving.cut), "the cut head stays without a commit of the write")
 }

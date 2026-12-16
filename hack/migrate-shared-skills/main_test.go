@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"testing"
 	"time"
 
@@ -52,6 +53,10 @@ type fakeAgent struct {
 	// refuse, conflict, fail answer the update.
 	refuse, conflict bool
 	fail             error
+	// normalize: the save changes values although no reference is missing.
+	normalize bool
+	// beforeWrite runs between the preview and the write.
+	beforeWrite func()
 	// verdicts is the preparation verdict per Agent generation.
 	verdicts map[int64]string
 	// agentGen, observed are the Agent object's generation and kagent's.
@@ -117,9 +122,13 @@ func (f *fakeAPI) Update(_ context.Context, _, name string, body updateBody) (*a
 	if body.Mode == agents.ModeCommit {
 		current = fa.git
 	}
-	res := &agents.UpdateResult{After: current, Changed: []string{}, Agent: fa.a}
-	if hasGit(current) && !hasReference(current, secret) {
-		res.After, res.Changed = withRef(true), []string{"extraAgentSpec.skills"}
+	res := &agents.UpdateResult{Before: current, After: migrated(current), Changed: []string{}, Agent: fa.a}
+	if !reflect.DeepEqual(res.After, current) {
+		res.Changed = append(res.Changed, "extraAgentSpec.skills")
+	}
+	if fa.normalize {
+		// Every save in shared mode rewrites the effective sources.
+		res.Changed = append(res.Changed, "extraAgentSpec.plugins")
 	}
 	if body.Mode == agents.ModeCommit {
 		res.Commit = &agents.CommitResult{}
@@ -128,6 +137,16 @@ func (f *fakeAPI) Update(_ context.Context, _, name string, body updateBody) (*a
 		}
 	}
 	if body.DryRun || len(res.Changed) == 0 {
+		return res, nil
+	}
+	if fa.beforeWrite != nil {
+		fa.beforeWrite()
+	}
+	if body.Mode == agents.ModeCommit && fa.openPR != "" {
+		if body.NewPullRequest {
+			return nil, &apiError{Status: 409, Code: "conflict", Message: "the pull request " + fa.openPR + " of this agent is open"}
+		}
+		f.writes = append(f.writes, "added-to:"+name)
 		return res, nil
 	}
 	f.writes = append(f.writes, body.Mode+":"+name)
@@ -143,10 +162,32 @@ func (f *fakeAPI) Update(_ context.Context, _, name string, body updateBody) (*a
 	return res, nil
 }
 
-func hasGit(values map[string]any) bool {
-	extra, _ := values["extraAgentSpec"].(map[string]any)
+// migrated is what agent-manager's save makes of values: every git skill of
+// the shared repository reads with the reference, nothing else changes.
+func migrated(values map[string]any) map[string]any {
+	var out map[string]any
+	data, _ := json.Marshal(values)
+	_ = json.Unmarshal(data, &out)
+	extra, _ := out["extraAgentSpec"].(map[string]any)
 	list, _ := extra["skills"].([]any)
-	return len(list) > 0
+	for _, entry := range list {
+		git, _ := entry.(map[string]any)["source"].(map[string]any)["git"].(map[string]any)
+		if git != nil && git["url"] == repo {
+			git["credentialRef"] = map[string]any{"name": secret, "key": "token"}
+		}
+	}
+	return out
+}
+
+// twoSkills are two skills of the shared repository, each with the
+// reference or not.
+func twoSkills(first, second bool) map[string]any {
+	values := withRef(first)
+	other := withRef(second)["extraAgentSpec"].(map[string]any)["skills"].([]any)[0].(map[string]any)
+	other["name"] = "postmortems"
+	extra := values["extraAgentSpec"].(map[string]any)
+	extra["skills"] = append(extra["skills"].([]any), other)
+	return values
 }
 
 func sharedInfo() agents.InfoResponse {
@@ -315,6 +356,49 @@ func TestSharedModeOffAndCredentialNotReady(t *testing.T) {
 	assert.Empty(t, f.writes)
 	_, err = Run(context.Background(), f, Options{})
 	require.NoError(t, err, "a preview still reports")
+}
+
+// The script writes only where the save adds a reference: a save that would
+// only rewrite other values is not made, and a release that holds part of
+// git's references is pending Flux, not completed.
+func TestWritesOnlyMissingReferences(t *testing.T) {
+	f := &fakeAPI{info: sharedInfo()}
+	public := withRef(false)
+	public["extraAgentSpec"].(map[string]any)["skills"].([]any)[0].(map[string]any)["source"].(map[string]any)["git"].(map[string]any)["url"] = "https://github.com/example/public"
+	f.add("public", agents.ManagedHelmRelease, public, func(a *fakeAgent) { a.normalize = true })
+	f.add("done", agents.ManagedHelmRelease, withRef(true), func(a *fakeAgent) {
+		a.normalize, a.agentGen, a.observed, a.verdicts[1] = true, 1, 1, agents.VerdictReady
+	})
+	f.add("partial", agents.ManagedGitOps, twoSkills(true, false), func(a *fakeAgent) { a.git = twoSkills(true, true) })
+	rep, err := Run(context.Background(), f, Options{Apply: true})
+	require.NoError(t, err)
+	assert.Empty(t, f.writes, "no save adds a reference")
+	got := states(rep)
+	assert.Equal(t, StateNotNeeded, got["public"].State)
+	assert.Equal(t, StateCompleted, got["done"].State)
+	assert.Equal(t, StatePendingFlux, got["partial"].State, "the release lacks a reference git holds")
+}
+
+// A pull request opened between the preview and the write is not added to:
+// the write asks for a pull request of its own and is refused.
+func TestPullRequestOpenedAfterThePreview(t *testing.T) {
+	f := &fakeAPI{info: sharedInfo()}
+	f.add("gitops", agents.ManagedGitOps, withRef(false), nil)
+	f.agents["gitops"].beforeWrite = func() { f.agents["gitops"].openPR = "https://github.com/example/gitops/pull/9" }
+	rep, err := Run(context.Background(), f, Options{Apply: true})
+	require.NoError(t, err)
+	assert.Empty(t, f.writes)
+	assert.Equal(t, StateConflict, rep.Agents[0].State)
+}
+
+// Credentials in URLs, as userinfo or in a query string, never reach the
+// report.
+func TestRedact(t *testing.T) {
+	got := redact(`fetch https://x-access-token:s3cret@github.com/a/b?token=abc&x=1 failed; see "https://example.com/p#access_token=xyz"`)
+	assert.NotContains(t, got, "s3cret")
+	assert.NotContains(t, got, "abc")
+	assert.NotContains(t, got, "xyz")
+	assert.Contains(t, got, "https://github.com/a/b?[redacted]")
 }
 
 // A requested namespace that shared mode does not cover is reported, not

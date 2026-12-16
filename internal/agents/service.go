@@ -2375,6 +2375,12 @@ func (s *Service) updateCommit(ctx context.Context, st *site, upd Update, hr *un
 	ns := st.ns()
 	title := fmt.Sprintf("chore(agents): update agent %s in %s", upd.Name, ns)
 	body := fmt.Sprintf("Updates the agent `%s` in namespace `%s`: %s.", upd.Name, ns, strings.Join(res.Changed, ", "))
+	if c.release != nil {
+		// Mode apply changes the live release's spec.values alone: keep the
+		// file's other spec fields, labels and annotations in git too.
+		res.Manifests.HelmRelease = ToYAML(keepReleaseFile(st.helmRelease(upd.Name, res.After), c.release))
+	}
+	c.newPullRequest = upd.NewPullRequest
 	var err error
 	if res.Commit, err = c.open(ctx, st, map[string][]byte{p: []byte(res.Manifests.HelmRelease)}, nil, commitBranch("update", ns, upd.Name), title, body, upd.DryRun); err != nil {
 		return nil, err
