@@ -113,7 +113,8 @@ harness:
   # into the Agent's `spec.egress` and refuses any other origin; an agent on a
   # coding Harness without an entry is refused, an empty list reaches none. Origins are `http(s)://host[:port]`, a host may start with `*.`.
   # A toolchain's registries are not listed here: a session reaches the origins its toolchains declare (`toolchains.repository`).
-  # @default -- GitHub for `claude`, `codex` and `omp`
+  # The codex default includes https://files.openai.com, where Codex uploads the files an Apps tool takes as arguments; the host accepts a PUT to any signed URL, from any OpenAI account, so an installation that does not use such tools can set its codex list without it.
+  # @default -- GitHub for `claude`, `codex` and `omp`, plus OpenAI file storage for `codex`
   egress:  # @schema additionalProperties: true
     claude:
       - https://github.com
@@ -125,6 +126,7 @@ harness:
       - https://api.github.com
       - https://codeload.github.com
       - https://*.githubusercontent.com
+      - https://files.openai.com
     omp:
       - https://github.com
       - https://api.github.com

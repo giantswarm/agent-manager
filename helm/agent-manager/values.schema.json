@@ -219,7 +219,7 @@
             "properties": {
                 "egress": {
                     "type": "object",
-                    "description": "The origins a coding agent (on a Harness whose runtime is not kagent: claude, codex, byo) reaches, by Harness name: the installation's forge and git hosts. agent-manager writes the list into the Agent's `spec.egress` and refuses any other origin; an agent on a coding Harness without an entry is refused, an empty list reaches none. Origins are `http(s)://host[:port]`, a host may start with `*.`. A toolchain's registries are not listed here: a session reaches the origins its toolchains declare (`toolchains.repository`).",
+                    "description": "The origins a coding agent (on a Harness whose runtime is not kagent: claude, codex, byo) reaches, by Harness name: the installation's forge and git hosts. agent-manager writes the list into the Agent's `spec.egress` and refuses any other origin; an agent on a coding Harness without an entry is refused, an empty list reaches none. Origins are `http(s)://host[:port]`, a host may start with `*.`. A toolchain's registries are not listed here: a session reaches the origins its toolchains declare (`toolchains.repository`). The codex default includes https://files.openai.com, where Codex uploads the files an Apps tool takes as arguments; the host accepts a PUT to any signed URL, from any OpenAI account, so an installation that does not use such tools can set its codex list without it.",
                     "additionalProperties": true,
                     "properties": {
                         "claude": {
