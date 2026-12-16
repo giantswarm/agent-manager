@@ -90,6 +90,57 @@ func effectiveArtifactSources(values, extra map[string]any, kind string) []any {
 	return out
 }
 
+// refreshSharedOverrides changes only git pins in the effective raw lists.
+// An explicit list in the update replaces its override in mergedValues;
+// otherwise even an empty override takes precedence over curated values.
+func (s *Service) refreshSharedOverrides(ctx context.Context, st *site, values map[string]any, upd Update) (bool, bool, error) {
+	if !upd.RefreshSkills || !st.compose.SharedSkillsHere || st.compose.SharedSkillsSecretName == "" {
+		return false, false, nil
+	}
+	extra, _ := values["extraAgentSpec"].(map[string]any)
+	skillList, hasSkills := extra[skillsValuesKey].([]any)
+	pluginList, hasPlugins := extra["plugins"].([]any)
+	hasSkills = hasSkills && upd.Skills == nil
+	hasPlugins = hasPlugins && upd.Plugins == nil
+	template := map[string]any{}
+	if hasSkills {
+		template[skillsValuesKey] = skillList
+	}
+	if hasPlugins {
+		template["plugins"] = pluginList
+	}
+	// These are the same source shapes read from a rendered Agent. Reuse
+	// those readers and the existing pinning path; leave non-git sources and
+	// all raw fields in place rather than rebuilding the overrides.
+	obj := &unstructured.Unstructured{Object: map[string]any{"spec": map[string]any{"template": template}}}
+	sk := slices.DeleteFunc(skillsFromObject(obj), func(item Skill) bool { return item.Git == nil })
+	pl := slices.DeleteFunc(pluginsFromObject(obj), func(item Plugin) bool { return item.Git == nil })
+	pinnedSkills, pinnedPlugins, err := pinSources(ctx, s.pinner, sk, pl, true)
+	if err != nil {
+		return hasSkills, hasPlugins, err
+	}
+	pins := map[string][]string{}
+	for _, item := range pinnedSkills {
+		pins[skillsValuesKey] = append(pins[skillsValuesKey], item.Git.Commit)
+	}
+	for _, item := range pinnedPlugins {
+		pins["plugins"] = append(pins["plugins"], item.Git.Commit)
+	}
+	for _, kind := range []string{skillsValuesKey, "plugins"} {
+		list, _ := template[kind].([]any)
+		index := 0
+		for _, entry := range list {
+			item, _ := entry.(map[string]any)
+			source, _ := item["source"].(map[string]any)
+			if git, ok := source["git"].(map[string]any); ok {
+				git["commit"] = pins[kind][index]
+				index++
+			}
+		}
+	}
+	return hasSkills, hasPlugins, nil
+}
+
 func (s *Service) requireSharedCredential(ctx context.Context, st *site, values map[string]any, dryRun bool) error {
 	if dryRun || !st.compose.SharedSkillsHere || s.cfg.SharedSkillsSecret == nil {
 		return nil

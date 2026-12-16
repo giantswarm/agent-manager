@@ -4,12 +4,15 @@ import (
 	"context"
 	"errors"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	ktesting "k8s.io/client-go/testing"
+
+	"github.com/giantswarm/agent-manager/internal/skills"
 )
 
 const sharedCredentialName = "agent-platform-shared-skills-token"
@@ -30,7 +33,21 @@ func sharedSourcesFixture(t *testing.T, f *fixture) {
 	f.svc.cfg.Compose.SharedSkillsSecretName = sharedCredentialName
 	f.svc.cfg.Compose.SharedSkillsSources = []string{NormalizeSkillSourceURL(skillsRepo)}
 	f.svc.cfg.SharedSkillsPublic = publicSources{publicSource: true}
+	f.svc.cfg.SharedSkillsSecret = skills.NewSharedSecret(sharedRequestTokens{token: "shared-test-token", repositories: []string{"agent-skills"}}, f.typed, sharedCredentialName, 1,
+		func(context.Context) ([]string, error) { return []string{orgNS}, nil }, nil)
 }
+
+type sharedRequestTokens struct {
+	token        string
+	repositories []string
+}
+
+func (s sharedRequestTokens) TokenValidFor(context.Context, time.Duration) (string, time.Time, error) {
+	return s.token, time.Now().Add(time.Hour), nil
+}
+
+func (s sharedRequestTokens) Repositories() []string               { return s.repositories }
+func (s sharedRequestTokens) Revoke(context.Context, string) error { return nil }
 
 func noPersistentWrites(t *testing.T, actions []ktesting.Action) {
 	t.Helper()

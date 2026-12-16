@@ -2028,8 +2028,12 @@ func (s *Service) mergedValues(ctx context.Context, st *site, upd Update, hr *un
 		}
 		after["modelConfig"] = map[string]any{"name": *upd.ModelConfig}
 	}
-	repinSkills := upd.Skills != nil || upd.RefreshSkills
-	repinPlugins := upd.Plugins != nil || upd.RefreshSkills
+	refreshedSkills, refreshedPlugins, err := s.refreshSharedOverrides(ctx, st, after, upd)
+	if err != nil {
+		return after, before, err
+	}
+	repinSkills := upd.Skills != nil || (upd.RefreshSkills && !refreshedSkills)
+	repinPlugins := upd.Plugins != nil || (upd.RefreshSkills && !refreshedPlugins)
 	var skillList Skills
 	var pluginList Plugins
 	if repinSkills {
