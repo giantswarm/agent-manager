@@ -204,35 +204,44 @@ func TestPrivateSourceEvidenceNamesTheVerifiedWriter(t *testing.T) {
 // Flux, a write with a private source is refused, in both modes, and nothing
 // is written or recorded.
 func TestPrivateSourceNeedsTheAgentDryRun(t *testing.T) {
-	for _, mode := range []string{ModeApply, ModeCommit} {
-		t.Run(mode, func(t *testing.T) {
-			f, remote, ctx, _, store := preflightFixture(t, mode)
-			f.dryRuns.Refuse = func(obj *unstructured.Unstructured) error {
-				if obj.GetKind() != "Agent" {
-					return nil
+	// The Agent, and every other object the chart renders (with a
+	// connector, a RemoteMCPServer), need the API server's answer.
+	for _, kind := range []string{"Agent", "RemoteMCPServer"} {
+		for _, mode := range []string{ModeApply, ModeCommit} {
+			t.Run(kind+"/"+mode, func(t *testing.T) {
+				f, remote, ctx, _, store := preflightFixture(t, mode)
+				resource := strings.ToLower(kind) + "s"
+				f.dryRuns.Refuse = func(obj *unstructured.Unstructured) error {
+					if obj.GetKind() != kind {
+						return nil
+					}
+					return apierrors.NewForbidden(schema.GroupResource{Group: "kagent.dev", Resource: resource}, obj.GetName(), errors.New("denied"))
 				}
-				return apierrors.NewForbidden(schema.GroupResource{Group: "kagent.dev", Resource: "agents"}, obj.GetName(), errors.New("denied"))
-			}
-			f.typed.PrependReactor("create", "selfsubjectaccessreviews", func(a k8stesting.Action) (bool, runtime.Object, error) {
-				review := a.(k8stesting.CreateAction).GetObject().(*authorizationv1.SelfSubjectAccessReview)
-				review.Status.Allowed = review.Spec.ResourceAttributes.Resource != "agents"
-				return true, review, nil
-			})
-			beforeGit := remote.Files(orgRepo, "main")
-			f.dyn.ClearActions()
-			_, err := f.svc.Create(ctx, createSpec(mode, Skills{{Name: "private", Git: &GitSkill{URL: skillsRepo, Commit: tagHead}}}))
-			require.ErrorIs(t, err, ErrInvalid)
-			assert.Contains(t, err.Error(), "private skill sources need the API server's admission answer for the Agent")
-			noPersistentWrites(t, f.dyn.Actions())
-			assert.Empty(t, remote.PullRequests())
-			assert.Equal(t, beforeGit, remote.Files(orgRepo, "main"))
-			assert.Empty(t, store.records)
+				f.typed.PrependReactor("create", "selfsubjectaccessreviews", func(a k8stesting.Action) (bool, runtime.Object, error) {
+					review := a.(k8stesting.CreateAction).GetObject().(*authorizationv1.SelfSubjectAccessReview)
+					review.Status.Allowed = review.Spec.ResourceAttributes.Resource != resource
+					return true, review, nil
+				})
+				beforeGit := remote.Files(orgRepo, "main")
+				f.dyn.ClearActions()
+				spec := createSpec(mode, Skills{{Name: "private", Git: &GitSkill{URL: skillsRepo, Commit: tagHead}}})
+				spec.Toolset = []string{"server:github"}
+				_, err := f.svc.Create(ctx, spec)
+				require.ErrorIs(t, err, ErrInvalid)
+				assert.Contains(t, err.Error(), kind+" ")
+				assert.Contains(t, err.Error(), "private skill sources need the API server's admission answer for every rendered object")
+				noPersistentWrites(t, f.dyn.Actions())
+				assert.Empty(t, remote.PullRequests())
+				assert.Equal(t, beforeGit, remote.Files(orgRepo, "main"))
+				assert.Empty(t, store.records)
 
-			// A public source needs no admission answer: the Agent is left to
-			// Flux as before.
-			_, err = f.svc.Create(ctx, createSpec(mode, Skills{{Name: "public", Git: &GitSkill{URL: publicSource, Commit: tagHead}}}))
-			require.NoError(t, err)
-		})
+				// A public source needs no admission answer: the object is
+				// left to Flux as before.
+				spec.Skills = Skills{{Name: "public", Git: &GitSkill{URL: publicSource, Commit: tagHead}}}
+				_, err = f.svc.Create(ctx, spec)
+				require.NoError(t, err)
+			})
+		}
 	}
 }
 
@@ -751,6 +760,25 @@ func TestPrivateSourceOpenPullRequestRefusalWritesNothing(t *testing.T) {
 			assert.Equal(t, beforeHead, remote.Files(orgRepo, head))
 		})
 	}
+}
+
+// Where the namespace has no chart source yet and the caller may not create
+// one, an apply-mode create is refused before the shared credential or
+// evidence is written.
+func TestPrivateSourceChartSourceRefusalWritesNothing(t *testing.T) {
+	f, _, ctx, _, store := preflightFixture(t, ModeApply)
+	require.NoError(t, f.dyn.Resource(ociGVR).Namespace(orgNS).Delete(ctx, "agent", metav1.DeleteOptions{}))
+	f.dyn.PrependReactor("create", "ocirepositories", func(k8stesting.Action) (bool, runtime.Object, error) {
+		return true, nil, apierrors.NewForbidden(ociGVR.GroupResource(), "agent", errors.New("denied"))
+	})
+	f.dyn.ClearActions()
+	_, err := f.svc.Create(ctx, createSpec(ModeApply, Skills{{Name: "private", Git: &GitSkill{URL: skillsRepo, Commit: tagHead}}}))
+	require.ErrorIs(t, err, ErrForbidden)
+	assert.Contains(t, err.Error(), "OCIRepository")
+	assert.Empty(t, store.records)
+	_, err = f.typed.CoreV1().Secrets(orgNS).Get(ctx, sharedCredentialName, metav1.GetOptions{})
+	assert.True(t, apierrors.IsNotFound(err), "no credential is published")
+	noPersistentWrites(t, f.dyn.Actions())
 }
 
 // An update reviews update access on the release that owns the Agent, not

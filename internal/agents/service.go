@@ -1828,6 +1828,16 @@ func (s *Service) create(ctx context.Context, spec Spec, out **site) (*CreateRes
 	if !spec.DryRun && st.sources != nil {
 		// The API server's answer for the release itself comes before
 		// pending evidence and the shared credential.
+		// So does the chart source's creation where the namespace has none.
+		ociRepo := BuildOCIRepository(st.fluxNS, st.compose)
+		ociClient := st.flux.Resource(s.ociRepositoryGVR()).Namespace(st.fluxNS)
+		if _, err := ociClient.Get(ctx, ociRepo.GetName(), metav1.GetOptions{}); apierrors.IsNotFound(err) {
+			if _, err := ociClient.Create(ctx, ociRepo, metav1.CreateOptions{FieldManager: FieldManager, DryRun: []string{metav1.DryRunAll}}); err != nil {
+				return nil, wrapKube(err, fmt.Sprintf("dry-run create OCIRepository %s/%s", st.fluxNS, ociRepo.GetName()))
+			}
+		} else if err != nil {
+			return nil, wrapKube(err, fmt.Sprintf("get OCIRepository %s/%s", st.fluxNS, ociRepo.GetName()))
+		}
 		hr := st.helmRelease(spec.Name, values)
 		if _, err := st.flux.Resource(s.helmReleaseGVR()).Namespace(st.fluxNS).Create(ctx, hr, metav1.CreateOptions{FieldManager: FieldManager, DryRun: []string{metav1.DryRunAll}}); err != nil {
 			return nil, wrapKube(err, fmt.Sprintf("dry-run create HelmRelease %s/%s", st.fluxNS, hr.GetName()))
