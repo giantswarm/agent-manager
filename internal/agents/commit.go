@@ -1508,7 +1508,8 @@ func (c *agentCommit) land(ctx context.Context, planners []*planner, object, tit
 // and checks the merged head, the commit its own commit then goes on. A dry
 // run writes nothing: it checks the head as it is, and where that refuses
 // but the base passes, the merge decides at the write, so the preview does
-// not refuse.
+// not refuse. A write refused later anyway (a pending source) passes dryRun
+// so that its refusal leaves the pull request's head as it was.
 func (c *agentCommit) precheck(ctx context.Context, st *site, write map[string][]byte, removed map[string]*unstructured.Unstructured, object string, dryRun bool) error {
 	if _, err := c.open(ctx, st, write, removed, object, "", "", true); err != nil {
 		return err

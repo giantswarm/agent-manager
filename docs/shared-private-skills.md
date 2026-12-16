@@ -68,8 +68,11 @@ Agent to Flux, a request with a private source is refused. Pending evidence
 and the shared credential come last: in apply mode after the API server's dry
 run of the HelmRelease, in commit mode after the pull request's plan, its dry
 run and the file checks on the head of the agent's open pull request, with
-the base merged into it first as the write does (a preview, which writes
-nothing, leaves a head that is behind to that merge). A
+the base merged into it first as the write does. That merge into the open
+pull request's branch is the one write made before the evidence: it stays
+when a later step refuses, as with any commit-mode write. A pending proposal
+and a preview write nothing: they check the head as it is and leave a file
+it lacks but the base has to that merge. A
 refusal at any of these records and publishes nothing.
 
 As the last step before the write of a request with a successful preflight

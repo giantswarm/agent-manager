@@ -77,6 +77,13 @@ func (p *sourcePreflight) privatePlugin(url, commit, path string) bool {
 	})
 }
 
+// pending reports whether the proposal has a pending source: it is refused
+// as source_pending, so nothing before that refusal may write (precheck runs
+// read-only for it).
+func (p *sourcePreflight) pending() bool {
+	return p != nil && len(p.pendingAt)+len(p.unpublishedAt) > 0
+}
+
 // pendingError refuses a proposal with a pending source; nil for none.
 // recorded says whether its evidence was stored.
 func (p *sourcePreflight) pendingError(recorded bool) error {

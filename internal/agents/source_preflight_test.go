@@ -773,8 +773,9 @@ func TestPrivateSourceReleaseAdmissionRefusalWritesNothing(t *testing.T) {
 }
 
 // The commit's file checks on the head of the agent's open pull request run
-// before the pending evidence and the shared credential: an open update that
-// removed the release's file refuses the write with both left as they were.
+// before the evidence and the shared credential: an open update that removed
+// the release's file refuses the write with both left as they were. Either
+// way the pull request's branch and the base are left as they were.
 func TestPrivateSourceOpenPullRequestRefusalWritesNothing(t *testing.T) {
 	sources := map[string]string{"pending": proposedSource, "configured": skillsRepo}
 	for name, source := range sources {
@@ -792,8 +793,18 @@ func TestPrivateSourceOpenPullRequestRefusalWritesNothing(t *testing.T) {
 			list := Skills{{Name: "private", Git: &GitSkill{URL: source, Commit: tagHead}}}
 			_, err = f.svc.Update(ctx, Update{Location: In(orgNS), Name: "existing", Skills: &list, WriteOptions: WriteOptions{Mode: ModeCommit}})
 			require.Error(t, err)
-			assert.NotErrorIs(t, err, ErrSourcePending)
-			assert.Empty(t, store.records, "no proposal is recorded")
+			if name == "pending" {
+				// A pending proposal is refused without touching the pull
+				// request (its checks run read-only, as a preview's, which
+				// leave a file missing on the head to the base): only its
+				// pending validation is recorded, which adds no scope.
+				require.ErrorIs(t, err, ErrSourcePending)
+				require.Len(t, store.records, 1)
+				assert.Empty(t, sourceevidence.Projection(store.records[0]).Sources)
+			} else {
+				assert.NotErrorIs(t, err, ErrSourcePending)
+				assert.Empty(t, store.records, "no proposal is recorded")
+			}
 			credentialUnchanged(t, f)
 			assert.Len(t, remote.PullRequests(), 1, "no other pull request")
 			assert.Equal(t, beforeGit, remote.Files(orgRepo, "main"))
@@ -830,8 +841,18 @@ func TestPrivateSourceOpenPullRequestBehindTheBase(t *testing.T) {
 	_, onHead := remote.Files(orgRepo, head)[orgContent+"/agent-manager/existing.yaml"]
 	require.False(t, onHead, "the pull request's head lacks the file the base gained")
 
-	list := Skills{{Name: "private", Git: &GitSkill{URL: skillsRepo, Commit: tagHead}}}
+	// A pending proposal is refused without bringing the head up to date:
+	// nothing is written, the open pull request's branch included.
 	beforeHead := remote.Files(orgRepo, head)
+	beforeCommits := len(remote.Commits(orgRepo, head))
+	pending := Skills{{Name: "proposed", Git: &GitSkill{URL: proposedSource, Commit: tagHead}}}
+	_, err = f.svc.Update(ctx, Update{Location: In(orgNS), Name: "existing", Skills: &pending, WriteOptions: WriteOptions{Mode: ModeCommit}})
+	require.ErrorIs(t, err, ErrSourcePending)
+	assert.Equal(t, beforeHead, remote.Files(orgRepo, head), "the pending refusal merges nothing into the open pull request")
+	assert.Len(t, remote.Commits(orgRepo, head), beforeCommits)
+	store.records = nil
+
+	list := Skills{{Name: "private", Git: &GitSkill{URL: skillsRepo, Commit: tagHead}}}
 	_, err = f.svc.Update(ctx, Update{Location: In(orgNS), Name: "existing", Skills: &list, WriteOptions: WriteOptions{Mode: ModeCommit, DryRun: true}})
 	require.NoError(t, err, "the preview leaves the merge to the write")
 	assert.Equal(t, beforeHead, remote.Files(orgRepo, head), "a preview writes nothing")
