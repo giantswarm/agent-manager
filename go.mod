@@ -10,7 +10,7 @@ require (
 	// The release candidate with the Organization kind (giantswarm/agent-platform-operator#69).
 	github.com/giantswarm/agent-platform-operator v0.9.4
 	github.com/giantswarm/gitops-commit v0.19.0
-	github.com/giantswarm/mcp-oauth v1.37.0
+	github.com/giantswarm/mcp-oauth v1.40.0
 	github.com/giantswarm/mcp-toolkit v0.21.1
 	github.com/giantswarm/mcp-toolkit/k8s v0.3.1
 	github.com/giantswarm/mcp-toolkit/telemetry v0.3.0
@@ -245,4 +245,4 @@ replace golang.org/x/mod => golang.org/x/mod v0.44.0
 
 // Same for golang.org/x/crypto < v0.56.0 (CVE-2026-56854, CVE-2026-78662; ssh source-address
 // permissions): pulled in through the Kubernetes client, never imported here.
-replace golang.org/x/crypto => golang.org/x/crypto v0.61.0
+replace golang.org/x/crypto => golang.org/x/crypto v0.62.0
