@@ -225,7 +225,8 @@ Secret. Commits, over MCP and REST, use the configured RFC 8693 manager App gran
   `set_agent_approval` in mode commit start from `spec.values` of the agent's file, so
   a change that is merged and that Flux has not applied yet stays (see "Write modes"
   in the README). They keep what the file sets besides `spec.values` (other spec
-  fields, labels and annotations, a `spec.chart` without a `spec.chartRef`), as
+  fields, labels and annotations) and add no spec field the file omits (no
+  `spec.serviceAccountName`, no `spec.chartRef` beside a `spec.chart`), as
   mode apply keeps the live release's. A head cut from the base must still hold
   the release file that the write read: a change of it merged in between refuses
   the write (`conflict`), and nothing is committed.

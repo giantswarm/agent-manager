@@ -83,8 +83,8 @@ type CommitResult struct {
 	// Repository is owner/name, Base the branch the change goes to.
 	Repository string `json:"repository"`
 	Base       string `json:"base"`
-	// BaseRevision is the commit of Base the write was planned on, read
-	// after the files it starts from: it holds at least what they held.
+	// BaseRevision is the commit of Base whose release file the write
+	// started from (an update), else the commit it was planned on.
 	BaseRevision string `json:"baseRevision,omitempty"`
 	// Directory is where the files go: CommitDirectory under the
 	// Kustomization's path (or the path the caller named).
@@ -672,6 +672,22 @@ type agentCommit struct {
 	// release is the release's object in its file on the base
 	// (releaseFileValues): a write keeps everything of it but spec.values.
 	release *unstructured.Unstructured
+	// fileRevision is the commit of the base that release was read at.
+	fileRevision string
+}
+
+// isCommitSHA reports whether ref is a full git commit SHA (40 or 64 hex
+// digits) rather than a branch name.
+func isCommitSHA(ref string) bool {
+	if len(ref) != 40 && len(ref) != 64 {
+		return false
+	}
+	for _, r := range ref {
+		if (r < '0' || r > '9') && (r < 'a' || r > 'f') {
+			return false
+		}
+	}
+	return true
 }
 
 // branchCheck is a file check of a write in mode commit, run again on b,
@@ -917,8 +933,14 @@ func (c *agentCommit) exists(ctx context.Context, p string) (bool, error) {
 // branch: its path and its content. A release the directory does not carry
 // is refused (releaseFileMissing).
 func (c *agentCommit) readReleaseFile(ctx context.Context, hr *unstructured.Unstructured) (string, []byte, error) {
+	return c.readReleaseFileAt(ctx, hr, c.loc.Branch)
+}
+
+// readReleaseFileAt is readReleaseFile at ref, a branch or a commit of the
+// base.
+func (c *agentCommit) readReleaseFileAt(ctx context.Context, hr *unstructured.Unstructured, ref string) (string, []byte, error) {
 	p := c.file("HelmRelease", hr.GetName())
-	content, err := c.remote.ReadFile(ctx, c.loc.Repository, c.loc.Branch, p)
+	content, err := c.remote.ReadFile(ctx, c.loc.Repository, ref, p)
 	if errors.Is(err, forge.ErrFileNotFound) {
 		return "", nil, c.releaseFileMissing(hr, p)
 	}
@@ -969,10 +991,22 @@ func (c *agentCommit) requireReleaseFile(ctx context.Context, hr *unstructured.U
 // branch that the write commits to (recheckRelease).
 func (c *agentCommit) releaseFileValues(ctx context.Context, hr *unstructured.Unstructured) (string, map[string]any, error) {
 	const why = "a write in mode commit starts from the values of that file: correct the file in git, then call again"
-	p, content, err := c.readReleaseFile(ctx, hr)
+	// Read the file at one commit of the base, which the answer names
+	// (CommitResult.BaseRevision): that commit holds exactly the values the
+	// write starts from, whatever lands on the base meanwhile.
+	revision := c.loc.Branch
+	if !isCommitSHA(revision) {
+		head, err := c.remote.Head(ctx, c.loc.Repository, c.loc.Branch)
+		if err != nil {
+			return "", nil, commitError(c.gh, err)
+		}
+		revision = head
+	}
+	p, content, err := c.readReleaseFileAt(ctx, hr, revision)
 	if err != nil {
 		return "", nil, err
 	}
+	c.fileRevision = revision
 	values, err := decodeReleaseValues(content, hr, c.loc)
 	if err != nil {
 		return "", nil, c.releaseFileRefused(p, hr, err, why)
@@ -1033,22 +1067,20 @@ func (c *agentCommit) recheckRelease(p string, hr *unstructured.Unstructured, wh
 // value or none. An update in mode apply changes the live release's
 // spec.values alone; in mode commit it leaves the rest of the file so too.
 func keepReleaseFile(composed, file *unstructured.Unstructured) *unstructured.Unstructured {
-	// Start from the file: replace its spec.values, and add only what the
-	// composed release has and the file lacks, never a field the file sets
-	// otherwise (a spec.chart keeps the file without a spec.chartRef).
+	// Start from the file and replace its spec.values alone, as mode apply
+	// changes the live release: no spec field the file omits is added (an
+	// omitted serviceAccountName stays omitted, a spec.chart gets no
+	// spec.chartRef), so Flux reconciles the release as before.
 	out := file.DeepCopy()
 	delete(out.Object, "status")
 	spec, _, _ := unstructured.NestedMap(out.Object, "spec")
 	if spec == nil {
 		spec = map[string]any{}
 	}
-	composedSpec, _, _ := unstructured.NestedMap(composed.Object, "spec")
-	for k, v := range composedSpec {
-		_, set := spec[k]
-		_, chart := spec["chart"]
-		if k == "values" || (!set && (k != "chartRef" || !chart)) {
-			spec[k] = runtime.DeepCopyJSONValue(v)
-		}
+	if values, ok, _ := unstructured.NestedFieldNoCopy(composed.Object, "spec", "values"); ok {
+		spec["values"] = runtime.DeepCopyJSONValue(values)
+	} else {
+		delete(spec, "values")
 	}
 	out.Object["spec"] = spec
 	if out.GetNamespace() == "" {
@@ -1538,7 +1570,7 @@ func (c *agentCommit) land(ctx context.Context, planners []*planner, object, tit
 	out := &CommitResult{
 		Repository: c.loc.Repository.String(), Base: c.loc.Branch, Directory: c.loc.directory().Path(),
 		Kustomization: c.loc.kustomization, Prune: c.loc.prune, Branch: Head(object), Author: c.gh.Login,
-		BaseRevision: base,
+		BaseRevision: orDefault(c.fileRevision, base),
 	}
 	out.Files = commitFiles(files, dryRun)
 	if len(changes) == 0 {

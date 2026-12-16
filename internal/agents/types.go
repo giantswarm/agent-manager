@@ -403,9 +403,12 @@ type Update struct {
 	// NewPullRequest, in mode commit, refuses the write as a conflict when a
 	// pull request of the agent is open, instead of adding to it: that pull
 	// request may hold a change the write, planned on the base, would undo.
-	// A write whose values the file already holds then commits nothing and
-	// answers without commit.
 	NewPullRequest bool `json:"newPullRequest,omitempty"`
+	// OnlySharedReferences writes nothing, live or in git, unless the save
+	// adds the shared skills credential's reference to a git source that the
+	// values it starts from lack: the answer then has no changes and no
+	// commit. A dry run still reports the whole save.
+	OnlySharedReferences bool `json:"onlySharedReferences,omitempty"`
 	// KeepCredentials, while shared credentials are enabled, refuses the save
 	// when it would replace a source's own credentialRef, or remove the
 	// agent's skillsGitAuthSecretRef while a git source would not get the
@@ -953,7 +956,11 @@ type HelmReleaseStatus struct {
 	Exists bool `json:"exists"`
 	// Generation is the release's metadata.generation as read: a Ready
 	// condition observed at an earlier one describes an earlier spec.
-	Generation            int64                `json:"generation,omitempty"`
+	Generation int64 `json:"generation,omitempty"`
+	// ETag is the release's etag, as get_agent and list_agents report it
+	// (its UID and generation): a release replaced under the same name has
+	// another one, whatever its generation.
+	ETag                  string               `json:"etag,omitempty"`
 	Ready                 *bool                `json:"ready"`
 	Suspended             bool                 `json:"suspended"`
 	GitOpsOwned           bool                 `json:"gitOpsOwned"`

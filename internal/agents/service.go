@@ -2342,6 +2342,17 @@ func (s *Service) update(ctx context.Context, st *site, upd Update) (*UpdateResu
 			res.Grants, res.Dropped = grants, dropped
 		}
 	}
+	if upd.OnlySharedReferences && !upd.DryRun && !addsSharedReference(st, before, after) {
+		// The values the write starts from (the file in git in mode commit)
+		// already hold every shared reference: whatever else the save would
+		// normalize, or reformat in the file, is not written.
+		agent, err := s.agentOfRelease(ctx, st, upd.Name, hr, true)
+		if err != nil {
+			return nil, err
+		}
+		res.Changed, res.Agent = []string{}, *agent
+		return res, nil
+	}
 	if upd.Mode == ModeCommit {
 		return s.updateCommit(ctx, st, upd, hr, c, file, res)
 	}
@@ -2421,16 +2432,6 @@ func (s *Service) updateCommit(ctx context.Context, st *site, upd Update, hr *un
 		res.Manifests.HelmRelease = ToYAML(keepReleaseFile(st.helmRelease(upd.Name, res.After), c.release))
 	}
 	c.newPullRequest = upd.NewPullRequest
-	if upd.NewPullRequest && !upd.DryRun && len(res.Changed) == 0 {
-		// The file's values already are the save's: a rewrite of the file
-		// would only change its formatting. Write nothing.
-		agent, err := s.agentOfRelease(ctx, st, upd.Name, hr, true)
-		if err != nil {
-			return nil, err
-		}
-		res.Agent = *agent
-		return res, nil
-	}
 	var err error
 	if res.Commit, err = c.open(ctx, st, map[string][]byte{p: []byte(res.Manifests.HelmRelease)}, nil, commitBranch("update", ns, upd.Name), title, body, upd.DryRun); err != nil {
 		return nil, err

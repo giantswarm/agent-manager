@@ -41,6 +41,9 @@ type updateBody struct {
 	// KeepGrants refuses a save that would drop an approval grant of the
 	// agent, such as one the caller is no connector admin for.
 	KeepGrants bool `json:"keepGrants,omitempty"`
+	// OnlySharedReferences writes nothing unless the save adds a shared
+	// credential reference the values it starts from lack.
+	OnlySharedReferences bool `json:"onlySharedReferences,omitempty"`
 }
 
 // apiError is agent-manager's error answer: a stable code and a message.

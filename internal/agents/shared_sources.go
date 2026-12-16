@@ -2,6 +2,7 @@ package agents
 
 import (
 	"context"
+	"encoding/json"
 	"slices"
 
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -104,6 +105,34 @@ func refuseDroppedCredentials(st *site, name string, before, after map[string]an
 		return nil
 	}
 	return invalidf("agent %s reads its git sources with its own credential %s, which this save would remove from sources outside the shared repositories; no agent or credential was written", st.describe(name), legacy)
+}
+
+// addsSharedReference reports whether after has a git source, as its whole
+// entry (source, pin and all), that reads with the shared credential and
+// that before lacks (Update.OnlySharedReferences).
+func addsSharedReference(st *site, before, after map[string]any) bool {
+	shared := st.compose.SharedSkillsSecretName
+	refs := func(values map[string]any) map[string]bool {
+		out := map[string]bool{}
+		extra, _ := values["extraAgentSpec"].(map[string]any)
+		for _, kind := range []string{skillsValuesKey, pluginsValuesKey} {
+			for _, entry := range effectiveArtifactSources(values, extra, kind) {
+				item, _ := entry.(map[string]any)
+				if name, _, _ := unstructured.NestedString(item, "source", "git", "credentialRef", "name"); name == shared && shared != "" {
+					key, _ := json.Marshal(item)
+					out[kind+":"+string(key)] = true
+				}
+			}
+		}
+		return out
+	}
+	had := refs(before)
+	for k := range refs(after) {
+		if !had[k] {
+			return true
+		}
+	}
+	return false
 }
 
 func effectiveArtifactSources(values, extra map[string]any, kind string) []any {

@@ -74,6 +74,9 @@ type fakeAgent struct {
 	gitRevision string
 	// dropsGrant: the save would drop an approval grant of the agent.
 	dropsGrant bool
+	// statusETag, where set, is the release etag the status reports: a
+	// release replaced under the same name.
+	statusETag string
 	// verdicts is the preparation verdict per Agent generation.
 	verdicts map[int64]string
 	// agentGen, observed are the Agent object's generation and kagent's.
@@ -121,7 +124,7 @@ func (f *fakeAPI) Status(_ context.Context, _, name string) (*agents.Status, err
 	}
 	st := &agents.Status{Verdict: v, Summary: "Harness: " + v + " fetching https://x-access-token:secret@github.com/example/shared-skills",
 		Agent:       &agents.ObjectStatus{Exists: true, Generation: fa.agentGen, ObservedGeneration: fa.observed},
-		HelmRelease: &agents.HelmReleaseStatus{Exists: true, Generation: fa.a.Generation, Conditions: []agents.Condition{{Type: "Ready", Status: fa.hrStatus, ObservedGeneration: fa.hrObserved}}},
+		HelmRelease: &agents.HelmReleaseStatus{Exists: true, Generation: fa.a.Generation, ETag: orDefault(fa.statusETag, fa.a.ETag), Conditions: []agents.Condition{{Type: "Ready", Status: fa.hrStatus, ObservedGeneration: fa.hrObserved}}},
 	}
 	if fa.ksReady != nil {
 		st.HelmRelease.Kustomization = &agents.KustomizationStatus{Name: orgNS, Namespace: "flux-giantswarm", Ready: fa.ksReady, Reason: fa.ksReason, Message: fa.ksMessage, LastAttemptedRevision: fa.ksAttempted}
@@ -504,6 +507,26 @@ func TestMixedStatusSnapshotIsNotCompletion(t *testing.T) {
 	assert.Empty(t, f.writes)
 }
 
+// A release replaced under the same name at the same generation, Ready with
+// a Ready Agent, is not the migrated release the run read: its status names
+// another etag, and the agent is a conflict, not completed.
+func TestReplacedReleaseIsAConflict(t *testing.T) {
+	f := &fakeAPI{info: sharedInfo()}
+	f.add("live", agents.ManagedHelmRelease, withRef(true), func(a *fakeAgent) {
+		a.verdicts[1] = agents.VerdictReady
+		a.statusETag = "uid-replacement-3"
+	})
+	rep, err := Run(context.Background(), f, Options{})
+	require.NoError(t, err)
+	assert.Equal(t, StateConflict, rep.Agents[0].State)
+	assert.Contains(t, rep.Agents[0].Detail, "replaced")
+
+	f.agents["live"].statusETag = ""
+	rep, err = Run(context.Background(), f, Options{})
+	require.NoError(t, err)
+	assert.Equal(t, StateCompleted, rep.Agents[0].State, "the release the run read")
+}
+
 // The script asks agent-manager to keep the agent's own credentials: a save
 // that would take a source's own credential away, or the agent's while a
 // source would not get the shared reference, is refused before any write.
@@ -679,7 +702,16 @@ func TestCommandCallsTheRESTAPIAsTheCaller(t *testing.T) {
 			var body updateBody
 			require.NoError(t, json.NewDecoder(r.Body).Decode(&body))
 			patches = append(patches, body)
-			_ = json.NewEncoder(w).Encode(agents.UpdateResult{After: withRef(true), Changed: []string{"extraAgentSpec.skills"}})
+			written := agents.Agent{Name: "live", Namespace: orgNS, Managed: agents.ManagedHelmRelease, Generation: 2, ETag: "etag-2"}
+			if !body.DryRun {
+				written.Generation, written.ETag = 3, "etag-3"
+			}
+			_ = json.NewEncoder(w).Encode(agents.UpdateResult{Before: withRef(false), After: withRef(true), Changed: []string{"extraAgentSpec.skills"}, Agent: written})
+		case "GET /api/v1/agents/" + orgNS + "/live/status":
+			_ = json.NewEncoder(w).Encode(agents.Status{Name: "live", Namespace: orgNS, Verdict: agents.VerdictReady,
+				Agent:       &agents.ObjectStatus{Exists: true, Generation: 2, ObservedGeneration: 2},
+				HelmRelease: &agents.HelmReleaseStatus{Exists: true, Generation: 3, ETag: "etag-3", Conditions: []agents.Condition{{Type: "Ready", Status: "True", ObservedGeneration: 3}}},
+			})
 		default:
 			t.Errorf("unexpected %s %s", r.Method, r.URL.Path)
 		}
@@ -689,10 +721,24 @@ func TestCommandCallsTheRESTAPIAsTheCaller(t *testing.T) {
 	transport := srv.Client().Transport
 	var out, errOut bytes.Buffer
 	require.Equal(t, 0, runWith(context.Background(), transport, []string{"--url", srv.URL}, "person-token", &out, &errOut), errOut.String())
-	assert.Equal(t, []updateBody{{ETag: "etag-2", Mode: agents.ModeApply, DryRun: true, KeepCredentials: true, KeepGrants: true}}, patches)
+	guarded := updateBody{ETag: "etag-2", Mode: agents.ModeApply, DryRun: true, KeepCredentials: true, KeepGrants: true, OnlySharedReferences: true}
+	assert.Equal(t, []updateBody{guarded}, patches)
 	var rep Report
 	require.NoError(t, json.Unmarshal(out.Bytes(), &rep))
 	assert.Equal(t, StateProposed, rep.Agents[0].State)
+
+	// --apply sends the same save again, written.
+	patches = nil
+	out.Reset()
+	require.Equal(t, 0, runWith(context.Background(), transport, []string{"--url", srv.URL, "--apply"}, "person-token", &out, &errOut), errOut.String())
+	write := guarded
+	write.DryRun = false
+	assert.Equal(t, []updateBody{guarded, write}, patches, "a preview, then the write")
+	rep = Report{}
+	require.NoError(t, json.Unmarshal(out.Bytes(), &rep))
+	assert.True(t, rep.Apply)
+	assert.Equal(t, StateCompleted, rep.Agents[0].State)
+	assert.Equal(t, int64(3), rep.Agents[0].Generation)
 
 	errOut.Reset()
 	assert.Equal(t, 1, runWith(context.Background(), transport, []string{"--url", srv.URL}, "other-token", &out, &errOut))

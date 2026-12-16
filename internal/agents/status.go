@@ -203,7 +203,7 @@ func helmReleaseStatus(hr *unstructured.Unstructured, own releaseOwnership) *Hel
 		return &HelmReleaseStatus{Exists: false}
 	}
 	conds := conditionsOfObject(hr)
-	out := &HelmReleaseStatus{Exists: true, Generation: hr.GetGeneration(), Conditions: conds, Ready: conditionStatus(conds, conditionReady), GitOpsOwned: own.gitOps, GitOpsUnconfirmed: own.unconfirmed, Deleting: hr.GetDeletionTimestamp() != nil}
+	out := &HelmReleaseStatus{Exists: true, Generation: hr.GetGeneration(), ETag: releaseETag(hr), Conditions: conds, Ready: conditionStatus(conds, conditionReady), GitOpsOwned: own.gitOps, GitOpsUnconfirmed: own.unconfirmed, Deleting: hr.GetDeletionTimestamp() != nil}
 	out.Suspended, _, _ = unstructured.NestedBool(hr.Object, "spec", "suspend")
 	out.LastAttemptedRevision, _, _ = unstructured.NestedString(hr.Object, "status", "lastAttemptedRevision")
 	if history, found, _ := unstructured.NestedSlice(hr.Object, "status", "history"); found {

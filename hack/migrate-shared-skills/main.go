@@ -153,8 +153,11 @@ func migrateOne(ctx context.Context, c api, o Options, secret string, a agents.A
 	// newPullRequest: never add to a pull request opened after the preview.
 	// keepCredentials, keepGrants: agent-manager refuses, at the preview and
 	// again at the write, a save that would take away a credential of the
-	// agent's own or one of its approval grants.
-	body := updateBody{ETag: a.ETag, Mode: res.Mode, DryRun: true, NewPullRequest: res.Mode == agents.ModeCommit, KeepCredentials: true, KeepGrants: true}
+	// agent's own or one of its approval grants. onlySharedReferences: the
+	// write changes nothing where the values it starts from at the write
+	// (git may have merged the change since the preview) hold every
+	// reference.
+	body := updateBody{ETag: a.ETag, Mode: res.Mode, DryRun: true, NewPullRequest: res.Mode == agents.ModeCommit, KeepCredentials: true, KeepGrants: true, OnlySharedReferences: true}
 	if a.ETag == "" {
 		body.ExpectedGeneration = a.Generation
 	}
@@ -178,7 +181,7 @@ func migrateOne(ctx context.Context, c api, o Options, secret string, a agents.A
 			}
 			return pendingFlux(ctx, c, res, revision)
 		}
-		return preparation(ctx, c, res, a.Generation)
+		return preparation(ctx, c, res, a.Generation, a.ETag)
 	}
 	if preview.Commit != nil && preview.Commit.OpenPullRequest != "" {
 		// Never add to an open pull request: it may hold a person's change
@@ -208,7 +211,7 @@ func migrateOne(ctx context.Context, c api, o Options, secret string, a agents.A
 		return res
 	}
 	res.Generation = done.Agent.Generation
-	return preparation(ctx, c, res, done.Agent.Generation)
+	return preparation(ctx, c, res, done.Agent.Generation, done.Agent.ETag)
 }
 
 // afterMerge reports an agent whose git file already held the references by
@@ -225,7 +228,7 @@ func afterMerge(ctx context.Context, c api, res Result, secret string, want map[
 		}
 		res.Generation = a.Generation
 		if contains(references(a.Values, secret), want) {
-			return preparation(ctx, c, res, a.Generation)
+			return preparation(ctx, c, res, a.Generation, a.ETag)
 		}
 		// No commit of git that holds the references is known here: a
 		// failure Flux reports may be of an earlier one. A rerun knows it.
@@ -276,12 +279,15 @@ func pendingFlux(ctx context.Context, c api, res Result, revision string) Result
 
 // preparation reports kagent's preparation of the release's generation: an
 // old Ready on an earlier generation is not completion.
-func preparation(ctx context.Context, c api, res Result, generation int64) Result {
+// etag is the release's etag (UID and generation) as the run read or wrote
+// it; a status of another release, also one replaced under the same name at
+// the same generation, is a conflict.
+func preparation(ctx context.Context, c api, res Result, generation int64, etag string) Result {
 	st, err := c.Status(ctx, res.Namespace, res.Name)
 	if err != nil {
 		return failure(res, err)
 	}
-	if done, out := releaseApplied(st, res, generation); !done {
+	if done, out := releaseApplied(st, res, generation, etag); !done {
 		return out
 	}
 	// The status reads the Agent before its release. Read it again: this
@@ -290,7 +296,7 @@ func preparation(ctx context.Context, c api, res Result, generation int64) Resul
 	if st, err = c.Status(ctx, res.Namespace, res.Name); err != nil {
 		return failure(res, err)
 	}
-	if done, out := releaseApplied(st, res, generation); !done {
+	if done, out := releaseApplied(st, res, generation, etag); !done {
 		return out
 	}
 	res.Detail = redact(st.Summary)
@@ -313,7 +319,7 @@ func preparation(ctx context.Context, c api, res Result, generation int64) Resul
 // its Ready condition True at it. Otherwise out is the agent's state: a
 // failed or stalled release is failed, anything else still preparing,
 // whatever the Agent rendered before reports.
-func releaseApplied(st *agents.Status, res Result, generation int64) (bool, Result) {
+func releaseApplied(st *agents.Status, res Result, generation int64, etag string) (bool, Result) {
 	var ready, stalled *agents.Condition
 	if st.HelmRelease != nil {
 		for i, cond := range st.HelmRelease.Conditions {
@@ -326,6 +332,10 @@ func releaseApplied(st *agents.Status, res Result, generation int64) (bool, Resu
 		}
 	}
 	switch {
+	case st.HelmRelease != nil && etag != "" && st.HelmRelease.ETag != "" && st.HelmRelease.ETag != etag:
+		// Another release than the one this run read or wrote: replaced,
+		// or saved again since.
+		res.State, res.Detail = StateConflict, "the release changed or was replaced since this run read it; run again"
 	case st.HelmRelease != nil && st.HelmRelease.Generation > generation:
 		// Another save changed the release since this run read it, whatever
 		// Flux has observed yet: its state is not the migration's.

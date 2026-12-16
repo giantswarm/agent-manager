@@ -1,13 +1,17 @@
 package agents
 
 import (
+	"context"
 	"testing"
 
+	"github.com/giantswarm/gitops-commit/forge"
+	"github.com/giantswarm/gitops-commit/forge/forgetest"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
+	k8stesting "k8s.io/client-go/testing"
 	"sigs.k8s.io/yaml"
 )
 
@@ -68,7 +72,8 @@ func TestSharedMigrationUpdateAddsOnlyTheReference(t *testing.T) {
 			}
 
 			f.dyn.ClearActions()
-			res, err := f.svc.Update(ctx, Update{Location: In(orgNS), Name: "existing", ExpectedGeneration: &generation, NewPullRequest: mode == ModeCommit, WriteOptions: WriteOptions{Mode: mode}})
+			res, err := f.svc.Update(ctx, Update{Location: In(orgNS), Name: "existing", ExpectedGeneration: &generation, NewPullRequest: mode == ModeCommit,
+				KeepCredentials: true, KeepGrants: true, OnlySharedReferences: true, WriteOptions: WriteOptions{Mode: mode}})
 			require.NoError(t, err)
 			want := migratedValues(values)
 			assert.Equal(t, want, res.After, "only the reference is added; pins and settings stay")
@@ -204,6 +209,30 @@ func TestSharedMigrationRefusesAChangeMergedMeanwhile(t *testing.T) {
 	}
 }
 
+// A release file without spec.serviceAccountName stays without one, even
+// where agent-manager composes new releases with one: the write changes
+// spec.values alone, so Flux reconciles the release as the same identity.
+func TestSharedMigrationKeepsTheServiceAccountUnset(t *testing.T) {
+	f, remote, ctx := organizationFixture(t)
+	sharedSourcesFixture(t, f)
+	mustCreate(t, f, ociGVR, ociRepository(orgNS, "2.x"))
+	seedSharedAgent(t, f, remote, ModeCommit, migrationValues(f))
+	file := orgContent + "/agent-manager/existing.yaml"
+	obj := &unstructured.Unstructured{}
+	require.NoError(t, yaml.Unmarshal(remote.Files(orgRepo, "main")[file], &obj.Object))
+	unstructured.RemoveNestedField(obj.Object, "spec", "serviceAccountName")
+	require.NoError(t, remote.Commit(ctx, orgRepo, "main", "no service account", map[string][]byte{file: []byte(ToYAML(obj))}))
+	f.svc.cfg.Compose.ServiceAccountName = "flux-agents"
+
+	_, err := f.svc.Update(ctx, Update{Location: In(orgNS), Name: "existing", NewPullRequest: true, KeepCredentials: true, WriteOptions: WriteOptions{Mode: ModeCommit}})
+	require.NoError(t, err)
+	require.Len(t, remote.PullRequests(), 1)
+	written := &unstructured.Unstructured{}
+	require.NoError(t, yaml.Unmarshal(remote.Files(orgRepo, remote.PullRequests()[0].Head)[file], &written.Object))
+	_, has, _ := unstructured.NestedFieldNoCopy(written.Object, "spec", "serviceAccountName")
+	assert.False(t, has, "no service account is added")
+}
+
 // A release file that selects its chart with spec.chart keeps it, and gets
 // no spec.chartRef: Flux takes exactly one of them.
 func TestSharedMigrationKeepsAChartSelector(t *testing.T) {
@@ -317,31 +346,130 @@ func TestSharedMigrationKeepsApprovalGrants(t *testing.T) {
 	assert.Empty(t, res.Dropped)
 }
 
+// A connector admin's access that goes between the write's check and the
+// grants' settlement after the release write does not drop the grant: the
+// write was checked to keep it, and it stays at the written generation.
+func TestSharedMigrationKeepsGrantsWhenAccessChangesDuringTheWrite(t *testing.T) {
+	a := newApprovalFixture(t, nil)
+	a.grantMerge()
+	a.admins["muster"] = true
+	ctx := asPerson(t.Context(), "bob@example.com")
+	a.dyn.PrependReactor("update", "helmreleases", func(k8stesting.Action) (bool, runtime.Object, error) {
+		a.admins["muster"] = false
+		return false, nil, nil
+	})
+	res, err := a.svc.UpdateAs(ctx, "update_agent", Update{Name: "alert-review", Description: new("migrated"), KeepGrants: true})
+	require.NoError(t, err)
+	assert.False(t, a.admins["muster"], "the access went before the settlement")
+	assert.Empty(t, res.Dropped)
+	stored := a.stored(t)
+	require.Len(t, stored, 1)
+	assert.Equal(t, res.Agent.Generation, stored[0].Generation, "the grant follows the written generation")
+	assert.Equal(t, "dana@example.com", stored[0].GrantedBy, "as it was granted")
+	for _, d := range a.bindings.drops {
+		assert.Len(t, d.Keep, 1, "muster is told to keep the grant: running sessions keep the mark")
+	}
+}
+
 // A migration merged to git between the preview and the write, in a file
-// formatted otherwise (a comment), leaves the write nothing to do: it opens no
-// branch or pull request for formatting alone.
+// formatted otherwise (a comment) and with a curated plugin that a save
+// would copy into an override, leaves the write nothing to do: it adds no
+// shared reference, so it opens no branch or pull request for formatting or
+// normalization alone. The same holds in mode apply for the live values.
 func TestSharedMigrationMergedMeanwhileCommitsNothing(t *testing.T) {
+	plugin := pluginsValues(Plugins{{OCI: kubectlRef + "@" + kubectlSum}})
+	t.Run(ModeCommit, func(t *testing.T) {
+		f, remote, ctx := organizationFixture(t)
+		sharedSourcesFixture(t, f)
+		mustCreate(t, f, ociGVR, ociRepository(orgNS, "2.x"))
+		values := migrationValues(f)
+		seedSharedAgent(t, f, remote, ModeCommit, values)
+		file := orgContent + "/agent-manager/existing.yaml"
+		obj := &unstructured.Unstructured{}
+		require.NoError(t, yaml.Unmarshal(remote.Files(orgRepo, "main")[file], &obj.Object))
+		merged := migratedValues(values)
+		merged["plugins"] = plugin
+		require.NoError(t, unstructured.SetNestedMap(obj.Object, merged, "spec", "values"))
+		content := []byte("# migrated by a person's pull request\n" + ToYAML(obj))
+		require.NoError(t, remote.Commit(ctx, orgRepo, "main", "the migration, merged", map[string][]byte{file: content}))
+		commits := len(remote.Commits(orgRepo, "main"))
+
+		preview, err := f.svc.Update(ctx, Update{Location: In(orgNS), Name: "existing", WriteOptions: WriteOptions{Mode: ModeCommit, DryRun: true}})
+		require.NoError(t, err)
+		require.NotEmpty(t, preview.Changed, "a save would normalize the plugin into an override")
+
+		res, err := f.svc.Update(ctx, Update{Location: In(orgNS), Name: "existing", OnlySharedReferences: true, KeepCredentials: true, NewPullRequest: true, WriteOptions: WriteOptions{Mode: ModeCommit}})
+		require.NoError(t, err)
+		assert.Empty(t, res.Changed)
+		assert.Nil(t, res.Commit, "nothing is committed")
+		assert.Empty(t, remote.PullRequests())
+		assert.Len(t, remote.Commits(orgRepo, "main"), commits)
+		assert.Empty(t, remote.Files(orgRepo, Head(commitBranch("update", orgNS, "existing"))), "no branch")
+		assert.Equal(t, content, remote.Files(orgRepo, "main")[file])
+	})
+	t.Run(ModeApply, func(t *testing.T) {
+		f, remote, ctx := organizationFixture(t)
+		sharedSourcesFixture(t, f)
+		mustCreate(t, f, ociGVR, ociRepository(orgNS, "2.x"))
+		values := migratedValues(migrationValues(f))
+		values["plugins"] = plugin
+		seedSharedAgent(t, f, remote, ModeApply, values)
+		f.dyn.ClearActions()
+		res, err := f.svc.Update(ctx, Update{Location: In(orgNS), Name: "existing", OnlySharedReferences: true})
+		require.NoError(t, err)
+		assert.Empty(t, res.Changed)
+		noPersistentWrites(t, f.dyn.Actions())
+	})
+}
+
+// readMovingForge commits change to the base once the release file was read
+// on it: another writer's merge between the read and the planning.
+type readMovingForge struct {
+	*forgetest.Remote
+	file   string
+	change func(base map[string][]byte) map[string][]byte
+	moved  bool
+}
+
+func (r *readMovingForge) ReadFile(ctx context.Context, repo forge.Repository, ref, path string) ([]byte, error) {
+	content, err := r.Remote.ReadFile(ctx, repo, ref, path)
+	if err == nil && path == r.file && !r.moved {
+		r.moved = true
+		if err := r.Commit(ctx, repo, "main", "another writer", r.change(r.Files(repo, "main"))); err != nil {
+			return nil, err
+		}
+	}
+	return content, err
+}
+
+// A preview reports, as its base revision, the commit whose release file it
+// read: one that holds the references it previews, even where the base moved
+// to a commit without them before the preview planned its change.
+func TestSharedMigrationPreviewNamesTheRevisionItRead(t *testing.T) {
 	f, remote, ctx := organizationFixture(t)
 	sharedSourcesFixture(t, f)
 	mustCreate(t, f, ociGVR, ociRepository(orgNS, "2.x"))
 	values := migrationValues(f)
 	seedSharedAgent(t, f, remote, ModeCommit, values)
 	file := orgContent + "/agent-manager/existing.yaml"
-	obj := &unstructured.Unstructured{}
-	require.NoError(t, yaml.Unmarshal(remote.Files(orgRepo, "main")[file], &obj.Object))
-	require.NoError(t, unstructured.SetNestedMap(obj.Object, migratedValues(values), "spec", "values"))
-	merged := []byte("# migrated by a person's pull request\n" + ToYAML(obj))
-	require.NoError(t, remote.Commit(ctx, orgRepo, "main", "the migration, merged", map[string][]byte{file: merged}))
-	commits := len(remote.Commits(orgRepo, "main"))
-
-	res, err := f.svc.Update(ctx, Update{Location: In(orgNS), Name: "existing", KeepCredentials: true, NewPullRequest: true, WriteOptions: WriteOptions{Mode: ModeCommit}})
+	read, err := remote.Head(ctx, orgRepo, "main")
 	require.NoError(t, err)
-	assert.Empty(t, res.Changed)
-	assert.Nil(t, res.Commit, "nothing is committed")
-	assert.Empty(t, remote.PullRequests())
-	assert.Len(t, remote.Commits(orgRepo, "main"), commits)
-	assert.Empty(t, remote.Files(orgRepo, Head(commitBranch("update", orgNS, "existing"))), "no branch")
-	assert.Equal(t, merged, remote.Files(orgRepo, "main")[file])
+	moving := &readMovingForge{Remote: remote, file: file, change: func(base map[string][]byte) map[string][]byte {
+		obj := &unstructured.Unstructured{}
+		require.NoError(t, yaml.Unmarshal(base[file], &obj.Object))
+		require.NoError(t, unstructured.SetNestedField(obj.Object, "changed meanwhile", "spec", "values", "agent", "description"))
+		return map[string][]byte{file: []byte(ToYAML(obj))}
+	}}
+	f.svc.cfg.GitHub = func(string) (GitHubRemote, error) { return moving, nil }
+
+	preview, err := f.svc.Update(ctx, Update{Location: In(orgNS), Name: "existing", WriteOptions: WriteOptions{Mode: ModeCommit, DryRun: true}})
+	require.NoError(t, err)
+	require.True(t, moving.moved)
+	moved, err := remote.Head(ctx, orgRepo, "main")
+	require.NoError(t, err)
+	require.NotEqual(t, read, moved)
+	assert.Equal(t, read, preview.Commit.BaseRevision, "the commit the previewed values come from")
+	assert.Equal(t, values, preview.Before)
 }
 
 // A valuesFrom in the release's file, which Flux has not applied to the
