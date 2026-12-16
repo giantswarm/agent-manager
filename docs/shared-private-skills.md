@@ -54,6 +54,58 @@ revision and Kubernetes resourceVersion checks refuse stale or concurrent
 writes. Do not reset Helm release history while its protected Secrets remain.
 A direct binary deployment must supply the same positive revision contract.
 
-Existing-agent migration, the supported release backport, live private fetch
-through the egress gateway, and the installation rollout have separate issues.
-These unit and admission checks do not prove live preparation or Session scope.
+The supported release backport, live private fetch through the egress gateway,
+and the installation rollout have separate issues. These unit and admission
+checks do not prove live preparation or Session scope.
+
+## Migrating existing agents
+
+Agents created or updated after shared mode is on get the reference
+automatically. Agents saved before it still need it. An administrator runs
+`hack/migrate-shared-skills` once per installation, first as a preview,
+then with `--apply`, and repeats it until every agent is settled:
+
+```sh
+export AGENT_MANAGER_TOKEN=<your bearer token for agent-manager>
+go run ./hack/migrate-shared-skills --url https://agent-manager.<installation>          # preview
+go run ./hack/migrate-shared-skills --url https://agent-manager.<installation> --apply  # write
+```
+
+The script calls agent-manager's REST API as the person who runs it. That API
+runs the same service methods as the MCP tools. It adds no tool and stores no
+progress. For each agent in each organization namespace that
+`get_info.sharedSkills` lists (`--namespace` narrows the run), it calls
+`update_agent` with no field to change and with the release generation it read
+(`expectedGeneration`). That save adds the reserved reference to the listed git
+sources and changes nothing else: pins, other sources, settings and other
+credentials stay as they are. A release that Flux applies from git gets a pull
+request opened as the caller (mode `commit`, with the caller's GitHub App
+grant). Every other release is written live with the caller's Kubernetes access
+(mode `apply`). Each write first checks that the namespace's credential is
+published. `--apply` also refuses to start while `get_info.sharedSkills` reports
+an error or no refresh.
+
+The script prints a JSON report with one entry per agent:
+
+| State | Meaning |
+|---|---|
+| `proposed` | A preview found the change; nothing was written. |
+| `pending-review` | A pull request of the agent is open (`pullRequest`). The script never adds a commit to an open pull request, which may hold a person's change. Merge it, or close it, then run again. |
+| `pending-flux` | Git holds the reference; Flux has not applied it to the release yet. |
+| `preparing` | The release holds the reference, and Flux or kagent has not settled its current generation yet. |
+| `completed` | The release holds the reference, Flux applied its current generation, and kagent observed the Agent's current generation and reports it Ready. |
+| `failed` | Preparation of the applied generation failed, or a call failed. |
+| `refused` | agent-manager refused the save before any write, for example for a private source outside the shared repositories. The `detail` names the cause. |
+| `conflict` | The agent changed since the run read it; the person's change stays. Run again. |
+| `not-needed`, `skipped` | No git source of the shared repositories, or no release that agent-manager writes. |
+
+The script exits non-zero when an entry is `failed` or `conflict`. It also
+exits non-zero, without reporting any agent, when shared mode is off: it never
+claims a migration for an installation without the credential. A rerun computes
+the report again from the agents, their open pull requests and their status. It
+writes only agents still `proposed`, so completed work is never repeated.
+
+The changed configuration lets kagent prepare the Agent again, with its own
+retries. The script adds no forced retry. A `failed` entry stays failed until
+kagent prepares it successfully or a person fixes its cause; a rerun with no
+change does not reset it.

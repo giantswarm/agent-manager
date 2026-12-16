@@ -1319,6 +1319,7 @@ components:
               content: { type: string, description: The new content, on a dry run }
         pullRequest: { type: string, description: URL; absent on a dry run and when nothing changes }
         number: { type: integer }
+        openPullRequest: { type: string, description: "URL of the object's open pull request a dry run that changes files would add its commit to" }
         author: { type: string, description: The GitHub login the pull request is opened as }
         liveSteps: { type: array, items: { type: string }, description: What the merge alone does not do on the installation }
     Status:

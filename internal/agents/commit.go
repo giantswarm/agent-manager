@@ -96,6 +96,9 @@ type CommitResult struct {
 	// on a dry run and when nothing changes.
 	PullRequest string `json:"pullRequest,omitempty"`
 	Number      int    `json:"number,omitempty"`
+	// OpenPullRequest, on a dry run that changes files, is the URL of the
+	// object's open pull request the write would add its commit to.
+	OpenPullRequest string `json:"openPullRequest,omitempty"`
 	// Author is the GitHub login the pull request is opened as.
 	Author string `json:"author,omitempty"`
 	// LiveSteps are what the merge alone does not do on the installation.
@@ -1460,7 +1463,20 @@ func (c *agentCommit) land(ctx context.Context, planners []*planner, object, tit
 		Kustomization: c.loc.kustomization, Prune: c.loc.prune, Branch: Head(object), Author: c.gh.Login,
 	}
 	out.Files = commitFiles(files, dryRun)
-	if dryRun || len(changes) == 0 {
+	if len(changes) == 0 {
+		return out, nil
+	}
+	if dryRun {
+		// Name the pull request the write would add its commit to, so a
+		// preview tells a change awaiting review from one not proposed yet.
+		// The write reads the same list and fails without it.
+		open, err := PullRequestsOf(ctx, c.remote, c.loc.Repository, object)
+		if err != nil {
+			return nil, commitError(c.gh, err)
+		}
+		if len(open) > 0 {
+			out.OpenPullRequest, out.Branch = open[0].URL, open[0].Head
+		}
 		return out, nil
 	}
 	open, err := PullRequestsOf(ctx, c.remote, c.loc.Repository, object)

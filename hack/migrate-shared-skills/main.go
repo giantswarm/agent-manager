@@ -1,0 +1,299 @@
+// Command migrate-shared-skills gives the agents saved before the shared
+// skills credential was enabled its reference, once per installation, as the
+// administrator who runs it. See docs/shared-private-skills.md.
+//
+//	AGENT_MANAGER_TOKEN=<bearer> go run ./hack/migrate-shared-skills --url https://agent-manager.example          # preview
+//	AGENT_MANAGER_TOKEN=<bearer> go run ./hack/migrate-shared-skills --url https://agent-manager.example --apply  # write
+//
+// It calls agent-manager's REST API, the service behind the MCP tools, with
+// the caller's bearer token: every write is update_agent without a field to
+// change, which adds the reference to the listed sources and nothing else. A
+// release Flux applies from git gets a pull request as the caller (mode
+// commit); any other release is written live (mode apply). Nothing else is
+// stored: a later run computes the report again from the agents, their pull
+// requests and their status.
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"net/http"
+	"os"
+	"regexp"
+	"slices"
+	"time"
+
+	"github.com/giantswarm/agent-manager/internal/agents"
+)
+
+// The states of one agent in the report.
+const (
+	// StateCompleted: the release holds the reference, its current
+	// generation is applied, and the Agent is Ready on it.
+	StateCompleted = "completed"
+	// StatePreparing: the release holds the reference and kagent is
+	// preparing (or has not observed) the applied generation.
+	StatePreparing = "preparing"
+	// StateFailed: preparation of the applied generation failed, or a call
+	// failed; kagent's own retries continue, the script forces none.
+	StateFailed = "failed"
+	// StateProposed: a preview found the change to make (no write).
+	StateProposed = "proposed"
+	// StatePendingReview: a pull request of the agent is open; it is merged
+	// by a person, never written to by the script.
+	StatePendingReview = "pending-review"
+	// StatePendingFlux: git holds the reference and Flux has not applied it.
+	StatePendingFlux = "pending-flux"
+	// StateRefused: agent-manager refused the change (an unlisted private
+	// source, valuesFrom, an unconfirmed owner); nothing was written.
+	StateRefused = "refused"
+	// StateConflict: the agent changed since it was read; run again.
+	StateConflict = "conflict"
+	// StateNotNeeded: no listed git source, so no reference to add.
+	StateNotNeeded = "not-needed"
+	// StateSkipped: no release agent-manager writes (platform or bare).
+	StateSkipped = "skipped"
+)
+
+// Result is one agent's line of the report.
+type Result struct {
+	Namespace   string `json:"namespace"`
+	Name        string `json:"name"`
+	Mode        string `json:"mode,omitempty"`
+	State       string `json:"state"`
+	Generation  int64  `json:"generation,omitempty"`
+	PullRequest string `json:"pullRequest,omitempty"`
+	Detail      string `json:"detail,omitempty"`
+}
+
+// Report is the run's answer.
+type Report struct {
+	Apply      bool           `json:"apply"`
+	SecretName string         `json:"secretName"`
+	Agents     []Result       `json:"agents"`
+	Counts     map[string]int `json:"counts"`
+}
+
+// Options say what a run does.
+type Options struct {
+	Apply      bool
+	Namespaces []string
+}
+
+// errSharedOff: shared mode is off, so no agent is migrated or reported so.
+var errSharedOff = errors.New("shared skills credentials are off on this installation (get_info has no sharedSkills): no agent is migrated, and none is reported migrated")
+
+// Run migrates or previews every agent of the organization namespaces.
+func Run(ctx context.Context, c api, o Options) (*Report, error) {
+	info, err := c.Info(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("read get_info: %w", err)
+	}
+	shared := info.SharedSkills
+	if shared == nil || shared.SecretName == "" {
+		return nil, errSharedOff
+	}
+	if o.Apply && (shared.Error != "" || shared.RefreshedAt == nil) {
+		// agent-manager checks the namespace's Secret again on each write.
+		return nil, fmt.Errorf("the shared skills credential is not ready (%s): nothing was written; run again once get_info.sharedSkills reports a refresh without an error", orDefault(redact(shared.Error), "never refreshed"))
+	}
+	namespaces := shared.Namespaces
+	if len(o.Namespaces) > 0 {
+		namespaces = slices.DeleteFunc(slices.Clone(o.Namespaces), func(ns string) bool { return !slices.Contains(shared.Namespaces, ns) })
+	}
+	rep := &Report{Apply: o.Apply, SecretName: shared.SecretName, Agents: []Result{}, Counts: map[string]int{}}
+	for _, ns := range namespaces {
+		list, err := c.List(ctx, ns)
+		if err != nil {
+			rep.add(Result{Namespace: ns, State: StateFailed, Detail: "list agents: " + redact(err.Error())})
+			continue
+		}
+		for _, a := range list {
+			rep.add(migrateOne(ctx, c, o, shared.SecretName, a))
+		}
+	}
+	return rep, nil
+}
+
+func (r *Report) add(res Result) {
+	r.Agents = append(r.Agents, res)
+	r.Counts[res.State]++
+}
+
+func migrateOne(ctx context.Context, c api, o Options, secret string, a agents.Agent) Result {
+	res := Result{Namespace: a.Namespace, Name: a.Name, Generation: a.Generation}
+	switch a.Managed {
+	case agents.ManagedHelmRelease:
+		res.Mode = agents.ModeApply
+	case agents.ManagedGitOps:
+		res.Mode = agents.ModeCommit
+	case agents.ManagedUnconfirmed:
+		res.State, res.Detail = StateRefused, "Flux ownership of the release cannot be confirmed yet; run again once Flux applied its Kustomization"
+		return res
+	default:
+		res.State, res.Detail = StateSkipped, "no release agent-manager writes ("+a.Managed+")"
+		return res
+	}
+	body := updateBody{ExpectedGeneration: a.Generation, Mode: res.Mode, DryRun: true}
+	preview, err := c.Update(ctx, a.Namespace, a.Name, body)
+	if err != nil {
+		return failure(res, err)
+	}
+	if len(preview.Changed) == 0 {
+		switch {
+		case !hasReference(preview.After, secret):
+			res.State, res.Detail = StateNotNeeded, "no git source of the shared repositories"
+			return res
+		case !hasReference(a.Values, secret):
+			// Mode commit reads git: the merge holds it, the release not yet.
+			res.State, res.Detail = StatePendingFlux, "git holds the reference; Flux has not applied it to the release yet"
+			return res
+		}
+		return preparation(ctx, c, res, a.Generation)
+	}
+	if preview.Commit != nil && preview.Commit.OpenPullRequest != "" {
+		// Never add to an open pull request: it may hold a person's change
+		// that the migration, planned on the base, would replace.
+		res.State, res.PullRequest = StatePendingReview, preview.Commit.OpenPullRequest
+		res.Detail = "a pull request of the agent is open: merge it, or close it, then run again"
+		return res
+	}
+	if !o.Apply {
+		res.State, res.Detail = StateProposed, "would change "+fmt.Sprint(preview.Changed)
+		return res
+	}
+	body.DryRun = false
+	done, err := c.Update(ctx, a.Namespace, a.Name, body)
+	if err != nil {
+		return failure(res, err)
+	}
+	if res.Mode == agents.ModeCommit {
+		res.State = StatePendingReview
+		if done.Commit != nil {
+			res.PullRequest = done.Commit.PullRequest
+		}
+		res.Detail = "pull request opened: preparation starts once it is merged and Flux applied it"
+		return res
+	}
+	res.Generation = done.Agent.Generation
+	return preparation(ctx, c, res, done.Agent.Generation)
+}
+
+// preparation reports kagent's preparation of the release's generation: an
+// old Ready on an earlier generation is not completion.
+func preparation(ctx context.Context, c api, res Result, generation int64) Result {
+	st, err := c.Status(ctx, res.Namespace, res.Name)
+	if err != nil {
+		return failure(res, err)
+	}
+	res.Detail = redact(st.Summary)
+	if st.HelmRelease != nil {
+		for _, cond := range st.HelmRelease.Conditions {
+			if cond.Type == "Ready" && cond.ObservedGeneration > 0 && cond.ObservedGeneration < generation {
+				res.State, res.Detail = StatePreparing, fmt.Sprintf("Flux has not applied generation %d of the release yet", generation)
+				return res
+			}
+		}
+	}
+	stale := st.Agent == nil || !st.Agent.Exists || st.Agent.ObservedGeneration < st.Agent.Generation
+	switch {
+	case st.Verdict == agents.VerdictFailed:
+		res.State = StateFailed
+	case st.Verdict == agents.VerdictReady && !stale:
+		res.State = StateCompleted
+	default:
+		res.State = StatePreparing
+	}
+	return res
+}
+
+func failure(res Result, err error) Result {
+	res.Detail = redact(err.Error())
+	var e *apiError
+	if errors.As(err, &e) {
+		switch e.Code {
+		case "invalid_request", "gitops_owned", "forbidden", "unsupported":
+			res.State = StateRefused
+			return res
+		case "conflict":
+			res.State = StateConflict
+			return res
+		}
+	}
+	res.State = StateFailed
+	return res
+}
+
+// hasReference reports whether a git skill or plugin of the values'
+// overrides reads with the shared credential.
+func hasReference(values map[string]any, secret string) bool {
+	extra, _ := values["extraAgentSpec"].(map[string]any)
+	for _, kind := range []string{"skills", "plugins"} {
+		list, _ := extra[kind].([]any)
+		for _, entry := range list {
+			item, _ := entry.(map[string]any)
+			source, _ := item["source"].(map[string]any)
+			git, _ := source["git"].(map[string]any)
+			ref, _ := git["credentialRef"].(map[string]any)
+			if name, _ := ref["name"].(string); name == secret {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// userinfo is the credentials part of a URL.
+var userinfo = regexp.MustCompile(`://[^/\s@]+@`)
+
+// redact drops URL credentials from text the report prints.
+func redact(s string) string { return userinfo.ReplaceAllString(s, "://") }
+
+func orDefault(s, def string) string {
+	if s == "" {
+		return def
+	}
+	return s
+}
+
+type namespaceList []string
+
+func (n *namespaceList) String() string     { return fmt.Sprint(*n) }
+func (n *namespaceList) Set(v string) error { *n = append(*n, v); return nil }
+
+func main() {
+	os.Exit(run(context.Background(), os.Args[1:], os.Getenv("AGENT_MANAGER_TOKEN"), os.Stdout, os.Stderr))
+}
+
+func run(ctx context.Context, args []string, token string, stdout, stderr io.Writer) int {
+	fs := flag.NewFlagSet("migrate-shared-skills", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	base := fs.String("url", "", "agent-manager's base URL (the REST API is under /api/v1)")
+	apply := fs.Bool("apply", false, "write: without it the run is a preview and writes nothing")
+	var namespaces namespaceList
+	fs.Var(&namespaces, "namespace", "organization namespace to migrate; repeat it; default: every one get_info lists")
+	if err := fs.Parse(args); err != nil {
+		return 2
+	}
+	if *base == "" || token == "" {
+		_, _ = fmt.Fprintln(stderr, "migrate-shared-skills needs --url and the caller's bearer token in AGENT_MANAGER_TOKEN")
+		return 2
+	}
+	c := &restClient{base: *base, token: token, http: &http.Client{Timeout: 2 * time.Minute}}
+	rep, err := Run(ctx, c, Options{Apply: *apply, Namespaces: namespaces})
+	if err != nil {
+		_, _ = fmt.Fprintln(stderr, redact(err.Error()))
+		return 1
+	}
+	enc := json.NewEncoder(stdout)
+	enc.SetIndent("", "  ")
+	_ = enc.Encode(rep)
+	if rep.Counts[StateFailed] > 0 || rep.Counts[StateConflict] > 0 {
+		return 1
+	}
+	return 0
+}
