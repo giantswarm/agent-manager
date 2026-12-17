@@ -519,7 +519,7 @@ func addOrganizationTools(s *mcpserver.MCPServer, orgs *organizations.Service, e
 		orgPublicProp,
 		mcp.WithString(argName, mcp.Required(), mcp.Description("EgressPolicy name")),
 		mcp.WithArray(argDestinations, mcp.Required(), mcp.Description("Origins, each {origin, credentialHeader, credentialPrefix, credentialSecret, credentialKey}"), mcp.Items(egressDestinations)),
-		mcp.WithArray("expectedDestinations", mcp.Description("Original origins and credential references from list_egress_policies. Refuses the edit if the policy changed or was removed."), mcp.Items(egressDestinations)),
+		mcp.WithArray("expectedDestinations", mcp.Description("The policy's original destinations list, as returned by list_egress_policies. Rejects the update if the list differs or the policy no longer exists."), mcp.Items(egressDestinations)),
 		mcp.WithBoolean(argCreate, mcp.Description("Only create: a policy of that name, live or in git, is refused with already_exists, not replaced (default false: create or replace)")),
 		credentialRequestID, dryRun, modeProp,
 		mcp.WithOutputSchema[organizations.ResourceResult](),
