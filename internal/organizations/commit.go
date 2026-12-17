@@ -1066,6 +1066,10 @@ func (w *contentWriter) land(ctx context.Context, s *Service, writes []write, dr
 	if err := apply(ctx, c.Dynamic(), writes, true); err != nil {
 		return nil, err
 	}
+	return w.commitWrites(ctx, writes, dryRun, verb, title, files, encrypted)
+}
+
+func (w *contentWriter) commitWrites(ctx context.Context, writes []write, dryRun bool, verb, title string, files map[string][]byte, encrypted []string) (*CommitResult, error) {
 	ch := fileChange{dir: w.dir, write: map[string][]byte{}, update: map[string]string{}, content: w.org.Scope != scopePlatform, public: w.org.Public, check: w.kustomized}
 	for _, wr := range writes {
 		if err := segment(wr.kind+" name", wr.name); err != nil {
