@@ -1,6 +1,7 @@
 package organizations
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -1001,6 +1002,9 @@ type EgressRequest struct {
 	Public       bool
 	Name         string
 	Destinations []EgressDestination
+	// ExpectedDestinations makes this an edit of an existing policy with
+	// these origins. Nil leaves the create-or-replace behavior intact.
+	ExpectedDestinations []EgressDestination
 	// Create only creates: an egress policy of that name, live or in git, is
 	// refused with ErrAlreadyExists instead of replaced.
 	Create bool
@@ -1050,6 +1054,9 @@ func (s *Service) SetEgressPolicy(ctx context.Context, req EgressRequest) (*Reso
 	if len(req.Destinations) == 0 {
 		return nil, invalidf("destinations is required: the origins the policy lets an agent reach")
 	}
+	if req.Create && req.ExpectedDestinations != nil {
+		return nil, invalidf("create and expectedDestinations cannot be combined")
+	}
 	org, err := s.organization(ctx, req.Organization, SpaceOf(req.Public))
 	if err != nil {
 		return nil, err
@@ -1076,6 +1083,25 @@ func (s *Service) SetEgressPolicy(ctx context.Context, req EgressRequest) (*Reso
 	obj, err := w.source(ctx, find(items, req.Name), "EgressPolicy")
 	if err != nil {
 		return nil, err
+	}
+	if req.ExpectedDestinations != nil {
+		if obj == nil || !slices.Equal(egressDestinations(obj), req.ExpectedDestinations) {
+			return nil, egressEditConflict(ns, req.Name)
+		}
+		if w.commit != nil {
+			original := manifest(obj, false)
+			file := contentFile(w.dir, "EgressPolicy", req.Name)
+			w.checkSource = func(ctx context.Context, ref string) error {
+				current, err := w.commit.readAt(ctx, ref, file)
+				if err != nil {
+					return err
+				}
+				if current == nil || !bytes.Equal(manifest(current, false), original) {
+					return egressEditConflict(ns, req.Name)
+				}
+				return nil
+			}
+		}
 	}
 	res := &ResourceResult{Organization: org.Organization, Namespace: ns, Public: org.Public, Kind: KindEgressPolicy, Name: req.Name, DryRun: req.DryRun, RequestedBy: agents.RequestedBy(ctx)}
 	if obj == nil {
@@ -1109,6 +1135,10 @@ func (s *Service) SetEgressPolicy(ctx context.Context, req EgressRequest) (*Reso
 		s.log.Info("organization egress policy written", agents.UserAttr(ctx), fieldNamespace, ns, "name", req.Name, "created", res.Created)
 	}
 	return res, nil
+}
+
+func egressEditConflict(namespace, name string) error {
+	return fmt.Errorf("%w: EgressPolicy %s/%s changed or was removed. Wait for Flux if it is managed in Git, then reload the policy before editing it again", agents.ErrConflict, namespace, name)
 }
 
 // ---- delete -----------------------------------------------------------------------
