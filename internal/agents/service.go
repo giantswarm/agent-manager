@@ -2481,7 +2481,11 @@ func (s *Service) resettleUnwrittenSave(ctx context.Context, st *site, upd Updat
 	if _, _, dropped, err := s.nextGrants(ctx, save, rec.Grants); err != nil {
 		return err
 	} else if len(dropped) > 0 {
-		s.log.WarnContext(ctx, "approval grants of an earlier generation left unsettled: the saver cannot keep them", append(s.approvalLogAttrs(ctx, upd.tool, save.agent.Key()), "generation", save.generation, "dropped", len(dropped))...)
+		reasons := make([]string, 0, len(dropped))
+		for _, d := range dropped {
+			reasons = append(reasons, d.Entry+" on "+d.Server+": "+d.Reason)
+		}
+		s.log.WarnContext(ctx, "approval grants of an earlier generation left unsettled: the saver cannot keep them", append(s.approvalLogAttrs(ctx, upd.tool, save.agent.Key()), "generation", save.generation, "dropped", reasons)...)
 		return nil
 	}
 	if err := s.requireHelmReleaseUpdate(ctx, st, hr); err != nil {

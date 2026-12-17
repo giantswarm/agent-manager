@@ -1150,7 +1150,9 @@ components:
               name: { type: string }
               url: { type: string }
               commit: { type: string }
+              path: { type: string }
               credentialRef: { type: string, description: The Secret named by the source's credentialRef; absent for a public source }
+              credentialKey: { type: string, description: The key of that Secret }
     ToolBinding:
       type: object
       description: One MCP binding of the Agent (spec.template.tools[].mcp)

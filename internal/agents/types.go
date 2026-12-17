@@ -535,9 +535,12 @@ type RenderedGitSource struct {
 	Name   string `json:"name,omitempty"`
 	URL    string `json:"url"`
 	Commit string `json:"commit,omitempty"`
-	// CredentialRef is the Secret the source reads with; empty for a public
-	// source.
+	// Path is the source's path in the repository.
+	Path string `json:"path,omitempty"`
+	// CredentialRef and CredentialKey are the Secret and key the source
+	// reads with; empty for a public source.
 	CredentialRef string `json:"credentialRef,omitempty"`
+	CredentialKey string `json:"credentialKey,omitempty"`
 }
 
 // ToolBinding is one MCP tool binding of the template (spec.template.tools[].mcp).

@@ -42,6 +42,7 @@ type fakeAPI struct {
 	agents  map[string]*fakeAgent
 	order   []string
 	writes  []string
+	settles []string
 	listErr error
 }
 
@@ -93,13 +94,24 @@ type fakeAgent struct {
 	hrObserved int64
 	hrStatus   string
 	// dropsCredentialRef: the chart renders the skills without their
-	// credentialRef (a chart version that does not pass it on).
+	// credentialRef (a chart version that does not pass it on);
+	// dropsRefOf renders the named skill alone without it.
 	dropsCredentialRef bool
+	dropsRefOf         string
+	// readyCondGen, where set, is the observedGeneration of the Agent's
+	// Ready condition, which may lag the status's.
+	readyCondGen int64
 }
 
 // rendered is the Agent's spec.template skills as the chart renders the
 // values' overrides, without credentialRef where dropRef.
 func rendered(values map[string]any, dropRef bool) []agents.RenderedGitSource {
+	return renderedWithout(values, func(string) bool { return dropRef })
+}
+
+// renderedWithout is rendered without the credentialRef of the skills drop
+// names.
+func renderedWithout(values map[string]any, drop func(name string) bool) []agents.RenderedGitSource {
 	var out []agents.RenderedGitSource
 	extra, _ := values["extraAgentSpec"].(map[string]any)
 	list, _ := extra["skills"].([]any)
@@ -110,8 +122,10 @@ func rendered(values map[string]any, dropRef bool) []agents.RenderedGitSource {
 		src.Name, _ = item["name"].(string)
 		src.URL, _ = git["url"].(string)
 		src.Commit, _ = git["commit"].(string)
-		if ref, _ := git["credentialRef"].(map[string]any); ref != nil && !dropRef {
+		src.Path, _ = item["source"].(map[string]any)["path"].(string)
+		if ref, _ := git["credentialRef"].(map[string]any); ref != nil && !drop(src.Name) {
 			src.CredentialRef, _ = ref["name"].(string)
+			src.CredentialKey, _ = ref["key"].(string)
 		}
 		out = append(out, src)
 	}
@@ -154,8 +168,12 @@ func (f *fakeAPI) Status(_ context.Context, _, name string) (*agents.Status, err
 		v = agents.VerdictProgressing
 	}
 	st := &agents.Status{Verdict: v, Summary: "Harness: " + v + " fetching https://x-access-token:secret@github.com/example/shared-skills",
-		Agent:       &agents.ObjectStatus{Exists: true, Generation: fa.agentGen, ObservedGeneration: fa.observed, GitSources: rendered(fa.a.Values, fa.dropsCredentialRef)},
+		Agent: &agents.ObjectStatus{Exists: true, Generation: fa.agentGen, ObservedGeneration: fa.observed,
+			GitSources: renderedWithout(fa.a.Values, func(n string) bool { return fa.dropsCredentialRef || n == fa.dropsRefOf })},
 		HelmRelease: &agents.HelmReleaseStatus{Exists: true, Generation: fa.a.Generation, ETag: orDefault(fa.statusETag, fa.a.ETag), Conditions: []agents.Condition{{Type: "Ready", Status: fa.hrStatus, ObservedGeneration: fa.hrObserved}}},
+	}
+	if fa.readyCondGen != 0 {
+		st.Agent.Conditions = []agents.Condition{{Type: "Ready", Status: "True", ObservedGeneration: fa.readyCondGen}}
 	}
 	if fa.ksReady != nil {
 		st.HelmRelease.Kustomization = &agents.KustomizationStatus{Name: orgNS, Namespace: "flux-giantswarm", Ready: fa.ksReady, Reason: fa.ksReason, Message: fa.ksMessage, LastAttemptedRevision: fa.ksAttempted}
@@ -214,6 +232,16 @@ func (f *fakeAPI) Update(_ context.Context, _, name string, body updateBody) (*a
 		if len(res.Changed) > 0 {
 			res.Commit.OpenPullRequest = fa.openPR
 		}
+	}
+	if !body.DryRun && body.OnlySharedReferences && !addsRef {
+		// onlySharedReferences: a save that adds no reference writes
+		// nothing, whatever it would normalize.
+		res.Changed = []string{}
+	}
+	if !body.DryRun && len(res.Changed) == 0 {
+		// Nothing to write; agent-manager settles grants of an earlier
+		// generation.
+		f.settles = append(f.settles, body.Mode+":"+name)
 	}
 	if body.DryRun || len(res.Changed) == 0 {
 		return res, nil
@@ -410,6 +438,33 @@ func TestReferenceMissingFromTheRenderedAgentIsNotCompletion(t *testing.T) {
 	f.agents["live"].dropsCredentialRef = false
 	got = states(must(Run(context.Background(), f, Options{Apply: true})))
 	assert.Equal(t, StateCompleted, got["live"].State, "the rendered Agent reads with the credential")
+
+	// Two skills of the same repository at the same pin: one rendered with
+	// the credential does not stand for the other.
+	f = &fakeAPI{info: sharedInfo()}
+	f.add("two", agents.ManagedHelmRelease, twoSkills(true, true), func(a *fakeAgent) {
+		a.verdicts[1] = agents.VerdictReady
+		a.dropsRefOf = "postmortems"
+	})
+	got = states(must(Run(context.Background(), f, Options{})))
+	assert.Equal(t, StateFailed, got["two"].State)
+	assert.Contains(t, got["two"].Detail, "skill postmortems")
+	assert.NotContains(t, got["two"].Detail, "skill runbooks")
+}
+
+// A Ready condition of an earlier Agent generation is not completion, even
+// where the status's own observedGeneration is current.
+func TestStaleReadyConditionIsNotCompletion(t *testing.T) {
+	f := &fakeAPI{info: sharedInfo()}
+	f.add("live", agents.ManagedHelmRelease, withRef(true), func(a *fakeAgent) {
+		a.agentGen, a.observed, a.readyCondGen = 2, 2, 1
+		a.verdicts[2] = agents.VerdictReady
+	})
+	got := states(must(Run(context.Background(), f, Options{})))
+	assert.Equal(t, StatePreparing, got["live"].State)
+	f.agents["live"].readyCondGen = 2
+	got = states(must(Run(context.Background(), f, Options{})))
+	assert.Equal(t, StateCompleted, got["live"].State, "a Ready of the current generation")
 }
 
 // A rerun repeats no completed work, recognises the open pull request

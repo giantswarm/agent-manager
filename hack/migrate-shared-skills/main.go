@@ -189,6 +189,17 @@ func migrateOne(ctx context.Context, c api, o Options, secret string, a agents.A
 			}
 			return pendingFlux(ctx, c, res, revision, func(sha string) bool { return heldAt(sha, want) })
 		}
+		if o.Apply && res.Mode == agents.ModeApply {
+			// The release holds the references: the save writes nothing,
+			// but settles approval grants a write before it left at an
+			// earlier generation (its settlement interrupted), where the
+			// caller keeps them all. The preview leaves them alone.
+			settle := body
+			settle.DryRun = false
+			if _, err := c.Update(ctx, a.Namespace, a.Name, settle); err != nil {
+				return failure(res, err)
+			}
+		}
 		return preparation(ctx, c, res, a.Generation, a.ETag, secret, a.Values)
 	}
 	if preview.Commit != nil && preview.Commit.OpenPullRequest != "" {
@@ -299,6 +310,18 @@ func pendingFlux(ctx context.Context, c api, res Result, revision string, heldAt
 	return res
 }
 
+// staleReady reports whether the Agent's Ready condition names an earlier
+// generation than the Agent's: it describes the Agent before the change,
+// whatever the status's own observedGeneration says.
+func staleReady(a *agents.ObjectStatus) bool {
+	for _, c := range a.Conditions {
+		if c.Type == "Ready" {
+			return c.ObservedGeneration != 0 && c.ObservedGeneration < a.Generation
+		}
+	}
+	return false
+}
+
 // commitSHA is a full git commit SHA (SHA-1 or SHA-256).
 var commitSHA = regexp.MustCompile(`^([0-9a-f]{40}|[0-9a-f]{64})$`)
 
@@ -347,7 +370,7 @@ func preparation(ctx context.Context, c api, res Result, generation int64, etag,
 		// Agent read after it renders a source without the credential: the
 		// chart does not pass it on, or the Agent is not the release's.
 		res.State, res.Detail = StateFailed, "the release holds the shared reference, but the rendered Agent reads "+strings.Join(missing, ", ")+" without it (does the chart version render extraAgentSpec credentialRef?)"
-	case st.Agent.ObservedGeneration < st.Agent.Generation:
+	case st.Agent.ObservedGeneration < st.Agent.Generation || staleReady(st.Agent):
 		// kagent has not observed the rendered change: a failure or a Ready
 		// reported now is of the earlier generation.
 		res.State, res.Detail = StatePreparing, "kagent has not observed the Agent's current generation yet"
@@ -443,7 +466,7 @@ func references(values map[string]any, secret string) map[string]bool {
 
 // gitSource is a git source of a skill or plugin, as the rendered Agent
 // reports it.
-type gitSource struct{ kind, name, url, commit string }
+type gitSource struct{ kind, name, url, commit, path, key string }
 
 // sharedSources are the git sources of the values' overrides that read with
 // the shared credential.
@@ -462,6 +485,8 @@ func sharedSources(values map[string]any, secret string) []gitSource {
 				src.name, _ = item["name"].(string)
 				src.url, _ = git["url"].(string)
 				src.commit, _ = git["commit"].(string)
+				src.path, _ = source["path"].(string)
+				src.key, _ = ref["key"].(string)
 				out = append(out, src)
 			}
 		}
@@ -470,12 +495,14 @@ func sharedSources(values map[string]any, secret string) []gitSource {
 }
 
 // unrendered names the sources of want that the status's rendered Agent
-// does not read with the shared credential at the same URL and commit.
+// does not read with the shared credential (Secret and key) as the same
+// entry: kind, name, URL, commit and path.
 func unrendered(st *agents.Status, secret string, want []gitSource) []string {
 	var missing []string
 	for _, w := range want {
 		found := st.Agent != nil && slices.ContainsFunc(st.Agent.GitSources, func(r agents.RenderedGitSource) bool {
-			return r.Kind == w.kind && r.URL == w.url && r.Commit == w.commit && r.CredentialRef == secret
+			return r.Kind == w.kind && r.Name == w.name && r.URL == w.url && r.Commit == w.commit && r.Path == w.path &&
+				r.CredentialRef == secret && r.CredentialKey == w.key
 		})
 		if !found {
 			missing = append(missing, fmt.Sprintf("%s %s (%s)", w.kind, orDefault(w.name, "unnamed"), redact(w.url)))

@@ -205,7 +205,9 @@ func renderedGitSources(obj *unstructured.Unstructured) []RenderedGitSource {
 			src.Name, _, _ = unstructured.NestedString(item, "name")
 			src.URL, _, _ = unstructured.NestedString(git, "url")
 			src.Commit, _, _ = unstructured.NestedString(git, "commit")
+			src.Path, _, _ = unstructured.NestedString(item, "source", "path")
 			src.CredentialRef, _, _ = unstructured.NestedString(git, "credentialRef", "name")
+			src.CredentialKey, _, _ = unstructured.NestedString(git, "credentialRef", "key")
 			out = append(out, src)
 		}
 	}
