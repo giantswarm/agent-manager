@@ -127,8 +127,15 @@ reformat the file or normalize other values. No branch or pull request opens. Th
 lists the agent again and reports it from the release as it is now:
 `pending-flux`, or `preparing` or `completed` where Flux applied the merge
 meanwhile. The script needs an agent-manager release that takes
-`newPullRequest`, `keepCredentials`, `keepGrants` and `onlySharedReferences`: an older one refuses the
+`newPullRequest`, `keepCredentials`, `keepGrants`, `onlySharedReferences` and `fileRevision`: an older one refuses the
 fields (`refused`, `invalid_request`).
+
+In mode commit the migration's pull request moves the curated `skills` and
+`plugins` entries it copies into the `extraAgentSpec` override, pins and all:
+the chart renders the same sources, and the pull request changes the curated
+lines too. A person's repin of one of them merged while the pull request is in
+review then conflicts in git, rather than being shadowed by the override's
+older pin; close the pull request and run the script again.
 
 The script prints a JSON report with one entry per agent:
 
@@ -136,7 +143,7 @@ The script prints a JSON report with one entry per agent:
 |---|---|
 | `proposed` | A preview found the change; nothing was written. |
 | `pending-review` | A pull request of the agent is open (`pullRequest`). The script never adds a commit to an open pull request, which may hold a person's change. Merge it, or close it, then run again. |
-| `pending-flux` | Git holds the references; Flux has not applied all of them, with their pins, to the release yet. Where `get_agent_status` reports the release's Flux Kustomization not Ready, the `detail` gives its reason and attempted revision. The agent is `failed` only where that attempt is the commit the preview read the references at (`commit.baseRevision`) and the reason is no wait (such as `DependencyNotReady`): a failure of another commit may be of one before the merge. |
+| `pending-flux` | Git holds the references; Flux has not applied all of them, with their pins, to the release yet. Where `get_agent_status` reports the release's Flux Kustomization not Ready, the `detail` gives its reason and attempted revision. The agent is `failed` only where the attempted commit holds the references and the reason is no wait (such as `DependencyNotReady`): the commit the preview read them at (`commit.baseRevision`), or, after unrelated commits moved the branch, the attempted commit itself, which the script reads with a preview at it (`fileRevision`). A failure of a commit without them, such as one before the merge, stays `pending-flux`. |
 | `preparing` | The release holds the reference, and Flux or kagent has not settled its current generation yet. A release whose Ready is Unknown is still being applied, whatever the earlier Agent reports. |
 | `completed` | The release holds the reference, its HelmRelease is Ready at its current generation, and kagent observed the Agent's current generation and reports it Ready, and the rendered Agent (status `agent.gitSources`) reads every shared source with the credential; a rendered Agent without it is `failed` (a chart version that does not pass `credentialRef` on). A Ready from an earlier generation does not count: the script reads the status a second time, so the Agent it judges was read after Flux was seen to apply the release. |
 | `failed` | Flux failed to apply the release, preparation of the applied generation failed, a call failed, or the caller lacks access (`forbidden`). |
