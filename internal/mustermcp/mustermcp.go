@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
 	"net/url"
 	"strings"
 	"time"
@@ -18,6 +19,7 @@ import (
 	mcpclient "github.com/mark3labs/mcp-go/client"
 	"github.com/mark3labs/mcp-go/client/transport"
 	"github.com/mark3labs/mcp-go/mcp"
+	"go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp"
 )
 
 const (
@@ -37,6 +39,7 @@ type Client struct {
 	endpoint string
 	prefix   string
 	version  string
+	http     *http.Client
 }
 
 // New is the client of the server behind the muster MCP endpoint
@@ -53,7 +56,10 @@ func New(endpoint, prefix, version, what string) (*Client, error) {
 	if !strings.HasPrefix(prefix, "x_") || !strings.HasSuffix(prefix, "_") || len(prefix) < 4 {
 		return nil, fmt.Errorf("%s tool prefix %q: want x_<server>_", what, prefix)
 	}
-	return &Client{endpoint: endpoint, prefix: prefix, version: version}, nil
+	return &Client{
+		endpoint: endpoint, prefix: prefix, version: version,
+		http: &http.Client{Transport: otelhttp.NewTransport(http.DefaultTransport)},
+	}, nil
 }
 
 // NewMeta is a client of muster's own meta-tools alone (MetaCall), with no
@@ -195,6 +201,7 @@ func (c *Client) meta(ctx context.Context, bearer, label, tool string, args map[
 	ctx, cancel := context.WithTimeout(ctx, callTimeout)
 	defer cancel()
 	t, err := transport.NewStreamableHTTP(c.endpoint,
+		transport.WithHTTPBasicClient(c.http),
 		transport.WithHTTPHeaders(map[string]string{"Authorization": "Bearer " + bearer}))
 	if err != nil {
 		return nil, fmt.Errorf("muster MCP client: %w", err)

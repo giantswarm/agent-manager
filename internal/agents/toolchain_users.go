@@ -15,9 +15,7 @@ import (
 	"github.com/giantswarm/agent-manager/internal/oci"
 )
 
-// ToolchainUsage is who uses a toolchain, or one of its versions, as the
-// caller sees it: the toolchain-manager's deprecate_toolchain names them
-// before a toolchain leaves the offered list.
+// ToolchainUsage reports who uses a toolchain or version, as seen by the caller.
 type ToolchainUsage struct {
 	// Agents are the agents whose default toolchains name it.
 	Agents []ToolchainAgent `json:"agents"`
@@ -191,11 +189,11 @@ func (s *Service) toolchainDigests(ctx context.Context, token, name, tag string)
 	repos := []oci.Reference{src.repositoryOf(name)}
 	var listErr error
 	if catalog := s.cfg.ToolchainCatalog; catalog != nil {
-		offer, err := catalog.Offered(ctx, token, name)
+		offers, err := catalog.Offered(ctx, token, name)
 		if err != nil {
 			listErr = fmt.Errorf("the toolchain-manager's list could not be read: %w", err)
 		}
-		for _, image := range offer.Images["v"+tag] {
+		for _, image := range offers[name].Images["v"+tag] {
 			if ref, err := oci.ParseImageReference(image); err == nil && !slices.Contains(repos, ref.Reference) {
 				repos = append(repos, ref.Reference)
 			}
