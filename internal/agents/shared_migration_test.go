@@ -516,6 +516,51 @@ func TestSharedMigrationRerunSettlesGrantsOfAnInterruptedWrite(t *testing.T) {
 	}
 }
 
+// A Git-owned agent with an approval grant is migrated by the bulk script:
+// the preview and the pull request leave the grant as it is (the live
+// release is unchanged while the pull request is in review). Once Flux
+// applies the merge, the release's new generation makes the grant stale: it
+// is not reported for the applied generation, so it holds only once granted
+// again, as after any save to git.
+func TestSharedMigrationInGitKeepsGrantsUntilTheMergeApplies(t *testing.T) {
+	f, remote, ctx := organizationFixture(t)
+	sharedSourcesFixture(t, f)
+	mustCreate(t, f, ociGVR, ociRepository(orgNS, "2.x"))
+	values := migrationValues(f)
+	seedSharedAgent(t, f, remote, ModeCommit, values)
+	live, err := f.dyn.Resource(hrGVR).Namespace(orgNS).Get(ctx, "existing", metav1.GetOptions{})
+	require.NoError(t, err)
+	live.SetUID("uid-existing")
+	live.SetGeneration(4)
+	live, err = f.dyn.Resource(hrGVR).Namespace(orgNS).Update(ctx, live, metav1.UpdateOptions{})
+	require.NoError(t, err)
+	grants := approvalgrants.NewMemoryStore()
+	f.svc.cfg.Grants = grants
+	agent := approvalgrants.Agent{UID: "uid-existing", Namespace: orgNS, Name: "existing"}
+	grants.Put(agent, approvalgrants.Grant{Entry: "tool:x_github_merge_pull_request", Server: "github", ConnectorNamespace: "muster", ConnectorUID: "uid-github", GrantedBy: "dana@example.com", Generation: 4})
+	stored, err := grants.Get(ctx, agent)
+	require.NoError(t, err)
+
+	for _, dryRun := range []bool{true, false} {
+		_, err := f.svc.Update(ctx, Update{Location: In(orgNS), Name: "existing", NewPullRequest: true, KeepCredentials: true, KeepGrants: true, OnlySharedReferences: true,
+			WriteOptions: WriteOptions{Mode: ModeCommit, DryRun: dryRun}})
+		require.NoError(t, err, "dryRun=%v: the grant does not refuse the migration", dryRun)
+		now, err := grants.Get(ctx, agent)
+		require.NoError(t, err)
+		assert.Equal(t, stored, now, "dryRun=%v: the grant stays while the pull request is in review", dryRun)
+	}
+	require.Len(t, remote.PullRequests(), 1)
+
+	// Flux applies the merge: the release moves to generation 5.
+	live.SetGeneration(5)
+	require.NoError(t, unstructured.SetNestedMap(live.Object, migratedValues(values), "spec", "values"))
+	_, err = f.dyn.Resource(hrGVR).Namespace(orgNS).Update(ctx, live, metav1.UpdateOptions{})
+	require.NoError(t, err)
+	got, err := f.svc.Get(ctx, In(orgNS), "existing")
+	require.NoError(t, err)
+	assert.Empty(t, got.Grants, "the grant of generation 4 does not hold for the applied generation")
+}
+
 // In mode commit every grant goes with the save, whoever saves: the
 // keepGrants refusal says so instead of sending the caller to a connector
 // admin.

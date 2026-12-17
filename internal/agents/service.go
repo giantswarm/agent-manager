@@ -2426,7 +2426,7 @@ func (s *Service) update(ctx context.Context, st *site, upd Update) (*UpdateResu
 		if err != nil {
 			return nil, err
 		}
-		if upd.KeepGrants && len(dropped) > 0 {
+		if upd.KeepGrants && len(dropped) > 0 && !migrationCommit(upd) {
 			return nil, keptGrantsRefusal(st, upd.Name, upd.Mode == ModeCommit, dropped)
 		}
 		if upd.DryRun {
@@ -2556,6 +2556,17 @@ func (s *Service) resettleUnwrittenSave(ctx context.Context, st *site, upd Updat
 	return s.settleSave(ctx, st, settle, hr, after, res, false)
 }
 
+// migrationCommit reports whether upd is a shared-skills migration's save to
+// git (mode commit, onlySharedReferences and keepGrants). It changes no tool
+// setting and nothing live, so it leaves the agent's grants as they are while
+// its pull request is in review: they hold for the live release's generation
+// only, and once Flux applies the merge the release's new generation makes
+// them stale, dropped as any change of the release past agent-manager is.
+// A person grants them again for the applied generation (set_agent_approval).
+func migrationCommit(upd Update) bool {
+	return upd.Mode == ModeCommit && upd.OnlySharedReferences && upd.KeepGrants
+}
+
 // recordMigration records, before a migration's live write of hr, the
 // generation the write starts from (approvalgrants.Record.MigrationFrom),
 // where the agent has grants: the settlement after the write clears it, and
@@ -2614,8 +2625,10 @@ func (s *Service) updateCommit(ctx context.Context, st *site, upd Update, hr *un
 	}
 	if !upd.DryRun {
 		s.logAccessChanges(ctx, upd.tool, ns+"/"+upd.Name, res.Before, res.After)
-		if err := s.settleSave(ctx, st, upd, hr, res.After, res, true); err != nil {
-			return nil, err
+		if !migrationCommit(upd) {
+			if err := s.settleSave(ctx, st, upd, hr, res.After, res, true); err != nil {
+				return nil, err
+			}
 		}
 	}
 	// Nothing is written live: the answer is the release this save checked,

@@ -5,17 +5,22 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"slices"
 	"testing"
 	"time"
 
+	gitforge "github.com/giantswarm/gitops-commit/forge"
+	"github.com/giantswarm/gitops-commit/forge/forgetest"
+	"github.com/giantswarm/gitops-commit/provenance"
 	"github.com/giantswarm/mcp-oauth/handler"
 	"github.com/giantswarm/mcp-oauth/providers"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	authorizationv1 "k8s.io/api/authorization/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -160,6 +165,9 @@ type restInstallation struct {
 	dyn   *dynamicfake.FakeDynamicClient
 	typed *kubefake.Clientset
 	calls *[]string
+	// beforePatch, where set, runs before each update_agent request is
+	// served, told whether it is a dry run.
+	beforePatch func(dryRun bool)
 }
 
 // noSecretWrites fails for any write of a Secret the typed client served.
@@ -172,9 +180,30 @@ func noSecretWrites(t *testing.T, typed *kubefake.Clientset) {
 	}
 }
 
-func newRESTInstallation(t *testing.T, values map[string]any, generation int64, grants approvalgrants.Store) restInstallation {
+const orgsContent = "organizations/pay"
+
+var orgsRepo = gitforge.Repository{Owner: "giantswarm", Name: "organizations"}
+
+func newRESTInstallation(t *testing.T, values map[string]any, generation int64, grants approvalgrants.Store) *restInstallation {
+	return newRESTInstallationIn(t, values, generation, grants, nil)
+}
+
+// newRESTInstallationIn is newRESTInstallation; with a forge, the release
+// carries the labels of the organization's Flux Kustomization, which the
+// caller may not read (so Flux may apply it: mode commit), and its file is
+// in the organization's content path of the forge, which the caller's
+// GitHub grant reaches.
+func newRESTInstallationIn(t *testing.T, values map[string]any, generation int64, grants approvalgrants.Store, forge *forgetest.Remote) *restInstallation {
 	compose := sharedCompose
 	hr := agents.BuildHelmRelease("live", orgNS, values, compose)
+	if forge != nil {
+		hr.SetLabels(map[string]string{agents.KustomizationNameLabel: orgNS, agents.KustomizationNamespaceLabel: "flux-giantswarm"})
+		forge.AddBranch(orgsRepo, "main", map[string][]byte{
+			orgsContent + "/kustomization.yaml":               []byte("resources:\n- agent-manager\n"),
+			orgsContent + "/agent-manager/kustomization.yaml": []byte("resources:\n- live.yaml\n"),
+			orgsContent + "/agent-manager/live.yaml":          []byte(agents.ToYAML(hr)),
+		})
+	}
 	hr.SetUID("uid-live")
 	hr.SetGeneration(generation)
 	require.NoError(t, unstructured.SetNestedSlice(hr.Object, []any{map[string]any{"type": "Ready", "status": "True", "observedGeneration": generation}}, "status", "conditions"))
@@ -205,11 +234,29 @@ func newRESTInstallation(t *testing.T, values map[string]any, generation int64, 
 	if grants != nil {
 		cfg.Grants = grants
 	}
+	if forge != nil {
+		dyn.PrependReactor("get", "kustomizations", func(k8stesting.Action) (bool, runtime.Object, error) {
+			return true, nil, apierrors.NewForbidden(ksGVR.GroupResource(), orgNS, errors.New("the caller may not read the organization's Kustomization"))
+		})
+		cfg.GitHub = func(token string) (agents.GitHubRemote, error) {
+			if token != "ghu_person" {
+				return nil, errors.New("not the caller's grant")
+			}
+			return forge, nil
+		}
+		cfg.GitHubUser = func(context.Context) (*agents.GitHubUserAccessToken, error) {
+			return &agents.GitHubUserAccessToken{Login: "admin", Token: "ghu_person", App: "agent-manager"}, nil // #nosec G101 -- fixture grant
+		}
+		cfg.OrganizationContent = func(_ context.Context, ns string) (agents.OrganizationNamespace, bool, error) {
+			return agents.OrganizationNamespace{Content: provenance.Location{Repository: orgsRepo, Branch: "main", Directory: orgsContent}}, ns == orgNS, nil
+		}
+	}
 	svc := agents.New(callerIdentity{kube.NewServiceAccountProvider(kube.FromInterfaces(dyn, typed, typed.Discovery()))}, embeddedChart{}, nil, agents.InProcessPinner(resolver{}), cfg, nil)
 	mux := http.NewServeMux()
 	amapi.NewREST(svc, nil).Register(mux)
 	calls := &[]string{}
-	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	inst := &restInstallation{dyn: dyn, typed: typed, calls: calls}
+	inst.srv = httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		// The OAuth layer in front of the handlers: the bearer is the
 		// person's, whose identity the handlers act as.
 		if r.Header.Get("Authorization") != "Bearer person-token" {
@@ -219,11 +266,21 @@ func newRESTInstallation(t *testing.T, values map[string]any, generation int64, 
 			return
 		}
 		*calls = append(*calls, r.Method+" "+r.URL.Path)
+		if r.Method == http.MethodPatch && inst.beforePatch != nil {
+			body, err := io.ReadAll(r.Body)
+			require.NoError(t, err)
+			var upd struct {
+				DryRun bool `json:"dryRun"`
+			}
+			require.NoError(t, json.Unmarshal(body, &upd))
+			r.Body = io.NopCloser(bytes.NewReader(body))
+			inst.beforePatch(upd.DryRun)
+		}
 		ctx := handler.ContextWithUserInfo(r.Context(), &providers.UserInfo{ID: "dex-admin", Email: "admin@example.com", EmailVerified: true})
 		mux.ServeHTTP(w, r.WithContext(ctx))
 	}))
-	t.Cleanup(srv.Close)
-	return restInstallation{srv: srv, dyn: dyn, typed: typed, calls: calls}
+	t.Cleanup(inst.srv.Close)
+	return inst
 }
 
 func TestCommandMigratesThroughTheRESTHandlers(t *testing.T) {
@@ -262,6 +319,65 @@ func TestCommandMigratesThroughTheRESTHandlers(t *testing.T) {
 	errOut.Reset()
 	assert.Equal(t, 1, runWith(t.Context(), srv.Client().Transport, []string{"--url", srv.URL}, "other-token", &out, &errOut))
 	assert.Contains(t, errOut.String(), "unauthenticated")
+}
+
+// A Git-owned agent is migrated through the REST handlers in mode commit,
+// as the caller's GitHub grant. A pull request of the agent opened between
+// the preview and the write is not written to: the REST write refuses it
+// (newPullRequest), its head stays as the person left it, and the agent is
+// reported pending-review. Without one, the write opens the migration's pull
+// request and nothing is written live.
+func TestCommandMigratesAGitOwnedAgentThroughTheRESTHandlers(t *testing.T) {
+	for _, openedMeanwhile := range []bool{true, false} {
+		t.Run(map[bool]string{true: "pull request opened after the preview", false: "no pull request"}[openedMeanwhile], func(t *testing.T) {
+			values := agents.BuildValues(agents.Spec{Name: "live", ModelConfig: "own", Toolset: []string{"preset:read-only"}}, sharedCompose)
+			values["extraAgentSpec"] = withRef(false)["extraAgentSpec"]
+			forge := forgetest.NewRemote()
+			inst := newRESTInstallationIn(t, values, 1, nil, forge)
+			var personHead string
+			patches := 0
+			inst.beforePatch = func(dryRun bool) {
+				patches++
+				if dryRun || !openedMeanwhile {
+					return
+				}
+				// A person opens a pull request of the agent after the
+				// preview read the base.
+				ctx := t.Context()
+				personHead = agents.Head(agents.CommitDirectory + "/update-" + orgNS + "-live")
+				require.NoError(t, forge.CreateBranch(ctx, orgsRepo, personHead, "main"))
+				require.NoError(t, forge.Commit(ctx, orgsRepo, personHead, "a person's change", map[string][]byte{orgsContent + "/agent-manager/live.yaml": []byte("# person\n")}))
+				_, err := forge.OpenPullRequest(ctx, orgsRepo, personHead, "main", "a person's change", "")
+				require.NoError(t, err)
+			}
+
+			var out, errOut bytes.Buffer
+			runWith(t.Context(), inst.srv.Client().Transport, []string{"--url", inst.srv.URL, "--apply"}, "person-token", &out, &errOut)
+			var rep Report
+			require.NoError(t, json.Unmarshal(out.Bytes(), &rep), out.String()+errOut.String())
+			require.Len(t, rep.Agents, 1)
+			got := rep.Agents[0]
+			assert.Equal(t, agents.ModeCommit, got.Mode)
+			if openedMeanwhile {
+				assert.Equal(t, StateConflict, got.State, "the REST write refuses the open pull request: %s", got.Detail)
+				assert.Contains(t, got.Detail, "is open")
+			} else {
+				assert.Equal(t, StatePendingReview, got.State, got.Detail)
+			}
+			assert.Equal(t, 2, patches, "a preview, then the write")
+			live, err := inst.dyn.Resource(hrGVR).Namespace(orgNS).Get(t.Context(), "live", metav1.GetOptions{})
+			require.NoError(t, err)
+			assert.Equal(t, int64(1), live.GetGeneration(), "nothing is written live")
+			require.Len(t, forge.PullRequests(), 1)
+			if openedMeanwhile {
+				assert.Equal(t, personHead, forge.PullRequests()[0].Head, "the person's pull request is the only one")
+				assert.Equal(t, "# person\n", string(forge.Files(orgsRepo, personHead)[orgsContent+"/agent-manager/live.yaml"]), "its head is not written to")
+				return
+			}
+			assert.Equal(t, forge.PullRequests()[0].URL, got.PullRequest)
+			assert.Contains(t, string(forge.Files(orgsRepo, forge.PullRequests()[0].Head)[orgsContent+"/agent-manager/live.yaml"]), secret, "the migration's pull request adds the reference")
+		})
+	}
 }
 
 // interruptedSettlement is the grants store whose first settlement after a
