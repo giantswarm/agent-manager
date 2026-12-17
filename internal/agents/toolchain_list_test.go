@@ -23,12 +23,16 @@ type fakeCatalog struct {
 	bearers []string
 }
 
-func (f *fakeCatalog) Offered(_ context.Context, bearer, name string) (toolchainmanager.Offer, error) {
+func (f *fakeCatalog) Offered(_ context.Context, bearer string, names ...string) (map[string]toolchainmanager.Offer, error) {
 	f.bearers = append(f.bearers, bearer)
 	if f.err != nil {
-		return toolchainmanager.Offer{}, f.err
+		return nil, f.err
 	}
-	return toolchainmanager.Offer{Versions: f.offers[name], Images: f.images[name]}, nil
+	offers := make(map[string]toolchainmanager.Offer, len(names))
+	for _, name := range names {
+		offers[name] = toolchainmanager.Offer{Versions: f.offers[name], Images: f.images[name]}
+	}
+	return offers, nil
 }
 
 func TestStartSessionStartsOnlyWhatTheListCarries(t *testing.T) {
@@ -55,7 +59,8 @@ func TestStartSessionStartsOnlyWhatTheListCarries(t *testing.T) {
 func TestADeprecatedVersionStartsNothing(t *testing.T) {
 	svc, ctrl, reg := newToolchainFixture(t, "go@0.2.0")
 	// 0.2.0 is deprecated: the list carries 0.1.0 alone.
-	svc.cfg.ToolchainCatalog = &fakeCatalog{offers: map[string][]string{"go": {"v0.1.0"}, "github": nil}}
+	catalog := &fakeCatalog{offers: map[string][]string{"go": {"v0.1.0"}, "github": nil}}
+	svc.cfg.ToolchainCatalog = catalog
 	ctx := asPerson(t.Context(), "admin@lab.local")
 
 	for name, test := range map[string]struct {
@@ -68,9 +73,11 @@ func TestADeprecatedVersionStartsNothing(t *testing.T) {
 		"the agent default": {want: "the agent's defaultToolchains: toolchain go: version 0.2.0 is not offered"},
 	} {
 		t.Run(name, func(t *testing.T) {
+			previous := len(catalog.bearers)
 			_, err := svc.StartSession(ctx, StartSession{Name: "sre", Toolchains: test.named})
 			require.ErrorIs(t, err, ErrInvalid)
 			assert.Contains(t, err.Error(), test.want)
+			assert.Equal(t, []string{callerToken}, catalog.bearers[previous:])
 		})
 	}
 	assert.Empty(t, reg.reads, "nothing not offered is resolved")

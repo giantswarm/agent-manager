@@ -1780,9 +1780,9 @@ Refused with conflict while the agent has no ready revision (get_agent_status). 
 ## `toolchain_users`
 
 ```text
-Name who uses a toolchain: the agents whose defaultToolchains name it and the sessions that mount it.
+Get toolchain usage: the agents whose defaultToolchains name it and the sessions that mount it.
 
-Read as you in every managed namespace, every person's sessions where the controller lets you; what you cannot read is under unreadable. With version only the agents naming that version and the sessions holding its digest. The toolchain-manager's deprecate_toolchain asks it first.
+Read as you in every managed namespace, every person's sessions where the controller lets you; what you cannot read is under unreadable. With version only the agents naming that version and the sessions holding its digest. Use this to inspect usage before deprecating a toolchain.
 ```
 
 ```json

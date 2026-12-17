@@ -83,22 +83,26 @@ func TestOfferedAsTheCaller(t *testing.T) {
 	}}
 	c := f.start(t)
 
-	offer, err := c.Offered(t.Context(), "id-token", "go")
+	offers, err := c.Offered(t.Context(), "id-token", "go", "gopls")
 	require.NoError(t, err)
+	offer := offers["go"]
+	assert.Equal(t, []string{"v1.0.0"}, offers["gopls"].Versions)
 	assert.Equal(t, []string{"v0.10.0", "v0.9.0", "v0.2.0"}, offer.Versions, "every source's, newest first, once each")
 	assert.Equal(t, map[string][]string{
 		"v0.10.0": {"registry.acme.io/toolchains/go:0.10.0", "gsoci.azurecr.io/giantswarm/agent-toolchains/go:0.10.0"},
 		"v0.9.0":  {"registry.acme.io/toolchains/go:0.9.0"},
 		"v0.2.0":  {"gsoci.azurecr.io/giantswarm/agent-toolchains/go:0.2.0"},
 	}, offer.Images, "each offered version's images, a version two sources publish with both; an unlisted version none")
-	assert.Equal(t, []map[string]any{{"name": "go"}}, f.args)
+	require.Len(t, f.args, 1)
+	assert.Empty(t, f.args[0])
 	for _, b := range f.bearers {
 		assert.Equal(t, "Bearer id-token", b)
 	}
 
 	none, err := c.Offered(t.Context(), "id-token", "node")
 	require.NoError(t, err)
-	assert.Empty(t, none.Versions)
+	assert.Empty(t, none)
+	assert.Equal(t, map[string]any{"name": "node"}, f.args[1])
 }
 
 func TestOfferedAnswers(t *testing.T) {

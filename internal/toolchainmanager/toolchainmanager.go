@@ -70,13 +70,16 @@ type Offer struct {
 	Images map[string][]string
 }
 
-// Offered asks which versions of toolchain name the caller, whose IdP token
-// is bearer, may start a Session with.
-func (c *Client) Offered(ctx context.Context, bearer, name string) (Offer, error) {
+// Offered asks which versions of the named toolchains the caller may use.
+func (c *Client) Offered(ctx context.Context, bearer string, names ...string) (map[string]Offer, error) {
+	arguments := map[string]any{}
+	if len(names) == 1 {
+		arguments["name"] = names[0]
+	}
 	tool := c.muster.Tool(toolListToolchains)
-	res, err := c.muster.Call(ctx, bearer, tool, map[string]any{"name": name})
+	res, err := c.muster.Call(ctx, bearer, tool, arguments)
 	if err != nil {
-		return Offer{}, err
+		return nil, err
 	}
 	var out struct {
 		Status     string   `json:"status"`
@@ -93,18 +96,22 @@ func (c *Client) Offered(ctx context.Context, bearer, name string) (Offer, error
 	}
 	raw := res.JSON()
 	if len(raw) == 0 || json.Unmarshal(raw, &out) != nil {
-		return Offer{}, fmt.Errorf("%s: %w: no JSON result", tool, mustermcp.ErrMalformed)
+		return nil, fmt.Errorf("%s: %w: no JSON result", tool, mustermcp.ErrMalformed)
 	}
 	if out.Status == statusGrantRequired {
-		return Offer{}, &GrantRequiredError{Apps: out.Apps, Message: out.Message}
+		return nil, &GrantRequiredError{Apps: out.Apps, Message: out.Message}
 	}
 	if out.Status != "" {
-		return Offer{}, fmt.Errorf("%s: %w: status %q: %s", tool, mustermcp.ErrMalformed, out.Status, out.Message)
+		return nil, fmt.Errorf("%s: %w: status %q: %s", tool, mustermcp.ErrMalformed, out.Status, out.Message)
 	}
-	offer := Offer{Images: map[string][]string{}}
+	offers := make(map[string]Offer, len(names))
 	for _, t := range out.Toolchains {
-		if t.Name != name {
+		if !slices.Contains(names, t.Name) {
 			continue
+		}
+		offer := offers[t.Name]
+		if offer.Images == nil {
+			offer.Images = map[string][]string{}
 		}
 		for _, v := range t.Versions {
 			if !slices.Contains(offer.Versions, v) {
@@ -116,9 +123,12 @@ func (c *Client) Offered(ctx context.Context, bearer, name string) (Offer, error
 				offer.Images[p.Version] = append(offer.Images[p.Version], p.Image)
 			}
 		}
+		offers[t.Name] = offer
 	}
-	slices.SortFunc(offer.Versions, func(a, b string) int { return compareVersions(b, a) })
-	return offer, nil
+	for _, offer := range offers {
+		slices.SortFunc(offer.Versions, func(a, b string) int { return compareVersions(b, a) })
+	}
+	return offers, nil
 }
 
 // compareVersions orders two vX.Y.Z versions.
