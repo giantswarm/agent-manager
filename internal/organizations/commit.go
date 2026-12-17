@@ -798,6 +798,7 @@ func fromGit(obj *unstructured.Unstructured) bool {
 // live in apply mode; in commit mode as files of the organization's content
 // path, after the same dry run as the caller.
 type contentWriter struct {
+	checkSource                func(context.Context, string) error
 	credentialConsumerRevision string
 	mode                       string
 	org                        Namespace
@@ -918,6 +919,11 @@ func (s *Service) contentWriter(ctx context.Context, org Namespace, mode string)
 // content path or public path is refused while its own kustomization file
 // is not a kustomization.yaml (requireKustomizationYAML).
 func (w *contentWriter) kustomized(ctx context.Context, ref string) error {
+	if w.checkSource != nil {
+		if err := w.checkSource(ctx, ref); err != nil {
+			return err
+		}
+	}
 	dir := w.dir
 	dir.Branch = ref
 	if w.org.Public {
