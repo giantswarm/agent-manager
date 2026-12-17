@@ -3,7 +3,7 @@ package api
 import (
 	"testing"
 
-	"github.com/giantswarm/gitops-commit/forge/forgetest"
+	"github.com/giantswarm/gitops-commit/commit"
 	"github.com/stretchr/testify/require"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 
@@ -58,8 +58,8 @@ func TestEditEgressPolicyChecksTheOriginalOrigins(t *testing.T) {
 		live.SetLabels(fromGitLabels("payments"))
 		other := gitManifest(t, egressPolicy(policyName, map[string]any{"origin": "https://other.example.com"}))
 		remote := &racingRemote{file: file, content: other}
-		fixture, forge := commitFixtureWith(t, map[string][]byte{file: gitManifest(t, live)}, func(fake *forgetest.Remote) organizations.GitHubRemote {
-			remote.Remote = fake
+		fixture, forge := commitFixtureWith(t, map[string][]byte{file: gitManifest(t, live)}, func(fake *commit.Fake) organizations.GitHubRemote {
+			remote.Fake = fake
 			return remote
 		}, live)
 
