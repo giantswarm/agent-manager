@@ -59,24 +59,30 @@ evidence and the Secret unchanged. An unlisted private source that passes every
 check is **pending**: the request is refused with `source_pending` (a conflict)
 and writes nothing, because the runtime credential covers configured
 repositories only. A configured source is pending too while the runtime
-credential is not yet published in the namespace but the issuer serves it
-(it publishes within a minute): the check only reads the Secret, in previews
-as in writes, and the request is refused with `source_pending` to be repeated
-then. A namespace the issuer does not serve is refused as unsupported. A
+credential is not yet published in the namespace, or its published token does
+not yet cover the configured repositories or is close to expiry, but the issuer
+serves it (it publishes within a minute): the check only reads the Secret and
+its token history, in previews as in writes, and the request is refused with
+`source_pending` to be repeated then. A namespace the issuer does not serve is refused as unsupported. A
 private source is admitted only on the API server's
 dry-run answer for the Agent that names it: where the caller's RBAC leaves the
 Agent to Flux, a request with a private source is refused. Pending evidence
 and the shared credential come last: in apply mode after the API server's dry
 run of the HelmRelease, in commit mode after the pull request's plan, its dry
-run and the file checks on the head of the agent's open pull request. These
-checks write nothing, the pull request's branch included. Where the open pull
-request's head refuses but the base passes, it lacks what the base has, and
-whether it is behind the base or removed it cannot be told without a merge:
-the request, preview or write, is refused as a conflict until the pull
-request is brought up to date with the base or closed. The live chart source
-the release names must be the configured chart (URL and range) and, once
-Flux resolved it, the version the values were rendered with, in both modes.
-A refusal at any of these records and publishes nothing.
+run and the file checks. Where the agent has an open pull request, the plan,
+its dry run and the file checks run on the prospective merge of its head and
+the base, computed in memory per file from their merge base (from GitHub's
+compare API): a file the base gained after the pull request branched is
+checked, and a file the pull request deliberately deleted stays deleted, so
+the request is refused. Where both changed a file differently, the request,
+preview or write, is refused as a conflict until the pull request is brought
+up to date with the base or closed. These checks write nothing, the pull
+request's branch included. The release written must name the configured chart
+through an OCIRepository `chartRef` (in commit mode, the one in the exact file
+committed): its URL and range and, once Flux resolved it, the version the
+values were rendered with, in both modes. A release with Helm
+`postRenderers` is refused, since they could change the rendered workload
+after validation. A refusal at any of these records and publishes nothing.
 
 As the last step before the write of a request with a successful preflight
 (and before a pending one is refused), agent-manager stores evidence in a ConfigMap

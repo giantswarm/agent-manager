@@ -917,10 +917,15 @@ func gitHubRemote(enabled bool, apiURL string) agents.RemoteFor {
 		return nil
 	}
 	return func(token string) (agents.GitHubRemote, error) {
-		if apiURL == server.DefaultGitHubAPIURL {
-			return forgegithub.New(token)
+		var opts []forgegithub.Option
+		if apiURL != server.DefaultGitHubAPIURL {
+			opts = append(opts, forgegithub.WithBaseURL(apiURL))
 		}
-		return forgegithub.New(token, forgegithub.WithBaseURL(apiURL))
+		remote, err := forgegithub.New(token, opts...)
+		if err != nil {
+			return nil, err
+		}
+		return withMergeBase(remote, apiURL, token), nil
 	}
 }
 

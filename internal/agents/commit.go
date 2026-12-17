@@ -1502,14 +1502,16 @@ func (c *agentCommit) land(ctx context.Context, planners []*planner, object, tit
 //
 // It writes nothing, the open pull request's branch included. Where the
 // object has an open pull request, the write goes on its head with the base
-// merged in (commitOn's CreateBranch). The forge offers neither a read-only
-// merge nor the merge base, so the head and the base are checked as they
-// are: the head's refusal stands. Where the head refuses but the base
-// passes, the pull request lacks what the base has, and whether the base
-// gained it after the pull request branched (the merge brings it) or the
-// pull request deleted it (the merge does not) cannot be told: the write is
-// refused as a conflict, nothing written, until the pull request is brought
-// up to date with the base or closed.
+// merged in (commitOn's CreateBranch). The checks run on that prospective
+// merge, read without writing (mergedTree, with the merge base the remote
+// answers as a MergeBaseReader): a file the base gained after the pull
+// request branched is there, one the pull request removed is not, and a
+// file both changed differently since is refused as a conflict before the
+// merge could fail after the evidence. The write's plan there is dry-run
+// too. A remote that cannot answer the merge base checks the head and the
+// base as they are: where the head refuses but the base passes, which the
+// merge decides cannot be told, so the write is refused as a conflict until
+// the pull request is brought up to date with the base or closed.
 func (c *agentCommit) precheck(ctx context.Context, st *site, write map[string][]byte, removed map[string]*unstructured.Unstructured, object string) error {
 	if _, err := c.open(ctx, st, write, removed, object, "", "", true); err != nil {
 		return err
@@ -1518,14 +1520,42 @@ func (c *agentCommit) precheck(ctx context.Context, st *site, write map[string][
 	if err != nil {
 		return commitError(c.gh, err)
 	}
-	if len(open) == 0 || len(c.rechecks) == 0 {
+	if len(open) == 0 {
 		return nil
 	}
-	err = c.recheckAt(ctx, st, write, removed, open[0].Head, true)
+	pr, repo := open[0], c.loc.Repository
+	behind := func() string {
+		return fmt.Sprintf("bring the pull request %s up to date with %s, or close it, and call again", pr.URL, c.loc.Branch)
+	}
+	if mb, ok := c.remote.(MergeBaseReader); ok {
+		head, err := c.remote.Head(ctx, repo, pr.Head)
+		if err != nil {
+			return commitError(c.gh, err)
+		}
+		base, err := c.remote.Head(ctx, repo, c.loc.Branch)
+		if err != nil {
+			return commitError(c.gh, err)
+		}
+		origin, err := mb.MergeBase(ctx, repo, base, head)
+		if err != nil {
+			return commitError(c.gh, err)
+		}
+		merged := *c
+		merged.remote = newMergedTree(c.remote, origin, head, base)
+		err = merged.recheckSHA(ctx, st, write, removed, mergedRev, pr.Head, true, true)
+		if errors.Is(err, errMergeConflict) {
+			return fmt.Errorf("%w: the open pull request %s of this agent and %s cannot be merged without a conflict (%v); nothing was written: %s", ErrConflict, pr.URL, c.loc.Branch, err, behind())
+		}
+		return err
+	}
+	if len(c.rechecks) == 0 {
+		return nil
+	}
+	err = c.recheckAt(ctx, st, write, removed, pr.Head, true)
 	if err == nil || c.recheckAt(ctx, st, write, removed, c.loc.Branch, false) != nil {
 		return err
 	}
-	return fmt.Errorf("%w: the open pull request %s of this agent lacks what %s has (%v): it is behind %s, or it removed it; nothing was written. Bring the pull request up to date with %s, or close it, and call again", ErrConflict, open[0].URL, c.loc.Branch, err, c.loc.Branch, c.loc.Branch)
+	return fmt.Errorf("%w: the open pull request of this agent lacks what %s has (%v): it is behind %s, or it removed it; nothing was written: %s", ErrConflict, c.loc.Branch, err, c.loc.Branch, behind())
 }
 
 // recheckAt runs the file checks of c on the head of branch with the write
@@ -1536,13 +1566,28 @@ func (c *agentCommit) recheckAt(ctx context.Context, st *site, write map[string]
 	if err != nil {
 		return commitError(c.gh, err)
 	}
-	changes, _, intended, err := planAll(ctx, []*planner{c.planner(st, write, removed)}, sha)
+	return c.recheckSHA(ctx, st, write, removed, sha, branch, reused, false)
+}
+
+// recheckSHA is recheckAt at the commit sha of branch, with the write's plan
+// there dry-run first when dryRun is set.
+func (c *agentCommit) recheckSHA(ctx context.Context, st *site, write map[string][]byte, removed map[string]*unstructured.Unstructured, sha, branch string, reused, dryRun bool) error {
+	p := c.planner(st, write, removed)
+	plan, intended, err := p.planWrite(ctx, sha)
 	if err != nil {
 		return err
 	}
+	if dryRun {
+		if err := p.dryRun(ctx, plan); err != nil {
+			return err
+		}
+	}
 	files := map[string][]byte{}
-	for _, ch := range changes {
-		maps.Copy(files, ch.Files)
+	if plan.Changed() {
+		maps.Copy(files, plan.Change().Files)
+	}
+	for _, r := range p.remove {
+		intended[r] = nil
 	}
 	b := branchRead{agentCommit: c.at(sha, branch), base: c.loc.Branch, files: files, intended: intended, reused: reused}
 	for _, check := range c.rechecks {

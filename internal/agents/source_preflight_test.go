@@ -57,9 +57,51 @@ func (e *evidenceStore) Put(_ context.Context, ev sourceevidence.Evidence) error
 	return nil
 }
 
+// mergeBaseForge is the fake remote answering the merge base, as GitHub's
+// compare does, from the history of the base and of every pull request's
+// head.
+type mergeBaseForge struct{ *forgetest.Remote }
+
+func (m mergeBaseForge) MergeBase(ctx context.Context, repo forge.Repository, base, head string) (string, error) {
+	parents := map[string][]string{}
+	branches := []string{"main"}
+	for _, pr := range m.PullRequests() {
+		branches = append(branches, pr.Head)
+	}
+	for _, b := range branches {
+		for _, c := range m.Commits(repo, b) {
+			parents[c.SHA] = []string{c.Parent, c.MergeParent}
+		}
+	}
+	ancestors := map[string]bool{}
+	for stack := []string{head}; len(stack) > 0; {
+		s := stack[len(stack)-1]
+		stack = stack[:len(stack)-1]
+		if s == "" || ancestors[s] {
+			continue
+		}
+		ancestors[s] = true
+		stack = append(stack, parents[s]...)
+	}
+	seen := map[string]bool{}
+	for queue := []string{base}; len(queue) > 0; queue = queue[1:] {
+		s := queue[0]
+		if s == "" || seen[s] {
+			continue
+		}
+		if ancestors[s] {
+			return s, nil
+		}
+		seen[s] = true
+		queue = append(queue, parents[s]...)
+	}
+	return "", nil
+}
+
 func preflightFixture(t *testing.T, mode string) (*fixture, *forgetest.Remote, context.Context, *runtimeApp, *evidenceStore) {
 	t.Helper()
 	f, remote, _ := organizationFixture(t)
+	f.svc.cfg.GitHub = func(string) (GitHubRemote, error) { return mergeBaseForge{remote}, nil }
 	sharedSourcesFixture(t, f)
 	f.svc.cfg.Compose.SharedSkillsSources = append(f.svc.cfg.Compose.SharedSkillsSources, NormalizeSkillSourceURL(privateSkillsRepo))
 	app := &runtimeApp{hidden: map[string]bool{}}
@@ -852,7 +894,7 @@ func TestPrivateSourceOpenPullRequestRefusalWritesNothing(t *testing.T) {
 			// reported pending over it.
 			for _, preview := range []bool{true, false} {
 				_, err = f.svc.Update(ctx, Update{Location: In(orgNS), Name: "existing", Skills: &list, WriteOptions: WriteOptions{Mode: ModeCommit, DryRun: preview}})
-				require.ErrorIs(t, err, ErrConflict)
+				require.ErrorIs(t, err, ErrConflict, "the merge keeps the pull request's removal")
 				assert.NotErrorIs(t, err, ErrSourcePending)
 				assert.Empty(t, store.records, "no proposal is recorded")
 				credentialUnchanged(t, f)
@@ -865,11 +907,9 @@ func TestPrivateSourceOpenPullRequestRefusalWritesNothing(t *testing.T) {
 }
 
 // An open pull request behind the base lacks a release file the base gained
-// after it branched. The checks never write, and without the merge base this
-// cannot be told from a pull request that removed the file, so the proposal
-// is refused as a conflict with the pull request, the base, the evidence and
-// the credential left as they were; once the pull request is up to date with
-// the base, the write lands on it.
+// after it branched. The checks run on the prospective merge of the pull
+// request and the base, which has the file, so the proposal passes without
+// writing anything first, and the write lands on the open pull request.
 func TestPrivateSourceOpenPullRequestBehindTheBase(t *testing.T) {
 	f, remote, ctx, _, store := preflightFixture(t, ModeCommit)
 	seedSharedAgent(t, f, remote, ModeCommit, BuildValues(Spec{Name: "existing", ModelConfig: "own", Toolset: []string{"preset:read-only"}}, f.svc.cfg.Compose))
@@ -892,10 +932,62 @@ func TestPrivateSourceOpenPullRequestBehindTheBase(t *testing.T) {
 	_, onHead := remote.Files(orgRepo, head)[orgContent+"/agent-manager/existing.yaml"]
 	require.False(t, onHead, "the pull request's head lacks the file the base gained")
 
-	// Whether the base gained the file or the pull request removed it
-	// cannot be told without writing: every proposal, preview or write,
-	// pending or configured, is refused as a conflict, and nothing is
-	// written, the open pull request's branch included.
+	// The prospective merge of the pull request and the base has the file
+	// the base gained, so the checks pass on it: a pending proposal is
+	// pending and a preview passes, and neither writes anything, the open
+	// pull request's branch included.
+	beforeHead := remote.Files(orgRepo, head)
+	beforeCommits := len(remote.Commits(orgRepo, head))
+	beforeGit := remote.Files(orgRepo, "main")
+	pending := Skills{{Name: "proposed", Git: &GitSkill{URL: proposedSource, Commit: tagHead}}}
+	list := Skills{{Name: "private", Git: &GitSkill{URL: skillsRepo, Commit: tagHead}}}
+	for i, preview := range []bool{true, false} {
+		_, err = f.svc.Update(ctx, Update{Location: In(orgNS), Name: "existing", Skills: &pending, WriteOptions: WriteOptions{Mode: ModeCommit, DryRun: preview}})
+		require.ErrorIs(t, err, ErrSourcePending)
+		assert.Len(t, store.records, i, "only the pending write records its evidence")
+		assert.Equal(t, beforeHead, remote.Files(orgRepo, head), "nothing is merged into the open pull request")
+		assert.Len(t, remote.Commits(orgRepo, head), beforeCommits)
+		assert.Equal(t, beforeGit, remote.Files(orgRepo, "main"))
+		assert.Len(t, remote.PullRequests(), 1)
+		credentialUnchanged(t, f)
+	}
+	_, err = f.svc.Update(ctx, Update{Location: In(orgNS), Name: "existing", Skills: &list, WriteOptions: WriteOptions{Mode: ModeCommit, DryRun: true}})
+	require.NoError(t, err)
+	assert.Equal(t, beforeHead, remote.Files(orgRepo, head))
+	assert.Len(t, remote.Commits(orgRepo, head), beforeCommits)
+	assert.Equal(t, beforeGit, remote.Files(orgRepo, "main"))
+	assert.Len(t, store.records, 1, "the preview records nothing")
+	credentialUnchanged(t, f)
+
+	// The write lands on the open pull request.
+	res, err := f.svc.Update(ctx, Update{Location: In(orgNS), Name: "existing", Skills: &list, WriteOptions: WriteOptions{Mode: ModeCommit}})
+	require.NoError(t, err)
+	assert.Equal(t, head, res.Commit.Branch, "the write goes on the open pull request")
+	assert.Len(t, remote.PullRequests(), 1)
+	files := remote.Files(orgRepo, head)
+	assert.Contains(t, string(files[orgContent+"/agent-manager/existing.yaml"]), sharedCredentialName, "the merged file carries the update")
+	assert.Contains(t, files, "README.md", "the pull request's own change stays")
+	require.Len(t, store.records, 2)
+}
+
+// Where the open pull request and the base changed the agent's release file
+// differently, the prospective merge conflicts: every proposal, preview or
+// write, pending or configured, is refused as a conflict before anything is
+// written, the open pull request's branch, the base, the evidence and the
+// credential left as they were.
+func TestPrivateSourceOpenPullRequestMergeConflictWritesNothing(t *testing.T) {
+	f, remote, ctx, _, store := preflightFixture(t, ModeCommit)
+	seedSharedAgent(t, f, remote, ModeCommit, BuildValues(Spec{Name: "existing", ModelConfig: "own", Toolset: []string{"preset:read-only"}}, f.svc.cfg.Compose))
+	path := orgContent + "/agent-manager/existing.yaml"
+	release := string(remote.Files(orgRepo, "main")[path])
+	require.NotEmpty(t, release)
+	head := commitBranch("update", orgNS, "existing") + HeadSeparator + "earlier"
+	require.NoError(t, remote.CreateBranch(ctx, orgRepo, head, "main"))
+	require.NoError(t, remote.Commit(ctx, orgRepo, head, "earlier", map[string][]byte{path: []byte(release + "# head\n")}))
+	_, err := remote.OpenPullRequest(ctx, orgRepo, head, "main", "earlier", "")
+	require.NoError(t, err)
+	require.NoError(t, remote.Commit(ctx, orgRepo, "main", "base", map[string][]byte{path: []byte(release + "# base\n")}))
+
 	beforeHead := remote.Files(orgRepo, head)
 	beforeCommits := len(remote.Commits(orgRepo, head))
 	beforeGit := remote.Files(orgRepo, "main")
@@ -906,8 +998,8 @@ func TestPrivateSourceOpenPullRequestBehindTheBase(t *testing.T) {
 			_, err = f.svc.Update(ctx, Update{Location: In(orgNS), Name: "existing", Skills: &skillList, WriteOptions: WriteOptions{Mode: ModeCommit, DryRun: preview}})
 			require.ErrorIs(t, err, ErrConflict)
 			assert.NotErrorIs(t, err, ErrSourcePending)
-			assert.Contains(t, err.Error(), "Bring the pull request up to date")
-			assert.Equal(t, beforeHead, remote.Files(orgRepo, head), "nothing is merged into the open pull request")
+			assert.Contains(t, err.Error(), "without a conflict")
+			assert.Equal(t, beforeHead, remote.Files(orgRepo, head), "nothing is written to the open pull request")
 			assert.Len(t, remote.Commits(orgRepo, head), beforeCommits)
 			assert.Equal(t, beforeGit, remote.Files(orgRepo, "main"))
 			assert.Len(t, remote.PullRequests(), 1)
@@ -915,18 +1007,6 @@ func TestPrivateSourceOpenPullRequestBehindTheBase(t *testing.T) {
 			credentialUnchanged(t, f)
 		}
 	}
-
-	// Once the pull request is up to date with the base, the write lands
-	// on it.
-	require.NoError(t, remote.CreateBranch(ctx, orgRepo, head, "main"))
-	res, err := f.svc.Update(ctx, Update{Location: In(orgNS), Name: "existing", Skills: &list, WriteOptions: WriteOptions{Mode: ModeCommit}})
-	require.NoError(t, err)
-	assert.Equal(t, head, res.Commit.Branch, "the write goes on the open pull request")
-	assert.Len(t, remote.PullRequests(), 1)
-	files := remote.Files(orgRepo, head)
-	assert.Contains(t, string(files[orgContent+"/agent-manager/existing.yaml"]), sharedCredentialName, "the merged file carries the update")
-	assert.Contains(t, files, "README.md", "the pull request's own change stays")
-	require.Len(t, store.records, 1)
 }
 
 // Where the namespace has no chart source yet and the caller may not create
