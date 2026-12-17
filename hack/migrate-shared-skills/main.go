@@ -225,9 +225,14 @@ func migrateOne(ctx context.Context, c api, o Options, secret string, a agents.A
 			// listing: read the release again.
 			// The references are the ones of the file the write read, which
 			// may hold a pin merged since the preview.
-			if read := references(done.After, secret); len(read) > 0 {
-				want = read
+			read := references(done.After, secret)
+			if len(read) == 0 {
+				// The file the write read holds no shared source any more
+				// (a merge since the preview removed it): nothing to add.
+				res.State, res.Detail = StateNotNeeded, "git no longer holds a git source of the shared repositories (changed since the preview); nothing written"
+				return res
 			}
+			want = read
 			return afterMerge(ctx, c, res, secret, want, func(sha string) bool { return heldAt(sha, want) })
 		}
 		res.State, res.PullRequest = StatePendingReview, done.Commit.PullRequest

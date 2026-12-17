@@ -717,6 +717,18 @@ func TestMergedBetweenPreviewAndWrite(t *testing.T) {
 	rep, err = Run(context.Background(), f, Options{Apply: true})
 	require.NoError(t, err)
 	assert.Equal(t, StateCompleted, rep.Agents[0].State)
+
+	// A person's merge removed the shared source meanwhile: the write opens
+	// nothing, and the script does not claim Flux is to apply references
+	// git no longer holds.
+	f = &fakeAPI{info: sharedInfo()}
+	f.add("removed", agents.ManagedGitOps, withRef(false), func(a *fakeAgent) {
+		a.mergedMeanwhile, a.merged = true, map[string]any{"agent": map[string]any{"name": "removed"}}
+	})
+	rep, err = Run(context.Background(), f, Options{Apply: true})
+	require.NoError(t, err)
+	assert.Equal(t, StateNotNeeded, rep.Agents[0].State, rep.Agents[0].Detail)
+	assert.Contains(t, rep.Agents[0].Detail, "changed since the preview")
 }
 
 // A merge Flux fails to apply is reported failed, with the Kustomization's

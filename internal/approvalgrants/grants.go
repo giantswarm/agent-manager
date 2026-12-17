@@ -78,7 +78,13 @@ type Record struct {
 	Agent              Agent   `json:"agent"`
 	Grants             []Grant `json:"grants"`
 	PendingSessionSync bool    `json:"pendingSessionSync,omitempty"`
-	Version            string  `json:"-"`
+	// MigrationFrom, when set, is the release generation a shared-skills
+	// migration's live write started from, recorded before that write and
+	// cleared by the settlement after it. A settlement interrupted between
+	// the two leaves it: a rerun may then settle grants of exactly that
+	// generation at the next one, and no others.
+	MigrationFrom int64  `json:"migrationFrom,omitempty"`
+	Version       string `json:"-"`
 }
 
 // Store keeps the grants.

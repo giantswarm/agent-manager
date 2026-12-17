@@ -788,10 +788,16 @@ func (s *Service) agentObjects(ctx context.Context, st *site, name string) (obj,
 		}
 		return nil, nil, err
 	}
-	if obj == nil && hr == nil {
+	labelled := false
+	if obj != nil {
+		n, _ := ownerOf(obj)
+		labelled = n != ""
+	}
+	if hr == nil && !labelled {
 		// An agent listed from its release alone, before the Agent is
-		// rendered, is named by the release's agent.name, which may differ
-		// from the release's own name.
+		// rendered, or by an Agent without provenance labels (an older
+		// helm-controller), is named by the release's agent.name, which may
+		// differ from the release's own name: the listing attaches it so.
 		if hr, err = s.releaseOfAgentName(ctx, st, name); err != nil {
 			return nil, nil, err
 		}
@@ -2386,20 +2392,30 @@ func (s *Service) update(ctx context.Context, st *site, upd Update) (*UpdateResu
 	if err := s.requireValidValues(ctx, st, upd.Name, after); err != nil {
 		return nil, err
 	}
+	if upd.OnlySharedReferences {
+		// The chart defaults agent.name to the release name: a save of the
+		// references alone keeps it omitted where it was, once the values
+		// with it were validated.
+		keepOmittedAgentName(before, after)
+	}
 	changed := changedPaths("", before, after)
 	if changed == nil {
 		changed = []string{}
 	}
 	res := &UpdateResult{Before: before, After: after, Changed: changed, RequestedBy: RequestedBy(ctx), WriteOutcome: WriteOutcome{Mode: upd.Mode, DryRun: upd.DryRun}}
-	if err := s.requireSharedCredential(ctx, st, after, upd.DryRun); err != nil {
-		return nil, err
-	}
-	res.Manifests = st.manifests(upd.Name, after)
 	// nothingToWrite: with onlySharedReferences, the values the save starts
 	// from already hold every shared reference, so the write writes nothing
 	// and drops no grant: the preview reports none, and keepGrants refuses
 	// nothing.
 	nothingToWrite := upd.OnlySharedReferences && !addsSharedReference(st, before, after)
+	if !nothingToWrite {
+		// The credential is made ready for a write that adds its reference
+		// only: a save that writes nothing republishes nothing.
+		if err := s.requireSharedCredential(ctx, st, after, upd.DryRun); err != nil {
+			return nil, err
+		}
+	}
+	res.Manifests = st.manifests(upd.Name, after)
 	if upd.OnlySharedReferences && !nothingToWrite {
 		if other := beyondSharedReferences(changed); len(other) > 0 {
 			return nil, invalidf("this save of agent %s would change %s besides the shared skills references (a check of the current configuration rewrites them); nothing was written. Save the agent with update_agent first, then migrate it", st.describe(upd.Name), strings.Join(other, ", "))
@@ -2461,6 +2477,11 @@ func (s *Service) update(ctx context.Context, st *site, upd Update) (*UpdateResu
 		res.Agent = *agent
 		return res, nil
 	}
+	if upd.OnlySharedReferences && upd.KeepGrants {
+		if err := s.recordMigration(ctx, st, upd, hr); err != nil {
+			return nil, err
+		}
+	}
 	if err := unstructured.SetNestedMap(hr.Object, after, "spec", "values"); err != nil {
 		return nil, fmt.Errorf("set values: %w", err)
 	}
@@ -2509,6 +2530,14 @@ func (s *Service) resettleUnwrittenSave(ctx context.Context, st *site, upd Updat
 	if !slices.ContainsFunc(rec.Grants, func(g approvalgrants.Grant) bool { return g.Generation < save.generation }) {
 		return nil
 	}
+	// Only a migration recorded before its write (recordMigration), whose
+	// write is the release's one generation since, and only grants of the
+	// generation it started from: a grant made stale by any other change of
+	// the release stays stale.
+	if rec.MigrationFrom == 0 || rec.MigrationFrom+1 != save.generation ||
+		slices.ContainsFunc(rec.Grants, func(g approvalgrants.Grant) bool { return g.Generation < rec.MigrationFrom }) {
+		return nil
+	}
 	if _, _, dropped, err := s.nextGrants(ctx, save, rec.Grants); err != nil {
 		return err
 	} else if len(dropped) > 0 {
@@ -2525,6 +2554,32 @@ func (s *Service) resettleUnwrittenSave(ctx context.Context, st *site, upd Updat
 	settle := upd
 	settle.KeepGrants = false
 	return s.settleSave(ctx, st, settle, hr, after, res, false)
+}
+
+// recordMigration records, before a migration's live write of hr, the
+// generation the write starts from (approvalgrants.Record.MigrationFrom),
+// where the agent has grants: the settlement after the write clears it, and
+// a rerun after an interrupted settlement recovers the grants from it alone.
+func (s *Service) recordMigration(ctx context.Context, st *site, upd Update, hr *unstructured.Unstructured) error {
+	if s.cfg.Grants == nil {
+		return nil
+	}
+	agent := approvalgrants.Agent{UID: string(hr.GetUID()), Namespace: st.ns(), Name: upd.Name}
+	for attempt := 0; ; attempt++ {
+		rec, err := s.cfg.Grants.Get(ctx, agent)
+		if err != nil {
+			return err
+		}
+		if len(rec.Grants) == 0 {
+			return nil
+		}
+		rec.MigrationFrom = hr.GetGeneration()
+		err = s.cfg.Grants.Replace(ctx, rec)
+		if errors.Is(err, approvalgrants.ErrConflict) && attempt < 3 {
+			continue
+		}
+		return err
+	}
 }
 
 // keptGrantsRefusal refuses a save with Update.KeepGrants that would drop

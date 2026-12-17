@@ -2,7 +2,6 @@ package agents
 
 import (
 	"context"
-	"fmt"
 	"testing"
 
 	"github.com/giantswarm/gitops-commit/forge"
@@ -135,6 +134,31 @@ func TestSharedMigrationRefusesChangesBeyondTheReference(t *testing.T) {
 			assert.Contains(t, err.Error(), "agent.platformPrompt")
 			noPersistentWrites(t, f.dyn.Actions())
 			assert.Empty(t, remote.PullRequests())
+		})
+	}
+}
+
+// An agent whose values omit agent.name (the chart names it after the
+// release) is migrated, at the preview and the write, without the name being
+// inserted: only the reference is added.
+func TestSharedMigrationKeepsAnOmittedAgentName(t *testing.T) {
+	for _, mode := range []string{ModeApply, ModeCommit} {
+		t.Run(mode, func(t *testing.T) {
+			f, remote, ctx := organizationFixture(t)
+			sharedSourcesFixture(t, f)
+			mustCreate(t, f, ociGVR, ociRepository(orgNS, "2.x"))
+			values := migrationValues(f)
+			delete(values["agent"].(map[string]any), "name")
+			seedSharedAgent(t, f, remote, mode, values)
+			for _, dryRun := range []bool{true, false} {
+				res, err := f.svc.Update(ctx, Update{Location: In(orgNS), Name: "existing", OnlySharedReferences: true, KeepCredentials: true, NewPullRequest: mode == ModeCommit,
+					WriteOptions: WriteOptions{Mode: mode, DryRun: dryRun}})
+				require.NoError(t, err, "dryRun=%v", dryRun)
+				_, has, _ := unstructured.NestedFieldNoCopy(res.After, "agent", "name")
+				assert.False(t, has, "no agent.name is inserted")
+				assert.Empty(t, beyondSharedReferences(res.Changed), "only the references change: %v", res.Changed)
+				assert.NotEmpty(t, res.Changed)
+			}
 		})
 	}
 }
@@ -445,12 +469,29 @@ func TestSharedMigrationRerunSettlesGrantsOfAnInterruptedWrite(t *testing.T) {
 			"url": skillsRepo, "commit": tagHead, "credentialRef": map[string]any{"name": sharedCredentialName, "key": "token"},
 		}}}}},
 	}
-	for _, admin := range []bool{false, true} {
-		t.Run(fmt.Sprintf("connector admin %v", admin), func(t *testing.T) {
+	for _, tc := range []struct {
+		name          string
+		admin         bool
+		migrationFrom int64
+		settles       bool
+	}{
+		{"connector admin, migration recorded from generation 6", true, 6, true},
+		{"no connector admin", false, 6, false},
+		{"no migration recorded: an unrelated change made the grant stale", true, 0, false},
+		{"a migration from generation 5, then another change", true, 5, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			admin := tc.settles
 			a := newApprovalFixture(t, values)
 			a.svc.cfg.Compose.SharedSkillsSecretName = sharedCredentialName
 			a.grants.Put(alertAgent, approvalgrants.Grant{Entry: "tool:x_github_merge_pull_request", Server: "github", ConnectorNamespace: "muster", ConnectorUID: "uid-github", GrantedBy: "dana@example.com", Generation: 6})
-			a.admins["muster"] = admin
+			if tc.migrationFrom != 0 {
+				rec, err := a.grants.Get(t.Context(), alertAgent)
+				require.NoError(t, err)
+				rec.MigrationFrom = tc.migrationFrom
+				require.NoError(t, a.grants.Replace(t.Context(), rec))
+			}
+			a.admins["muster"] = tc.admin
 			ctx := asPerson(t.Context(), "bob@example.com")
 			before := a.values(t)
 			a.dyn.ClearActions()
@@ -469,7 +510,7 @@ func TestSharedMigrationRerunSettlesGrantsOfAnInterruptedWrite(t *testing.T) {
 				assert.Equal(t, int64(7), stored[0].Generation, "the grant holds for the release again")
 				require.Len(t, res.Grants, 1)
 			} else {
-				assert.Equal(t, int64(6), stored[0].Generation, "a saver who cannot keep it leaves it")
+				assert.Equal(t, int64(6), stored[0].Generation, "the grant stays stale")
 			}
 		})
 	}

@@ -352,6 +352,23 @@ func TestListFindsAChartTemplateReleaseWithoutItsAgent(t *testing.T) {
 	res, err := f.svc.Update(t.Context(), Update{Name: "renamed", ETag: listed.ETag, Description: new("d"), WriteOptions: WriteOptions{DryRun: true}})
 	require.NoError(t, err, "an update with the listed etag reaches the release")
 	assert.Equal(t, "rel-renamed", res.Agent.HelmRelease.Name)
+
+	// Its Agent rendered without provenance labels (an older
+	// helm-controller): the listing attaches the release by agent name, and
+	// so does the update.
+	mustCreate(t, f, agentGVR, agentObject("kagent", "renamed", "", "", true, true))
+	list, err = f.svc.ListReadOnly(t.Context(), In(""), nil)
+	require.NoError(t, err)
+	for i := range list {
+		if list[i].Name == "renamed" {
+			listed = &list[i]
+		}
+	}
+	require.NotNil(t, listed.HelmRelease)
+	assert.Equal(t, "rel-renamed", listed.HelmRelease.Name)
+	res, err = f.svc.Update(t.Context(), Update{Name: "renamed", ETag: listed.ETag, Description: new("d"), WriteOptions: WriteOptions{DryRun: true}})
+	require.NoError(t, err, "an Agent without labels does not hide its release from the update")
+	assert.Equal(t, "rel-renamed", res.Agent.HelmRelease.Name)
 }
 
 func TestListMergesTemplatesAndHelmReleases(t *testing.T) {

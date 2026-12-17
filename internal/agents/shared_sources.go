@@ -81,6 +81,22 @@ func moveCopiedCuratedSources(values map[string]any, kinds []string) {
 	}
 }
 
+// keepOmittedAgentName removes agent.name from after where before omitted
+// it (the chart then names the agent after the release, as before).
+func keepOmittedAgentName(before, after map[string]any) {
+	if _, had, _ := unstructured.NestedFieldNoCopy(before, "agent", "name"); had {
+		return
+	}
+	agentBlock, _ := after["agent"].(map[string]any)
+	if agentBlock == nil {
+		return
+	}
+	delete(agentBlock, "name")
+	if _, hadBlock := before["agent"]; !hadBlock && len(agentBlock) == 0 {
+		delete(after, "agent")
+	}
+}
+
 // beyondSharedReferences are the changed values paths that a save adding the
 // shared references does not need (Update.OnlySharedReferences): anything but
 // the skills and plugins overrides, the curated lists they replace, and the

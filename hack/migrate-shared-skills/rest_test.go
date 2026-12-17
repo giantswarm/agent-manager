@@ -158,7 +158,18 @@ var sharedCompose = agents.ComposeConfig{ChartOCIURL: agents.DefaultChartOCIURL,
 type restInstallation struct {
 	srv   *httptest.Server
 	dyn   *dynamicfake.FakeDynamicClient
+	typed *kubefake.Clientset
 	calls *[]string
+}
+
+// noSecretWrites fails for any write of a Secret the typed client served.
+func noSecretWrites(t *testing.T, typed *kubefake.Clientset) {
+	t.Helper()
+	for _, act := range typed.Actions() {
+		if act.GetResource().Resource == "secrets" && act.GetVerb() != "get" && act.GetVerb() != "list" && act.GetVerb() != "watch" {
+			t.Errorf("unexpected %s of a Secret", act.GetVerb())
+		}
+	}
 }
 
 func newRESTInstallation(t *testing.T, values map[string]any, generation int64, grants approvalgrants.Store) restInstallation {
@@ -212,7 +223,7 @@ func newRESTInstallation(t *testing.T, values map[string]any, generation int64, 
 		mux.ServeHTTP(w, r.WithContext(ctx))
 	}))
 	t.Cleanup(srv.Close)
-	return restInstallation{srv: srv, dyn: dyn, calls: calls}
+	return restInstallation{srv: srv, dyn: dyn, typed: typed, calls: calls}
 }
 
 func TestCommandMigratesThroughTheRESTHandlers(t *testing.T) {
@@ -253,37 +264,79 @@ func TestCommandMigratesThroughTheRESTHandlers(t *testing.T) {
 	assert.Contains(t, errOut.String(), "unauthenticated")
 }
 
+// interruptedSettlement is the grants store whose first settlement after a
+// migration's live write fails: the write landed, the grants did not follow.
+type interruptedSettlement struct {
+	*approvalgrants.MemoryStore
+	failed bool
+}
+
+func (s *interruptedSettlement) Replace(ctx context.Context, r approvalgrants.Record) error {
+	if !s.failed && r.MigrationFrom == 0 && len(r.Grants) > 0 {
+		s.failed = true
+		return errors.New("grants store unavailable")
+	}
+	return s.MemoryStore.Replace(ctx, r)
+}
+
 // A live migration whose release write landed and whose grant settlement
 // was interrupted leaves the grant at the earlier generation. A preview
 // rerun leaves the record alone; an apply rerun settles it at the release's
-// generation through the nothing-to-write save, without writing the release.
+// generation through the nothing-to-write save, without writing the release
+// or republishing the credential. After an unrelated change of the release
+// since, the grant stays stale.
 func TestCommandSettlesGrantsOfAnInterruptedMigration(t *testing.T) {
-	values := agents.BuildValues(agents.Spec{Name: "live", ModelConfig: "own"}, sharedCompose)
-	values["tools"] = []any{"server:github", map[string]any{"tool:x_github_merge_pull_request": "Allow"}}
-	values["extraAgentSpec"] = withRef(true)["extraAgentSpec"]
-	grants := approvalgrants.NewMemoryStore()
-	agent := approvalgrants.Agent{UID: "uid-live", Namespace: orgNS, Name: "live"}
-	grants.Put(agent, approvalgrants.Grant{Entry: "tool:x_github_merge_pull_request", Server: "github", ConnectorNamespace: "muster", ConnectorUID: "uid-github", GrantedBy: "dana@example.com", Generation: 1})
-	inst := newRESTInstallation(t, values, 2, grants)
-	before, err := grants.Get(t.Context(), agent)
-	require.NoError(t, err)
+	for _, unrelated := range []bool{false, true} {
+		t.Run(map[bool]string{false: "rerun", true: "unrelated change before the rerun"}[unrelated], func(t *testing.T) {
+			values := agents.BuildValues(agents.Spec{Name: "live", ModelConfig: "own"}, sharedCompose)
+			values["tools"] = []any{"server:github", map[string]any{"tool:x_github_merge_pull_request": "Allow"}}
+			values["extraAgentSpec"] = withRef(false)["extraAgentSpec"]
+			grants := &interruptedSettlement{MemoryStore: approvalgrants.NewMemoryStore()}
+			agent := approvalgrants.Agent{UID: "uid-live", Namespace: orgNS, Name: "live"}
+			grants.Put(agent, approvalgrants.Grant{Entry: "tool:x_github_merge_pull_request", Server: "github", ConnectorNamespace: "muster", ConnectorUID: "uid-github", GrantedBy: "dana@example.com", Generation: 1})
+			inst := newRESTInstallation(t, values, 1, grants)
+			run := func(args ...string) (int, string) {
+				var out, errOut bytes.Buffer
+				code := runWith(t.Context(), inst.srv.Client().Transport, append([]string{"--url", inst.srv.URL}, args...), "person-token", &out, &errOut)
+				return code, out.String() + errOut.String()
+			}
 
-	var out, errOut bytes.Buffer
-	require.Equal(t, 0, runWith(t.Context(), inst.srv.Client().Transport, []string{"--url", inst.srv.URL}, "person-token", &out, &errOut), errOut.String())
-	after, err := grants.Get(t.Context(), agent)
-	require.NoError(t, err)
-	assert.Equal(t, before, after, "a preview leaves the grants alone")
+			code, out := run("--apply")
+			require.Equal(t, 1, code, "the interrupted settlement is reported failed: %s", out)
+			live, err := inst.dyn.Resource(hrGVR).Namespace(orgNS).Get(t.Context(), "live", metav1.GetOptions{})
+			require.NoError(t, err)
+			require.Equal(t, int64(2), live.GetGeneration(), "the release write landed")
+			interrupted, err := grants.Get(t.Context(), agent)
+			require.NoError(t, err)
+			require.Equal(t, int64(1), interrupted.Grants[0].Generation)
+			require.Equal(t, int64(1), interrupted.MigrationFrom, "the migration was recorded before its write")
+			wantGen := int64(2)
+			if unrelated {
+				live.SetAnnotations(map[string]string{"edited": "out-of-band"})
+				_, err = inst.dyn.Resource(hrGVR).Namespace(orgNS).Update(t.Context(), live, metav1.UpdateOptions{})
+				require.NoError(t, err)
+				wantGen = 1
+			}
 
-	inst.dyn.ClearActions()
-	out.Reset()
-	require.Equal(t, 0, runWith(t.Context(), inst.srv.Client().Transport, []string{"--url", inst.srv.URL, "--apply"}, "person-token", &out, &errOut), errOut.String())
-	after, err = grants.Get(t.Context(), agent)
-	require.NoError(t, err)
-	require.Len(t, after.Grants, 1)
-	assert.Equal(t, int64(2), after.Grants[0].Generation, "the grant holds for the release again: %s", out.String())
-	for _, act := range inst.dyn.Actions() {
-		if upd, ok := act.(k8stesting.UpdateAction); ok && act.GetResource().Resource == "helmreleases" {
-			assert.NotEmpty(t, upd.(interface{ GetUpdateOptions() metav1.UpdateOptions }).GetUpdateOptions().DryRun, "the release is not written")
-		}
+			code, out = run()
+			require.Equal(t, 0, code, out)
+			after, err := grants.Get(t.Context(), agent)
+			require.NoError(t, err)
+			assert.Equal(t, interrupted, after, "a preview leaves the grants alone")
+
+			inst.dyn.ClearActions()
+			inst.typed.ClearActions()
+			_, out = run("--apply")
+			after, err = grants.Get(t.Context(), agent)
+			require.NoError(t, err)
+			require.Len(t, after.Grants, 1)
+			assert.Equal(t, wantGen, after.Grants[0].Generation, out)
+			for _, act := range inst.dyn.Actions() {
+				if upd, ok := act.(k8stesting.UpdateAction); ok && act.GetResource().Resource == "helmreleases" {
+					assert.NotEmpty(t, upd.(interface{ GetUpdateOptions() metav1.UpdateOptions }).GetUpdateOptions().DryRun, "the release is not written")
+				}
+			}
+			noSecretWrites(t, inst.typed)
+		})
 	}
 }
