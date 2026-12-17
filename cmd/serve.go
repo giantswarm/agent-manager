@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io/fs"
 	"log/slog"
+	"net/http"
 	"os"
 	"os/signal"
 	"slices"
@@ -24,6 +25,8 @@ import (
 	"github.com/giantswarm/mcp-toolkit/telemetry/tracing"
 	urlelicitationmcpgo "github.com/giantswarm/mcp-toolkit/urlelicitation/mcpgo"
 	"github.com/spf13/cobra"
+	"go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp"
+	"go.opentelemetry.io/otel/propagation"
 
 	"github.com/giantswarm/agent-manager/internal/agents"
 	"github.com/giantswarm/agent-manager/internal/api"
@@ -745,7 +748,12 @@ func toolchainSource(raw, registryConfig string) (*agents.ToolchainSource, error
 	if err != nil {
 		return nil, err
 	}
-	return &agents.ToolchainSource{Repository: ref.Reference, Registry: oci.NewRegistry(nil).WithCredentials(creds)}, nil
+	registryHTTP := &http.Client{
+		Timeout: 60 * time.Second,
+		Transport: otelhttp.NewTransport(http.DefaultTransport,
+			otelhttp.WithPropagators(propagation.NewCompositeTextMapPropagator())),
+	}
+	return &agents.ToolchainSource{Repository: ref.Reference, Registry: oci.NewRegistry(registryHTTP).WithCredentials(creds)}, nil
 }
 
 // toolchainRegistryCredentials reads --toolchain-registry-config; none when

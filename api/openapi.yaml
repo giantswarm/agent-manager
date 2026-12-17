@@ -617,15 +617,15 @@ paths:
         schema: { type: string }
     get:
       tags: [sessions]
-      summary: Name who uses a toolchain
+      summary: Get toolchain usage
       description: |
         The agents whose default toolchains name the toolchain and the
         sessions that mount it, read as the caller in every managed namespace
         (every person's sessions where the controller grants the caller that).
         With `version` only the agents naming that version and the sessions
         holding its digest. What the caller cannot read is under `unreadable`.
-        The toolchain-manager's `deprecate_toolchain` asks it before a
-        toolchain leaves the offered list.
+        Call this before deprecating a toolchain to see which agents and
+        sessions may be affected.
       operationId: toolchainUsers
       x-mcp-tool: toolchain_users
       parameters:
