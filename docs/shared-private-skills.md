@@ -71,18 +71,29 @@ and the shared credential come last: in apply mode after the API server's dry
 run of the HelmRelease, in commit mode after the pull request's plan, its dry
 run and the file checks. Where the agent has an open pull request, the plan,
 its dry run and the file checks run on the prospective merge of its head and
-the base, computed in memory per file from their merge base (from GitHub's
-compare API): a file the base gained after the pull request branched is
+the base: the test merge commit GitHub computes for the pull request (a
+whole-repository merge with Git's semantics, read with the pull request and
+commit APIs). A file the base gained after the pull request branched is
 checked, and a file the pull request deliberately deleted stays deleted, so
-the request is refused. Where both changed a file differently, the request,
-preview or write, is refused as a conflict until the pull request is brought
-up to date with the base or closed. These checks write nothing, the pull
-request's branch included. The release written must name the configured chart
-through an OCIRepository `chartRef` (in commit mode, the one in the exact file
-committed): its URL and range and, once Flux resolved it, the version the
-values were rendered with, in both modes. A release with Helm
-`postRenderers` is refused, since they could change the rendered workload
-after validation. A refusal at any of these records and publishes nothing.
+the request is refused. Where GitHub reports a conflict anywhere in the
+repository, the request, preview or write, is refused as a conflict until the
+pull request is brought up to date with the base or closed; where GitHub has
+not computed the merge of the current commits yet, it is refused to be called
+again. These checks write nothing, the pull request's branch included. In
+commit mode a target whose Flux build can change the release after its file
+is refused: a Kustomization with `spec.patches` or `spec.components`, or a
+kustomization file of the target or its `agent-manager` directory with
+patches, transformers, replacements, components, generators or another
+namespace. The release written must name the configured chart through an
+existing OCIRepository `chartRef` (in commit mode, the one in the exact file
+committed; only a create may name one it creates): its URL and range, no
+`ref.tag` or `ref.digest` (which Flux prefers to the range) and, once Flux
+resolved it, the version the values were rendered with, in both modes. A
+release with Helm `postRenderers` or with a `spec.targetNamespace` other than
+its own is refused, whatever sources the proposal names, since they could
+change or move the rendered workload after validation. `validate_agent` runs
+the same read-only release and Git checks before it reports a proposal
+pending. A refusal at any of these records and publishes nothing.
 
 As the last step before the write of a request with a successful preflight
 (and before a pending one is refused), agent-manager stores evidence in a ConfigMap

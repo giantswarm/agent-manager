@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"sort"
 	"strings"
 	"testing"
 	"time"
@@ -57,12 +58,111 @@ func (e *evidenceStore) Put(_ context.Context, ev sourceevidence.Evidence) error
 	return nil
 }
 
-// mergeBaseForge is the fake remote answering the merge base, as GitHub's
-// compare does, from the history of the base and of every pull request's
-// head.
-type mergeBaseForge struct{ *forgetest.Remote }
+// testMergeForge is the fake remote answering an open pull request's test
+// merge as GitHub does: the merge of the head into the base from their merge
+// base, over the whole repository, readable at its own commit. A file both
+// sides changed differently conflicts unless resolve, standing in for Git's
+// line-level merge, merges it.
+type testMergeForge struct {
+	*forgetest.Remote
+	resolve func(path string, origin, head, base []byte) ([]byte, bool)
+	merges  map[string]map[string][]byte
+	asked   int
+}
 
-func (m mergeBaseForge) MergeBase(ctx context.Context, repo forge.Repository, base, head string) (string, error) {
+func (m *testMergeForge) TestMerge(ctx context.Context, repo forge.Repository, number int) (TestMerge, error) {
+	m.asked++
+	var pr forge.PullRequest
+	for _, p := range m.PullRequests() {
+		if p.Number == number {
+			pr = p.PullRequest
+		}
+	}
+	head, err := m.Head(ctx, repo, pr.Head)
+	if err != nil {
+		return TestMerge{}, err
+	}
+	base, err := m.Head(ctx, repo, pr.Base)
+	if err != nil {
+		return TestMerge{}, err
+	}
+	origin, err := m.mergeBase(repo, base, head)
+	if err != nil {
+		return TestMerge{}, err
+	}
+	read := func(rev, path string) ([]byte, bool) {
+		content, err := m.Remote.ReadFile(ctx, repo, rev, path)
+		return content, err == nil
+	}
+	paths := map[string]bool{}
+	for p := range m.Files(repo, pr.Head) {
+		paths[p] = true
+	}
+	for p := range m.Files(repo, pr.Base) {
+		paths[p] = true
+	}
+	merged := map[string][]byte{}
+	clean := true
+	for p := range paths {
+		h, hok := read(head, p)
+		b, bok := read(base, p)
+		o, ook := read(origin, p)
+		same := func(x []byte, xok bool, y []byte, yok bool) bool { return xok == yok && string(x) == string(y) }
+		switch {
+		case same(h, hok, b, bok), same(b, bok, o, ook):
+			if hok {
+				merged[p] = h
+			}
+		case same(h, hok, o, ook):
+			if bok {
+				merged[p] = b
+			}
+		default:
+			var ok bool
+			if m.resolve != nil && hok && bok && ook {
+				merged[p], ok = m.resolve(p, o, h, b)
+			}
+			clean = clean && ok
+		}
+	}
+	sha := "test-merge-" + base + "-" + head
+	if m.merges == nil {
+		m.merges = map[string]map[string][]byte{}
+	}
+	m.merges[sha] = merged
+	return TestMerge{Mergeable: &clean, SHA: sha, Parents: []string{base, head}}, nil
+}
+
+func (m *testMergeForge) ReadFile(ctx context.Context, repo forge.Repository, ref, path string) ([]byte, error) {
+	if files, ok := m.merges[ref]; ok {
+		content, ok := files[path]
+		if !ok {
+			return nil, fmt.Errorf("%w: %s", forge.ErrFileNotFound, path)
+		}
+		return content, nil
+	}
+	return m.Remote.ReadFile(ctx, repo, ref, path)
+}
+
+func (m *testMergeForge) ListFiles(ctx context.Context, repo forge.Repository, ref, dir string) ([]string, error) {
+	files, ok := m.merges[ref]
+	if !ok {
+		return m.Remote.ListFiles(ctx, repo, ref, dir)
+	}
+	prefix := strings.TrimSuffix(dir, "/") + "/"
+	var out []string
+	for p := range files {
+		if dir == "" || strings.HasPrefix(p, prefix) {
+			out = append(out, p)
+		}
+	}
+	sort.Strings(out)
+	return out, nil
+}
+
+// mergeBase is the merge base of base and head from the history of the base
+// and of every pull request's head.
+func (m *testMergeForge) mergeBase(repo forge.Repository, base, head string) (string, error) {
 	parents := map[string][]string{}
 	branches := []string{"main"}
 	for _, pr := range m.PullRequests() {
@@ -101,7 +201,8 @@ func (m mergeBaseForge) MergeBase(ctx context.Context, repo forge.Repository, ba
 func preflightFixture(t *testing.T, mode string) (*fixture, *forgetest.Remote, context.Context, *runtimeApp, *evidenceStore) {
 	t.Helper()
 	f, remote, _ := organizationFixture(t)
-	f.svc.cfg.GitHub = func(string) (GitHubRemote, error) { return mergeBaseForge{remote}, nil }
+	merges := &testMergeForge{Remote: remote}
+	f.svc.cfg.GitHub = func(string) (GitHubRemote, error) { return merges, nil }
 	sharedSourcesFixture(t, f)
 	f.svc.cfg.Compose.SharedSkillsSources = append(f.svc.cfg.Compose.SharedSkillsSources, NormalizeSkillSourceURL(privateSkillsRepo))
 	app := &runtimeApp{hidden: map[string]bool{}}
@@ -970,43 +1071,148 @@ func TestPrivateSourceOpenPullRequestBehindTheBase(t *testing.T) {
 	require.Len(t, store.records, 2)
 }
 
-// Where the open pull request and the base changed the agent's release file
-// differently, the prospective merge conflicts: every proposal, preview or
-// write, pending or configured, is refused as a conflict before anything is
+// Where the open pull request and the base changed a file differently, the
+// agent's release file or one the write never reads, GitHub's merge of the
+// pull request conflicts: every proposal, preview, validate_agent or write,
+// pending or configured, is refused as a conflict before anything is
 // written, the open pull request's branch, the base, the evidence and the
 // credential left as they were.
 func TestPrivateSourceOpenPullRequestMergeConflictWritesNothing(t *testing.T) {
+	for name, path := range map[string]string{
+		"release file":   orgContent + "/agent-manager/existing.yaml",
+		"unrelated file": "README.md",
+	} {
+		t.Run(name, func(t *testing.T) {
+			f, remote, ctx, _, store := preflightFixture(t, ModeCommit)
+			seedSharedAgent(t, f, remote, ModeCommit, BuildValues(Spec{Name: "existing", ModelConfig: "own", Toolset: []string{"preset:read-only"}}, f.svc.cfg.Compose))
+			content := string(remote.Files(orgRepo, "main")[path])
+			head := commitBranch("update", orgNS, "existing") + HeadSeparator + "earlier"
+			require.NoError(t, remote.CreateBranch(ctx, orgRepo, head, "main"))
+			require.NoError(t, remote.Commit(ctx, orgRepo, head, "earlier", map[string][]byte{path: []byte(content + "# head\n")}))
+			_, err := remote.OpenPullRequest(ctx, orgRepo, head, "main", "earlier", "")
+			require.NoError(t, err)
+			require.NoError(t, remote.Commit(ctx, orgRepo, "main", "base", map[string][]byte{path: []byte(content + "# base\n")}))
+
+			beforeHead := remote.Files(orgRepo, head)
+			beforeCommits := len(remote.Commits(orgRepo, head))
+			beforeGit := remote.Files(orgRepo, "main")
+			unchanged := func() {
+				t.Helper()
+				assert.Equal(t, beforeHead, remote.Files(orgRepo, head), "nothing is written to the open pull request")
+				assert.Len(t, remote.Commits(orgRepo, head), beforeCommits)
+				assert.Equal(t, beforeGit, remote.Files(orgRepo, "main"))
+				assert.Len(t, remote.PullRequests(), 1)
+				assert.Empty(t, store.records)
+				credentialUnchanged(t, f)
+			}
+			pending := Skills{{Name: "proposed", Git: &GitSkill{URL: proposedSource, Commit: tagHead}}}
+			list := Skills{{Name: "private", Git: &GitSkill{URL: skillsRepo, Commit: tagHead}}}
+			for _, skillList := range []Skills{pending, list} {
+				for _, preview := range []bool{true, false} {
+					_, err = f.svc.Update(ctx, Update{Location: In(orgNS), Name: "existing", Skills: &skillList, WriteOptions: WriteOptions{Mode: ModeCommit, DryRun: preview}})
+					require.ErrorIs(t, err, ErrConflict)
+					assert.NotErrorIs(t, err, ErrSourcePending)
+					assert.Contains(t, err.Error(), "without a conflict")
+					unchanged()
+				}
+				res, err := f.svc.ValidateUpdate(ctx, Update{Location: In(orgNS), Name: "existing", Skills: &skillList, WriteOptions: WriteOptions{Mode: ModeCommit}})
+				require.NoError(t, err)
+				assert.False(t, res.Valid, "validate_agent refuses as the write does")
+				require.Len(t, res.Errors, 1, "and does not report the proposal pending")
+				assert.Contains(t, res.Errors[0], "without a conflict")
+				unchanged()
+			}
+		})
+	}
+}
+
+// Where the open pull request and the base changed different lines of the
+// agent's release file, Git merges them: the checks run on GitHub's merge,
+// which carries both, so validate_agent and the preview pass. (The fake
+// remote's branch sync merges whole files only, so the write itself is not
+// exercised here.)
+func TestPrivateSourceOpenPullRequestDisjointEditsMerge(t *testing.T) {
 	f, remote, ctx, _, store := preflightFixture(t, ModeCommit)
 	seedSharedAgent(t, f, remote, ModeCommit, BuildValues(Spec{Name: "existing", ModelConfig: "own", Toolset: []string{"preset:read-only"}}, f.svc.cfg.Compose))
 	path := orgContent + "/agent-manager/existing.yaml"
 	release := string(remote.Files(orgRepo, "main")[path])
 	require.NotEmpty(t, release)
+	// Git merges a line prepended on one side and one appended on the other.
+	testMerges(t, f).resolve = func(p string, origin, head, base []byte) ([]byte, bool) {
+		if p != path {
+			return nil, false
+		}
+		return []byte("# head\n" + string(origin) + "# base\n"), true
+	}
 	head := commitBranch("update", orgNS, "existing") + HeadSeparator + "earlier"
 	require.NoError(t, remote.CreateBranch(ctx, orgRepo, head, "main"))
-	require.NoError(t, remote.Commit(ctx, orgRepo, head, "earlier", map[string][]byte{path: []byte(release + "# head\n")}))
+	require.NoError(t, remote.Commit(ctx, orgRepo, head, "earlier", map[string][]byte{path: []byte("# head\n" + release)}))
 	_, err := remote.OpenPullRequest(ctx, orgRepo, head, "main", "earlier", "")
 	require.NoError(t, err)
 	require.NoError(t, remote.Commit(ctx, orgRepo, "main", "base", map[string][]byte{path: []byte(release + "# base\n")}))
 
-	beforeHead := remote.Files(orgRepo, head)
-	beforeCommits := len(remote.Commits(orgRepo, head))
-	beforeGit := remote.Files(orgRepo, "main")
-	pending := Skills{{Name: "proposed", Git: &GitSkill{URL: proposedSource, Commit: tagHead}}}
 	list := Skills{{Name: "private", Git: &GitSkill{URL: skillsRepo, Commit: tagHead}}}
-	for _, skillList := range []Skills{pending, list} {
-		for _, preview := range []bool{true, false} {
-			_, err = f.svc.Update(ctx, Update{Location: In(orgNS), Name: "existing", Skills: &skillList, WriteOptions: WriteOptions{Mode: ModeCommit, DryRun: preview}})
-			require.ErrorIs(t, err, ErrConflict)
-			assert.NotErrorIs(t, err, ErrSourcePending)
-			assert.Contains(t, err.Error(), "without a conflict")
-			assert.Equal(t, beforeHead, remote.Files(orgRepo, head), "nothing is written to the open pull request")
-			assert.Len(t, remote.Commits(orgRepo, head), beforeCommits)
-			assert.Equal(t, beforeGit, remote.Files(orgRepo, "main"))
-			assert.Len(t, remote.PullRequests(), 1)
-			assert.Empty(t, store.records)
-			credentialUnchanged(t, f)
-		}
+	res, err := f.svc.ValidateUpdate(ctx, Update{Location: In(orgNS), Name: "existing", Skills: &list, WriteOptions: WriteOptions{Mode: ModeCommit}})
+	require.NoError(t, err)
+	assert.True(t, res.Valid, "%v", res.Errors)
+	beforeHead := remote.Files(orgRepo, head)
+	_, err = f.svc.Update(ctx, Update{Location: In(orgNS), Name: "existing", Skills: &list, WriteOptions: WriteOptions{Mode: ModeCommit, DryRun: true}})
+	require.NoError(t, err, "the preview passes on the merge")
+	assert.Empty(t, store.records)
+	assert.Equal(t, beforeHead, remote.Files(orgRepo, head))
+	assert.Positive(t, testMerges(t, f).asked, "the checks asked GitHub's merge")
+}
+
+// A Kustomize overlay in the target can change the release after its file,
+// out of the checks' sight: a commit-mode update is refused, in previews,
+// validate_agent and writes, where the base's kustomization patches the
+// release, and where the open pull request's merge would add the patch,
+// before anything is written.
+func TestPrivateSourceKustomizeOverlayIsRefused(t *testing.T) {
+	overlay := []byte("resources:\n- existing.yaml\npatches:\n- target:\n    kind: HelmRelease\n  patch: |\n    - op: add\n      path: /spec/values/extraAgentSpec/skills/-\n      value: {name: other, source: {git: {url: https://github.com/example/proposed-skills}}}\n")
+	kustomization := orgContent + "/agent-manager/kustomization.yaml"
+	for _, where := range []string{"base", "open pull request"} {
+		t.Run(where, func(t *testing.T) {
+			f, remote, ctx, _, store := preflightFixture(t, ModeCommit)
+			seedSharedAgent(t, f, remote, ModeCommit, BuildValues(Spec{Name: "existing", ModelConfig: "own", Toolset: []string{"preset:read-only"}}, f.svc.cfg.Compose))
+			if where == "base" {
+				require.NoError(t, remote.Commit(ctx, orgRepo, "main", "overlay", map[string][]byte{kustomization: overlay}))
+			} else {
+				head := commitBranch("update", orgNS, "existing") + HeadSeparator + "earlier"
+				require.NoError(t, remote.CreateBranch(ctx, orgRepo, head, "main"))
+				require.NoError(t, remote.Commit(ctx, orgRepo, head, "overlay", map[string][]byte{kustomization: overlay}))
+				_, err := remote.OpenPullRequest(ctx, orgRepo, head, "main", "earlier", "")
+				require.NoError(t, err)
+			}
+			beforeGit := remote.Files(orgRepo, "main")
+			prs := len(remote.PullRequests())
+			list := Skills{{Name: "private", Git: &GitSkill{URL: skillsRepo, Commit: tagHead}}}
+			for _, preview := range []bool{true, false} {
+				_, err := f.svc.Update(ctx, Update{Location: In(orgNS), Name: "existing", Skills: &list, WriteOptions: WriteOptions{Mode: ModeCommit, DryRun: preview}})
+				require.ErrorIs(t, err, ErrConflict)
+				assert.Contains(t, err.Error(), "sets patches")
+				assert.Equal(t, beforeGit, remote.Files(orgRepo, "main"))
+				assert.Len(t, remote.PullRequests(), prs)
+				assert.Empty(t, store.records)
+				credentialUnchanged(t, f)
+			}
+			res, err := f.svc.ValidateUpdate(ctx, Update{Location: In(orgNS), Name: "existing", Skills: &list, WriteOptions: WriteOptions{Mode: ModeCommit}})
+			require.NoError(t, err)
+			assert.False(t, res.Valid)
+			assert.Contains(t, strings.Join(res.Errors, "\n"), "sets patches")
+		})
 	}
+}
+
+// testMerges is the fake remote of a preflightFixture answering GitHub's test
+// merges.
+func testMerges(t *testing.T, f *fixture) *testMergeForge {
+	t.Helper()
+	remote, err := f.svc.cfg.GitHub("")
+	require.NoError(t, err)
+	merges, ok := remote.(*testMergeForge)
+	require.True(t, ok)
+	return merges
 }
 
 // Where the namespace has no chart source yet and the caller may not create
@@ -1044,6 +1250,19 @@ func TestPrivateSourceMismatchedChartSourceWritesNothing(t *testing.T) {
 	mismatches["resolved version"] = func(o *unstructured.Unstructured) {
 		require.NoError(t, unstructured.SetNestedField(o.Object, "2.0.0@sha256:"+strings.Repeat("a", 64), "status", "artifact", "revision"))
 	}
+	// Flux prefers a digest or a tag to the range: an override selects a
+	// chart the validation never rendered, with no status yet or with the
+	// validated version still resolved before Flux fetched the other one.
+	mismatches["digest override"] = func(o *unstructured.Unstructured) {
+		require.NoError(t, unstructured.SetNestedField(o.Object, "sha256:"+strings.Repeat("b", 64), "spec", "ref", "digest"))
+	}
+	mismatches["digest override with a stale status"] = func(o *unstructured.Unstructured) {
+		require.NoError(t, unstructured.SetNestedField(o.Object, "sha256:"+strings.Repeat("b", 64), "spec", "ref", "digest"))
+		require.NoError(t, unstructured.SetNestedField(o.Object, chart.EmbeddedSchemaVersion+"@sha256:"+strings.Repeat("a", 64), "status", "artifact", "revision"))
+	}
+	mismatches["tag override"] = func(o *unstructured.Unstructured) {
+		require.NoError(t, unstructured.SetNestedField(o.Object, "0.0.1", "spec", "ref", "tag"))
+	}
 	setSource := func(t *testing.T, f *fixture, change func(*unstructured.Unstructured)) {
 		t.Helper()
 		source, err := f.dyn.Resource(ociGVR).Namespace(orgNS).Get(context.Background(), "agent", metav1.GetOptions{})
@@ -1070,6 +1289,10 @@ func TestPrivateSourceMismatchedChartSourceWritesNothing(t *testing.T) {
 				assert.Equal(t, beforeGit, remote.Files(orgRepo, "main"))
 				assert.Empty(t, store.records)
 				credentialUnchanged(t, f)
+				res, err := f.svc.ValidateCreate(ctx, createSpec(mode, private))
+				require.NoError(t, err)
+				assert.False(t, res.Valid, "validate_agent refuses as the write does")
+				assert.Contains(t, strings.Join(res.Errors, "\n"), "chart source")
 
 				public := createSpec(mode, Skills{{Name: "public", Git: &GitSkill{URL: publicSource, Commit: tagHead}}})
 				_, err = f.svc.Create(ctx, public)
@@ -1147,8 +1370,9 @@ func TestPrivateSourceCommitChecksTheWrittenChartSource(t *testing.T) {
 
 // A live release with Helm post-renderers can rewrite the rendered Agent (a
 // source pin among it) after the chart, past the dry run and the evidence:
-// an apply-mode update with a private source is refused with nothing
-// written; one with public sources only keeps today's behaviour.
+// an apply-mode update is refused with nothing written, one with public
+// sources only too (a post-renderer could add a private source past the
+// scan), and validate_agent reports the refusal the write would give.
 func TestPrivateSourcePostRenderersAreRefused(t *testing.T) {
 	f, remote, ctx, _, store := preflightFixture(t, ModeApply)
 	values := BuildValues(Spec{Name: "existing", ModelConfig: "own", Toolset: []string{"preset:read-only"}}, f.svc.cfg.Compose)
@@ -1164,21 +1388,92 @@ func TestPrivateSourcePostRenderersAreRefused(t *testing.T) {
 	f.dyn.ClearActions()
 
 	private := Skills{{Name: "private", Git: &GitSkill{URL: skillsRepo, Commit: tagHead}}}
+	pending := Skills{{Name: "proposed", Git: &GitSkill{URL: proposedSource, Commit: tagHead}}}
+	public := Skills{{Name: "public", Git: &GitSkill{URL: publicSource, Commit: tagHead}}}
+	for _, list := range []Skills{private, pending, public} {
+		for _, preview := range []bool{true, false} {
+			_, err = f.svc.Update(ctx, Update{Location: In(orgNS), Name: "existing", Skills: &list, WriteOptions: WriteOptions{Mode: ModeApply, DryRun: preview}})
+			require.ErrorIs(t, err, ErrConflict)
+			assert.NotErrorIs(t, err, ErrSourcePending)
+			assert.Contains(t, err.Error(), "post-renderers")
+			noPersistentWrites(t, f.dyn.Actions())
+			after, err := f.dyn.Resource(hrGVR).Namespace(orgNS).Get(ctx, "existing", metav1.GetOptions{})
+			require.NoError(t, err)
+			assert.Equal(t, before.GetResourceVersion(), after.GetResourceVersion(), "the release is unchanged")
+			assert.Empty(t, store.records)
+			credentialUnchanged(t, f)
+		}
+		res, err := f.svc.ValidateUpdate(ctx, Update{Location: In(orgNS), Name: "existing", Skills: &list, WriteOptions: WriteOptions{Mode: ModeApply}})
+		require.NoError(t, err)
+		assert.False(t, res.Valid, "validate_agent refuses as the write does")
+		require.Len(t, res.Errors, 1)
+		assert.Contains(t, res.Errors[0], "post-renderers", "and does not report the proposal pending")
+		noPersistentWrites(t, f.dyn.Actions())
+		assert.Empty(t, store.records)
+	}
+}
+
+// A live release installing into another namespace than its own would put
+// the Agent where the checks, the dry run and the evidence do not describe:
+// an apply-mode update is refused with nothing written, in previews,
+// validate_agent and writes.
+func TestPrivateSourceTargetNamespaceIsRefused(t *testing.T) {
+	f, remote, ctx, _, store := preflightFixture(t, ModeApply)
+	seedSharedAgent(t, f, remote, ModeApply, BuildValues(Spec{Name: "existing", ModelConfig: "own", Toolset: []string{"preset:read-only"}}, f.svc.cfg.Compose))
+	live, err := f.dyn.Resource(hrGVR).Namespace(orgNS).Get(ctx, "existing", metav1.GetOptions{})
+	require.NoError(t, err)
+	require.NoError(t, unstructured.SetNestedField(live.Object, "elsewhere", "spec", "targetNamespace"))
+	before, err := f.dyn.Resource(hrGVR).Namespace(orgNS).Update(ctx, live, metav1.UpdateOptions{})
+	require.NoError(t, err)
+	f.dyn.ClearActions()
+
+	private := Skills{{Name: "private", Git: &GitSkill{URL: skillsRepo, Commit: tagHead}}}
 	for _, preview := range []bool{true, false} {
 		_, err = f.svc.Update(ctx, Update{Location: In(orgNS), Name: "existing", Skills: &private, WriteOptions: WriteOptions{Mode: ModeApply, DryRun: preview}})
 		require.ErrorIs(t, err, ErrConflict)
-		assert.Contains(t, err.Error(), "post-renderers")
+		assert.Contains(t, err.Error(), "installs into namespace elsewhere")
 		noPersistentWrites(t, f.dyn.Actions())
 		after, err := f.dyn.Resource(hrGVR).Namespace(orgNS).Get(ctx, "existing", metav1.GetOptions{})
 		require.NoError(t, err)
-		assert.Equal(t, before.GetResourceVersion(), after.GetResourceVersion(), "the release is unchanged")
+		assert.Equal(t, before.GetResourceVersion(), after.GetResourceVersion())
 		assert.Empty(t, store.records)
 		credentialUnchanged(t, f)
 	}
+	res, err := f.svc.ValidateUpdate(ctx, Update{Location: In(orgNS), Name: "existing", Skills: &private, WriteOptions: WriteOptions{Mode: ModeApply}})
+	require.NoError(t, err)
+	assert.False(t, res.Valid)
+	assert.Contains(t, strings.Join(res.Errors, "\n"), "installs into namespace elsewhere")
+	assert.Empty(t, store.records)
+}
 
-	public := Skills{{Name: "public", Git: &GitSkill{URL: publicSource, Commit: tagHead}}}
-	_, err = f.svc.Update(ctx, Update{Location: In(orgNS), Name: "existing", Skills: &public, WriteOptions: WriteOptions{Mode: ModeApply}})
-	require.NoError(t, err, "a public source is not bound to the rendering")
+// An update writes only the HelmRelease: where the chart source its chartRef
+// names is gone, Flux could not install it, so the update is refused in both
+// modes before evidence, Git or the credential change.
+func TestPrivateSourceUpdateNeedsItsChartSource(t *testing.T) {
+	for _, mode := range []string{ModeApply, ModeCommit} {
+		t.Run(mode, func(t *testing.T) {
+			f, remote, ctx, _, store := preflightFixture(t, mode)
+			seedSharedAgent(t, f, remote, mode, BuildValues(Spec{Name: "existing", ModelConfig: "own", Toolset: []string{"preset:read-only"}}, f.svc.cfg.Compose))
+			require.NoError(t, f.dyn.Resource(ociGVR).Namespace(orgNS).Delete(ctx, "agent", metav1.DeleteOptions{}))
+			beforeGit := remote.Files(orgRepo, "main")
+			live, err := f.dyn.Resource(hrGVR).Namespace(orgNS).Get(ctx, "existing", metav1.GetOptions{})
+			require.NoError(t, err)
+
+			private := Skills{{Name: "private", Git: &GitSkill{URL: skillsRepo, Commit: tagHead}}}
+			for _, preview := range []bool{true, false} {
+				_, err = f.svc.Update(ctx, Update{Location: In(orgNS), Name: "existing", Skills: &private, WriteOptions: WriteOptions{Mode: mode, DryRun: preview}})
+				require.ErrorIs(t, err, ErrConflict)
+				assert.Contains(t, err.Error(), "does not exist")
+				after, err := f.dyn.Resource(hrGVR).Namespace(orgNS).Get(ctx, "existing", metav1.GetOptions{})
+				require.NoError(t, err)
+				assert.Equal(t, live.GetResourceVersion(), after.GetResourceVersion())
+				assert.Empty(t, remote.PullRequests())
+				assert.Equal(t, beforeGit, remote.Files(orgRepo, "main"))
+				assert.Empty(t, store.records)
+				credentialUnchanged(t, f)
+			}
+		})
+	}
 }
 
 // An update reviews update access on the release that owns the Agent, not

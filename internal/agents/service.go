@@ -1376,10 +1376,31 @@ func (s *Service) ValidateCreateWithApproval(ctx context.Context, spec Spec, app
 	res.Errors = append(res.Errors, check.violations...)
 	res.Notes = append(res.Notes, check.notes...)
 	res.SchemaVersion, res.SchemaSource = check.schema.Version, check.schema.Source
-	if err := st.sources.pendingError(false); err != nil {
-		res.addError(err)
-	}
 	res.Manifests = st.manifests(spec.Name, values)
+	releaseRefused := false
+	if st.sources != nil && len(res.Errors) == 0 {
+		// The release written must name the validated chart, as the write
+		// checks before it reports a proposal pending.
+		err := func() error {
+			release, err := manifestObject(res.Manifests.HelmRelease)
+			if err != nil {
+				return err
+			}
+			return s.requireValidatedRelease(ctx, st, release, true)
+		}()
+		if err != nil {
+			if !isDomainError(err) && !errorsIs(err, ErrForbidden) {
+				return nil, err
+			}
+			res.addError(err)
+			releaseRefused = true
+		}
+	}
+	if !releaseRefused {
+		if err := st.sources.pendingError(false); err != nil {
+			res.addError(err)
+		}
+	}
 	if approval != nil && len(res.Errors) == 0 {
 		err := s.validateApprovalForProposedAgent(ctx, st, spec, *approval, values, mode)
 		if err != nil {
@@ -1604,11 +1625,16 @@ func (s *Service) validateUpdate(ctx context.Context, upd Update, approval *Appr
 	}
 	res := &ValidateResult{Mode: "update"}
 	live, _, _ := unstructured.NestedMap(hr.Object, "spec", "values")
+	var (
+		gitCommit  *agentCommit
+		gitRelease string
+	)
 	if upd.Mode == ModeCommit && st.compose.SharedSkillsHere && st.compose.SharedSkillsSecretName != "" {
 		// The private source preflight checks what the commit would write:
 		// the values of the release's file in Git, which may hold sources
 		// Flux has not applied yet.
-		_, _, inGit, err := s.releaseInGit(ctx, st, hr, upd.WriteOptions)
+		c, file, inGit, err := s.releaseInGit(ctx, st, hr, upd.WriteOptions)
+		gitCommit, gitRelease = c, file
 		if err != nil {
 			return nil, fmt.Errorf("the release's values in Git, which the private source checks need in mode commit, could not be read: %w", err)
 		}
@@ -1673,10 +1699,24 @@ func (s *Service) validateUpdate(ctx context.Context, upd Update, approval *Appr
 	res.Errors = append(res.Errors, check.violations...)
 	res.Notes = append(res.Notes, check.notes...)
 	res.SchemaVersion, res.SchemaSource = check.schema.Version, check.schema.Source
-	if err := st.sources.pendingError(false); err != nil {
-		res.addError(err)
-	}
 	res.Manifests = st.manifests(upd.Name, values)
+	releaseRefused := false
+	if st.sources != nil && len(res.Errors) == 0 {
+		// The release and Git checks of the write, read-only, before a
+		// proposal is reported pending.
+		if err := s.previewReleaseChecks(ctx, st, upd, hr, values, gitCommit, gitRelease, res); err != nil {
+			if !isDomainError(err) && !errorsIs(err, ErrForbidden) {
+				return nil, err
+			}
+			res.addError(err)
+			releaseRefused = true
+		}
+	}
+	if !releaseRefused {
+		if err := st.sources.pendingError(false); err != nil {
+			res.addError(err)
+		}
+	}
 	res.Valid = len(res.Errors) == 0
 	if res.Valid {
 		save := grantSaveForUpdate(st, upd, hr, values, upd.Mode == ModeCommit)
@@ -1686,6 +1726,36 @@ func (s *Service) validateUpdate(ctx context.Context, upd Update, approval *Appr
 		}
 	}
 	return res, nil
+}
+
+// previewReleaseChecks runs, for validate_agent, the read-only release and
+// Git checks update_agent runs before its evidence: the release written must
+// be the validated chart without post-renderers (requireValidatedRelease),
+// and in mode commit the pull request's plan, its dry run and the file checks
+// on the prospective merge of its open one (precheck); in mode apply the API
+// server's dry run of the release. c and file are the release's commit and
+// file where already read.
+func (s *Service) previewReleaseChecks(ctx context.Context, st *site, upd Update, hr *unstructured.Unstructured, values map[string]any, c *agentCommit, file string, res *ValidateResult) error {
+	written := hr
+	if upd.Mode == ModeCommit {
+		var err error
+		if written, err = manifestObject(res.Manifests.HelmRelease); err != nil {
+			return err
+		}
+	}
+	if err := s.requireValidatedRelease(ctx, st, written, false); err != nil {
+		return err
+	}
+	if upd.Mode != ModeCommit {
+		return s.dryRunReleaseUpdate(ctx, st, hr, values)
+	}
+	if c == nil {
+		var err error
+		if c, file, _, err = s.releaseInGit(ctx, st, hr, upd.WriteOptions); err != nil {
+			return err
+		}
+	}
+	return c.precheck(ctx, st, map[string][]byte{file: []byte(res.Manifests.HelmRelease)}, nil, commitBranch("update", st.ns(), upd.Name))
 }
 
 func (r *ValidateResult) addError(err error) {
@@ -1829,7 +1899,7 @@ func (s *Service) Create(ctx context.Context, spec Spec) (*CreateResult, error) 
 		// and an existing one must be the chart the values were validated
 		// against.
 		ociRepo := BuildOCIRepository(st.fluxNS, st.compose)
-		if err := s.requireValidatedChartSource(ctx, st, st.fluxNS, ociRepo.GetName()); err != nil {
+		if err := s.requireValidatedChartSource(ctx, st, st.fluxNS, ociRepo.GetName(), true); err != nil {
 			return nil, err
 		}
 		ociClient := st.flux.Resource(s.ociRepositoryGVR()).Namespace(st.fluxNS)
@@ -1958,7 +2028,7 @@ func (s *Service) createCommit(ctx context.Context, st *site, spec Spec, values 
 		if err != nil {
 			return nil, err
 		}
-		if err := s.requireValidatedRelease(ctx, st, release); err != nil {
+		if err := s.requireValidatedRelease(ctx, st, release, !loc.liveChartSource); err != nil {
 			return nil, err
 		}
 		// Plan and dry-run the pull request, and check the head of its open
@@ -2409,7 +2479,7 @@ func (s *Service) update(ctx context.Context, st *site, upd Update) (*UpdateResu
 				return nil, err
 			}
 		}
-		if err := s.requireValidatedRelease(ctx, st, written); err != nil {
+		if err := s.requireValidatedRelease(ctx, st, written, false); err != nil {
 			return nil, err
 		}
 		if upd.Mode == ModeCommit {

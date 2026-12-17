@@ -132,6 +132,10 @@ type commitLocation struct {
 	// where it found the target (targetLocation). A write that adds or
 	// rewrites an agent's file here is refused (substitution).
 	substitutesFrom bool
+	// transforms: the Kustomization of the target, where the caller read it
+	// (withKustomization), sets spec.patches or spec.components, which can
+	// change an agent's release after its file (untransformedRelease).
+	transforms bool
 }
 
 func (l commitLocation) directory() layout.Directory {
@@ -789,6 +793,51 @@ func (c *agentCommit) contentKustomized(ctx context.Context) error {
 	}
 	if !listed {
 		return ContentNotKustomized(c.loc.Location)
+	}
+	return nil
+}
+
+// kustomizeTransforms are the kustomization fields with which Kustomize
+// changes the objects it builds beyond their names and labels: a patch, a
+// transformer or a component can rewrite an agent's release, its values and
+// skill sources among them, after the file the checks read.
+var kustomizeTransforms = []string{"patches", "patchesStrategicMerge", "patchesJson6902", "transformers", "replacements", "components", "helmCharts", "generators", "vars"}
+
+// untransformedRelease refuses, for a write with private sources, a target
+// whose Flux build may change the release after its file: a Kustomization
+// with patches or components (transforms), and a kustomization file of the
+// target or of agent-manager's directory in it with any of
+// kustomizeTransforms, or a namespace other than ns. The private source checks
+// and the evidence describe the release's file as written; Flux would apply
+// another. It reads c's branch, or the commit c reads (a recheck).
+func (c *agentCommit) untransformedRelease(ctx context.Context, ns string) error {
+	refuse := func(where, what string) error {
+		return conflictf("%s %s, with which Flux's build can change the agent's release after its file: private skill sources are validated against the release's file only, so nothing was written; move the agent to a target without it and call again", where, what)
+	}
+	if c.loc.transforms {
+		return refuse("the Kustomization "+c.loc.kustomization, "sets spec.patches or spec.components")
+	}
+	for _, dir := range []string{c.loc.Directory, c.loc.directory().Path()} {
+		loc := c.loc.Location
+		loc.Directory = dir
+		found, err := ReadKustomizations(ctx, c.remote, loc)
+		if err != nil {
+			return commitError(c.gh, err)
+		}
+		for _, k := range found {
+			var doc map[string]any
+			if err := yaml.Unmarshal(k.Content, &doc); err != nil {
+				return refuse("the kustomization file "+k.Path, "cannot be read")
+			}
+			for _, field := range kustomizeTransforms {
+				if v, ok := doc[field]; ok && v != nil {
+					return refuse("the kustomization file "+k.Path, "sets "+field)
+				}
+			}
+			if set, _ := doc["namespace"].(string); set != "" && set != ns {
+				return refuse("the kustomization file "+k.Path, "sets namespace "+set)
+			}
+		}
 	}
 	return nil
 }
@@ -1503,16 +1552,22 @@ func (c *agentCommit) land(ctx context.Context, planners []*planner, object, tit
 // It writes nothing, the open pull request's branch included. Where the
 // object has an open pull request, the write goes on its head with the base
 // merged in (commitOn's CreateBranch). The checks run on that prospective
-// merge, read without writing (mergedTree, with the merge base the remote
-// answers as a MergeBaseReader): a file the base gained after the pull
-// request branched is there, one the pull request removed is not, and a
-// file both changed differently since is refused as a conflict before the
-// merge could fail after the evidence. The write's plan there is dry-run
-// too. A remote that cannot answer the merge base checks the head and the
-// base as they are: where the head refuses but the base passes, which the
-// merge decides cannot be told, so the write is refused as a conflict until
-// the pull request is brought up to date with the base or closed.
+// merge, read without writing: the merge commit GitHub computes for the open
+// pull request (testMerge, through a TestMergeReader), whole-repository with
+// Git's semantics. A file the base gained after the pull request branched is
+// there, one the pull request removed is not, and a conflict anywhere is
+// refused before the merge could fail after the evidence. The write's plan
+// there is dry-run too. A remote that cannot answer the merge checks the head
+// and the base as they are: where the head refuses but the base passes,
+// which the merge decides cannot be told, so the write is refused as a
+// conflict until the pull request is brought up to date with the base or
+// closed.
 func (c *agentCommit) precheck(ctx context.Context, st *site, write map[string][]byte, removed map[string]*unstructured.Unstructured, object string) error {
+	ns := st.ns()
+	if err := c.untransformedRelease(ctx, ns); err != nil {
+		return err
+	}
+	c.recheck(func(ctx context.Context, b branchRead) error { return b.untransformedRelease(ctx, ns) })
 	if _, err := c.open(ctx, st, write, removed, object, "", "", true); err != nil {
 		return err
 	}
@@ -1527,7 +1582,7 @@ func (c *agentCommit) precheck(ctx context.Context, st *site, write map[string][
 	behind := func() string {
 		return fmt.Sprintf("bring the pull request %s up to date with %s, or close it, and call again", pr.URL, c.loc.Branch)
 	}
-	if mb, ok := c.remote.(MergeBaseReader); ok {
+	if reader, ok := c.remote.(TestMergeReader); ok {
 		head, err := c.remote.Head(ctx, repo, pr.Head)
 		if err != nil {
 			return commitError(c.gh, err)
@@ -1536,17 +1591,11 @@ func (c *agentCommit) precheck(ctx context.Context, st *site, write map[string][
 		if err != nil {
 			return commitError(c.gh, err)
 		}
-		origin, err := mb.MergeBase(ctx, repo, base, head)
+		merged, err := c.testMerge(ctx, reader, pr, head, base)
 		if err != nil {
-			return commitError(c.gh, err)
+			return err
 		}
-		merged := *c
-		merged.remote = newMergedTree(c.remote, origin, head, base)
-		err = merged.recheckSHA(ctx, st, write, removed, mergedRev, pr.Head, true, true)
-		if errors.Is(err, errMergeConflict) {
-			return fmt.Errorf("%w: the open pull request %s of this agent and %s cannot be merged without a conflict (%v); nothing was written: %s", ErrConflict, pr.URL, c.loc.Branch, err, behind())
-		}
-		return err
+		return c.recheckSHA(ctx, st, write, removed, merged, pr.Head, true, true)
 	}
 	if len(c.rechecks) == 0 {
 		return nil

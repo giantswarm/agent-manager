@@ -367,6 +367,9 @@ func (s *Service) withKustomization(ctx context.Context, st *site, loc commitLoc
 		return loc, targetError(fmt.Errorf("get Kustomization %s: %w", loc.kustomization, err), anyTarget)
 	}
 	loc.targetNamespace, _, _ = unstructured.NestedString(ks.Object, "spec", "targetNamespace")
+	patches, _, _ := unstructured.NestedSlice(ks.Object, "spec", "patches")
+	components, _, _ := unstructured.NestedSlice(ks.Object, "spec", "components")
+	loc.transforms = len(patches) > 0 || len(components) > 0
 	entries, _, _ := unstructured.NestedSlice(ks.Object, "status", "inventory", "entries")
 	for _, e := range entries {
 		entry, _ := e.(map[string]any)

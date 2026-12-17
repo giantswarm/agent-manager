@@ -925,7 +925,7 @@ func gitHubRemote(enabled bool, apiURL string) agents.RemoteFor {
 		if err != nil {
 			return nil, err
 		}
-		return withMergeBase(remote, apiURL, token), nil
+		return withTestMerge(remote, apiURL, token), nil
 	}
 }
 

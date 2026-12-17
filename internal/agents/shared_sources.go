@@ -399,22 +399,26 @@ func (s *Service) requireOrganizationWrite(ctx context.Context, st *site, operat
 // requireValidatedChartSource refuses, for a proposal with private sources,
 // a live chart source the validation did not render: the OCIRepository
 // ns/name, where it exists, must have the configured chart's URL and range,
-// which checkValues rendered and the evidence vouches for. Flux would install
-// another chart's version with the values otherwise. A missing one is
-// created from the configured chart.
-func (s *Service) requireValidatedChartSource(ctx context.Context, st *site, ns, name string) error {
+// which checkValues rendered and the evidence vouches for, and no tag or
+// digest, which Flux prefers to the range. Flux would install another
+// chart's version with the values otherwise. A missing one is accepted only
+// where the same request creates it from the configured chart (creates).
+func (s *Service) requireValidatedChartSource(ctx context.Context, st *site, ns, name string, creates bool) error {
 	if !st.sources.needsAdmission() {
 		return nil
 	}
 	existing, err := st.flux.Resource(s.ociRepositoryGVR()).Namespace(ns).Get(ctx, name, metav1.GetOptions{})
 	if apierrors.IsNotFound(err) {
-		return nil
+		if creates {
+			return nil
+		}
+		return conflictf("the chart source OCIRepository %s/%s the release names does not exist: private skill sources are validated against the configured chart only, so nothing was written; restore the chart source and call again", ns, name)
 	}
 	if err != nil {
 		return wrapKube(err, fmt.Sprintf("get OCIRepository %s/%s", ns, name))
 	}
 	want := BuildOCIRepository(ns, st.compose)
-	for _, field := range [][]string{{"spec", "url"}, {"spec", "ref", "semver"}, {"spec", "ref", "semverFilter"}} {
+	for _, field := range [][]string{{"spec", "url"}, {"spec", "ref", "semver"}, {"spec", "ref", "semverFilter"}, {"spec", "ref", "tag"}, {"spec", "ref", "digest"}} {
 		got, _, _ := unstructured.NestedString(existing.Object, field...)
 		expected, _, _ := unstructured.NestedString(want.Object, field...)
 		if got != expected {
@@ -445,19 +449,29 @@ func artifactVersion(source *unstructured.Unstructured) string {
 // rendered: one whose chartRef names no OCIRepository or one that is not
 // the validated chart (requireValidatedChartSource), and one with Helm
 // post-renderers, which change the rendered objects (a source pin among
-// them) after the chart, past the dry run and the evidence.
-func (s *Service) requireValidatedRelease(ctx context.Context, st *site, hr *unstructured.Unstructured) error {
-	if !st.sources.needsAdmission() {
+// them) after the chart, past the dry run and the evidence, or a target
+// namespace other than the release's, where the Agent the checks and the
+// evidence describe is not. The last two are refused whatever sources the
+// values name, since a post-renderer could add a private one past the scan.
+// creates is set where the request creates a missing chart source.
+func (s *Service) requireValidatedRelease(ctx context.Context, st *site, hr *unstructured.Unstructured, creates bool) error {
+	if st.sources == nil {
 		return nil
 	}
 	if renderers, _, _ := unstructured.NestedSlice(hr.Object, "spec", "postRenderers"); len(renderers) > 0 {
-		return conflictf("HelmRelease %s/%s has post-renderers, which change the objects the chart renders after the checks: private skill sources are validated against the chart's own output only, so nothing was written; remove the post-renderers and call again", hr.GetNamespace(), hr.GetName())
+		return conflictf("HelmRelease %s/%s has post-renderers, which change the objects the chart renders after the checks: skill sources are validated against the chart's own output only, so nothing was written; remove the post-renderers and call again", hr.GetNamespace(), hr.GetName())
+	}
+	if target, _, _ := unstructured.NestedString(hr.Object, "spec", "targetNamespace"); target != "" && target != hr.GetNamespace() {
+		return conflictf("HelmRelease %s/%s installs into namespace %s: skill sources are validated and recorded for the release's own namespace only, so nothing was written; remove spec.targetNamespace and call again", hr.GetNamespace(), hr.GetName(), target)
+	}
+	if !st.sources.needsAdmission() {
+		return nil
 	}
 	sourceNS, source, ok := releaseChartSource(hr)
 	if !ok {
 		return conflictf("HelmRelease %s/%s names no OCIRepository chart source: private skill sources are validated against the configured chart only, so nothing was written", hr.GetNamespace(), hr.GetName())
 	}
-	return s.requireValidatedChartSource(ctx, st, sourceNS, source)
+	return s.requireValidatedChartSource(ctx, st, sourceNS, source, creates)
 }
 
 // manifestObject is the object of a one-document manifest.
