@@ -415,11 +415,9 @@ func (s *Service) offeredToolchains(ctx context.Context, token, what string, ref
 	return out, nil
 }
 
-// offeredRepository is the repository version listed of toolchain name is
-// read from (what prefixes every refusal): that of the image the one source publishing it lists, the main
-// source's when the list names no image. A version two sources publish is
-// the main source's when it is one of them, else refused: which image would
-// start is not the caller's to guess.
+// offeredRepository selects the catalog image's repository. If more than one
+// source publishes the version, only the configured primary repository can
+// disambiguate it.
 func (s *Service) offeredRepository(what, name, listed string, images []string) (*oci.Reference, error) {
 	repos := make([]oci.Reference, 0, len(images))
 	for _, image := range images {
@@ -431,7 +429,7 @@ func (s *Service) offeredRepository(what, name, listed string, images []string) 
 	}
 	switch {
 	case len(repos) == 0:
-		return nil, nil
+		return nil, fmt.Errorf("%s: toolchain %s %s: the toolchain-manager listed no image", what, name, listed)
 	case len(repos) == 1:
 		return &repos[0], nil
 	}
