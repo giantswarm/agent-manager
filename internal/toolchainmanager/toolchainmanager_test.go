@@ -94,7 +94,7 @@ func TestOfferedAsTheCaller(t *testing.T) {
 		"v0.2.0":  {"gsoci.azurecr.io/giantswarm/agent-toolchains/go:0.2.0"},
 	}, offer.Images, "each offered version's images, a version two sources publish with both; an unlisted version none")
 	require.Len(t, f.args, 1)
-	assert.Empty(t, f.args[0])
+	assert.Equal(t, map[string]any{"names": []any{"go", "gopls"}}, f.args[0])
 	for _, b := range f.bearers {
 		assert.Equal(t, "Bearer id-token", b)
 	}

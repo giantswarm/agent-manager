@@ -37,7 +37,10 @@ func (f *fakeCatalog) Offered(_ context.Context, bearer string, names ...string)
 
 func TestStartSessionStartsOnlyWhatTheListCarries(t *testing.T) {
 	svc, ctrl, reg := newToolchainFixture(t, "")
-	catalog := &fakeCatalog{offers: map[string][]string{"go": {"v0.2.0", "v0.1.0"}}}
+	catalog := &fakeCatalog{
+		offers: map[string][]string{"go": {"v0.2.0", "v0.1.0"}},
+		images: map[string]map[string][]string{"go": {"v0.2.0": {toolchainRepo + "/go:0.2.0"}, "v0.1.0": {toolchainRepo + "/go:0.1.0"}}},
+	}
 	svc.cfg.ToolchainCatalog = catalog
 	ctx := asPerson(t.Context(), "admin@lab.local")
 
@@ -59,7 +62,10 @@ func TestStartSessionStartsOnlyWhatTheListCarries(t *testing.T) {
 func TestADeprecatedVersionStartsNothing(t *testing.T) {
 	svc, ctrl, reg := newToolchainFixture(t, "go@0.2.0")
 	// 0.2.0 is deprecated: the list carries 0.1.0 alone.
-	catalog := &fakeCatalog{offers: map[string][]string{"go": {"v0.1.0"}, "github": nil}}
+	catalog := &fakeCatalog{
+		offers: map[string][]string{"go": {"v0.1.0"}, "github": nil},
+		images: map[string]map[string][]string{"go": {"v0.1.0": {toolchainRepo + "/go:0.1.0"}}},
+	}
 	svc.cfg.ToolchainCatalog = catalog
 	ctx := asPerson(t.Context(), "admin@lab.local")
 
@@ -118,6 +124,17 @@ func TestTheListsAnswersReachTheCaller(t *testing.T) {
 			assert.Empty(t, createRequests(ctrl))
 		})
 	}
+}
+
+func TestOfferedVersionWithoutImageDoesNotStartSession(t *testing.T) {
+	svc, ctrl, registry := newToolchainFixture(t, "")
+	svc.cfg.ToolchainCatalog = &fakeCatalog{offers: map[string][]string{"go": {"v0.2.0"}}}
+	ctx := asPerson(t.Context(), "admin@lab.local")
+
+	_, err := svc.StartSession(ctx, StartSession{Name: "sre", Toolchains: []string{"go"}})
+	require.ErrorContains(t, err, "listed no image")
+	assert.Empty(t, registry.reads)
+	assert.Empty(t, createRequests(ctrl))
 }
 
 func TestToolchainUsersNamesTheAgentsAndTheSessions(t *testing.T) {

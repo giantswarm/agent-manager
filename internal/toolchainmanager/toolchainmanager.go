@@ -75,6 +75,8 @@ func (c *Client) Offered(ctx context.Context, bearer string, names ...string) (m
 	arguments := map[string]any{}
 	if len(names) == 1 {
 		arguments["name"] = names[0]
+	} else if len(names) > 1 {
+		arguments["names"] = names
 	}
 	tool := c.muster.Tool(toolListToolchains)
 	res, err := c.muster.Call(ctx, bearer, tool, arguments)
@@ -82,9 +84,12 @@ func (c *Client) Offered(ctx context.Context, bearer string, names ...string) (m
 		return nil, err
 	}
 	var out struct {
-		Status     string   `json:"status"`
-		Apps       []string `json:"apps"`
-		Message    string   `json:"message"`
+		Status      string   `json:"status"`
+		Apps        []string `json:"apps"`
+		Message     string   `json:"message"`
+		Unreachable []struct {
+			Inaccessible bool `json:"inaccessible"`
+		} `json:"unreachable"`
 		Toolchains []struct {
 			Name      string   `json:"name"`
 			Versions  []string `json:"versions"`
@@ -103,6 +108,11 @@ func (c *Client) Offered(ctx context.Context, bearer string, names ...string) (m
 	}
 	if out.Status != "" {
 		return nil, fmt.Errorf("%s: %w: status %q: %s", tool, mustermcp.ErrMalformed, out.Status, out.Message)
+	}
+	for _, source := range out.Unreachable {
+		if !source.Inaccessible {
+			return nil, fmt.Errorf("%s: one or more eligible toolchain sources could not be read", tool)
+		}
 	}
 	offers := make(map[string]Offer, len(names))
 	for _, t := range out.Toolchains {
