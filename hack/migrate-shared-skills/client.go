@@ -44,6 +44,9 @@ type updateBody struct {
 	// OnlySharedReferences writes nothing unless the save adds a shared
 	// credential reference the values it starts from lack.
 	OnlySharedReferences bool `json:"onlySharedReferences,omitempty"`
+	// FileRevision, in a dry run of mode commit, reads the release's file at
+	// that commit (the revision Flux attempted) instead of the base's head.
+	FileRevision string `json:"fileRevision,omitempty"`
 }
 
 // apiError is agent-manager's error answer: a stable code and a message.

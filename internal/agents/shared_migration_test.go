@@ -79,9 +79,16 @@ func TestSharedMigrationUpdateAddsOnlyTheReference(t *testing.T) {
 				KeepCredentials: true, KeepGrants: true, OnlySharedReferences: true, WriteOptions: WriteOptions{Mode: mode}})
 			require.NoError(t, err)
 			want := migratedValues(values)
+			if mode == ModeCommit {
+				// The pull request moves the curated entries into the
+				// override, so it changes their lines: a person's repin of
+				// one merged during the review conflicts in git instead of
+				// being shadowed by the override's older pin.
+				delete(want, skillsValuesKey)
+			}
 			assert.Equal(t, want, res.After, "only the reference is added; pins and settings stay")
 			for _, path := range res.Changed {
-				assert.Regexp(t, `^extraAgentSpec\.`, path)
+				assert.Regexp(t, `^(extraAgentSpec\.|skills$)`, path)
 			}
 
 			live, err = f.dyn.Resource(hrGVR).Namespace(orgNS).Get(ctx, "existing", metav1.GetOptions{})
@@ -94,6 +101,12 @@ func TestSharedMigrationUpdateAddsOnlyTheReference(t *testing.T) {
 			assert.Equal(t, values, mustValues(live), "mode commit writes nothing live: Flux applies the merge")
 			require.Len(t, remote.PullRequests(), 1)
 			pr := remote.PullRequests()[0]
+			file := orgContent + "/agent-manager/existing.yaml"
+			written := map[string]any{}
+			require.NoError(t, yaml.Unmarshal(remote.Files(orgRepo, pr.Head)[file], &written))
+			writtenValues, _, _ := unstructured.NestedMap(written, "spec", "values")
+			assert.NotContains(t, writtenValues, skillsValuesKey, "the curated lines the override copies are rewritten in the pull request")
+			assert.Equal(t, want["extraAgentSpec"], writtenValues["extraAgentSpec"], "the override carries their pins")
 			again, err := f.svc.Update(ctx, Update{Location: In(orgNS), Name: "existing", WriteOptions: WriteOptions{Mode: mode, DryRun: true}})
 			require.NoError(t, err)
 			assert.Equal(t, pr.URL, again.Commit.OpenPullRequest, "a preview names the pending pull request")
@@ -555,6 +568,42 @@ func TestSharedMigrationPreviewNamesTheRevisionItRead(t *testing.T) {
 	require.NotEqual(t, read, moved)
 	assert.Equal(t, read, preview.Commit.BaseRevision, "the commit the previewed values come from")
 	assert.Equal(t, values, preview.Before)
+}
+
+// A preview with fileRevision reads the release's file at that commit of the
+// base, not at its head: the migration asks what the commit a Flux
+// Kustomization attempted held, after unrelated commits moved the branch.
+// fileRevision is refused outside a dry run of mode commit.
+func TestSharedMigrationPreviewAtAFileRevision(t *testing.T) {
+	f, remote, ctx := organizationFixture(t)
+	sharedSourcesFixture(t, f)
+	mustCreate(t, f, ociGVR, ociRepository(orgNS, "2.x"))
+	values := migrationValues(f)
+	seedSharedAgent(t, f, remote, ModeCommit, values)
+	file := orgContent + "/agent-manager/existing.yaml"
+	obj := &unstructured.Unstructured{}
+	require.NoError(t, yaml.Unmarshal(remote.Files(orgRepo, "main")[file], &obj.Object))
+	require.NoError(t, unstructured.SetNestedMap(obj.Object, migratedValues(values), "spec", "values"))
+	require.NoError(t, remote.Commit(ctx, orgRepo, "main", "migration merged", map[string][]byte{file: []byte(ToYAML(obj))}))
+	migratedAt, err := remote.Head(ctx, orgRepo, "main")
+	require.NoError(t, err)
+	require.NoError(t, remote.Commit(ctx, orgRepo, "main", "unrelated", map[string][]byte{orgContent + "/other.yaml": []byte("a: b\n")}))
+
+	preview, err := f.svc.Update(ctx, Update{Location: In(orgNS), Name: "existing", FileRevision: migratedAt, OnlySharedReferences: true, WriteOptions: WriteOptions{Mode: ModeCommit, DryRun: true}})
+	require.NoError(t, err)
+	assert.Equal(t, migratedAt, preview.Commit.BaseRevision)
+	assert.Equal(t, migratedValues(values), preview.Before, "the file as that commit held it")
+
+	for name, upd := range map[string]Update{
+		"a write":        {FileRevision: migratedAt, WriteOptions: WriteOptions{Mode: ModeCommit}},
+		"mode apply":     {FileRevision: migratedAt, WriteOptions: WriteOptions{DryRun: true}},
+		"not a full SHA": {FileRevision: "main", WriteOptions: WriteOptions{Mode: ModeCommit, DryRun: true}},
+	} {
+		upd.Location, upd.Name = In(orgNS), "existing"
+		_, err := f.svc.Update(ctx, upd)
+		require.ErrorIs(t, err, ErrInvalid, name)
+	}
+	assert.Empty(t, remote.PullRequests())
 }
 
 // A valuesFrom in the release's file, which Flux has not applied to the

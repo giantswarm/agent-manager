@@ -64,6 +64,22 @@ func (s *Service) prepareSharedSources(ctx context.Context, st *site, values map
 	return nil
 }
 
+// moveCopiedCuratedSources removes the curated skills or plugins list of each
+// kind whose entries prepareSharedSources copied, pins and all, into a new
+// extraAgentSpec override (the migration's save in mode commit). The override
+// shadows the curated list, so the chart renders the same sources; and the
+// pull request changes the curated lines too, so a person's repin of one of
+// them merged while the pull request is in review conflicts in git rather
+// than being shadowed by the override's older pin.
+func moveCopiedCuratedSources(values map[string]any, kinds []string) {
+	extra, _ := values["extraAgentSpec"].(map[string]any)
+	for _, kind := range kinds {
+		if _, overridden := extra[kind].([]any); overridden {
+			delete(values, kind)
+		}
+	}
+}
+
 // refuseDroppedCredentials refuses a save that would take away a read
 // credential the agent's own values give a source (Update.KeepCredentials).
 // A source's own credentialRef must stay as it was; the legacy

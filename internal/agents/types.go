@@ -409,6 +409,10 @@ type Update struct {
 	// values it starts from lack: the answer then has no changes and no
 	// commit. A dry run still reports the whole save.
 	OnlySharedReferences bool `json:"onlySharedReferences,omitempty"`
+	// FileRevision, in a dry run of mode commit, reads the release's file at
+	// this commit of the base (a full commit SHA, such as the revision a Flux
+	// Kustomization last attempted) instead of at the base's head.
+	FileRevision string `json:"fileRevision,omitempty"`
 	// KeepCredentials, while shared credentials are enabled, refuses the save
 	// when it would replace a source's own credentialRef, or remove the
 	// agent's skillsGitAuthSecretRef while a git source would not get the

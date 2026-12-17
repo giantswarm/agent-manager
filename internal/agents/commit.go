@@ -575,7 +575,7 @@ func (s *Service) releaseTarget(ctx context.Context, st *site, hr *unstructured.
 // an existing release of the site, lands (releaseTarget), and what it starts
 // from: the commit, the path of hr's file, and spec.values of that file on
 // the base branch (releaseFileValues).
-func (s *Service) releaseInGit(ctx context.Context, st *site, hr *unstructured.Unstructured, w WriteOptions) (*agentCommit, string, map[string]any, error) {
+func (s *Service) releaseInGit(ctx context.Context, st *site, hr *unstructured.Unstructured, w WriteOptions, at ...string) (*agentCommit, string, map[string]any, error) {
 	loc, org, named, err := s.releaseTarget(ctx, st, hr, w, rewriteFile)
 	if err != nil {
 		return nil, "", nil, err
@@ -583,6 +583,11 @@ func (s *Service) releaseInGit(ctx context.Context, st *site, hr *unstructured.U
 	c, err := s.siteCommit(ctx, st, loc, org, named)
 	if err != nil {
 		return nil, "", nil, err
+	}
+	if len(at) > 0 && at[0] != "" {
+		// A preview of the file as one commit of the base held it
+		// (Update.FileRevision).
+		c.readAt = at[0]
 	}
 	p, values, err := c.releaseFileValues(ctx, hr)
 	if err != nil {
@@ -674,6 +679,9 @@ type agentCommit struct {
 	release *unstructured.Unstructured
 	// fileRevision is the commit of the base that release was read at.
 	fileRevision string
+	// readAt, where set, is the commit of the base to read the release
+	// file at instead of the base's head (Update.FileRevision, a preview).
+	readAt string
 }
 
 // isCommitSHA reports whether ref is a full git commit SHA (40 or 64 hex
@@ -995,6 +1003,9 @@ func (c *agentCommit) releaseFileValues(ctx context.Context, hr *unstructured.Un
 	// (CommitResult.BaseRevision): that commit holds exactly the values the
 	// write starts from, whatever lands on the base meanwhile.
 	revision := c.loc.Branch
+	if c.readAt != "" {
+		revision = c.readAt
+	}
 	if !isCommitSHA(revision) {
 		head, err := c.remote.Head(ctx, c.loc.Repository, c.loc.Branch)
 		if err != nil {

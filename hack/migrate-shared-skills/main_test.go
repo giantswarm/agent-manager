@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"reflect"
+	"strings"
 	"testing"
 	"time"
 
@@ -73,8 +74,11 @@ type fakeAgent struct {
 	// Kustomization that applies the release; nil reports none.
 	ksReady                          *bool
 	ksReason, ksMessage, ksAttempted string
-	// gitRevision is the commit the git file is read at.
+	// gitRevision is the commit the git file is read at; gitAt what the
+	// file held at earlier commits (a preview with fileRevision), the live
+	// values where unset.
 	gitRevision string
+	gitAt       map[string]map[string]any
 	// dropsGrant: the save would drop an approval grant of the agent.
 	dropsGrant bool
 	// statusETag, where set, is the release etag the status reports: a
@@ -175,6 +179,18 @@ func (f *fakeAPI) Update(_ context.Context, _, name string, body updateBody) (*a
 	current := fa.a.Values
 	if body.Mode == agents.ModeCommit {
 		current = fa.git
+	}
+	if body.FileRevision != "" {
+		if body.Mode != agents.ModeCommit || !body.DryRun {
+			return nil, &apiError{Status: 400, Code: "invalid_request", Message: "fileRevision takes a full commit SHA, in a dry run of mode commit only"}
+		}
+		current = fa.a.Values
+		if at, ok := fa.gitAt[body.FileRevision]; ok {
+			current = at
+		}
+		res := &agents.UpdateResult{Before: current, After: migrated(current), Agent: fa.a}
+		res.Commit = &agents.CommitResult{BaseRevision: body.FileRevision}
+		return res, nil
 	}
 	res := &agents.UpdateResult{Before: current, After: migrated(current), Changed: []string{}, Agent: fa.a}
 	// With onlySharedReferences, a save that adds no reference writes and
@@ -663,6 +679,7 @@ func TestFluxFailingToApplyIsReported(t *testing.T) {
 	}{
 		{"failed on the merged commit", &notReady, "ReconciliationFailed", "main@sha1:" + merged, StateFailed},
 		{"failed on an earlier commit", &notReady, "ReconciliationFailed", "main@sha1:0000000000000000000000000000000000000000", StatePendingFlux},
+		{"failed on the merged commit, unrelated commits since", &notReady, "ReconciliationFailed", "main@sha1:" + merged, StateFailed},
 		{"waiting on a dependency", &notReady, "DependencyNotReady", "main@sha1:" + merged, StatePendingFlux},
 		{"ready", &ready, "ReconciliationSucceeded", "main@sha1:" + merged, StatePendingFlux},
 	} {
@@ -670,6 +687,12 @@ func TestFluxFailingToApplyIsReported(t *testing.T) {
 			f := &fakeAPI{info: sharedInfo()}
 			f.add("gitops", agents.ManagedGitOps, withRef(false), func(a *fakeAgent) {
 				a.git, a.gitRevision = withRef(true), merged
+				a.gitAt = map[string]map[string]any{merged: withRef(true)}
+				if strings.Contains(tc.name, "unrelated") {
+					// The preview reads the head, a later commit than the
+					// one Flux attempted, which holds the references too.
+					a.gitRevision = "2222222222222222222222222222222222222222"
+				}
 				a.ksReady, a.ksReason, a.ksAttempted = tc.ready, tc.reason, tc.attempted
 				a.ksMessage = "kustomize build failed: fetching https://x-access-token:secret@github.com/example/gitops"
 			})

@@ -2153,9 +2153,19 @@ func (s *Service) mergedValues(ctx context.Context, st *site, upd Update, hr *un
 		if refs, _, _ := unstructured.NestedSlice(hr.Object, "spec", "valuesFrom"); len(refs) > 0 {
 			return after, before, invalidf("shared skill sources cannot be checked under valuesFrom; put the effective sources in the agent values")
 		}
+		var copied []string
+		if upd.OnlySharedReferences && upd.Mode == ModeCommit {
+			extra, _ := after["extraAgentSpec"].(map[string]any)
+			for _, kind := range []string{skillsValuesKey, pluginsValuesKey} {
+				if _, overridden := extra[kind].([]any); !overridden {
+					copied = append(copied, kind)
+				}
+			}
+		}
 		if err := s.prepareSharedSources(ctx, st, after); err != nil {
 			return after, before, err
 		}
+		moveCopiedCuratedSources(after, copied)
 		if upd.KeepCredentials {
 			if err := refuseDroppedCredentials(st, upd.Name, before, after); err != nil {
 				return after, before, err
@@ -2286,6 +2296,9 @@ func (s *Service) Update(ctx context.Context, upd Update) (*UpdateResult, error)
 // update is one attempt of Update: read the release, merge, validate, write.
 func (s *Service) update(ctx context.Context, st *site, upd Update) (*UpdateResult, error) {
 	ns := st.ns()
+	if upd.FileRevision != "" && (upd.Mode != ModeCommit || !upd.DryRun || !isCommitSHA(upd.FileRevision)) {
+		return nil, invalidf("fileRevision takes a full commit SHA, in a dry run of mode commit only")
+	}
 	hr, _, err := s.writableHelmRelease(ctx, st, upd.Name, upd.Force, upd.Mode == ModeCommit)
 	if err != nil {
 		return nil, err
@@ -2305,7 +2318,7 @@ func (s *Service) update(ctx context.Context, st *site, upd Update) (*UpdateResu
 	var c *agentCommit
 	var file string
 	if upd.Mode == ModeCommit {
-		if c, file, current, err = s.releaseInGit(ctx, st, hr, upd.WriteOptions); err != nil {
+		if c, file, current, err = s.releaseInGit(ctx, st, hr, upd.WriteOptions, upd.FileRevision); err != nil {
 			return nil, err
 		}
 		if st.compose.SharedSkillsHere && st.compose.SharedSkillsSecretName != "" && c.release != nil {

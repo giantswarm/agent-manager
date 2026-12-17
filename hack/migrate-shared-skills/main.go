@@ -172,6 +172,14 @@ func migrateOne(ctx context.Context, c api, o Options, secret string, a agents.A
 		res.State, res.Detail = StateNotNeeded, "no git source of the shared repositories; nothing written"
 		return res
 	}
+	// heldAt reports whether the release's file at commit sha of the base
+	// holds want: a preview of the file as that commit held it.
+	heldAt := func(sha string, want map[string]bool) bool {
+		at := body
+		at.DryRun, at.FileRevision = true, sha
+		p, err := c.Update(ctx, a.Namespace, a.Name, at)
+		return err == nil && contains(references(p.Before, secret), want)
+	}
 	if contains(references(preview.Before, secret), want) {
 		if !contains(references(a.Values, secret), want) {
 			// Git holds every reference, the release not yet.
@@ -179,7 +187,7 @@ func migrateOne(ctx context.Context, c api, o Options, secret string, a agents.A
 			if preview.Commit != nil {
 				revision = preview.Commit.BaseRevision
 			}
-			return pendingFlux(ctx, c, res, revision)
+			return pendingFlux(ctx, c, res, revision, func(sha string) bool { return heldAt(sha, want) })
 		}
 		return preparation(ctx, c, res, a.Generation, a.ETag, secret, a.Values)
 	}
@@ -209,7 +217,7 @@ func migrateOne(ctx context.Context, c api, o Options, secret string, a agents.A
 			if read := references(done.After, secret); len(read) > 0 {
 				want = read
 			}
-			return afterMerge(ctx, c, res, secret, want)
+			return afterMerge(ctx, c, res, secret, want, func(sha string) bool { return heldAt(sha, want) })
 		}
 		res.State, res.PullRequest = StatePendingReview, done.Commit.PullRequest
 		res.Detail = "pull request opened: preparation starts once it is merged and Flux applied it"
@@ -222,7 +230,7 @@ func migrateOne(ctx context.Context, c api, o Options, secret string, a agents.A
 // afterMerge reports an agent whose git file already held the references by
 // the write, from the release as it is now: preparing once it holds them,
 // otherwise waiting on Flux.
-func afterMerge(ctx context.Context, c api, res Result, secret string, want map[string]bool) Result {
+func afterMerge(ctx context.Context, c api, res Result, secret string, want map[string]bool, heldAt func(sha string) bool) Result {
 	list, err := c.List(ctx, res.Namespace)
 	if err != nil {
 		return failure(res, err)
@@ -235,9 +243,9 @@ func afterMerge(ctx context.Context, c api, res Result, secret string, want map[
 		if contains(references(a.Values, secret), want) {
 			return preparation(ctx, c, res, a.Generation, a.ETag, secret, a.Values)
 		}
-		// No commit of git that holds the references is known here: a
-		// failure Flux reports may be of an earlier one. A rerun knows it.
-		return pendingFlux(ctx, c, res, "")
+		// No commit of git that holds the references is known here: the
+		// commit Flux attempted is read to tell.
+		return pendingFlux(ctx, c, res, "", heldAt)
 	}
 	res.State, res.Detail = StateFailed, "the agent is no longer listed"
 	return res
@@ -249,11 +257,13 @@ var waitingReasons = []string{"DependencyNotReady", "Progressing", "ProgressingW
 
 // pendingFlux reports an agent whose git file holds the references and whose
 // release does not yet. It is failed only where the Flux Kustomization that
-// applies the release failed its attempt at revision, a commit that holds
-// the references (CommitResult.BaseRevision of the preview that saw them).
-// A failure of another revision, possibly an earlier one, or a reason that
-// waits, stays pending-flux with the Kustomization's state in the detail.
-func pendingFlux(ctx context.Context, c api, res Result, revision string) Result {
+// applies the release failed its attempt at a commit that holds the
+// references: revision (CommitResult.BaseRevision of the preview that saw
+// them), or the attempted commit when heldAt, a preview of the file at it,
+// finds them there (unrelated commits may have moved the branch since). A
+// failure of a commit without them, or a reason that waits, stays
+// pending-flux with the Kustomization's state in the detail.
+func pendingFlux(ctx context.Context, c api, res Result, revision string, heldAt func(sha string) bool) Result {
 	res.State, res.Detail = StatePendingFlux, "git holds the references; Flux has not applied them all to the release yet"
 	st, err := c.Status(ctx, res.Namespace, res.Name)
 	if err != nil {
@@ -274,12 +284,32 @@ func pendingFlux(ctx context.Context, c api, res Result, revision string) Result
 	if k.Message != "" {
 		what += ": " + redact(k.Message)
 	}
-	if revision != "" && strings.HasSuffix(k.LastAttemptedRevision, revision) && !slices.Contains(waitingReasons, k.Reason) {
-		res.State, res.Detail = StateFailed, "git holds the references, and "+what
-		return res
+	if !slices.Contains(waitingReasons, k.Reason) {
+		attempted := attemptedCommit(k.LastAttemptedRevision)
+		held := revision != "" && strings.HasSuffix(k.LastAttemptedRevision, revision)
+		if !held && attempted != "" && attempted != revision && heldAt != nil {
+			held = heldAt(attempted)
+		}
+		if held {
+			res.State, res.Detail = StateFailed, "git holds the references, and "+what
+			return res
+		}
 	}
 	res.Detail += "; " + what
 	return res
+}
+
+// commitSHA is a full git commit SHA (SHA-1 or SHA-256).
+var commitSHA = regexp.MustCompile(`^([0-9a-f]{40}|[0-9a-f]{64})$`)
+
+// attemptedCommit is the commit of a Kustomization's revision
+// ("main@sha1:<sha>", "sha1:<sha>" or the bare SHA); empty when it names none.
+func attemptedCommit(revision string) string {
+	sha := revision[strings.LastIndex(revision, ":")+1:]
+	if !commitSHA.MatchString(sha) {
+		return ""
+	}
+	return sha
 }
 
 // preparation reports kagent's preparation of the release's generation: an
