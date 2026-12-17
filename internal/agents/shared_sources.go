@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net/url"
+	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -16,10 +17,18 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 
+	"github.com/giantswarm/agent-manager/internal/chart"
 	"github.com/giantswarm/agent-manager/internal/skillmanager"
 	"github.com/giantswarm/agent-manager/internal/skills"
 	"github.com/giantswarm/agent-manager/internal/sourceevidence"
 )
+
+// PublicSourceChecker classifies repositories and checks public pins and
+// paths without a private grant.
+type PublicSourceChecker interface {
+	ReadChecker
+	RequirePublicSource(ctx context.Context, repoURL, commit, path string) error
+}
 
 // RuntimeSourceChecker checks a source with the runtime installation App, never
 // with a caller's token (skills.RuntimeAccess).
@@ -59,6 +68,7 @@ type sourcePreflight struct {
 	// chartVersion is the agent chart version checkValues validated and
 	// rendered the values with.
 	chartVersion string
+	chartSource  string
 }
 
 // needsAdmission reports whether the proposal has a private source, shared or
@@ -194,6 +204,12 @@ func (s *Service) prepareSharedSources(ctx context.Context, st *site, values map
 			}
 			switch {
 			case isPublic:
+				if err := s.cfg.SharedSkillsPublic.RequirePublicSource(ctx, raw, commit, path); err != nil {
+					if errors.Is(err, skills.ErrNotFound) {
+						return invalidf("%s: the public source's commit pin or path could not be read", at)
+					}
+					return fmt.Errorf("%s: %w: the public source's pin and path could not be checked", at, skillmanager.ErrUnavailable)
+				}
 				// A public repository grants no private authority.
 				delete(git, "credentialRef")
 				evidence.Access = sourceevidence.AccessPublic
@@ -412,7 +428,7 @@ func (s *Service) requireValidatedChartSource(ctx context.Context, st *site, ns,
 	existing, err := st.flux.Resource(s.ociRepositoryGVR()).Namespace(ns).Get(ctx, name, metav1.GetOptions{})
 	if apierrors.IsNotFound(err) {
 		if creates {
-			return nil
+			return requireSelectedChart(st, ns, name, "")
 		}
 		return conflictf("the chart source OCIRepository %s/%s the release names does not exist: private skill sources are validated against the configured chart only, so nothing was written; restore the chart source and call again", ns, name)
 	}
@@ -422,11 +438,30 @@ func (s *Service) requireValidatedChartSource(ctx context.Context, st *site, ns,
 	if err := configuredChartSource(st, existing, ns, name, "the chart source OCIRepository"); err != nil {
 		return err
 	}
-	// The version Flux resolved there is the chart it installs: it must be
-	// the version the values were rendered with. One not reconciled yet
-	// resolves the newest in the range, as the validation did.
-	if resolved := artifactVersion(existing); resolved != "" && st.sources.chartVersion != "" && resolved != strings.TrimPrefix(st.sources.chartVersion, "v") {
+	return requireSelectedChart(st, ns, name, artifactVersion(existing))
+}
+
+// requireSelectedChart confirms the version against the version Flux has
+// resolved or the configured registry selection preflight resolved itself.
+func requireSelectedChart(st *site, ns, name, resolved string) error {
+	version := st.sources.chartVersion
+	var filter *regexp.Regexp
+	if st.compose.ChartSemverFilter != "" {
+		var err error
+		filter, err = regexp.Compile(st.compose.ChartSemverFilter)
+		if err != nil {
+			return conflictf("OCIRepository %s/%s has an invalid configured chart filter", ns, name)
+		}
+	}
+	plain := strings.TrimPrefix(version, "v")
+	if _, err := chart.LatestFiltered([]string{plain, "v" + plain}, st.compose.ChartSemver, filter); err != nil {
+		return conflictf("OCIRepository %s/%s does not select agent chart %s under its configured range %s and tag filter; private skill sources need the chart Flux installs, so nothing was written", ns, name, version, st.compose.ChartSemver)
+	}
+	if resolved != "" && resolved != plain {
 		return conflictf("the chart source OCIRepository %s/%s resolves agent chart %s, but the values were validated against %s: private skill sources need the chart Flux installs, so nothing was written; call again once Flux has reconciled the chart source", ns, name, resolved, st.sources.chartVersion)
+	}
+	if resolved == "" && st.sources.chartSource != chart.SourceRegistry {
+		return conflictf("OCIRepository %s/%s has no resolved chart, and preflight used the embedded chart %s; private skill sources need the chart Flux installs, so nothing was written; call again when chart resolution succeeds", ns, name, version)
 	}
 	return nil
 }

@@ -130,6 +130,15 @@ func (p PublicChecker) RequireReadable(ctx context.Context, repoURL string) erro
 	return p.RequirePublic(ctx, repoURL)
 }
 
+// RequirePublicSource checks the pin and path without credentials. A
+// repository whose visibility changed after RequirePublic cannot pass using
+// the credentials that were used to read its metadata.
+func (p PublicChecker) RequirePublicSource(ctx context.Context, repoURL, commit, path string) error {
+	anonymous := *p.gh
+	anonymous.tokens = StaticToken("")
+	return checkPinnedSource(ctx, &anonymous, repoURL, commit, path)
+}
+
 func (r *Resolver) readable(ctx context.Context, repoURL, owner, repo string) error {
 	meta, err := r.gh.repository(ctx, owner, repo)
 	if err != nil {

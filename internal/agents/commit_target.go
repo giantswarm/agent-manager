@@ -175,7 +175,15 @@ func (s *Service) noNamedTarget(ctx context.Context, st *site, org OrganizationN
 // ConfigMaps or Secrets (substitutesFrom).
 func targetLocation(t target.Target) commitLocation {
 	ks := t.Controller.Object
-	return commitLocation{Location: t.Location, kustomization: ks.GetNamespace() + "/" + ks.GetName(), prune: t.Controller.Prunes, substitutesFrom: substitutesFrom(ks), transforms: kustomizationTransforms(ks)}
+	return commitLocation{Location: t.Location, kustomization: ks.GetNamespace() + "/" + ks.GetName(), prune: t.Controller.Prunes, substitutesFrom: substitutesFrom(ks), transforms: kustomizationTransforms(ks), images: kustomizationImages(ks)}
+}
+
+func kustomizationImages(ks *unstructured.Unstructured) bool {
+	if ks == nil {
+		return false
+	}
+	images, _, err := unstructured.NestedSlice(ks.Object, "spec", "images")
+	return err != nil || len(images) > 0
 }
 
 // kustomizationTransforms reports whether the Flux Kustomization ks changes
@@ -194,7 +202,7 @@ func kustomizationTransforms(ks *unstructured.Unstructured) bool {
 	if !ok {
 		return true
 	}
-	for _, field := range []string{"patches", "components", "images"} {
+	for _, field := range []string{"patches", "components"} {
 		value := fields[field]
 		if value == nil {
 			continue
@@ -413,6 +421,7 @@ func (s *Service) withKustomization(ctx context.Context, st *site, loc commitLoc
 	}
 	loc.targetNamespace, _, _ = unstructured.NestedString(ks.Object, "spec", "targetNamespace")
 	loc.transforms = loc.transforms || kustomizationTransforms(ks)
+	loc.images = loc.images || kustomizationImages(ks)
 	entries, _, _ := unstructured.NestedSlice(ks.Object, "status", "inventory", "entries")
 	for _, e := range entries {
 		entry, _ := e.(map[string]any)

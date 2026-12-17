@@ -136,6 +136,7 @@ type commitLocation struct {
 	// (withKustomization), sets spec.patches or spec.components, which can
 	// change an agent's release after its file (untransformedRelease).
 	transforms bool
+	images     bool
 }
 
 func (l commitLocation) directory() layout.Directory {
@@ -569,9 +570,9 @@ func (s *Service) releaseTarget(ctx context.Context, st *site, hr *unstructured.
 
 // releaseInGit is where a write in mode commit that rewrites the file of hr,
 // an existing release of the site, lands (releaseTarget), and what it starts
-// from: the commit, the path of hr's file, and spec.values of that file on
-// the base branch (releaseFileValues).
-func (s *Service) releaseInGit(ctx context.Context, st *site, hr *unstructured.Unstructured, w WriteOptions) (*agentCommit, string, map[string]any, error) {
+// from: the commit, the path of hr's file, and spec.values from the
+// prospective merge of its open pull request or the base branch.
+func (s *Service) releaseInGit(ctx context.Context, st *site, hr *unstructured.Unstructured, name string, w WriteOptions) (*agentCommit, string, map[string]any, error) {
 	loc, org, named, err := s.releaseTarget(ctx, st, hr, w, rewriteFile)
 	if err != nil {
 		return nil, "", nil, err
@@ -579,6 +580,19 @@ func (s *Service) releaseInGit(ctx context.Context, st *site, hr *unstructured.U
 	c, err := s.siteCommit(ctx, st, loc, org, named)
 	if err != nil {
 		return nil, "", nil, err
+	}
+	if reader, ok := c.remote.(TestMergeReader); ok && st.compose.SharedSkillsHere && st.compose.SharedSkillsSecretName != "" {
+		object := commitBranch("update", st.ns(), name)
+		open, err := PullRequestsOf(ctx, c.remote, c.loc.Repository, object)
+		if err != nil {
+			return nil, "", nil, commitError(c.gh, err)
+		}
+		if len(open) > 0 {
+			if c.merge, err = c.prospectiveMerge(ctx, reader, open[0]); err != nil {
+				return nil, "", nil, err
+			}
+		}
+		c.readReleaseRevision = true
 	}
 	p, values, err := c.releaseFileValues(ctx, hr)
 	if err != nil {
@@ -664,15 +678,16 @@ type agentCommit struct {
 	rechecks []branchCheck
 	// A chart source carried through unchanged on the base stays as the
 	// prospective merge has it, including when the pull request removed it.
-	keptChartSource string
-	checkedMerge    *checkedAgentMerge
+	keptChartSource     string
+	readReleaseRevision bool
+	merge               *prospectiveAgentMerge
 }
 
-type checkedAgentMerge struct {
-	pr         forge.PullRequest
-	base, head string
-	planner    *planner
-	plan       *layout.Plan
+type prospectiveAgentMerge struct {
+	pr              forge.PullRequest
+	base, head, sha string
+	planner         *planner
+	plan            *layout.Plan
 }
 
 // branchCheck is a file check of a write in mode commit, run again on b,
@@ -821,12 +836,15 @@ var kustomizeTransforms = []string{"patches", "patchesStrategicMerge", "patchesJ
 // kustomizeTransforms, or a namespace other than ns. The private source checks
 // and the evidence describe the release's file as written; Flux would apply
 // another. It reads c's branch, or the commit c reads (a recheck).
-func (c *agentCommit) untransformedRelease(ctx context.Context, ns string) error {
+func (c *agentCommit) untransformedRelease(ctx context.Context, ns string, private bool) error {
 	refuse := func(where, what string) error {
-		return conflictf("%s %s, with which Flux's build can change the agent's release after its file: private skill sources are validated against the release's file only, so nothing was written; move the agent to a target without it and call again", where, what)
+		return conflictf("%s %s, with which Flux's build can change the agent's release after its file: skill sources are validated against the release's file only, so nothing was written; move the agent to a target without it and call again", where, what)
 	}
 	if c.loc.transforms {
-		return refuse("the Kustomization "+c.loc.kustomization, "sets spec.patches, spec.components, spec.images or spec.postBuild.substitute")
+		return refuse("the Kustomization "+c.loc.kustomization, "sets spec.patches, spec.components or spec.postBuild.substitute")
+	}
+	if private && c.loc.images {
+		return refuse("the Kustomization "+c.loc.kustomization, "sets spec.images")
 	}
 	for _, dir := range []string{c.loc.Directory, c.loc.directory().Path()} {
 		loc := c.loc.Location
@@ -846,6 +864,9 @@ func (c *agentCommit) untransformedRelease(ctx context.Context, ns string) error
 				doc[strings.ToLower(key)] = v
 			}
 			for _, field := range kustomizeTransforms {
+				if field == "images" && !private {
+					continue
+				}
 				if v, ok := doc[strings.ToLower(field)]; ok && v != nil {
 					return refuse("the kustomization file "+k.Path, "sets "+field)
 				}
@@ -1012,8 +1033,8 @@ func (c *agentCommit) requireReleaseFile(ctx context.Context, hr *unstructured.U
 	return p, nil
 }
 
-// releaseFileValues is the path of hr's file on the base branch
-// (readReleaseFile) and spec.values of the agent's HelmRelease in it, {}
+// releaseFileValues is the path of hr's file in the prospective merge or
+// on the base branch, and spec.values of the agent's HelmRelease in it, {}
 // when it has none. In mode commit git is the source of an agent's values: a
 // write that rewrites the release's file starts from these, not from the
 // live release's, which lack a merged change until Flux applies it. A file
@@ -1022,13 +1043,17 @@ func (c *agentCommit) requireReleaseFile(ctx context.Context, hr *unstructured.U
 // branch that the write commits to (recheckRelease).
 func (c *agentCommit) releaseFileValues(ctx context.Context, hr *unstructured.Unstructured) (string, map[string]any, error) {
 	const why = "a write in mode commit starts from the values of that file: correct the file in git, then call again"
-	p, content, err := c.readReleaseFile(ctx, hr)
+	revision := c
+	if c.merge != nil {
+		revision = c.at(c.merge.sha, c.merge.pr.Head)
+	}
+	p, content, err := revision.readReleaseFile(ctx, hr)
 	if err != nil {
 		return "", nil, err
 	}
 	values, err := decodeReleaseValues(content, hr, c.loc)
 	if err != nil {
-		return "", nil, c.releaseFileRefused(p, hr, err, why)
+		return "", nil, revision.releaseFileRefused(p, hr, err, why)
 	}
 	c.recheckRelease(p, hr, why)
 	return p, values, nil
@@ -1507,7 +1532,7 @@ func planAll(ctx context.Context, planners []*planner, rev string) ([]forge.Chan
 func (c *agentCommit) land(ctx context.Context, planners []*planner, object, title, body string, dryRun bool, others ...*agentCommit) (*CommitResult, error) {
 	var changed bool
 	var files []layout.File
-	if checked := c.checkedMerge; checked != nil {
+	if checked := c.merge; checked != nil {
 		planners = []*planner{checked.planner}
 		changed, files = checked.plan.Changed(), slices.Clone(checked.plan.Files)
 	} else {
@@ -1534,8 +1559,8 @@ func (c *agentCommit) land(ctx context.Context, planners []*planner, object, tit
 		Kustomization: c.loc.kustomization, Prune: c.loc.prune, Branch: Head(object), Author: c.gh.Login,
 	}
 	out.Files = commitFiles(files, dryRun)
-	if c.checkedMerge != nil {
-		out.Branch = c.checkedMerge.pr.Head
+	if c.merge != nil {
+		out.Branch = c.merge.pr.Head
 	}
 	if dryRun || !changed {
 		return out, nil
@@ -1544,7 +1569,7 @@ func (c *agentCommit) land(ctx context.Context, planners []*planner, object, tit
 	if err != nil {
 		return nil, commitError(c.gh, err)
 	}
-	if checked := c.checkedMerge; checked != nil {
+	if checked := c.merge; checked != nil {
 		if err := c.requireCheckedMerge(ctx, checked, open); err != nil {
 			return nil, err
 		}
@@ -1578,7 +1603,7 @@ func (c *agentCommit) land(ctx context.Context, planners []*planner, object, tit
 
 // requireCheckedMerge confirms that the prospective merge still describes
 // the open pull request before bringing its branch up to date.
-func (c *agentCommit) requireCheckedMerge(ctx context.Context, checked *checkedAgentMerge, open []forge.PullRequest) error {
+func (c *agentCommit) requireCheckedMerge(ctx context.Context, checked *prospectiveAgentMerge, open []forge.PullRequest) error {
 	stale := func() error {
 		return conflictf("the open pull request or its base changed after preflight; call again to validate the current revision")
 	}
@@ -1620,17 +1645,24 @@ func (c *agentCommit) precheck(ctx context.Context, st *site, write map[string][
 	// The overlay check reads the revision the write goes on: the base where
 	// no pull request is open, the prospective merge otherwise (a recheck),
 	// so an open pull request that removes a base overlay passes.
-	// Only a proposal with private sources is bound to the release's file.
 	ns := st.ns()
 	private := st.sources.needsAdmission()
-	if private {
-		c.recheck(func(ctx context.Context, b branchRead) error { return b.untransformedRelease(ctx, ns) })
-	}
+	c.recheck(func(ctx context.Context, b branchRead) error { return b.untransformedRelease(ctx, ns, private) })
 	open, err := PullRequestsOf(ctx, c.remote, c.loc.Repository, object)
 	if err != nil {
 		return commitError(c.gh, err)
 	}
 	reader, merges := c.remote.(TestMergeReader)
+	if c.readReleaseRevision {
+		switch {
+		case c.merge != nil:
+			if err := c.requireCheckedMerge(ctx, c.merge, open); err != nil {
+				return err
+			}
+		case len(open) > 0:
+			return conflictf("the agent's pull request opened during preflight; call again to validate its current revision")
+		}
+	}
 	if len(open) == 0 || !merges {
 		// The write is planned at the base, which it cuts a branch from
 		// where no pull request is open. Where one is open and GitHub's
@@ -1641,39 +1673,40 @@ func (c *agentCommit) precheck(ctx context.Context, st *site, write map[string][
 		}
 	}
 	if len(open) == 0 {
-		if !private {
-			return nil
-		}
 		// The write cuts a branch from the base: the checks run there with
 		// the write planned.
 		return c.recheckAt(ctx, st, write, removed, c.loc.Branch, false)
 	}
-	pr, repo := open[0], c.loc.Repository
+	pr := open[0]
 	behind := func() string {
 		return fmt.Sprintf("bring the pull request %s up to date with %s, or close it, and call again", pr.URL, c.loc.Branch)
 	}
 	if merges {
-		head, err := c.remote.Head(ctx, repo, pr.Head)
-		if err != nil {
-			return commitError(c.gh, err)
-		}
-		base, err := c.remote.Head(ctx, repo, c.loc.Branch)
-		if err != nil {
-			return commitError(c.gh, err)
-		}
-		merged, err := c.testMerge(ctx, reader, pr, head, base)
-		if err != nil {
-			return err
+		if c.merge == nil {
+			c.merge, err = c.prospectiveMerge(ctx, reader, pr)
+			if err != nil {
+				return err
+			}
 		}
 		p := c.planner(st, write, removed)
 		if c.keptChartSource != "" {
 			p.asIs = map[string]bool{c.keptChartSource: true}
 		}
-		plan, err := c.recheckSHA(ctx, p, merged, pr.Head, true, true)
+		plan, err := c.recheckSHA(ctx, p, c.merge.sha, pr.Head, true, true)
 		if err != nil {
 			return err
 		}
-		c.checkedMerge = &checkedAgentMerge{pr: pr, base: base, head: head, planner: p, plan: plan}
+		if c.readReleaseRevision && len(removed) == 0 && len(write) == 1 {
+			for _, file := range plan.Files {
+				if _, isRelease := write[file.Path]; isRelease && file.Action == layout.Unchanged {
+					// When the release already matches the proposal, keep
+					// the entire open pull request as it is.
+					plan = &layout.Plan{Directory: plan.Directory, Files: []layout.File{file}}
+					break
+				}
+			}
+		}
+		c.merge.planner, c.merge.plan = p, plan
 		return nil
 	}
 	if len(c.rechecks) == 0 {
@@ -1756,8 +1789,8 @@ func commitFiles(files []layout.File, dryRun bool) []CommitFile {
 func (c *agentCommit) commitOn(ctx context.Context, branch string, reused bool, planners []*planner, title, body string, others []*agentCommit) (forge.PullRequest, []layout.File, error) {
 	repo, base := c.loc.Repository, c.loc.Branch
 	revision := base
-	if c.checkedMerge != nil {
-		revision = c.checkedMerge.base
+	if c.merge != nil {
+		revision = c.merge.base
 	}
 	if err := c.remote.CreateBranch(ctx, repo, branch, revision); err != nil {
 		return forge.PullRequest{}, nil, commitError(c.gh, err)

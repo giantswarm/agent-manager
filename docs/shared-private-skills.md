@@ -52,9 +52,12 @@ removal and `delete_agent` need no read of it. Each private source needs:
 Public sources need none of these, configured or not: visibility is checked
 first, on every write without a cache (with the runtime App's token, so the
 anonymous rate limit is not spent), and a public source never gets the
-credential reference. A failed visibility check (rate limit, outage) refuses
-the request as unavailable.
-Commit-mode validation checks the sources of the release's file in Git. Any refusal leaves the agent, Git, the
+credential reference. Preflight checks each public commit and path without
+credentials. A failed visibility or contents lookup due to a rate limit or
+outage refuses the request as unavailable.
+Commit-mode updates read the release's values from the prospective merge
+when there is an open pull request, and from the base branch otherwise.
+Any refusal leaves the agent, Git, the
 evidence and the Secret unchanged. An unlisted private source that passes every
 check is **pending**: the request is refused with `source_pending` (a conflict)
 and writes nothing, because the runtime credential covers configured
@@ -79,14 +82,15 @@ the request is refused. Where GitHub reports a conflict anywhere in the
 repository, the request, preview or write, is refused as a conflict until the
 pull request is brought up to date with the base or closed; where GitHub has
 not computed the merge of the current commits yet, it is refused to be called
-again. These checks write nothing, the pull request's branch included. With
-private sources, commit mode refuses a target whose Flux build can change
-the release after reading its file. This includes a Kustomization with
-`spec.patches`, `spec.components`, `spec.images` or `spec.postBuild.substitute`,
-or a kustomization file of the
+again. These checks write nothing, the pull request's branch included.
+Commit mode refuses transformations that could introduce sources after
+preflight, even when the file contains only public sources. This includes
+a Kustomization with `spec.patches`, `spec.components` or
+`spec.postBuild.substitute`, or a kustomization file of the
 target or its `agent-manager` directory with patches, transformers,
-replacements, components, generators, images or another namespace (keys read
-in any case, as Kustomize does). These files, and the chart source's file in
+replacements, components, generators or another namespace (keys read in
+any case, as Kustomize does). Image-only overlays also require an
+untransformed target when a private source is present. These files, and the chart source's file in
 the `agent-manager` directory, which must select the configured chart as the
 live one must, are read on the base or on the prospective merge where a pull
 request is open. A chart source managed by the target Kustomization must be
@@ -94,8 +98,9 @@ present in that file after the proposed changes. The release written must name t
 existing OCIRepository `chartRef` (in commit mode, the one in the exact file
 committed; only a create may name one it creates): its URL and range, no
 `ref.tag` or `ref.digest` (which Flux prefers to the range), the configured
-OCI layer selection and, once Flux has resolved it, the version rendered
-during preflight. The installed Agent name must also match the name used
+OCI layer selection and the chart version rendered during preflight.
+If Flux has yet to resolve the chart, private-source preflight requires
+a matching registry resolution. The installed Agent name must also match the name used
 during validation, including when Helm supplies the name. A
 release with Helm `postRenderers` or with a `spec.targetNamespace` other than
 its own is refused, whatever sources the proposal names, since they could

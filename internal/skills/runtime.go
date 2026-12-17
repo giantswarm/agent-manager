@@ -31,25 +31,37 @@ func NewRuntimeAccess(apiURL string, tokens TokenSource, client *http.Client) *R
 // when set, path at it (contents: read). A 403 or 404 is
 // ErrRuntimeInaccessible; any other failure is returned without GitHub's body.
 func (r *RuntimeAccess) RequireRuntimeReadable(ctx context.Context, repoURL, commit, path string) error {
+	err := checkPinnedSource(ctx, r.gh, repoURL, commit, path)
+	switch {
+	case err == nil:
+		return nil
+	case errors.Is(err, ErrNotFound):
+		return ErrRuntimeInaccessible
+	default:
+		return errors.New("the runtime GitHub App's source check failed")
+	}
+}
+
+func checkPinnedSource(ctx context.Context, gh *github, repoURL, commit, path string) error {
 	owner, repo, err := parseRepoURL(repoURL)
 	if err != nil || !CommitPattern.MatchString(commit) {
-		return ErrRuntimeInaccessible
+		return ErrNotFound
 	}
-	targets := []string{fmt.Sprintf("%s/repos/%s/%s/commits/%s", r.gh.apiURL, owner, repo, commit)}
+	targets := []string{fmt.Sprintf("%s/repos/%s/%s/commits/%s", gh.apiURL, owner, repo, commit)}
 	if p := strings.Trim(path, "/"); p != "" {
 		segments := strings.Split(p, "/")
 		for i, s := range segments {
 			segments[i] = url.PathEscape(s)
 		}
-		targets = append(targets, fmt.Sprintf("%s/repos/%s/%s/contents/%s?ref=%s", r.gh.apiURL, owner, repo, strings.Join(segments, "/"), commit))
+		targets = append(targets, fmt.Sprintf("%s/repos/%s/%s/contents/%s?ref=%s", gh.apiURL, owner, repo, strings.Join(segments, "/"), commit))
 	}
 	for _, target := range targets {
-		if _, err := r.gh.get(ctx, target, "application/vnd.github+json"); err != nil {
+		if _, err := gh.get(ctx, target, "application/vnd.github+json"); err != nil {
 			var api *apiError
 			if errors.As(err, &api) && !api.rateLimited && (api.status == http.StatusNotFound || api.status == http.StatusForbidden) {
-				return ErrRuntimeInaccessible
+				return ErrNotFound
 			}
-			return errors.New("the runtime GitHub App's source check failed")
+			return err
 		}
 	}
 	return nil

@@ -14,6 +14,7 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	ktesting "k8s.io/client-go/testing"
 
+	"github.com/giantswarm/agent-manager/internal/chart"
 	"github.com/giantswarm/agent-manager/internal/skills"
 )
 
@@ -33,8 +34,23 @@ func (p publicSources) RequireReadable(_ context.Context, url string) error {
 	return fmt.Errorf("%w: not public", skills.ErrNotReadable)
 }
 
+func (p publicSources) RequirePublicSource(ctx context.Context, url, _, _ string) error {
+	return p.RequireReadable(ctx, url)
+}
+
+// sharedChartFixture supplies the test chart archive as a successful
+// registry resolution for requests that need positive chart provenance.
+type sharedChartFixture struct{ ChartSource }
+
+func (s sharedChartFixture) Schema(ctx context.Context) chart.Schema {
+	schema := s.ChartSource.Schema(ctx)
+	schema.Source = chart.SourceRegistry
+	return schema
+}
+
 func sharedSourcesFixture(t *testing.T, f *fixture) {
 	t.Helper()
+	f.svc.chart = sharedChartFixture{f.svc.chart}
 	f.svc.cfg.Compose.SharedSkillsSecretName = sharedCredentialName
 	f.svc.cfg.Compose.SharedSkillsSources = []string{NormalizeSkillSourceURL(skillsRepo)}
 	f.svc.cfg.SharedSkillsPublic = publicSources{publicSource: true}

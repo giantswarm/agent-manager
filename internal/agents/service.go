@@ -66,9 +66,9 @@ type Config struct {
 	// SharedSkillsSecret keeps the shared skills credential in every
 	// organization namespace; nil: off.
 	SharedSkillsSecret *skills.SharedSecret
-	// SharedSkillsPublic checks unlisted repositories anonymously. It cannot
-	// grant private access or widen the configured runtime App scope.
-	SharedSkillsPublic ReadChecker
+	// SharedSkillsPublic classifies repositories and checks public contents
+	// without a private grant.
+	SharedSkillsPublic PublicSourceChecker
 	// SourceRuntime checks every private source with the runtime
 	// installation App. Nil: configured sources are not checked with it, and
 	// an unlisted private source is refused as before rather than pending.
@@ -1627,9 +1627,13 @@ func (s *Service) validateUpdate(ctx context.Context, upd Update, approval *Appr
 		// The private source preflight checks what the commit would write:
 		// the values of the release's file in Git, which may hold sources
 		// Flux has not applied yet.
-		c, file, inGit, err := s.releaseInGit(ctx, st, hr, upd.WriteOptions)
+		c, file, inGit, err := s.releaseInGit(ctx, st, hr, upd.Name, upd.WriteOptions)
 		gitCommit, gitRelease = c, file
 		if err != nil {
+			if errors.Is(err, ErrConflict) {
+				res.addError(err)
+				return res, nil
+			}
 			return nil, fmt.Errorf("the release's values in Git, which the private source checks need in mode commit, could not be read: %w", err)
 		}
 		live = inGit
@@ -1745,7 +1749,7 @@ func (s *Service) previewReleaseChecks(ctx context.Context, st *site, upd Update
 	}
 	if c == nil {
 		var err error
-		if c, file, _, err = s.releaseInGit(ctx, st, hr, upd.WriteOptions); err != nil {
+		if c, file, _, err = s.releaseInGit(ctx, st, hr, upd.Name, upd.WriteOptions); err != nil {
 			return err
 		}
 	}
@@ -2468,7 +2472,7 @@ func (s *Service) update(ctx context.Context, st *site, upd Update) (*UpdateResu
 	var c *agentCommit
 	var file string
 	if upd.Mode == ModeCommit {
-		if c, file, current, err = s.releaseInGit(ctx, st, hr, upd.WriteOptions); err != nil {
+		if c, file, current, err = s.releaseInGit(ctx, st, hr, upd.Name, upd.WriteOptions); err != nil {
 			return nil, err
 		}
 	}

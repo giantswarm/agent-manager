@@ -810,7 +810,7 @@ func tenantSetOrNil(r *organizations.Namespaces) agents.TenantSet {
 // sharedSkillsPublic checks whether a skill source is public, fresh on every
 // write: with the runtime skills App's token where the shared credential is
 // on (the App's rate limit, not the anonymous one), anonymously otherwise.
-func sharedSkillsPublic(apiURL string, shared bool, app *skills.App) agents.ReadChecker {
+func sharedSkillsPublic(apiURL string, shared bool, app *skills.App) agents.PublicSourceChecker {
 	if shared && app != nil {
 		return skills.PublicChecker{Resolver: skills.NewResolver(apiURL, app, nil, nil)}
 	}

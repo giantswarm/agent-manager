@@ -2,8 +2,11 @@ package agents
 
 import (
 	"context"
+	"encoding/base64"
 	"errors"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"slices"
 	"sort"
 	"strings"
@@ -417,6 +420,56 @@ func TestPendingEvidenceCausesNoIssuance(t *testing.T) {
 	assert.NotContains(t, secret.Annotations[skills.SharedSecretRepositoriesAnnotation], "proposed")
 }
 
+func TestSharedRenewalIgnoresEvidenceAfterRepositoryWithdrawal(t *testing.T) {
+	f, _, ctx, _, _ := preflightFixture(t, ModeApply)
+	makeIssuer := func(tokens *recordingTokens, generation int64) *skills.SharedSecret {
+		return skills.NewSharedSecret(tokens, f.typed, sharedCredentialName, generation,
+			func(context.Context) ([]string, error) { return []string{orgNS}, nil }, nil)
+	}
+	old := &recordingTokens{sharedRequestTokens: sharedRequestTokens{token: "broad-token", repositories: []string{"agent-skills", "withdrawn"}}}
+	require.NoError(t, makeIssuer(old, 2).Refresh(ctx))
+
+	maps := f.typed.CoreV1().ConfigMaps("agent-manager")
+	store := sourceevidence.NewConfigMapStore(maps)
+	f.svc.cfg.SourceEvidence = store
+	org := sourceevidence.Organization{Name: "pay", UID: "org-uid", Namespace: orgNS}
+	put := func(name, commit string, at time.Time) {
+		t.Helper()
+		source := sourceevidence.Source{Kind: sourceevidence.KindSkill, Name: "private",
+			Repository: "https://github.com/example/withdrawn", Commit: commit, Access: sourceevidence.AccessShared, CredentialRef: sharedCredentialName}
+		config, err := sourceevidence.ConfigDigest(map[string]any{"pin": commit})
+		require.NoError(t, err)
+		proposal := sourceevidence.New(org, sourceevidence.Agent{Namespace: orgNS, Name: name},
+			"create", ModeCommit, "writer@example.com", config, []sourceevidence.Source{source}, at)
+		require.NoError(t, store.Put(ctx, proposal))
+	}
+	now := time.Now()
+	put("expired", tagHead, now.Add(-2*sourceevidence.ProposalTTL))
+	put("abandoned", tagHead, now)
+	put("replacement", tagHead, now.Add(-time.Minute))
+	put("replacement", featureHead, now)
+	proposals, err := maps.List(ctx, metav1.ListOptions{})
+	require.NoError(t, err)
+	require.Len(t, proposals.Items, 3, "the newer proposal supersedes the older one")
+	for _, proposal := range proposals.Items {
+		assert.Contains(t, proposal.Data[sourceevidence.EvidenceKey], "withdrawn")
+	}
+
+	narrow := &recordingTokens{sharedRequestTokens: sharedRequestTokens{token: "narrow-token", repositories: []string{"agent-skills"}}}
+	require.NoError(t, makeIssuer(narrow, 3).Refresh(ctx))
+	require.NotEmpty(t, narrow.scopes)
+	for _, scope := range narrow.scopes {
+		assert.Equal(t, []string{"agent-skills"}, scope)
+	}
+	secret, err := f.typed.CoreV1().Secrets(orgNS).Get(ctx, sharedCredentialName, metav1.GetOptions{})
+	require.NoError(t, err)
+	assert.Equal(t, "agent-skills", secret.Annotations[skills.SharedSecretRepositoriesAnnotation])
+	assert.Equal(t, base64.StdEncoding.EncodeToString([]byte("x-access-token:narrow-token")), string(secret.Data[skills.BootSecretKey]))
+	stored, err := maps.List(ctx, metav1.ListOptions{})
+	require.NoError(t, err)
+	assert.ElementsMatch(t, proposals.Items, stored.Items, "the stale proposals were still present during renewal")
+}
+
 // recordingTokens is a scoped issuer that records each token request and
 // the repository scope it is asked for at that moment.
 type recordingTokens struct {
@@ -546,6 +599,51 @@ func TestNewlyPublicSourcePassesPreflight(t *testing.T) {
 				assert.Empty(t, sourceevidence.Projection(record).Sources)
 			}
 		})
+	}
+}
+
+func TestPublicSourcePreflightRefusesMissingPinOrPath(t *testing.T) {
+	const repo = "/repos/example/public-skills"
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case repo:
+			_, _ = w.Write([]byte(`{"private":false}`))
+		case repo + "/commits/" + tagHead:
+			assert.Empty(t, r.Header.Get("Authorization"), "public contents needs no grant")
+			_, _ = w.Write([]byte("{}"))
+		default:
+			assert.Empty(t, r.Header.Get("Authorization"), "public contents needs no grant")
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+	checker := skills.PublicChecker{Resolver: skills.NewResolver(srv.URL, skills.StaticToken("installation"), srv.Client(), nil)}
+	for _, mode := range []string{ModeApply, ModeCommit} {
+		for _, tc := range []struct{ name, commit, path string }{
+			{name: "unknown pin", commit: featureHead},
+			{name: "unknown path", commit: tagHead, path: "missing"},
+		} {
+			t.Run(mode+"/"+tc.name, func(t *testing.T) {
+				f, remote, ctx, app, store := preflightFixture(t, mode)
+				f.svc.pinner = InProcessPinner(f.pinner)
+				f.svc.cfg.SharedSkillsPublic = checker
+				beforeGit := remote.Files(orgRepo, "main")
+				f.dyn.ClearActions()
+				spec := createSpec(mode, Skills{{Name: "public", Path: tc.path, Git: &GitSkill{URL: publicSource, Commit: tc.commit}}})
+				for _, preview := range []bool{true, false} {
+					spec.DryRun = preview
+					_, err := f.svc.Create(ctx, spec)
+					require.ErrorIs(t, err, ErrInvalid)
+					assert.ErrorContains(t, err, "pin or path")
+				}
+				assert.Empty(t, app.calls)
+				assert.Empty(t, store.records)
+				assert.Empty(t, remote.PullRequests())
+				assert.Equal(t, beforeGit, remote.Files(orgRepo, "main"))
+				noPersistentWrites(t, f.dyn.Actions())
+				credentialUnchanged(t, f)
+			})
+		}
 	}
 }
 
@@ -1307,6 +1405,93 @@ func TestPublicSourceUpdateAllowsImagesOverlay(t *testing.T) {
 	credentialUnchanged(t, f)
 }
 
+func TestPublicSourceUpdateRefusesSourceChangingOverlay(t *testing.T) {
+	f, remote, ctx, app, store := preflightFixture(t, ModeCommit)
+	values := BuildValues(Spec{Name: "existing", ModelConfig: "own", Toolset: []string{"preset:read-only"}}, f.svc.cfg.Compose)
+	seedSharedAgent(t, f, remote, ModeCommit, values)
+	path := orgContent + "/agent-manager/kustomization.yaml"
+	overlay := []byte(`resources:
+- existing.yaml
+patches:
+- target:
+    kind: HelmRelease
+  patch: |
+    - op: add
+      path: /spec/values/extraAgentSpec
+      value:
+        plugins:
+        - source:
+            git:
+              url: https://github.com/example/proposed-skills
+`)
+	require.NoError(t, remote.Commit(ctx, orgRepo, "main", "inject private plugin", map[string][]byte{path: overlay}))
+	beforeGit := remote.Files(orgRepo, "main")
+	f.dyn.ClearActions()
+	list := Skills{{Name: "public", Git: &GitSkill{URL: publicSource, Commit: tagHead}}}
+	upd := Update{Location: In(orgNS), Name: "existing", Skills: &list, WriteOptions: WriteOptions{Mode: ModeCommit}}
+	validated, err := f.svc.ValidateUpdate(ctx, upd)
+	require.NoError(t, err)
+	assert.False(t, validated.Valid)
+	assert.Contains(t, strings.Join(validated.Errors, "\n"), "sets patches")
+	for _, preview := range []bool{true, false} {
+		upd.DryRun = preview
+		_, err := f.svc.Update(ctx, upd)
+		require.ErrorIs(t, err, ErrConflict)
+		assert.ErrorContains(t, err, "sets patches")
+	}
+	assert.Equal(t, beforeGit, remote.Files(orgRepo, "main"))
+	assert.Empty(t, remote.PullRequests())
+	assert.Empty(t, app.calls)
+	assert.Empty(t, store.records)
+	noPersistentWrites(t, f.dyn.Actions())
+	credentialUnchanged(t, f)
+}
+
+func TestPrivateSourceUpdateRetainsTheOpenPullRequestPin(t *testing.T) {
+	f, remote, ctx, app, store := preflightFixture(t, ModeCommit)
+	spec := Spec{Name: "existing", ModelConfig: "own", Toolset: []string{"preset:read-only"}, Skills: Skills{{Name: "private", Git: &GitSkill{URL: skillsRepo, Commit: tagHead}}}}
+	values := BuildValues(spec, f.svc.cfg.Compose)
+	seedSharedAgent(t, f, remote, ModeCommit, values)
+	path := orgContent + "/agent-manager/existing.yaml"
+	base, err := f.svc.Update(ctx, Update{Location: In(orgNS), Name: "existing", WriteOptions: WriteOptions{Mode: ModeCommit, DryRun: true}})
+	require.NoError(t, err)
+	require.NoError(t, remote.Commit(ctx, orgRepo, "main", "set base pin", map[string][]byte{path: []byte(base.Manifests.HelmRelease)}))
+	head := commitBranch("update", orgNS, "existing") + HeadSeparator + "earlier"
+	require.NoError(t, remote.CreateBranch(ctx, orgRepo, head, "main"))
+	prospective := strings.ReplaceAll(base.Manifests.HelmRelease, tagHead, featureHead)
+	require.NotEqual(t, base.Manifests.HelmRelease, prospective)
+	require.NoError(t, remote.Commit(ctx, orgRepo, head, "change the private pin", map[string][]byte{path: []byte(prospective)}))
+	_, err = remote.OpenPullRequest(ctx, orgRepo, head, "main", "earlier", "")
+	require.NoError(t, err)
+	before, err := remote.Head(ctx, orgRepo, head)
+	require.NoError(t, err)
+	beforeFiles := remote.Files(orgRepo, head)
+	app.calls = nil
+
+	upd := Update{Location: In(orgNS), Name: "existing", WriteOptions: WriteOptions{Mode: ModeCommit}}
+	// A no-op still checks the retained pin, but does not touch the branch.
+	_, err = f.svc.Update(ctx, upd)
+	require.NoError(t, err)
+	after, err := remote.Head(ctx, orgRepo, head)
+	require.NoError(t, err)
+	assert.Equal(t, before, after)
+	assert.Equal(t, beforeFiles, remote.Files(orgRepo, head))
+	assert.Equal(t, []string{skillsRepo + "@" + featureHead + ":"}, app.calls)
+
+	app.calls = nil
+	upd.Description = str("updated")
+	_, err = f.svc.Update(ctx, upd)
+	require.NoError(t, err)
+	files := remote.Files(orgRepo, head)
+	assert.Contains(t, string(files[path]), "description: updated")
+	assert.Contains(t, string(files[path]), featureHead)
+	assert.NotContains(t, string(files[path]), tagHead)
+	assert.Equal(t, []string{skillsRepo + "@" + featureHead + ":"}, app.calls)
+	require.NotEmpty(t, store.records)
+	assert.Equal(t, featureHead, store.records[len(store.records)-1].Sources[0].Commit)
+	credentialUnchanged(t, f)
+}
+
 func TestPrivateSourceUpdatePlansOnRepairedPullRequest(t *testing.T) {
 	f, remote, ctx, _, store := preflightFixture(t, ModeCommit)
 	values := BuildValues(Spec{Name: "existing", ModelConfig: "own", Toolset: []string{"preset:read-only"}}, f.svc.cfg.Compose)
@@ -1657,6 +1842,37 @@ func TestPrivateSourceMismatchedChartSourceWritesNothing(t *testing.T) {
 			_, err := f.svc.Create(ctx, createSpec(mode, private))
 			require.NoError(t, err)
 			assert.Len(t, store.records, 1)
+		})
+	}
+}
+
+func TestPrivateSourceRefusesUnresolvedChartWithEmbeddedFallback(t *testing.T) {
+	for _, mode := range []string{ModeApply, ModeCommit} {
+		t.Run(mode, func(t *testing.T) {
+			f, remote, ctx, _, store := preflightFixture(t, mode)
+			f.svc.chart = embeddedChart{}
+			f.svc.cfg.Compose.ChartSemver = "2.7.x"
+			src, err := f.dyn.Resource(ociGVR).Namespace(orgNS).Get(ctx, "agent", metav1.GetOptions{})
+			require.NoError(t, err)
+			require.NoError(t, unstructured.SetNestedField(src.Object, "2.7.x", "spec", "ref", "semver"))
+			_, err = f.dyn.Resource(ociGVR).Namespace(orgNS).Update(ctx, src, metav1.UpdateOptions{})
+			require.NoError(t, err)
+			beforeGit := remote.Files(orgRepo, "main")
+			f.dyn.ClearActions()
+
+			spec := createSpec(mode, Skills{{Name: "private", Git: &GitSkill{URL: skillsRepo, Commit: tagHead}}})
+			for _, preview := range []bool{true, false} {
+				spec.DryRun = preview
+				_, err = f.svc.Create(ctx, spec)
+				require.ErrorIs(t, err, ErrConflict)
+				assert.ErrorContains(t, err, chart.EmbeddedSchemaVersion)
+				assert.ErrorContains(t, err, "2.7.x")
+			}
+			assert.Empty(t, store.records)
+			assert.Empty(t, remote.PullRequests())
+			assert.Equal(t, beforeGit, remote.Files(orgRepo, "main"))
+			noPersistentWrites(t, f.dyn.Actions())
+			credentialUnchanged(t, f)
 		})
 	}
 }

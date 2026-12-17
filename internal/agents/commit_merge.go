@@ -26,6 +26,23 @@ type TestMerge struct {
 	Parents   []string
 }
 
+func (c *agentCommit) prospectiveMerge(ctx context.Context, reader TestMergeReader, pr forge.PullRequest) (*prospectiveAgentMerge, error) {
+	repo := c.loc.Repository
+	head, err := c.remote.Head(ctx, repo, pr.Head)
+	if err != nil {
+		return nil, commitError(c.gh, err)
+	}
+	base, err := c.remote.Head(ctx, repo, c.loc.Branch)
+	if err != nil {
+		return nil, commitError(c.gh, err)
+	}
+	sha, err := c.testMerge(ctx, reader, pr, head, base)
+	if err != nil {
+		return nil, err
+	}
+	return &prospectiveAgentMerge{pr: pr, head: head, base: base, sha: sha}, nil
+}
+
 // testMerge is the commit holding the merge of the open pull request pr into
 // the base at the commits head and base, as GitHub computed it: a conflict
 // anywhere in the repository is refused, as the merge the write makes would

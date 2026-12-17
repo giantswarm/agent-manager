@@ -125,6 +125,7 @@ func (s *Service) checkValues(ctx context.Context, st *site, name string, values
 	c := valuesCheck{schema: sch, violations: violations}
 	if st.sources != nil {
 		st.sources.chartVersion = sch.Version
+		st.sources.chartSource = sch.Source
 	}
 	if len(violations) > 0 {
 		return c, nil
