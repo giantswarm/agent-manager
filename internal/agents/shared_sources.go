@@ -11,6 +11,7 @@ import (
 
 	"github.com/giantswarm/gitops-commit/forge"
 	authorizationv1 "k8s.io/api/authorization/v1"
+	"k8s.io/apimachinery/pkg/api/equality"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -442,6 +443,13 @@ func configuredChartSource(st *site, source *unstructured.Unstructured, ns, name
 			return conflictf("%s %s/%s has %s %q, not the configured %q: private skill sources are validated against the configured chart only, so nothing was written; move the chart source to the configured chart (the migrate command does) and call again", what, ns, name, strings.Join(field[1:], "."), got, expected)
 		}
 	}
+	// The validation renders the chart's Helm layer; a layer selector picks
+	// another artifact of the same reference.
+	got, _, _ := unstructured.NestedFieldNoCopy(source.Object, "spec", "layerSelector")
+	expected, _, _ := unstructured.NestedFieldNoCopy(want.Object, "spec", "layerSelector")
+	if !equality.Semantic.DeepEqual(got, expected) {
+		return conflictf("%s %s/%s has a different spec.layerSelector from the configured chart: private skill sources are validated against the configured chart only, so nothing was written; remove spec.layerSelector and call again", what, ns, name)
+	}
 	return nil
 }
 
@@ -452,41 +460,74 @@ func configuredChartSource(st *site, source *unstructured.Unstructured, ns, name
 // the merge, so it must be the configured chart as the live one must be
 // (requireValidatedChartSource). A branch without the file leaves the live
 // one, which is checked.
-func (s *Service) requireChartSourceInGit(st *site, c *agentCommit, hr *unstructured.Unstructured) {
+//
+// Both the content the write plans for the file and the content the revision
+// holds are checked: the write may leave the revision's as it is where the
+// base already has the planned content. Where the target's Kustomization
+// applies the live chart source (its Flux labels name it), the chart source
+// must be defined in that file on the revision: one defined elsewhere, or
+// removed by the revision (Flux would prune it), is refused, as it is not
+// checked.
+func (s *Service) requireChartSourceInGit(ctx context.Context, st *site, c *agentCommit, hr *unstructured.Unstructured) error {
 	if !st.sources.needsAdmission() {
-		return
+		return nil
 	}
 	ns, name, ok := releaseChartSource(hr)
 	if !ok {
-		return
+		return nil
+	}
+	managed := false
+	if c.loc.kustomization != "" {
+		live, err := st.flux.Resource(s.ociRepositoryGVR()).Namespace(ns).Get(ctx, name, metav1.GetOptions{})
+		switch {
+		case apierrors.IsNotFound(err):
+		case err != nil:
+			return wrapKube(err, fmt.Sprintf("get OCIRepository %s/%s", ns, name))
+		default:
+			labels := live.GetLabels()
+			managed = labels[KustomizationNamespaceLabel]+"/"+labels[KustomizationNameLabel] == c.loc.kustomization
+		}
 	}
 	p := c.file(kindOCIRepository, name)
-	c.recheck(func(ctx context.Context, b branchRead) error {
-		content, planned := b.files[p]
-		if !planned {
-			var err error
-			content, err = b.remote.ReadFile(ctx, b.loc.Repository, b.loc.Branch, p)
-			switch {
-			case errors.Is(err, forge.ErrFileNotFound):
-				return nil
-			case err != nil:
-				return commitError(b.gh, err)
-			}
-		}
-		if content == nil {
-			return nil
-		}
+	check := func(b branchRead, content []byte) (bool, error) {
 		objs, err := fileObjects(content)
 		if err != nil {
-			return conflictf("the chart source file %s in %s on %s cannot be read (%v): private skill sources are validated against the configured chart only, so nothing was written", p, b.loc.Repository, b.branchName(), err)
+			return false, conflictf("the chart source file %s in %s on %s cannot be read (%v): private skill sources are validated against the configured chart only, so nothing was written", p, b.loc.Repository, b.branchName(), err)
 		}
 		for _, o := range objs {
 			if o.GetKind() == kindOCIRepository && o.GetName() == name && orDefault(o.GetNamespace(), ns) == ns {
-				return configuredChartSource(st, o, ns, name, fmt.Sprintf("the chart source in %s on %s, OCIRepository", p, b.branchName()))
+				return true, configuredChartSource(st, o, ns, name, fmt.Sprintf("the chart source in %s on %s, OCIRepository", p, b.branchName()))
 			}
+		}
+		return false, nil
+	}
+	c.recheck(func(ctx context.Context, b branchRead) error {
+		found := false
+		if content := b.files[p]; content != nil {
+			ok, err := check(b, content)
+			if err != nil {
+				return err
+			}
+			found = found || ok
+		}
+		content, err := b.remote.ReadFile(ctx, b.loc.Repository, b.loc.Branch, p)
+		switch {
+		case errors.Is(err, forge.ErrFileNotFound):
+		case err != nil:
+			return commitError(b.gh, err)
+		default:
+			ok, err := check(b, content)
+			if err != nil {
+				return err
+			}
+			found = found || ok
+		}
+		if managed && !found {
+			return conflictf("the chart source OCIRepository %s/%s, which the Kustomization %s applies, is not defined in %s on %s, where agent-manager checks it: private skill sources are validated against the configured chart only, so nothing was written; keep the chart source in that file and call again", ns, name, c.loc.kustomization, p, b.branchName())
 		}
 		return nil
 	})
+	return nil
 }
 
 // artifactVersion is the chart version of an OCIRepository's current
@@ -521,6 +562,9 @@ func (s *Service) requireValidatedRelease(ctx context.Context, st *site, hr *uns
 	}
 	if !st.sources.needsAdmission() {
 		return nil
+	}
+	if _, _, name := renderedAgent(hr); name != st.sources.agent {
+		return conflictf("HelmRelease %s/%s renders Agent %s: private skill sources are validated and recorded for Agent %s only, so nothing was written; set values.agent.name to match and call again", hr.GetNamespace(), hr.GetName(), name, st.sources.agent)
 	}
 	sourceNS, source, ok := releaseChartSource(hr)
 	if !ok {

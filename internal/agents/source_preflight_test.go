@@ -472,6 +472,12 @@ func (staleResolver) RequireReadableFresh(_ context.Context, repoURL string) err
 }
 
 // cacheOnlyResolver can answer from its cache only: no RequireReadableFresh.
+type stalePrivateResolver struct{ *fakePinner }
+
+func (stalePrivateResolver) RequireReadable(context.Context, string) error {
+	return skills.ErrNotReadable
+}
+
 type cacheOnlyResolver struct{ p *fakePinner }
 
 func (cacheOnlyResolver) RequireReadable(context.Context, string) error { return nil }
@@ -514,6 +520,33 @@ func testPersonalReadIsNotCached(t *testing.T, mode string, resolver func(*fakeP
 	assert.Equal(t, beforeGit, remote.Files(orgRepo, "main"))
 	assert.Empty(t, store.records)
 	credentialUnchanged(t, f)
+}
+
+// A cached private verdict cannot reject a repository that is now public,
+// even before the effective sources reach the private-source preflight.
+func TestNewlyPublicSourcePassesPreflight(t *testing.T) {
+	list := Skills{{Name: "public", Git: &GitSkill{URL: publicSource, Commit: tagHead}}}
+	for _, mode := range []string{ModeApply, ModeCommit} {
+		t.Run(mode, func(t *testing.T) {
+			f, remote, ctx, app, store := preflightFixture(t, mode)
+			f.svc.pinner = InProcessPinner(stalePrivateResolver{f.pinner})
+			values := BuildValues(Spec{Name: "existing", ModelConfig: "own", Toolset: []string{"preset:read-only"}}, f.svc.cfg.Compose)
+			seedSharedAgent(t, f, remote, mode, values)
+			spec := createSpec(mode, list)
+			validate, err := f.svc.ValidateCreate(ctx, spec)
+			require.NoError(t, err)
+			require.True(t, validate.Valid, "%v", validate.Errors)
+			_, err = f.svc.Create(ctx, spec)
+			require.NoError(t, err)
+			_, err = f.svc.Update(ctx, Update{Location: In(orgNS), Name: "existing", Skills: &list, WriteOptions: WriteOptions{Mode: mode}})
+			require.NoError(t, err)
+			assert.Empty(t, app.calls)
+			require.Len(t, store.records, 2)
+			for _, record := range store.records {
+				assert.Empty(t, sourceevidence.Projection(record).Sources)
+			}
+		})
+	}
 }
 
 // countingPinner records every personal source lookup.
@@ -1250,24 +1283,111 @@ func TestPrivateSourceKustomizeOverlayIsRefused(t *testing.T) {
 	})
 }
 
+func TestPublicSourceUpdateAllowsImagesOverlay(t *testing.T) {
+	f, remote, ctx, app, store := preflightFixture(t, ModeCommit)
+	values := BuildValues(Spec{Name: "existing", ModelConfig: "own", Toolset: []string{"preset:read-only"}}, f.svc.cfg.Compose)
+	seedSharedAgent(t, f, remote, ModeCommit, values)
+	path := orgContent + "/agent-manager/kustomization.yaml"
+	overlay := []byte("resources:\n- existing.yaml\nimages:\n- name: controller\n  newTag: test\n")
+	require.NoError(t, remote.Commit(ctx, orgRepo, "main", "set image overlay", map[string][]byte{path: overlay}))
+	list := Skills{{Name: "public", Git: &GitSkill{URL: publicSource, Commit: tagHead}}}
+	upd := Update{Location: In(orgNS), Name: "existing", Skills: &list, WriteOptions: WriteOptions{Mode: ModeCommit}}
+	validated, err := f.svc.ValidateUpdate(ctx, upd)
+	require.NoError(t, err)
+	require.True(t, validated.Valid, "%v", validated.Errors)
+	result, err := f.svc.Update(ctx, upd)
+	require.NoError(t, err)
+	require.Len(t, remote.PullRequests(), 1)
+	files := remote.Files(orgRepo, result.Commit.Branch)
+	assert.YAMLEq(t, string(overlay), string(files[path]))
+	assert.Contains(t, string(files[orgContent+"/agent-manager/existing.yaml"]), publicSource)
+	assert.Empty(t, app.calls)
+	require.Len(t, store.records, 1)
+	assert.Empty(t, sourceevidence.Projection(store.records[0]).Sources)
+	credentialUnchanged(t, f)
+}
+
+func TestPrivateSourceUpdatePlansOnRepairedPullRequest(t *testing.T) {
+	f, remote, ctx, _, store := preflightFixture(t, ModeCommit)
+	values := BuildValues(Spec{Name: "existing", ModelConfig: "own", Toolset: []string{"preset:read-only"}}, f.svc.cfg.Compose)
+	seedSharedAgent(t, f, remote, ModeCommit, values)
+	path := orgContent + "/agent-manager/kustomization.yaml"
+	plain := remote.Files(orgRepo, "main")[path]
+	require.NoError(t, remote.Commit(ctx, orgRepo, "main", "break resource list", map[string][]byte{path: []byte("resources: invalid\n")}))
+	head := commitBranch("update", orgNS, "existing") + HeadSeparator + "earlier"
+	require.NoError(t, remote.CreateBranch(ctx, orgRepo, head, "main"))
+	require.NoError(t, remote.Commit(ctx, orgRepo, head, "repair resource list", map[string][]byte{path: plain}))
+	_, err := remote.OpenPullRequest(ctx, orgRepo, head, "main", "earlier", "")
+	require.NoError(t, err)
+	beforeGit, beforeHead := remote.Files(orgRepo, "main"), remote.Files(orgRepo, head)
+
+	list := Skills{{Name: "private", Git: &GitSkill{URL: skillsRepo, Commit: tagHead}}}
+	upd := Update{Location: In(orgNS), Name: "existing", Skills: &list, WriteOptions: WriteOptions{Mode: ModeCommit, DryRun: true}}
+	validated, err := f.svc.ValidateUpdate(ctx, upd)
+	require.NoError(t, err)
+	require.True(t, validated.Valid, "%v", validated.Errors)
+	preview, err := f.svc.Update(ctx, upd)
+	require.NoError(t, err)
+	assert.Equal(t, head, preview.Commit.Branch)
+	assert.Equal(t, beforeHead, remote.Files(orgRepo, head))
+	assert.Empty(t, store.records)
+
+	upd.DryRun = false
+	result, err := f.svc.Update(ctx, upd)
+	require.NoError(t, err)
+	assert.Equal(t, head, result.Commit.Branch)
+	assert.Equal(t, beforeGit, remote.Files(orgRepo, "main"))
+	files := remote.Files(orgRepo, head)
+	assert.YAMLEq(t, string(plain), string(files[path]))
+	assert.Contains(t, string(files[orgContent+"/agent-manager/existing.yaml"]), sharedCredentialName)
+	require.Len(t, store.records, 1)
+	credentialUnchanged(t, f)
+}
+
 // A Flux Kustomization that patches what it builds can change a new agent's
 // release after its file: a commit-mode create into its target is refused,
 // in a preview, validate_agent and a write, before Git, the evidence or the
 // credential change.
-func TestPrivateSourceFluxKustomizationPatchesRefuseCreate(t *testing.T) {
-	f, remote, ctx, _, store := preflightFixture(t, ModeCommit)
+func TestPrivateSourceFluxKustomizationTransformsRefuseCreate(t *testing.T) {
+	for _, tc := range []struct {
+		path  []string
+		value any
+	}{
+		{path: []string{"patches"}, value: []any{map[string]any{"target": map[string]any{"kind": "HelmRelease"}, "patch": "- op: add\n  path: /spec/values/x\n  value: y\n"}}},
+		{path: []string{"postBuild", "substitute"}, value: map[string]any{"SKILL_COMMIT": mainHead}},
+	} {
+		name := strings.Join(tc.path, ".")
+		t.Run(name, func(t *testing.T) {
+			testPrivateSourceFluxTransformation(t, tc.path, tc.value, name)
+		})
+	}
+}
+
+func fluxManagedChartSource(t *testing.T, f *fixture, ctx context.Context) *unstructured.Unstructured {
+	t.Helper()
 	src, err := f.dyn.Resource(ociGVR).Namespace(orgNS).Get(ctx, "agent", metav1.GetOptions{})
 	require.NoError(t, err)
 	src.SetLabels(map[string]string{KustomizationNameLabel: "agents", KustomizationNamespaceLabel: "flux-system"})
 	_, err = f.dyn.Resource(ociGVR).Namespace(orgNS).Update(ctx, src, metav1.UpdateOptions{})
 	require.NoError(t, err)
 	listIn(t, f, "flux-system", "agents", sourceID(orgNS))
+	return src
+}
+
+func testPrivateSourceFluxTransformation(t *testing.T, path []string, value any, field string) {
+	t.Helper()
+	f, remote, ctx, _, store := preflightFixture(t, ModeCommit)
+	src := fluxManagedChartSource(t, f, ctx)
+	require.NoError(t, remote.Commit(ctx, fleetRepo, "main", "add the managed chart source", map[string][]byte{
+		"agents/agent-manager/agent.yaml": []byte(ToYAML(src)),
+	}))
 	ks, err := f.dyn.Resource(ksGVR).Namespace("flux-system").Get(ctx, "agents", metav1.GetOptions{})
 	require.NoError(t, err)
-	require.NoError(t, unstructured.SetNestedSlice(ks.Object, []any{map[string]any{"target": map[string]any{"kind": "HelmRelease"}, "patch": "- op: add\n  path: /spec/values/x\n  value: y\n"}}, "spec", "patches"))
+	require.NoError(t, unstructured.SetNestedField(ks.Object, value, append([]string{"spec"}, path...)...))
 	_, err = f.dyn.Resource(ksGVR).Namespace("flux-system").Update(ctx, ks, metav1.UpdateOptions{})
 	require.NoError(t, err)
 	beforeFleet := remote.Files(fleetRepo, "main")
+	f.dyn.ClearActions()
 
 	private := Skills{{Name: "private", Git: &GitSkill{URL: skillsRepo, Commit: tagHead}}}
 	for _, preview := range []bool{true, false} {
@@ -1275,7 +1395,8 @@ func TestPrivateSourceFluxKustomizationPatchesRefuseCreate(t *testing.T) {
 		spec.DryRun = preview
 		_, err := f.svc.Create(ctx, spec)
 		require.ErrorIs(t, err, ErrConflict)
-		assert.Contains(t, err.Error(), "spec.patches")
+		assert.Contains(t, err.Error(), "spec."+field)
+		noPersistentWrites(t, f.dyn.Actions())
 		assert.Empty(t, remote.PullRequests())
 		assert.Equal(t, beforeFleet, remote.Files(fleetRepo, "main"))
 		assert.Empty(t, store.records)
@@ -1284,7 +1405,7 @@ func TestPrivateSourceFluxKustomizationPatchesRefuseCreate(t *testing.T) {
 	res, err := f.svc.ValidateCreate(ctx, createSpec(ModeCommit, private))
 	require.NoError(t, err)
 	assert.False(t, res.Valid)
-	assert.Contains(t, strings.Join(res.Errors, "\n"), "spec.patches")
+	assert.Contains(t, strings.Join(res.Errors, "\n"), "spec."+field)
 }
 
 // Where an open pull request would change the chart source's definition in
@@ -1316,6 +1437,67 @@ func TestPrivateSourceGitChartSourceOnTheMergeIsChecked(t *testing.T) {
 	require.NoError(t, err)
 	assert.False(t, res.Valid)
 	assert.Contains(t, strings.Join(res.Errors, "\n"), "ref.semver")
+}
+
+// A Git-managed source can differ from its live copy. A create carrying the
+// base's chart source must detect what the open pull request does to that file.
+func TestPrivateSourceCreateChecksExistingManagedChartSource(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		change func(*unstructured.Unstructured) []byte
+		want   string
+	}{
+		{
+			name: "replaced",
+			change: func(o *unstructured.Unstructured) []byte {
+				o.Object["spec"].(map[string]any)["url"] = "oci://example.com/charts/other"
+				return []byte(ToYAML(o))
+			},
+			want: "has url",
+		},
+		{
+			name:   "removed",
+			change: func(*unstructured.Unstructured) []byte { return nil },
+			want:   "is not defined",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f, remote, ctx, _, store := preflightFixture(t, ModeCommit)
+			fluxManagedChartSource(t, f, ctx)
+			source := BuildOCIRepository(orgNS, f.svc.cfg.Compose)
+			const path = "agents/agent-manager/agent.yaml"
+			require.NoError(t, remote.Commit(ctx, fleetRepo, "main", "add managed chart source", map[string][]byte{path: []byte(ToYAML(source))}))
+			head := commitBranch("create", orgNS, "new-agent") + HeadSeparator + "earlier"
+			require.NoError(t, remote.CreateBranch(ctx, fleetRepo, head, "main"))
+			require.NoError(t, remote.Commit(ctx, fleetRepo, head, tc.name, map[string][]byte{path: tc.change(source)}))
+			_, err := remote.OpenPullRequest(ctx, fleetRepo, head, "main", "earlier", "")
+			require.NoError(t, err)
+			beforeGit, beforeHead := remote.Files(fleetRepo, "main"), remote.Files(fleetRepo, head)
+			f.dyn.ClearActions()
+
+			// A provisionable source is refused for the chart conflict
+			// before it can record pending evidence.
+			spec := createSpec(ModeCommit, Skills{{Name: "proposed", Git: &GitSkill{URL: proposedSource, Commit: tagHead}}})
+			for _, preview := range []bool{true, false} {
+				spec.DryRun = preview
+				_, err := f.svc.Create(ctx, spec)
+				require.ErrorIs(t, err, ErrConflict)
+				assert.Contains(t, err.Error(), tc.want)
+				assert.NotErrorIs(t, err, ErrSourcePending)
+			}
+			validated, err := f.svc.ValidateCreate(ctx, spec)
+			require.NoError(t, err)
+			assert.False(t, validated.Valid)
+			require.Len(t, validated.Errors, 1)
+			assert.Contains(t, validated.Errors[0], tc.want)
+			noPersistentWrites(t, f.dyn.Actions())
+			assert.Equal(t, beforeGit, remote.Files(fleetRepo, "main"))
+			assert.Equal(t, beforeHead, remote.Files(fleetRepo, head))
+			assert.Len(t, remote.PullRequests(), 1)
+			assert.Empty(t, store.records)
+			credentialUnchanged(t, f)
+		})
+	}
 }
 
 // validate_agent on a commit-mode create whose open pull request cannot merge
@@ -1403,6 +1585,11 @@ func TestPrivateSourceMismatchedChartSourceWritesNothing(t *testing.T) {
 	}
 	mismatches["tag override"] = func(o *unstructured.Unstructured) {
 		require.NoError(t, unstructured.SetNestedField(o.Object, "0.0.1", "spec", "ref", "tag"))
+	}
+	mismatches["layer selector"] = func(o *unstructured.Unstructured) {
+		require.NoError(t, unstructured.SetNestedMap(o.Object, map[string]any{
+			"mediaType": "application/vnd.example.other", "operation": "extract",
+		}, "spec", "layerSelector"))
 	}
 	setSource := func(t *testing.T, f *fixture, change func(*unstructured.Unstructured)) {
 		t.Helper()
@@ -1585,6 +1772,46 @@ func TestPrivateSourceTargetNamespaceIsRefused(t *testing.T) {
 	assert.False(t, res.Valid)
 	assert.Contains(t, strings.Join(res.Errors, "\n"), "installs into namespace elsewhere")
 	assert.Empty(t, store.records)
+}
+
+func TestPrivateSourceUpdateChecksRenderedAgentIdentity(t *testing.T) {
+	for _, explicit := range []bool{false, true} {
+		t.Run(fmt.Sprintf("explicit Agent name %t", explicit), func(t *testing.T) {
+			f, _, ctx, _, store := preflightFixture(t, ModeApply)
+			values := BuildValues(Spec{Name: "existing", ModelConfig: "own", Toolset: []string{"preset:read-only"}}, f.svc.cfg.Compose)
+			if !explicit {
+				values["agent"].(map[string]any)["name"] = ""
+			}
+			live := helmRelease(orgNS, "existing", values, false, nil)
+			require.NoError(t, unstructured.SetNestedField(live.Object, "other-agent", "spec", "releaseName"))
+			mustCreate(t, f, hrGVR, live)
+			f.dyn.ClearActions()
+
+			list := Skills{{Name: "private", Git: &GitSkill{URL: skillsRepo, Commit: tagHead}}}
+			upd := Update{Location: In(orgNS), Name: "existing", Skills: &list, WriteOptions: WriteOptions{Mode: ModeApply}}
+			validated, err := f.svc.ValidateUpdate(ctx, upd)
+			require.NoError(t, err)
+			if explicit {
+				require.True(t, validated.Valid, "%v", validated.Errors)
+				_, err = f.svc.Update(ctx, upd)
+				require.NoError(t, err)
+				require.Len(t, store.records, 1)
+				assert.Equal(t, "existing", store.records[0].Agent.Name)
+				return
+			}
+			assert.False(t, validated.Valid)
+			assert.Contains(t, strings.Join(validated.Errors, "\n"), "other-agent")
+			for _, preview := range []bool{true, false} {
+				upd.DryRun = preview
+				_, err = f.svc.Update(ctx, upd)
+				require.ErrorIs(t, err, ErrConflict)
+				assert.ErrorContains(t, err, "other-agent")
+			}
+			noPersistentWrites(t, f.dyn.Actions())
+			assert.Empty(t, store.records)
+			credentialUnchanged(t, f)
+		})
+	}
 }
 
 // An update writes only the HelmRelease: where the chart source its chartRef

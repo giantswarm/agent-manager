@@ -203,6 +203,23 @@ func kustomizationTransforms(ks *unstructured.Unstructured) bool {
 			return true
 		}
 	}
+	// Inline substitutions fill ${...} in the files after the checks, as
+	// substituteFrom does (substitutesFrom, refused for every write).
+	switch postBuild := fields["postBuild"].(type) {
+	case nil:
+	case map[string]any:
+		switch substitute := postBuild["substitute"].(type) {
+		case nil:
+		case map[string]any:
+			if len(substitute) > 0 {
+				return true
+			}
+		default:
+			return true
+		}
+	default:
+		return true
+	}
 	return false
 }
 

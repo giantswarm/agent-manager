@@ -662,6 +662,17 @@ type agentCommit struct {
 	// again on the branch that the write commits to, before the commit
 	// (commitOn): the base read is the early answer, and the branch decides.
 	rechecks []branchCheck
+	// A chart source carried through unchanged on the base stays as the
+	// prospective merge has it, including when the pull request removed it.
+	keptChartSource string
+	checkedMerge    *checkedAgentMerge
+}
+
+type checkedAgentMerge struct {
+	pr         forge.PullRequest
+	base, head string
+	planner    *planner
+	plan       *layout.Plan
 }
 
 // branchCheck is a file check of a write in mode commit, run again on b,
@@ -815,7 +826,7 @@ func (c *agentCommit) untransformedRelease(ctx context.Context, ns string) error
 		return conflictf("%s %s, with which Flux's build can change the agent's release after its file: private skill sources are validated against the release's file only, so nothing was written; move the agent to a target without it and call again", where, what)
 	}
 	if c.loc.transforms {
-		return refuse("the Kustomization "+c.loc.kustomization, "sets spec.patches or spec.components")
+		return refuse("the Kustomization "+c.loc.kustomization, "sets spec.patches, spec.components, spec.images or spec.postBuild.substitute")
 	}
 	for _, dir := range []string{c.loc.Directory, c.loc.directory().Path()} {
 		loc := c.loc.Location
@@ -1201,10 +1212,14 @@ func (s *Service) writeChartSource(ctx context.Context, c *agentCommit, ns strin
 		case refused == nil:
 		case live:
 			write[p] = content
+			c.keptChartSource = p
 			c.recheck(func(_ context.Context, b branchRead) error { return b.keptAsItIs(p) })
 			return fmt.Sprintf("the file of the chart source OCIRepository %s/%s, %s in %s on %s, stays as it is: %v, and agent-manager writes it only while it holds that chart source alone, so that no other object leaves git. The new release renders from the chart source that the namespace has", ns, name, p, c.loc.Repository, c.loc.Branch, refused), nil
 		default:
 			return "", conflictf("namespace %s has no agent chart source (OCIRepository %s) yet, and its file in agent-manager's directory, %s in %s on %s, does not hold it alone: %v. The new release needs that chart source from git, and agent-manager writes it only into a file that holds it alone, so that no other object leaves git and Flux does not prune it. Move the other objects of the file into a file of their own, then call again; if the file holds the chart source and Flux has not applied it yet, call again once Flux has applied it. Nothing was written", ns, name, p, c.loc.Repository, c.loc.Branch, refused)
+		}
+		if bytes.Equal(content, composed) {
+			c.keptChartSource = p
 		}
 	}
 	write[p] = composed
@@ -1490,25 +1505,28 @@ func planAll(ctx context.Context, planners []*planner, rev string) ([]forge.Chan
 // the file checks of c and of others, the other commits whose changes land
 // with c's, run again there (commitOn).
 func (c *agentCommit) land(ctx context.Context, planners []*planner, object, title, body string, dryRun bool, others ...*agentCommit) (*CommitResult, error) {
-	base, err := c.remote.Head(ctx, c.loc.Repository, c.loc.Branch)
-	if err != nil {
-		return nil, commitError(c.gh, err)
-	}
-	var changes []forge.Change
+	var changed bool
 	var files []layout.File
-	for _, p := range planners {
-		plan, err := p.plan(ctx, base)
+	if checked := c.checkedMerge; checked != nil {
+		planners = []*planner{checked.planner}
+		changed, files = checked.plan.Changed(), slices.Clone(checked.plan.Files)
+	} else {
+		base, err := c.remote.Head(ctx, c.loc.Repository, c.loc.Branch)
 		if err != nil {
-			return nil, err
+			return nil, commitError(c.gh, err)
 		}
-		p.unchanged(plan)
-		if err := p.dryRun(ctx, plan); err != nil {
-			return nil, err
+		for _, p := range planners {
+			plan, err := p.plan(ctx, base)
+			if err != nil {
+				return nil, err
+			}
+			p.unchanged(plan)
+			if err := p.dryRun(ctx, plan); err != nil {
+				return nil, err
+			}
+			changed = changed || plan.Changed()
+			files = append(files, plan.Files...)
 		}
-		if plan.Changed() {
-			changes = append(changes, plan.Change())
-		}
-		files = append(files, plan.Files...)
 	}
 	slices.SortFunc(files, func(a, b layout.File) int { return strings.Compare(a.Path, b.Path) })
 	out := &CommitResult{
@@ -1516,12 +1534,20 @@ func (c *agentCommit) land(ctx context.Context, planners []*planner, object, tit
 		Kustomization: c.loc.kustomization, Prune: c.loc.prune, Branch: Head(object), Author: c.gh.Login,
 	}
 	out.Files = commitFiles(files, dryRun)
-	if dryRun || len(changes) == 0 {
+	if c.checkedMerge != nil {
+		out.Branch = c.checkedMerge.pr.Head
+	}
+	if dryRun || !changed {
 		return out, nil
 	}
 	open, err := PullRequestsOf(ctx, c.remote, c.loc.Repository, object)
 	if err != nil {
 		return nil, commitError(c.gh, err)
+	}
+	if checked := c.checkedMerge; checked != nil {
+		if err := c.requireCheckedMerge(ctx, checked, open); err != nil {
+			return nil, err
+		}
 	}
 	if len(open) > 0 {
 		out.Branch = open[0].Head
@@ -1550,6 +1576,27 @@ func (c *agentCommit) land(ctx context.Context, planners []*planner, object, tit
 	return out, nil
 }
 
+// requireCheckedMerge confirms that the prospective merge still describes
+// the open pull request before bringing its branch up to date.
+func (c *agentCommit) requireCheckedMerge(ctx context.Context, checked *checkedAgentMerge, open []forge.PullRequest) error {
+	stale := func() error {
+		return conflictf("the open pull request or its base changed after preflight; call again to validate the current revision")
+	}
+	if len(open) == 0 || open[0].Number != checked.pr.Number || open[0].Head != checked.pr.Head {
+		return stale()
+	}
+	for branch, want := range map[string]string{c.loc.Branch: checked.base, checked.pr.Head: checked.head} {
+		head, err := c.remote.Head(ctx, c.loc.Repository, branch)
+		if err != nil {
+			return commitError(c.gh, err)
+		}
+		if head != want {
+			return stale()
+		}
+	}
+	return nil
+}
+
 // precheck runs the checks the write of object would run before its commit:
 // the plan and its dry run at the base (land), and the file checks of c on
 // the commit the write would go on (commitOn). A write that must not leave
@@ -1573,16 +1620,30 @@ func (c *agentCommit) precheck(ctx context.Context, st *site, write map[string][
 	// The overlay check reads the revision the write goes on: the base where
 	// no pull request is open, the prospective merge otherwise (a recheck),
 	// so an open pull request that removes a base overlay passes.
+	// Only a proposal with private sources is bound to the release's file.
 	ns := st.ns()
-	c.recheck(func(ctx context.Context, b branchRead) error { return b.untransformedRelease(ctx, ns) })
-	if _, err := c.open(ctx, st, write, removed, object, "", "", true); err != nil {
-		return err
+	private := st.sources.needsAdmission()
+	if private {
+		c.recheck(func(ctx context.Context, b branchRead) error { return b.untransformedRelease(ctx, ns) })
 	}
 	open, err := PullRequestsOf(ctx, c.remote, c.loc.Repository, object)
 	if err != nil {
 		return commitError(c.gh, err)
 	}
+	reader, merges := c.remote.(TestMergeReader)
+	if len(open) == 0 || !merges {
+		// The write is planned at the base, which it cuts a branch from
+		// where no pull request is open. Where one is open and GitHub's
+		// merge can be read, the plan runs on that merge instead, so a base
+		// the pull request repairs does not refuse it.
+		if _, err := c.open(ctx, st, write, removed, object, "", "", true); err != nil {
+			return err
+		}
+	}
 	if len(open) == 0 {
+		if !private {
+			return nil
+		}
 		// The write cuts a branch from the base: the checks run there with
 		// the write planned.
 		return c.recheckAt(ctx, st, write, removed, c.loc.Branch, false)
@@ -1591,7 +1652,7 @@ func (c *agentCommit) precheck(ctx context.Context, st *site, write map[string][
 	behind := func() string {
 		return fmt.Sprintf("bring the pull request %s up to date with %s, or close it, and call again", pr.URL, c.loc.Branch)
 	}
-	if reader, ok := c.remote.(TestMergeReader); ok {
+	if merges {
 		head, err := c.remote.Head(ctx, repo, pr.Head)
 		if err != nil {
 			return commitError(c.gh, err)
@@ -1604,7 +1665,16 @@ func (c *agentCommit) precheck(ctx context.Context, st *site, write map[string][
 		if err != nil {
 			return err
 		}
-		return c.recheckSHA(ctx, st, write, removed, merged, pr.Head, true, true)
+		p := c.planner(st, write, removed)
+		if c.keptChartSource != "" {
+			p.asIs = map[string]bool{c.keptChartSource: true}
+		}
+		plan, err := c.recheckSHA(ctx, p, merged, pr.Head, true, true)
+		if err != nil {
+			return err
+		}
+		c.checkedMerge = &checkedAgentMerge{pr: pr, base: base, head: head, planner: p, plan: plan}
+		return nil
 	}
 	if len(c.rechecks) == 0 {
 		return nil
@@ -1624,20 +1694,20 @@ func (c *agentCommit) recheckAt(ctx context.Context, st *site, write map[string]
 	if err != nil {
 		return commitError(c.gh, err)
 	}
-	return c.recheckSHA(ctx, st, write, removed, sha, branch, reused, false)
+	_, err = c.recheckSHA(ctx, c.planner(st, write, removed), sha, branch, reused, false)
+	return err
 }
 
 // recheckSHA is recheckAt at the commit sha of branch, with the write's plan
 // there dry-run first when dryRun is set.
-func (c *agentCommit) recheckSHA(ctx context.Context, st *site, write map[string][]byte, removed map[string]*unstructured.Unstructured, sha, branch string, reused, dryRun bool) error {
-	p := c.planner(st, write, removed)
+func (c *agentCommit) recheckSHA(ctx context.Context, p *planner, sha, branch string, reused, dryRun bool) (*layout.Plan, error) {
 	plan, intended, err := p.planWrite(ctx, sha)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if dryRun {
 		if err := p.dryRun(ctx, plan); err != nil {
-			return err
+			return nil, err
 		}
 	}
 	files := map[string][]byte{}
@@ -1650,10 +1720,10 @@ func (c *agentCommit) recheckSHA(ctx context.Context, st *site, write map[string
 	b := branchRead{agentCommit: c.at(sha, branch), base: c.loc.Branch, files: files, intended: intended, reused: reused}
 	for _, check := range c.rechecks {
 		if err := check(ctx, b); err != nil {
-			return err
+			return nil, err
 		}
 	}
-	return nil
+	return plan, nil
 }
 
 // commitFiles are files as the answer names them, with their content on a
@@ -1685,7 +1755,11 @@ func commitFiles(files []layout.File, dryRun bool) []CommitFile {
 // it. It returns the files planned at that commit.
 func (c *agentCommit) commitOn(ctx context.Context, branch string, reused bool, planners []*planner, title, body string, others []*agentCommit) (forge.PullRequest, []layout.File, error) {
 	repo, base := c.loc.Repository, c.loc.Branch
-	if err := c.remote.CreateBranch(ctx, repo, branch, base); err != nil {
+	revision := base
+	if c.checkedMerge != nil {
+		revision = c.checkedMerge.base
+	}
+	if err := c.remote.CreateBranch(ctx, repo, branch, revision); err != nil {
 		return forge.PullRequest{}, nil, commitError(c.gh, err)
 	}
 	sha, err := c.remote.Head(ctx, repo, branch)

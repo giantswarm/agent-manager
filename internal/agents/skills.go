@@ -185,6 +185,31 @@ func requireReadablePlugins(ctx context.Context, pinner SkillPinner, list Plugin
 	return nil
 }
 
+// freshReads is a pinner whose read check asks afresh (FreshReadChecker),
+// never from its cache: where the shared skills preflight runs, a verdict
+// cached before a repository changed visibility, either way, must not decide.
+type freshReads struct {
+	SkillPinner
+	fresh FreshReadChecker
+}
+
+// RequireReadable implements ReadChecker.
+func (f freshReads) RequireReadable(ctx context.Context, repoURL string) error {
+	return f.fresh.RequireReadableFresh(ctx, repoURL)
+}
+
+// readPinner is s's pinner for the read checks of a write of st: one that
+// asks afresh where the shared skills preflight runs and the pinner can.
+func (s *Service) readPinner(st *site) SkillPinner {
+	if st == nil || !st.compose.SharedSkillsHere || st.compose.SharedSkillsSecretName == "" {
+		return s.pinner
+	}
+	if fresh, ok := s.pinner.(FreshReadChecker); ok {
+		return freshReads{SkillPinner: s.pinner, fresh: fresh}
+	}
+	return s.pinner
+}
+
 // requireReadableRepo checks repoURL once per seen set; what names the
 // entry. A pinner that is no ReadChecker checks as it pins.
 func requireReadableRepo(ctx context.Context, pinner SkillPinner, seen map[string]bool, repoURL, what string) error {

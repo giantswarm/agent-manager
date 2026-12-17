@@ -1328,10 +1328,10 @@ func (s *Service) ValidateCreateWithApproval(ctx context.Context, spec Spec, app
 			res.Notes = append(res.Notes, fmt.Sprintf("the name %q could not be checked for a clash: %v", spec.Name, err))
 		}
 	}
-	if err := requireReadableSkills(ctx, s.pinner, spec.Skills); err != nil {
+	if err := requireReadableSkills(ctx, s.readPinner(st), spec.Skills); err != nil {
 		res.addError(err)
 	}
-	if err := requireReadablePlugins(ctx, s.pinner, spec.Plugins); err != nil {
+	if err := requireReadablePlugins(ctx, s.readPinner(st), spec.Plugins); err != nil {
 		res.addError(err)
 	}
 	if sk, pl, err := pinSources(ctx, s.pinner, spec.Skills, spec.Plugins, false); err != nil {
@@ -1730,7 +1730,7 @@ func (s *Service) validateUpdate(ctx context.Context, upd Update, approval *Appr
 // server's dry run of the release. c and file are the release's commit and
 // file where already read.
 func (s *Service) previewReleaseChecks(ctx context.Context, st *site, upd Update, hr *unstructured.Unstructured, values map[string]any, c *agentCommit, file string, res *ValidateResult) error {
-	written := hr
+	written := withValues(hr, values)
 	if upd.Mode == ModeCommit {
 		var err error
 		if written, err = manifestObject(res.Manifests.HelmRelease); err != nil {
@@ -1749,7 +1749,9 @@ func (s *Service) previewReleaseChecks(ctx context.Context, st *site, upd Update
 			return err
 		}
 	}
-	s.requireChartSourceInGit(st, c, written)
+	if err := s.requireChartSourceInGit(ctx, st, c, written); err != nil {
+		return err
+	}
 	return c.precheck(ctx, st, map[string][]byte{file: []byte(res.Manifests.HelmRelease)}, nil, commitBranch("update", st.ns(), upd.Name))
 }
 
@@ -1830,10 +1832,10 @@ func (s *Service) Create(ctx context.Context, spec Spec) (*CreateResult, error) 
 	if err != nil {
 		return nil, err
 	}
-	if err := requireReadableSkills(ctx, s.pinner, spec.Skills); err != nil {
+	if err := requireReadableSkills(ctx, s.readPinner(st), spec.Skills); err != nil {
 		return nil, err
 	}
-	if err := requireReadablePlugins(ctx, s.pinner, spec.Plugins); err != nil {
+	if err := requireReadablePlugins(ctx, s.readPinner(st), spec.Plugins); err != nil {
 		return nil, err
 	}
 	if spec.Skills, spec.Plugins, err = pinSources(ctx, s.pinner, spec.Skills, spec.Plugins, false); err != nil {
@@ -1980,6 +1982,16 @@ func (s *Service) applyCreatePreflight(ctx context.Context, st *site, name strin
 	return nil
 }
 
+// withValues is a copy of hr with values as its spec.values: the release an
+// apply-mode update writes.
+func withValues(hr *unstructured.Unstructured, values map[string]any) *unstructured.Unstructured {
+	out := hr.DeepCopy()
+	if values != nil {
+		_ = unstructured.SetNestedField(out.Object, runtime.DeepCopyJSONValue(values), "spec", "values")
+	}
+	return out
+}
+
 // errPreflightDone stops createCommit, run for validate_agent, where the
 // write would record its evidence: every read-only check passed.
 var errPreflightDone = errors.New("preflight done")
@@ -2055,7 +2067,9 @@ func (s *Service) createCommit(ctx context.Context, st *site, spec Spec, values 
 		// Plan and dry-run the pull request, and check the head of its open
 		// one, before evidence or the shared credential change; nothing is
 		// written by this.
-		s.requireChartSourceInGit(st, c, release)
+		if err := s.requireChartSourceInGit(ctx, st, c, release); err != nil {
+			return nil, err
+		}
 		if err := c.precheck(ctx, st, write, nil, commitBranch("create", ns, spec.Name)); err != nil {
 			return nil, err
 		}
@@ -2259,7 +2273,7 @@ func (s *Service) mergedValues(ctx context.Context, st *site, upd Update, hr *un
 			if err := ValidateSkills(skillList); err != nil {
 				return after, before, err
 			}
-			if err := requireReadableSkills(ctx, s.pinner, skillList); err != nil {
+			if err := requireReadableSkills(ctx, s.readPinner(st), skillList); err != nil {
 				return after, before, err
 			}
 		}
@@ -2271,7 +2285,7 @@ func (s *Service) mergedValues(ctx context.Context, st *site, upd Update, hr *un
 			if err := ValidatePlugins(pluginList); err != nil {
 				return after, before, err
 			}
-			if err := requireReadablePlugins(ctx, s.pinner, pluginList); err != nil {
+			if err := requireReadablePlugins(ctx, s.readPinner(st), pluginList); err != nil {
 				return after, before, err
 			}
 		}
@@ -2495,7 +2509,7 @@ func (s *Service) update(ctx context.Context, st *site, upd Update) (*UpdateResu
 		// the live release's, which the update keeps, in mode commit the one
 		// of the manifest committed. It must be the one the values were
 		// validated against, rendered as the chart renders it.
-		written := hr
+		written := withValues(hr, after)
 		if upd.Mode == ModeCommit {
 			if written, err = manifestObject(res.Manifests.HelmRelease); err != nil {
 				return nil, err
@@ -2505,7 +2519,9 @@ func (s *Service) update(ctx context.Context, st *site, upd Update) (*UpdateResu
 			return nil, err
 		}
 		if upd.Mode == ModeCommit {
-			s.requireChartSourceInGit(st, c, written)
+			if err := s.requireChartSourceInGit(ctx, st, c, written); err != nil {
+				return nil, err
+			}
 			if err := c.precheck(ctx, st, map[string][]byte{file: []byte(res.Manifests.HelmRelease)}, nil, commitBranch("update", ns, upd.Name)); err != nil {
 				return nil, err
 			}

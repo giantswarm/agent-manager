@@ -79,20 +79,24 @@ the request is refused. Where GitHub reports a conflict anywhere in the
 repository, the request, preview or write, is refused as a conflict until the
 pull request is brought up to date with the base or closed; where GitHub has
 not computed the merge of the current commits yet, it is refused to be called
-again. These checks write nothing, the pull request's branch included. In
-commit mode a target whose Flux build can change the release after its file
-is refused: a Kustomization with `spec.patches`, `spec.components` or
-`spec.images` (for a create as for an update), or a kustomization file of the
+again. These checks write nothing, the pull request's branch included. With
+private sources, commit mode refuses a target whose Flux build can change
+the release after reading its file. This includes a Kustomization with
+`spec.patches`, `spec.components`, `spec.images` or `spec.postBuild.substitute`,
+or a kustomization file of the
 target or its `agent-manager` directory with patches, transformers,
 replacements, components, generators, images or another namespace (keys read
 in any case, as Kustomize does). These files, and the chart source's file in
 the `agent-manager` directory, which must select the configured chart as the
-live one must, are read on the revision the write goes on: the base, or the
-prospective merge where a pull request is open. The release written must name the configured chart through an
+live one must, are read on the base or on the prospective merge where a pull
+request is open. A chart source managed by the target Kustomization must be
+present in that file after the proposed changes. The release written must name the configured chart through an
 existing OCIRepository `chartRef` (in commit mode, the one in the exact file
 committed; only a create may name one it creates): its URL and range, no
-`ref.tag` or `ref.digest` (which Flux prefers to the range) and, once Flux
-resolved it, the version the values were rendered with, in both modes. A
+`ref.tag` or `ref.digest` (which Flux prefers to the range), the configured
+OCI layer selection and, once Flux has resolved it, the version rendered
+during preflight. The installed Agent name must also match the name used
+during validation, including when Helm supplies the name. A
 release with Helm `postRenderers` or with a `spec.targetNamespace` other than
 its own is refused, whatever sources the proposal names, since they could
 change or move the rendered workload after validation. `validate_agent` runs
