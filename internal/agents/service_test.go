@@ -330,6 +330,28 @@ func TestListFindsAChartTemplateReleaseWithoutItsAgent(t *testing.T) {
 	assert.False(t, names["templated"].Exists, "listed from its HelmRelease alone")
 	assert.Equal(t, ManagedHelmRelease, names["templated"].Managed)
 	assert.NotContains(t, names, "podinfo")
+
+	// A release named otherwise than its agent: the listed name reads and
+	// updates it before the Agent is rendered.
+	renamed := withChart("rel-renamed", f.svc.cfg.Compose.ChartName)
+	require.NoError(t, unstructured.SetNestedField(renamed.Object, "renamed", "spec", "values", "agent", "name"))
+	mustCreate(t, f, hrGVR, renamed)
+	list, err = f.svc.ListReadOnly(t.Context(), In(""), nil)
+	require.NoError(t, err)
+	var listed *Agent
+	for i := range list {
+		if list[i].Name == "renamed" {
+			listed = &list[i]
+		}
+	}
+	require.NotNil(t, listed, "listed by its agent name")
+	st, err := f.svc.Status(t.Context(), In(""), "renamed")
+	require.NoError(t, err)
+	require.NotNil(t, st.HelmRelease)
+	assert.True(t, st.HelmRelease.Exists, "the status reads the release")
+	res, err := f.svc.Update(t.Context(), Update{Name: "renamed", ETag: listed.ETag, Description: new("d"), WriteOptions: WriteOptions{DryRun: true}})
+	require.NoError(t, err, "an update with the listed etag reaches the release")
+	assert.Equal(t, "rel-renamed", res.Agent.HelmRelease.Name)
 }
 
 func TestListMergesTemplatesAndHelmReleases(t *testing.T) {

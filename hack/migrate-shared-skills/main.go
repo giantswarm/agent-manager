@@ -187,7 +187,7 @@ func migrateOne(ctx context.Context, c api, o Options, secret string, a agents.A
 			if preview.Commit != nil {
 				revision = preview.Commit.BaseRevision
 			}
-			return pendingFlux(ctx, c, res, revision, func(sha string) bool { return heldAt(sha, want) })
+			return pendingFlux(ctx, c, res, revision, func(sha string) bool { return heldAt(sha, want) }, func() bool { return liveLacks(ctx, c, res, secret, want) })
 		}
 		if o.Apply && res.Mode == agents.ModeApply {
 			// The release holds the references: the save writes nothing,
@@ -256,10 +256,25 @@ func afterMerge(ctx context.Context, c api, res Result, secret string, want map[
 		}
 		// No commit of git that holds the references is known here: the
 		// commit Flux attempted is read to tell.
-		return pendingFlux(ctx, c, res, "", heldAt)
+		return pendingFlux(ctx, c, res, "", heldAt, func() bool { return liveLacks(ctx, c, res, secret, want) })
 	}
 	res.State, res.Detail = StateFailed, "the agent is no longer listed"
 	return res
+}
+
+// liveLacks reports whether the agent's release, listed again now, still
+// lacks a reference of want; false when it cannot be read.
+func liveLacks(ctx context.Context, c api, res Result, secret string, want map[string]bool) bool {
+	list, err := c.List(ctx, res.Namespace)
+	if err != nil {
+		return false
+	}
+	for _, a := range list {
+		if a.Name == res.Name {
+			return !contains(references(a.Values, secret), want)
+		}
+	}
+	return false
 }
 
 // waitingReasons are the reasons of a Kustomization's Ready False that wait
@@ -274,7 +289,10 @@ var waitingReasons = []string{"DependencyNotReady", "Progressing", "ProgressingW
 // finds them there (unrelated commits may have moved the branch since). A
 // failure of a commit without them, or a reason that waits, stays
 // pending-flux with the Kustomization's state in the detail.
-func pendingFlux(ctx context.Context, c api, res Result, revision string, heldAt func(sha string) bool) Result {
+// A Ready Kustomization that applied a commit holding the references, while
+// the release read again (stillMissing) lacks them, is failed too: the
+// references do not reach the release.
+func pendingFlux(ctx context.Context, c api, res Result, revision string, heldAt func(sha string) bool, stillMissing func() bool) Result {
 	res.State, res.Detail = StatePendingFlux, "git holds the references; Flux has not applied them all to the release yet"
 	st, err := c.Status(ctx, res.Namespace, res.Name)
 	if err != nil {
@@ -284,6 +302,20 @@ func pendingFlux(ctx context.Context, c api, res Result, revision string, heldAt
 		return res
 	}
 	k := st.HelmRelease.Kustomization
+	holds := func(rev string) bool {
+		sha := attemptedCommit(rev)
+		if revision != "" && strings.HasSuffix(rev, revision) {
+			return true
+		}
+		return sha != "" && sha != revision && heldAt != nil && heldAt(sha)
+	}
+	if k.Ready != nil && *k.Ready && k.LastAppliedRevision != "" && holds(k.LastAppliedRevision) && stillMissing != nil && stillMissing() {
+		// Flux applied a commit whose file holds the references, and the
+		// release read after it still lacks them: something on the way
+		// (a Kustomize patch, another source of the release) removes them.
+		res.State, res.Detail = StateFailed, fmt.Sprintf("the Flux Kustomization %s/%s applied %s, whose release file holds the references, but the release lacks them: a Kustomize patch or another source of the release overrides them", k.Namespace, k.Name, k.LastAppliedRevision)
+		return res
+	}
 	if k.Ready == nil || *k.Ready {
 		return res
 	}
@@ -296,12 +328,7 @@ func pendingFlux(ctx context.Context, c api, res Result, revision string, heldAt
 		what += ": " + redact(k.Message)
 	}
 	if !slices.Contains(waitingReasons, k.Reason) {
-		attempted := attemptedCommit(k.LastAttemptedRevision)
-		held := revision != "" && strings.HasSuffix(k.LastAttemptedRevision, revision)
-		if !held && attempted != "" && attempted != revision && heldAt != nil {
-			held = heldAt(attempted)
-		}
-		if held {
+		if holds(k.LastAttemptedRevision) {
 			res.State, res.Detail = StateFailed, "git holds the references, and "+what
 			return res
 		}

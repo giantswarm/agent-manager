@@ -789,9 +789,40 @@ func (s *Service) agentObjects(ctx context.Context, st *site, name string) (obj,
 		return nil, nil, err
 	}
 	if obj == nil && hr == nil {
+		// An agent listed from its release alone, before the Agent is
+		// rendered, is named by the release's agent.name, which may differ
+		// from the release's own name.
+		if hr, err = s.releaseOfAgentName(ctx, st, name); err != nil {
+			return nil, nil, err
+		}
+	}
+	if obj == nil && hr == nil {
 		return nil, nil, notFoundf("agent %s: no Agent and no HelmRelease of that name", st.describe(name))
 	}
 	return obj, hr, nil
+}
+
+// releaseOfAgentName is the one agent release of the site whose
+// spec.values.agent.name is name (the listing's name for a release whose
+// Agent is not rendered yet); nil when none, or more than one, is.
+func (s *Service) releaseOfAgentName(ctx context.Context, st *site, name string) (*unstructured.Unstructured, error) {
+	hrs, err := s.agentHelmReleases(ctx, st)
+	if errorsIs(err, ErrForbidden) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	var found *unstructured.Unstructured
+	for _, hr := range hrs {
+		if n, _, _ := unstructured.NestedString(hr.Object, "spec", "values", "agent", "name"); n == name {
+			if found != nil {
+				return nil, nil
+			}
+			found = hr
+		}
+	}
+	return found, nil
 }
 
 // readAgentObjects is agentObjects for a read: when the caller may not read

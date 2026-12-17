@@ -73,8 +73,8 @@ type fakeAgent struct {
 	// ksReady, ksReason, ksMessage, ksAttempted are the Ready state, its
 	// reason and message, and the last attempted revision of the Flux
 	// Kustomization that applies the release; nil reports none.
-	ksReady                          *bool
-	ksReason, ksMessage, ksAttempted string
+	ksReady                                     *bool
+	ksReason, ksMessage, ksAttempted, ksApplied string
 	// gitRevision is the commit the git file is read at; gitAt what the
 	// file held at earlier commits (a preview with fileRevision), the live
 	// values where unset.
@@ -176,7 +176,7 @@ func (f *fakeAPI) Status(_ context.Context, _, name string) (*agents.Status, err
 		st.Agent.Conditions = []agents.Condition{{Type: "Ready", Status: "True", ObservedGeneration: fa.readyCondGen}}
 	}
 	if fa.ksReady != nil {
-		st.HelmRelease.Kustomization = &agents.KustomizationStatus{Name: orgNS, Namespace: "flux-giantswarm", Ready: fa.ksReady, Reason: fa.ksReason, Message: fa.ksMessage, LastAttemptedRevision: fa.ksAttempted}
+		st.HelmRelease.Kustomization = &agents.KustomizationStatus{Name: orgNS, Namespace: "flux-giantswarm", Ready: fa.ksReady, Reason: fa.ksReason, Message: fa.ksMessage, LastAttemptedRevision: fa.ksAttempted, LastAppliedRevision: fa.ksApplied}
 	}
 	if fa.afterStatus != nil {
 		fa.afterStatus()
@@ -737,12 +737,19 @@ func TestFluxFailingToApplyIsReported(t *testing.T) {
 		{"failed on the merged commit, unrelated commits since", &notReady, "ReconciliationFailed", "main@sha1:" + merged, StateFailed},
 		{"waiting on a dependency", &notReady, "DependencyNotReady", "main@sha1:" + merged, StatePendingFlux},
 		{"ready", &ready, "ReconciliationSucceeded", "main@sha1:" + merged, StatePendingFlux},
+		{"ready, applied a commit before the merge", &ready, "ReconciliationSucceeded", "main@sha1:0000000000000000000000000000000000000000", StatePendingFlux},
+		{"ready, applied the merged commit", &ready, "ReconciliationSucceeded", "main@sha1:" + merged, StateFailed},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := &fakeAPI{info: sharedInfo()}
 			f.add("gitops", agents.ManagedGitOps, withRef(false), func(a *fakeAgent) {
 				a.git, a.gitRevision = withRef(true), merged
 				a.gitAt = map[string]map[string]any{merged: withRef(true)}
+				if strings.HasPrefix(tc.name, "ready, applied") {
+					// Flux applied it, and the release still lacks the
+					// references (a patch removes them).
+					a.ksApplied = tc.attempted
+				}
 				if strings.Contains(tc.name, "unrelated") {
 					// The preview reads the head, a later commit than the
 					// one Flux attempted, which holds the references too.
