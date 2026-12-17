@@ -1535,7 +1535,7 @@ destinations replaces the whole list. A credentialHeader makes the egress gatewa
       "type": "boolean"
     },
     "expectedDestinations": {
-      "description": "Original origins and credential references from list_egress_policies. Refuses the edit if the policy changed or was removed.",
+      "description": "The policy's original destinations list, as returned by list_egress_policies. Rejects the update if the list differs or the policy no longer exists.",
       "items": {
         "properties": {
           "credentialHeader": {

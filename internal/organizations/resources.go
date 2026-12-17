@@ -1002,8 +1002,7 @@ type EgressRequest struct {
 	Public       bool
 	Name         string
 	Destinations []EgressDestination
-	// ExpectedDestinations makes this an edit of an existing policy with
-	// these origins. Nil leaves the create-or-replace behavior intact.
+	// A non-nil ExpectedDestinations requires an existing policy with this destination list.
 	ExpectedDestinations []EgressDestination
 	// Create only creates: an egress policy of that name, live or in git, is
 	// refused with ErrAlreadyExists instead of replaced.
@@ -1138,7 +1137,7 @@ func (s *Service) SetEgressPolicy(ctx context.Context, req EgressRequest) (*Reso
 }
 
 func egressEditConflict(namespace, name string) error {
-	return fmt.Errorf("%w: EgressPolicy %s/%s changed or was removed. Wait for Flux if it is managed in Git, then reload the policy before editing it again", agents.ErrConflict, namespace, name)
+	return fmt.Errorf("%w: EgressPolicy %s/%s changed or was removed. Reload the policy before editing again. For GitOps policies, wait for Flux to sync first", agents.ErrConflict, namespace, name)
 }
 
 // ---- delete -----------------------------------------------------------------------
