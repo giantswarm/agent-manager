@@ -338,17 +338,21 @@ func (s *SharedSecret) Status() BootSecretStatus {
 // not published to: no refresh will provision it there.
 var ErrSharedSecretNotProvisioned = errors.New("the shared skills credential is not provisioned in this namespace")
 
-// Published reports, reading only, whether the credential holds a token in
-// ns. A namespace without one that the issuer serves answers false: the
-// credential is provisionable and appears with the next refresh. One the
-// issuer does not serve is ErrSharedSecretNotProvisioned. A published token
-// that is stale is still published: EnsureReady replaces it at write time.
+// Published reports, reading only, whether the credential in ns holds a
+// token that covers the configured repositories: in the protected history,
+// not being retired, and valid as long as EnsureReady requires. A namespace
+// the issuer serves without such a token (none yet, or one of an earlier
+// scope or about to expire) answers false: the credential is provisionable
+// and the next refresh publishes it. One the issuer does not serve is
+// ErrSharedSecretNotProvisioned.
 func (s *SharedSecret) Published(ctx context.Context, ns string) (bool, error) {
 	secret, err := s.kube.CoreV1().Secrets(ns).Get(ctx, s.name, metav1.GetOptions{})
 	switch {
-	case err == nil && tokenOf(secret.Data[BootSecretKey]) != "":
-		return true, nil
-	case err != nil && !apierrors.IsNotFound(err):
+	case err == nil:
+		if s.covers(secret) {
+			return true, nil
+		}
+	case !apierrors.IsNotFound(err):
 		return false, fmt.Errorf("read shared skills Secret in %s: %w", ns, err)
 	}
 	namespaces, err := s.namespaces(ctx)
@@ -359,6 +363,21 @@ func (s *SharedSecret) Published(ctx context.Context, ns string) (bool, error) {
 		return false, ErrSharedSecretNotProvisioned
 	}
 	return false, nil
+}
+
+// covers reports whether secret's current token covers every configured
+// repository, is not being retired and stays valid long enough.
+func (s *SharedSecret) covers(secret *corev1.Secret) bool {
+	h, err := readSharedHistory(secret)
+	token := tokenOf(secret.Data[BootSecretKey])
+	if err != nil || token == "" {
+		return false
+	}
+	want := repositorySet(s.tokens.Repositories())
+	return len(want) > 0 && slices.ContainsFunc(h.Tokens, func(t sharedToken) bool {
+		return t.Token == token && !t.Retire && time.Now().Add(bootTokenValidity-sharedSecretInterval).Before(t.Expires) &&
+			!slices.ContainsFunc(want, func(r string) bool { return !slices.Contains(t.Repositories, r) })
+	})
 }
 
 // EnsureReady waits for the configured credential to be published in ns.

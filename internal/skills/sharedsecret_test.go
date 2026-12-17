@@ -103,6 +103,23 @@ func TestSharedSecretPublishedOnlyReads(t *testing.T) {
 	published, err = s.Published(ctx, "agents-a")
 	require.NoError(t, err)
 	assert.True(t, published)
+
+	// A repository added to the configured scope: the published token, of
+	// the previous scope, does not cover it until the replacement is out.
+	tokens.repos = []string{"claude-code", "agent-skills"}
+	kube.ClearActions()
+	published, err = s.Published(ctx, "agents-a")
+	require.NoError(t, err)
+	assert.False(t, published, "the previous scope's token is not ready")
+	for _, a := range kube.Actions() {
+		assert.Equal(t, "get", a.GetVerb(), "Published only reads")
+	}
+	s.revision = 2
+	tokens.token = "ghs_2"
+	require.NoError(t, s.Refresh(ctx))
+	published, err = s.Published(ctx, "agents-a")
+	require.NoError(t, err)
+	assert.True(t, published, "the replacement covers the new scope")
 }
 
 func TestTokenOfReadsTheBasicForm(t *testing.T) {

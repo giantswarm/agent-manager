@@ -318,34 +318,59 @@ func TestPrivateSourceUpdateChecksRemainingSourcesOnly(t *testing.T) {
 	}
 }
 
-// stalePinner caches a public verdict for a repository made private since:
-// its cached RequireReadable passes, a fresh read refuses.
-type stalePinner struct{ SkillPinner }
+// staleResolver is a resolver that caches a public verdict for a repository
+// made private since: its cached RequireReadable passes, a fresh read
+// refuses.
+type staleResolver struct{ *fakePinner }
 
-func (stalePinner) RequireReadable(context.Context, string) error { return nil }
-func (stalePinner) RequireReadableFresh(_ context.Context, repoURL string) error {
+func (staleResolver) RequireReadable(context.Context, string) error { return nil }
+func (staleResolver) RequireReadableFresh(_ context.Context, repoURL string) error {
 	return fmt.Errorf("%w: %s is private", skills.ErrNotReadable, repoURL)
 }
 
-// The personal read of a private source never rests on a cached verdict: a
-// pinner that still holds a public answer for a repository made private is
-// asked afresh, and the write is refused in both modes with nothing written.
+// cacheOnlyResolver can answer from its cache only: no RequireReadableFresh.
+type cacheOnlyResolver struct{ p *fakePinner }
+
+func (cacheOnlyResolver) RequireReadable(context.Context, string) error { return nil }
+func (r cacheOnlyResolver) GitHead(ctx context.Context, repoURL, ref string) (string, error) {
+	return r.p.GitHead(ctx, repoURL, ref)
+}
+func (r cacheOnlyResolver) OCIDigest(ctx context.Context, ref string) (string, error) {
+	return r.p.OCIDigest(ctx, ref)
+}
+
+// The personal read of a private source never rests on a cached verdict:
+// through the in-process pinner, a resolver that still holds a public answer
+// for a repository made private is asked afresh, and one that cannot be
+// asked afresh refuses; the write is refused in both modes with nothing
+// written.
 func TestPrivateSourcePersonalReadIsNotCached(t *testing.T) {
-	for _, mode := range []string{ModeApply, ModeCommit} {
-		t.Run(mode, func(t *testing.T) {
-			f, remote, ctx, _, store := preflightFixture(t, mode)
-			f.svc.pinner = stalePinner{SkillPinner: f.svc.pinner}
-			beforeGit := remote.Files(orgRepo, "main")
-			f.dyn.ClearActions()
-			_, err := f.svc.Create(ctx, createSpec(mode, Skills{{Name: "private", Git: &GitSkill{URL: skillsRepo, Commit: tagHead}}}))
-			require.ErrorIs(t, err, ErrForbidden)
-			noPersistentWrites(t, f.dyn.Actions())
-			assert.Empty(t, remote.PullRequests())
-			assert.Equal(t, beforeGit, remote.Files(orgRepo, "main"))
-			assert.Empty(t, store.records)
-			credentialUnchanged(t, f)
-		})
+	resolvers := map[string]func(*fakePinner) SourceResolver{
+		"made private": func(p *fakePinner) SourceResolver { return staleResolver{p} },
+		"cache only":   func(p *fakePinner) SourceResolver { return cacheOnlyResolver{p} },
 	}
+	for _, mode := range []string{ModeApply, ModeCommit} {
+		for name, resolver := range resolvers {
+			t.Run(mode+"/"+name, func(t *testing.T) {
+				testPersonalReadIsNotCached(t, mode, resolver)
+			})
+		}
+	}
+}
+
+func testPersonalReadIsNotCached(t *testing.T, mode string, resolver func(*fakePinner) SourceResolver) {
+	t.Helper()
+	f, remote, ctx, _, store := preflightFixture(t, mode)
+	f.svc.pinner = InProcessPinner(resolver(f.pinner))
+	beforeGit := remote.Files(orgRepo, "main")
+	f.dyn.ClearActions()
+	_, err := f.svc.Create(ctx, createSpec(mode, Skills{{Name: "private", Git: &GitSkill{URL: skillsRepo, Commit: tagHead}}}))
+	require.ErrorIs(t, err, ErrForbidden)
+	noPersistentWrites(t, f.dyn.Actions())
+	assert.Empty(t, remote.PullRequests())
+	assert.Equal(t, beforeGit, remote.Files(orgRepo, "main"))
+	assert.Empty(t, store.records)
+	credentialUnchanged(t, f)
 }
 
 // countingPinner records every personal source lookup.
@@ -1003,6 +1028,77 @@ func TestPrivateSourceMismatchedChartSourceWritesNothing(t *testing.T) {
 			assert.Len(t, store.records, 1)
 		})
 	}
+}
+
+// A commit-mode update writes the composed manifest, whose chartRef names the
+// namespace's default chart source: that one is checked, not the one the live
+// release names. A live release on a compatible alternate source with an
+// incompatible default is refused before any write.
+func TestPrivateSourceCommitChecksTheWrittenChartSource(t *testing.T) {
+	f, remote, ctx, _, store := preflightFixture(t, ModeCommit)
+	values := BuildValues(Spec{Name: "existing", ModelConfig: "own", Toolset: []string{"preset:read-only"}}, f.svc.cfg.Compose)
+	seedSharedAgent(t, f, remote, ModeCommit, values)
+	alt := ociRepository(orgNS, "2.x")
+	alt.SetName("agent-alt")
+	mustCreate(t, f, ociGVR, alt)
+	live, err := f.dyn.Resource(hrGVR).Namespace(orgNS).Get(ctx, "existing", metav1.GetOptions{})
+	require.NoError(t, err)
+	require.NoError(t, unstructured.SetNestedField(live.Object, "agent-alt", "spec", "chartRef", "name"))
+	_, err = f.dyn.Resource(hrGVR).Namespace(orgNS).Update(ctx, live, metav1.UpdateOptions{})
+	require.NoError(t, err)
+	def, err := f.dyn.Resource(ociGVR).Namespace(orgNS).Get(ctx, "agent", metav1.GetOptions{})
+	require.NoError(t, err)
+	require.NoError(t, unstructured.SetNestedField(def.Object, "1.x", "spec", "ref", "semver"))
+	_, err = f.dyn.Resource(ociGVR).Namespace(orgNS).Update(ctx, def, metav1.UpdateOptions{})
+	require.NoError(t, err)
+	beforeGit := remote.Files(orgRepo, "main")
+
+	private := Skills{{Name: "private", Git: &GitSkill{URL: skillsRepo, Commit: tagHead}}}
+	for _, preview := range []bool{true, false} {
+		_, err = f.svc.Update(ctx, Update{Location: In(orgNS), Name: "existing", Skills: &private, WriteOptions: WriteOptions{Mode: ModeCommit, DryRun: preview}})
+		require.ErrorIs(t, err, ErrConflict)
+		assert.Contains(t, err.Error(), "OCIRepository "+orgNS+"/agent ")
+		assert.Empty(t, remote.PullRequests())
+		assert.Equal(t, beforeGit, remote.Files(orgRepo, "main"))
+		assert.Empty(t, store.records)
+		credentialUnchanged(t, f)
+	}
+}
+
+// A live release with Helm post-renderers can rewrite the rendered Agent (a
+// source pin among it) after the chart, past the dry run and the evidence:
+// an apply-mode update with a private source is refused with nothing
+// written; one with public sources only keeps today's behaviour.
+func TestPrivateSourcePostRenderersAreRefused(t *testing.T) {
+	f, remote, ctx, _, store := preflightFixture(t, ModeApply)
+	values := BuildValues(Spec{Name: "existing", ModelConfig: "own", Toolset: []string{"preset:read-only"}}, f.svc.cfg.Compose)
+	seedSharedAgent(t, f, remote, ModeApply, values)
+	live, err := f.dyn.Resource(hrGVR).Namespace(orgNS).Get(ctx, "existing", metav1.GetOptions{})
+	require.NoError(t, err)
+	patch := `[{"op":"replace","path":"/spec/skills/0/source/git/commit","value":"` + mainHead + `"}]`
+	require.NoError(t, unstructured.SetNestedSlice(live.Object, []any{map[string]any{"kustomize": map[string]any{"patches": []any{
+		map[string]any{"target": map[string]any{"kind": "Agent"}, "patch": patch},
+	}}}}, "spec", "postRenderers"))
+	before, err := f.dyn.Resource(hrGVR).Namespace(orgNS).Update(ctx, live, metav1.UpdateOptions{})
+	require.NoError(t, err)
+	f.dyn.ClearActions()
+
+	private := Skills{{Name: "private", Git: &GitSkill{URL: skillsRepo, Commit: tagHead}}}
+	for _, preview := range []bool{true, false} {
+		_, err = f.svc.Update(ctx, Update{Location: In(orgNS), Name: "existing", Skills: &private, WriteOptions: WriteOptions{Mode: ModeApply, DryRun: preview}})
+		require.ErrorIs(t, err, ErrConflict)
+		assert.Contains(t, err.Error(), "post-renderers")
+		noPersistentWrites(t, f.dyn.Actions())
+		after, err := f.dyn.Resource(hrGVR).Namespace(orgNS).Get(ctx, "existing", metav1.GetOptions{})
+		require.NoError(t, err)
+		assert.Equal(t, before.GetResourceVersion(), after.GetResourceVersion(), "the release is unchanged")
+		assert.Empty(t, store.records)
+		credentialUnchanged(t, f)
+	}
+
+	public := Skills{{Name: "public", Git: &GitSkill{URL: publicSource, Commit: tagHead}}}
+	_, err = f.svc.Update(ctx, Update{Location: In(orgNS), Name: "existing", Skills: &public, WriteOptions: WriteOptions{Mode: ModeApply}})
+	require.NoError(t, err, "a public source is not bound to the rendering")
 }
 
 // An update reviews update access on the release that owns the Agent, not

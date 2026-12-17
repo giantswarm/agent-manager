@@ -1954,7 +1954,11 @@ func (s *Service) createCommit(ctx context.Context, st *site, spec Spec, values 
 	if st.sources != nil {
 		// The live chart source the release will name must be the chart the
 		// values were validated against.
-		if err := s.requireValidatedChartSource(ctx, st, ns, BuildOCIRepository(ns, st.compose).GetName()); err != nil {
+		release, err := manifestObject(res.Manifests.HelmRelease)
+		if err != nil {
+			return nil, err
+		}
+		if err := s.requireValidatedRelease(ctx, st, release); err != nil {
 			return nil, err
 		}
 		// Plan and dry-run the pull request, and check the head of its open
@@ -2395,16 +2399,18 @@ func (s *Service) update(ctx context.Context, st *site, upd Update) (*UpdateResu
 	// open one passed (precheck); in mode apply, after the API server
 	// accepted the release's dry run. A dry run runs the same checks first.
 	if st.sources != nil {
-		// The release installs the chart its chartRef names, in both modes:
-		// it must be the one the values were validated against.
-		sourceNS, source, ok := releaseChartSource(hr)
-		if !ok && st.sources.needsAdmission() {
-			return nil, conflictf("HelmRelease %s/%s names no OCIRepository chart source: private skill sources are validated against the configured chart only, so nothing was written", hr.GetNamespace(), hr.GetName())
-		}
-		if ok {
-			if err := s.requireValidatedChartSource(ctx, st, sourceNS, source); err != nil {
+		// The release installs the chart its chartRef names: in mode apply
+		// the live release's, which the update keeps, in mode commit the one
+		// of the manifest committed. It must be the one the values were
+		// validated against, rendered as the chart renders it.
+		written := hr
+		if upd.Mode == ModeCommit {
+			if written, err = manifestObject(res.Manifests.HelmRelease); err != nil {
 				return nil, err
 			}
+		}
+		if err := s.requireValidatedRelease(ctx, st, written); err != nil {
+			return nil, err
 		}
 		if upd.Mode == ModeCommit {
 			if err := c.precheck(ctx, st, map[string][]byte{file: []byte(res.Manifests.HelmRelease)}, nil, commitBranch("update", ns, upd.Name)); err != nil {

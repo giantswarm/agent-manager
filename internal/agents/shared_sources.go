@@ -440,6 +440,35 @@ func artifactVersion(source *unstructured.Unstructured) string {
 	return strings.TrimPrefix(version, "v")
 }
 
+// requireValidatedRelease refuses, for a proposal with private sources, a
+// HelmRelease that would install something other than what the validation
+// rendered: one whose chartRef names no OCIRepository or one that is not
+// the validated chart (requireValidatedChartSource), and one with Helm
+// post-renderers, which change the rendered objects (a source pin among
+// them) after the chart, past the dry run and the evidence.
+func (s *Service) requireValidatedRelease(ctx context.Context, st *site, hr *unstructured.Unstructured) error {
+	if !st.sources.needsAdmission() {
+		return nil
+	}
+	if renderers, _, _ := unstructured.NestedSlice(hr.Object, "spec", "postRenderers"); len(renderers) > 0 {
+		return conflictf("HelmRelease %s/%s has post-renderers, which change the objects the chart renders after the checks: private skill sources are validated against the chart's own output only, so nothing was written; remove the post-renderers and call again", hr.GetNamespace(), hr.GetName())
+	}
+	sourceNS, source, ok := releaseChartSource(hr)
+	if !ok {
+		return conflictf("HelmRelease %s/%s names no OCIRepository chart source: private skill sources are validated against the configured chart only, so nothing was written", hr.GetNamespace(), hr.GetName())
+	}
+	return s.requireValidatedChartSource(ctx, st, sourceNS, source)
+}
+
+// manifestObject is the object of a one-document manifest.
+func manifestObject(manifest string) (*unstructured.Unstructured, error) {
+	objs, err := fileObjects([]byte(manifest))
+	if err != nil || len(objs) != 1 {
+		return nil, fmt.Errorf("read the HelmRelease manifest: %d objects, %v", len(objs), err)
+	}
+	return objs[0], nil
+}
+
 // releaseChartSource is the namespace and name of the OCIRepository hr's
 // chartRef names; ok is false for a release without one.
 func releaseChartSource(hr *unstructured.Unstructured) (ns, name string, ok bool) {
