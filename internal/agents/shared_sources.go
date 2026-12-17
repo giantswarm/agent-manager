@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"slices"
+	"strings"
 
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 )
@@ -78,6 +79,26 @@ func moveCopiedCuratedSources(values map[string]any, kinds []string) {
 			delete(values, kind)
 		}
 	}
+}
+
+// beyondSharedReferences are the changed values paths that a save adding the
+// shared references does not need (Update.OnlySharedReferences): anything but
+// the skills and plugins overrides, the curated lists they replace, and the
+// legacy skillsGitAuthSecretRef the shared reference supersedes.
+func beyondSharedReferences(changed []string) []string {
+	var out []string
+	for _, p := range changed {
+		switch {
+		case p == skillsValuesKey || p == pluginsValuesKey,
+			p == "extraAgentSpec",
+			strings.HasPrefix(p, "extraAgentSpec."+skillsValuesKey),
+			strings.HasPrefix(p, "extraAgentSpec."+pluginsValuesKey),
+			p == SkillsGitAuthValuesKey || strings.HasPrefix(p, SkillsGitAuthValuesKey+"."):
+		default:
+			out = append(out, p)
+		}
+	}
+	return out
 }
 
 // refuseDroppedCredentials refuses a save that would take away a read

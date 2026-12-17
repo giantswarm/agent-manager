@@ -1219,7 +1219,7 @@ func (s *Service) guardUpdate(ctx context.Context, st *site, upd Update, before,
 	var accepted Plugins
 	sameHarness := s.releaseHarnessName(before) == s.releaseHarnessName(after)
 	if sameHarness {
-		accepted = pluginsFromValues(before)
+		accepted = effectivePluginsFromValues(before)
 	}
 	errs = append(errs, s.checkPlugins(ctx, harness, h, after, accepted)...)
 	if upd.DefaultToolchains != nil || !sameHarness {
@@ -2127,8 +2127,12 @@ func (s *Service) mergedValues(ctx context.Context, st *site, upd Update, hr *un
 		if err != nil {
 			return after, before, err
 		}
+		// An explicit list replaces the override of its kind whether or not
+		// shared mode is on: the override is what the chart renders, and a
+		// migration in mode commit leaves the sources there alone.
+		sharedOn := st.compose.SharedSkillsHere && st.compose.SharedSkillsSecretName != ""
 		if repinSkills {
-			if extra, ok := after["extraAgentSpec"].(map[string]any); ok && st.compose.SharedSkillsHere && st.compose.SharedSkillsSecretName != "" {
+			if extra, ok := after["extraAgentSpec"].(map[string]any); ok && (sharedOn || upd.Skills != nil) {
 				delete(extra, skillsValuesKey)
 			}
 			if sk := skillsValues(pinnedSkills); sk != nil {
@@ -2138,7 +2142,7 @@ func (s *Service) mergedValues(ctx context.Context, st *site, upd Update, hr *un
 			}
 		}
 		if repinPlugins {
-			if extra, ok := after["extraAgentSpec"].(map[string]any); ok && st.compose.SharedSkillsHere && st.compose.SharedSkillsSecretName != "" {
+			if extra, ok := after["extraAgentSpec"].(map[string]any); ok && (sharedOn || upd.Plugins != nil) {
 				delete(extra, "plugins")
 			}
 			if pl := pluginsValues(pinnedPlugins); pl != nil {
@@ -2365,6 +2369,11 @@ func (s *Service) update(ctx context.Context, st *site, upd Update) (*UpdateResu
 	// and drops no grant: the preview reports none, and keepGrants refuses
 	// nothing.
 	nothingToWrite := upd.OnlySharedReferences && !addsSharedReference(st, before, after)
+	if upd.OnlySharedReferences && !nothingToWrite {
+		if other := beyondSharedReferences(changed); len(other) > 0 {
+			return nil, invalidf("this save of agent %s would change %s besides the shared skills references (a check of the current configuration rewrites them); nothing was written. Save the agent with update_agent first, then migrate it", st.describe(upd.Name), strings.Join(other, ", "))
+		}
+	}
 	if (upd.DryRun || upd.KeepGrants) && !nothingToWrite {
 		grants, dropped, err := s.previewGrants(ctx, grantSaveForUpdate(st, upd, hr, after, upd.Mode == ModeCommit), nil)
 		if err != nil {

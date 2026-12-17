@@ -250,7 +250,7 @@ func (s *Service) checkPlugins(ctx context.Context, harness string, h *unstructu
 		return nil
 	}
 	var errs []error
-	for i, p := range pluginsFromValues(values) {
+	for i, p := range effectivePluginsFromValues(values) {
 		if p.Git == nil || slices.ContainsFunc(accepted, p.samePin) {
 			continue
 		}

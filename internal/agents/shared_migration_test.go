@@ -115,6 +115,47 @@ func TestSharedMigrationUpdateAddsOnlyTheReference(t *testing.T) {
 	}
 }
 
+// A migration save that the current checks would make change a setting
+// besides the shared references (here an egress note a non-coding agent no
+// longer takes) is refused and writes nothing, in either mode, so a person's
+// saved configuration is not rewritten by the bulk migration.
+func TestSharedMigrationRefusesChangesBeyondTheReference(t *testing.T) {
+	for _, mode := range []string{ModeApply, ModeCommit} {
+		t.Run(mode, func(t *testing.T) {
+			f, remote, ctx := organizationFixture(t)
+			sharedSourcesFixture(t, f)
+			mustCreate(t, f, ociGVR, ociRepository(orgNS, "2.x"))
+			values := migrationValues(f)
+			values["agent"].(map[string]any)["platformPrompt"] = map[string]any{"egressNote": true}
+			seedSharedAgent(t, f, remote, mode, values)
+			f.dyn.ClearActions()
+
+			_, err := f.svc.Update(ctx, Update{Location: In(orgNS), Name: "existing", OnlySharedReferences: true, NewPullRequest: mode == ModeCommit, WriteOptions: WriteOptions{Mode: mode}})
+			require.ErrorIs(t, err, ErrInvalid)
+			assert.Contains(t, err.Error(), "agent.platformPrompt")
+			noPersistentWrites(t, f.dyn.Actions())
+			assert.Empty(t, remote.PullRequests())
+		})
+	}
+}
+
+// After a migration in mode commit moved the sources into the override and
+// shared mode was turned off, an explicit skills edit replaces the override,
+// so the chart renders the new pin rather than the override's old one.
+func TestSharedMigrationThenSharedModeOffEditTakesEffect(t *testing.T) {
+	f, remote, ctx := organizationFixture(t)
+	mustCreate(t, f, ociGVR, ociRepository(orgNS, "2.x"))
+	values := migratedValues(migrationValues(f))
+	delete(values, skillsValuesKey)
+	seedSharedAgent(t, f, remote, ModeApply, values)
+
+	res, err := f.svc.Update(ctx, Update{Location: In(orgNS), Name: "existing", Skills: &Skills{{Name: "runbooks", Path: "runbooks", Git: &GitSkill{URL: skillsRepo, Commit: featureHead}}}})
+	require.NoError(t, err)
+	extra, _ := res.After["extraAgentSpec"].(map[string]any)
+	assert.NotContains(t, extra, skillsValuesKey, "the override no longer shadows the edit")
+	assert.Equal(t, Skills{{Name: "runbooks", Path: "runbooks", Git: &GitSkill{URL: skillsRepo, Commit: featureHead}}}, skillsFromValues(res.After))
+}
+
 // A person's save between the migration's read and its write is not
 // overwritten: the generation read refuses the write before any change.
 func TestSharedMigrationRefusesAConcurrentEdit(t *testing.T) {

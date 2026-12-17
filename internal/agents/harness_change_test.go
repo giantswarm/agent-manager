@@ -10,6 +10,8 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 
 	"github.com/giantswarm/agent-manager/internal/idtoken"
 	"github.com/giantswarm/agent-manager/internal/skillmanager"
@@ -104,6 +106,20 @@ func TestUpdateHarnessToKagentChecksThePlugins(t *testing.T) {
 	require.ErrorIs(t, err, ErrInvalid)
 	assert.Contains(t, err.Error(), "is a Claude-format plugin")
 	assert.Equal(t, before, mustValues(mustGet(t, f, "coder")), "a refused change writes nothing")
+
+	// The shape a shared-skills migration in mode commit leaves: the plugin
+	// in the extraAgentSpec override only, the curated list gone. The
+	// override is what the chart renders, so it is checked.
+	hr := mustGet(t, f, "coder")
+	migrated := mustValues(hr)
+	delete(migrated, "plugins")
+	migrated["extraAgentSpec"] = map[string]any{"plugins": []any{map[string]any{"source": map[string]any{"path": "claude-format", "git": map[string]any{"url": skillsRepo, "commit": tagHead}}}}}
+	require.NoError(t, unstructured.SetNestedMap(hr.Object, migrated, "spec", "values"))
+	_, err = f.dyn.Resource(hrGVR).Namespace(hr.GetNamespace()).Update(ctx, hr, metav1.UpdateOptions{})
+	require.NoError(t, err)
+	_, err = f.svc.Update(ctx, toKagent)
+	require.ErrorIs(t, err, ErrInvalid, "a plugin of the override is checked too")
+	assert.Contains(t, err.Error(), "is a Claude-format plugin")
 }
 
 // A Harness change looks up a kept plugin's format as the person; when
