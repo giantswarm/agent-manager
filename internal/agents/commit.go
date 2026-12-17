@@ -801,7 +801,7 @@ func (c *agentCommit) contentKustomized(ctx context.Context) error {
 // changes the objects it builds beyond their names and labels: a patch, a
 // transformer or a component can rewrite an agent's release, its values and
 // skill sources among them, after the file the checks read.
-var kustomizeTransforms = []string{"patches", "patchesStrategicMerge", "patchesJson6902", "transformers", "replacements", "components", "helmCharts", "generators", "vars"}
+var kustomizeTransforms = []string{"patches", "patchesStrategicMerge", "patchesJson6902", "transformers", "replacements", "components", "helmCharts", "helmChartInflationGenerator", "generators", "vars", "images"}
 
 // untransformedRelease refuses, for a write with private sources, a target
 // whose Flux build may change the release after its file: a Kustomization
@@ -825,17 +825,24 @@ func (c *agentCommit) untransformedRelease(ctx context.Context, ns string) error
 			return commitError(c.gh, err)
 		}
 		for _, k := range found {
-			var doc map[string]any
-			if err := yaml.Unmarshal(k.Content, &doc); err != nil {
+			var raw map[string]any
+			if err := yaml.Unmarshal(k.Content, &raw); err != nil {
 				return refuse("the kustomization file "+k.Path, "cannot be read")
 			}
+			// Kustomize reads a kustomization's keys in any case.
+			doc := map[string]any{}
+			for key, v := range raw {
+				doc[strings.ToLower(key)] = v
+			}
 			for _, field := range kustomizeTransforms {
-				if v, ok := doc[field]; ok && v != nil {
+				if v, ok := doc[strings.ToLower(field)]; ok && v != nil {
 					return refuse("the kustomization file "+k.Path, "sets "+field)
 				}
 			}
-			if set, _ := doc["namespace"].(string); set != "" && set != ns {
-				return refuse("the kustomization file "+k.Path, "sets namespace "+set)
+			if v, ok := doc["namespace"]; ok && v != nil {
+				if set, isString := v.(string); !isString || (set != "" && set != ns) {
+					return refuse("the kustomization file "+k.Path, fmt.Sprintf("sets namespace %v", v))
+				}
 			}
 		}
 	}
@@ -1563,10 +1570,10 @@ func (c *agentCommit) land(ctx context.Context, planners []*planner, object, tit
 // conflict until the pull request is brought up to date with the base or
 // closed.
 func (c *agentCommit) precheck(ctx context.Context, st *site, write map[string][]byte, removed map[string]*unstructured.Unstructured, object string) error {
+	// The overlay check reads the revision the write goes on: the base where
+	// no pull request is open, the prospective merge otherwise (a recheck),
+	// so an open pull request that removes a base overlay passes.
 	ns := st.ns()
-	if err := c.untransformedRelease(ctx, ns); err != nil {
-		return err
-	}
 	c.recheck(func(ctx context.Context, b branchRead) error { return b.untransformedRelease(ctx, ns) })
 	if _, err := c.open(ctx, st, write, removed, object, "", "", true); err != nil {
 		return err
@@ -1576,7 +1583,9 @@ func (c *agentCommit) precheck(ctx context.Context, st *site, write map[string][
 		return commitError(c.gh, err)
 	}
 	if len(open) == 0 {
-		return nil
+		// The write cuts a branch from the base: the checks run there with
+		// the write planned.
+		return c.recheckAt(ctx, st, write, removed, c.loc.Branch, false)
 	}
 	pr, repo := open[0], c.loc.Repository
 	behind := func() string {

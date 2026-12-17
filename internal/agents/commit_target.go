@@ -175,7 +175,35 @@ func (s *Service) noNamedTarget(ctx context.Context, st *site, org OrganizationN
 // ConfigMaps or Secrets (substitutesFrom).
 func targetLocation(t target.Target) commitLocation {
 	ks := t.Controller.Object
-	return commitLocation{Location: t.Location, kustomization: ks.GetNamespace() + "/" + ks.GetName(), prune: t.Controller.Prunes, substitutesFrom: substitutesFrom(ks)}
+	return commitLocation{Location: t.Location, kustomization: ks.GetNamespace() + "/" + ks.GetName(), prune: t.Controller.Prunes, substitutesFrom: substitutesFrom(ks), transforms: kustomizationTransforms(ks)}
+}
+
+// kustomizationTransforms reports whether the Flux Kustomization ks changes
+// the objects it builds after their files: spec.patches, spec.components or
+// spec.images set to anything but nothing, null or an empty list. A spec
+// that is no map counts.
+func kustomizationTransforms(ks *unstructured.Unstructured) bool {
+	if ks == nil {
+		return false
+	}
+	spec, found, err := unstructured.NestedFieldNoCopy(ks.Object, "spec")
+	if err != nil || !found {
+		return err != nil
+	}
+	fields, ok := spec.(map[string]any)
+	if !ok {
+		return true
+	}
+	for _, field := range []string{"patches", "components", "images"} {
+		value := fields[field]
+		if value == nil {
+			continue
+		}
+		if list, ok := value.([]any); !ok || len(list) > 0 {
+			return true
+		}
+	}
+	return false
 }
 
 // substitutesFrom reports whether the Flux Kustomization ks fills ${...} in
@@ -367,9 +395,7 @@ func (s *Service) withKustomization(ctx context.Context, st *site, loc commitLoc
 		return loc, targetError(fmt.Errorf("get Kustomization %s: %w", loc.kustomization, err), anyTarget)
 	}
 	loc.targetNamespace, _, _ = unstructured.NestedString(ks.Object, "spec", "targetNamespace")
-	patches, _, _ := unstructured.NestedSlice(ks.Object, "spec", "patches")
-	components, _, _ := unstructured.NestedSlice(ks.Object, "spec", "components")
-	loc.transforms = len(patches) > 0 || len(components) > 0
+	loc.transforms = loc.transforms || kustomizationTransforms(ks)
 	entries, _, _ := unstructured.NestedSlice(ks.Object, "status", "inventory", "entries")
 	for _, e := range entries {
 		entry, _ := e.(map[string]any)

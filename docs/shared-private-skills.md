@@ -81,10 +81,14 @@ pull request is brought up to date with the base or closed; where GitHub has
 not computed the merge of the current commits yet, it is refused to be called
 again. These checks write nothing, the pull request's branch included. In
 commit mode a target whose Flux build can change the release after its file
-is refused: a Kustomization with `spec.patches` or `spec.components`, or a
-kustomization file of the target or its `agent-manager` directory with
-patches, transformers, replacements, components, generators or another
-namespace. The release written must name the configured chart through an
+is refused: a Kustomization with `spec.patches`, `spec.components` or
+`spec.images` (for a create as for an update), or a kustomization file of the
+target or its `agent-manager` directory with patches, transformers,
+replacements, components, generators, images or another namespace (keys read
+in any case, as Kustomize does). These files, and the chart source's file in
+the `agent-manager` directory, which must select the configured chart as the
+live one must, are read on the revision the write goes on: the base, or the
+prospective merge where a pull request is open. The release written must name the configured chart through an
 existing OCIRepository `chartRef` (in commit mode, the one in the exact file
 committed; only a create may name one it creates): its URL and range, no
 `ref.tag` or `ref.digest` (which Flux prefers to the range) and, once Flux

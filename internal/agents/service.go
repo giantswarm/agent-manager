@@ -1379,15 +1379,9 @@ func (s *Service) ValidateCreateWithApproval(ctx context.Context, spec Spec, app
 	res.Manifests = st.manifests(spec.Name, values)
 	releaseRefused := false
 	if st.sources != nil && len(res.Errors) == 0 {
-		// The release written must name the validated chart, as the write
-		// checks before it reports a proposal pending.
-		err := func() error {
-			release, err := manifestObject(res.Manifests.HelmRelease)
-			if err != nil {
-				return err
-			}
-			return s.requireValidatedRelease(ctx, st, release, true)
-		}()
+		// The read-only release and Git checks of the write, before a
+		// proposal is reported pending.
+		err := s.createPreflight(ctx, st, spec, mode, values, res.Manifests)
 		if err != nil {
 			if !isDomainError(err) && !errorsIs(err, ErrForbidden) {
 				return nil, err
@@ -1755,6 +1749,7 @@ func (s *Service) previewReleaseChecks(ctx context.Context, st *site, upd Update
 			return err
 		}
 	}
+	s.requireChartSourceInGit(st, c, written)
 	return c.precheck(ctx, st, map[string][]byte{file: []byte(res.Manifests.HelmRelease)}, nil, commitBranch("update", st.ns(), upd.Name))
 }
 
@@ -1893,26 +1888,8 @@ func (s *Service) Create(ctx context.Context, spec Spec) (*CreateResult, error) 
 		return s.createCommit(ctx, st, spec, values, res, beforeWrite)
 	}
 	if st.sources != nil {
-		// The API server's answer for the release itself comes before
-		// pending evidence and the shared credential.
-		// So does the chart source's creation where the namespace has none,
-		// and an existing one must be the chart the values were validated
-		// against.
-		ociRepo := BuildOCIRepository(st.fluxNS, st.compose)
-		if err := s.requireValidatedChartSource(ctx, st, st.fluxNS, ociRepo.GetName(), true); err != nil {
+		if err := s.applyCreatePreflight(ctx, st, spec.Name, values); err != nil {
 			return nil, err
-		}
-		ociClient := st.flux.Resource(s.ociRepositoryGVR()).Namespace(st.fluxNS)
-		if _, err := ociClient.Get(ctx, ociRepo.GetName(), metav1.GetOptions{}); apierrors.IsNotFound(err) {
-			if _, err := ociClient.Create(ctx, ociRepo, metav1.CreateOptions{FieldManager: FieldManager, DryRun: []string{metav1.DryRunAll}}); err != nil {
-				return nil, wrapKube(err, fmt.Sprintf("dry-run create OCIRepository %s/%s", st.fluxNS, ociRepo.GetName()))
-			}
-		} else if err != nil {
-			return nil, wrapKube(err, fmt.Sprintf("get OCIRepository %s/%s", st.fluxNS, ociRepo.GetName()))
-		}
-		hr := st.helmRelease(spec.Name, values)
-		if _, err := st.flux.Resource(s.helmReleaseGVR()).Namespace(st.fluxNS).Create(ctx, hr, metav1.CreateOptions{FieldManager: FieldManager, DryRun: []string{metav1.DryRunAll}}); err != nil {
-			return nil, wrapKube(err, fmt.Sprintf("dry-run create HelmRelease %s/%s", st.fluxNS, hr.GetName()))
 		}
 	}
 	if err := beforeWrite(); err != nil {
@@ -1978,6 +1955,50 @@ func (s *Service) Create(ctx context.Context, spec Spec) (*CreateResult, error) 
 // (writeChartSource). An organization's content path never takes the chart
 // source: the namespace must have agent-platform-operator's. Nothing is
 // written live.
+// applyCreatePreflight is the read-only part of an apply-mode create with
+// private sources that comes before pending evidence and the shared
+// credential: the chart source must be the chart the values were validated
+// against, or be created from it (dry run), and the API server must accept
+// the release (dry run).
+func (s *Service) applyCreatePreflight(ctx context.Context, st *site, name string, values map[string]any) error {
+	ociRepo := BuildOCIRepository(st.fluxNS, st.compose)
+	if err := s.requireValidatedChartSource(ctx, st, st.fluxNS, ociRepo.GetName(), true); err != nil {
+		return err
+	}
+	ociClient := st.flux.Resource(s.ociRepositoryGVR()).Namespace(st.fluxNS)
+	if _, err := ociClient.Get(ctx, ociRepo.GetName(), metav1.GetOptions{}); apierrors.IsNotFound(err) {
+		if _, err := ociClient.Create(ctx, ociRepo, metav1.CreateOptions{FieldManager: FieldManager, DryRun: []string{metav1.DryRunAll}}); err != nil {
+			return wrapKube(err, fmt.Sprintf("dry-run create OCIRepository %s/%s", st.fluxNS, ociRepo.GetName()))
+		}
+	} else if err != nil {
+		return wrapKube(err, fmt.Sprintf("get OCIRepository %s/%s", st.fluxNS, ociRepo.GetName()))
+	}
+	hr := st.helmRelease(name, values)
+	if _, err := st.flux.Resource(s.helmReleaseGVR()).Namespace(st.fluxNS).Create(ctx, hr, metav1.CreateOptions{FieldManager: FieldManager, DryRun: []string{metav1.DryRunAll}}); err != nil {
+		return wrapKube(err, fmt.Sprintf("dry-run create HelmRelease %s/%s", st.fluxNS, hr.GetName()))
+	}
+	return nil
+}
+
+// errPreflightDone stops createCommit, run for validate_agent, where the
+// write would record its evidence: every read-only check passed.
+var errPreflightDone = errors.New("preflight done")
+
+// createPreflight runs, for validate_agent, the read-only release and Git
+// checks a create with private sources runs before its evidence, in mode
+// apply (applyCreatePreflight) or commit (createCommit up to its evidence).
+func (s *Service) createPreflight(ctx context.Context, st *site, spec Spec, mode string, values map[string]any, manifests Manifests) error {
+	if mode != ModeCommit {
+		return s.applyCreatePreflight(ctx, st, spec.Name, values)
+	}
+	spec.DryRun = true
+	_, err := s.createCommit(ctx, st, spec, values, &CreateResult{Manifests: manifests}, func() error { return errPreflightDone })
+	if errors.Is(err, errPreflightDone) {
+		return nil
+	}
+	return err
+}
+
 func (s *Service) createCommit(ctx context.Context, st *site, spec Spec, values map[string]any, res *CreateResult, beforeWrite func() error) (*CreateResult, error) {
 	ns, dyn := st.fluxNS, st.flux
 	if err := s.requireOwnFile(st.releaseName(spec.Name)); err != nil {
@@ -2034,6 +2055,7 @@ func (s *Service) createCommit(ctx context.Context, st *site, spec Spec, values 
 		// Plan and dry-run the pull request, and check the head of its open
 		// one, before evidence or the shared credential change; nothing is
 		// written by this.
+		s.requireChartSourceInGit(st, c, release)
 		if err := c.precheck(ctx, st, write, nil, commitBranch("create", ns, spec.Name)); err != nil {
 			return nil, err
 		}
@@ -2483,6 +2505,7 @@ func (s *Service) update(ctx context.Context, st *site, upd Update) (*UpdateResu
 			return nil, err
 		}
 		if upd.Mode == ModeCommit {
+			s.requireChartSourceInGit(st, c, written)
 			if err := c.precheck(ctx, st, map[string][]byte{file: []byte(res.Manifests.HelmRelease)}, nil, commitBranch("update", ns, upd.Name)); err != nil {
 				return nil, err
 			}

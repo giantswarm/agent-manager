@@ -965,6 +965,20 @@ func TestPrivateSourceReleaseAdmissionRefusalWritesNothing(t *testing.T) {
 						require.NoError(t, err)
 						assert.Equal(t, values, mustValues(live))
 					}
+					// validate_agent answers the release's refusal as well, not
+					// pending ahead of it.
+					var res *ValidateResult
+					if operation == "create" {
+						res, err = f.svc.ValidateCreate(ctx, createSpec(ModeApply, list))
+					} else {
+						res, err = f.svc.ValidateUpdate(ctx, Update{Location: In(orgNS), Name: "existing", Skills: &list, WriteOptions: WriteOptions{Mode: ModeApply}})
+					}
+					require.NoError(t, err)
+					assert.False(t, res.Valid)
+					require.Len(t, res.Errors, 1, "the release's refusal alone: %v", res.Errors)
+					assert.Contains(t, res.Errors[0], "dry-run "+operation+" HelmRelease")
+					assert.Empty(t, store.records)
+					noPersistentWrites(t, f.dyn.Actions())
 				})
 			}
 		}
@@ -1169,13 +1183,18 @@ func TestPrivateSourceOpenPullRequestDisjointEditsMerge(t *testing.T) {
 // release, and where the open pull request's merge would add the patch,
 // before anything is written.
 func TestPrivateSourceKustomizeOverlayIsRefused(t *testing.T) {
-	overlay := []byte("resources:\n- existing.yaml\npatches:\n- target:\n    kind: HelmRelease\n  patch: |\n    - op: add\n      path: /spec/values/extraAgentSpec/skills/-\n      value: {name: other, source: {git: {url: https://github.com/example/proposed-skills}}}\n")
+	patch := "- target:\n    kind: HelmRelease\n  patch: |\n    - op: add\n      path: /spec/values/extraAgentSpec/skills/-\n      value: {name: other, source: {git: {url: https://github.com/example/proposed-skills}}}\n"
 	kustomization := orgContent + "/agent-manager/kustomization.yaml"
-	for _, where := range []string{"base", "open pull request"} {
+	// Kustomize reads a kustomization's keys in any case.
+	for _, where := range []string{"base", "base, mixed case", "open pull request"} {
+		overlay := []byte("resources:\n- existing.yaml\npatches:\n" + patch)
+		if where == "base, mixed case" {
+			overlay = []byte("resources:\n- existing.yaml\nPatches:\n" + patch)
+		}
 		t.Run(where, func(t *testing.T) {
 			f, remote, ctx, _, store := preflightFixture(t, ModeCommit)
 			seedSharedAgent(t, f, remote, ModeCommit, BuildValues(Spec{Name: "existing", ModelConfig: "own", Toolset: []string{"preset:read-only"}}, f.svc.cfg.Compose))
-			if where == "base" {
+			if where != "open pull request" {
 				require.NoError(t, remote.Commit(ctx, orgRepo, "main", "overlay", map[string][]byte{kustomization: overlay}))
 			} else {
 				head := commitBranch("update", orgNS, "existing") + HeadSeparator + "earlier"
@@ -1202,6 +1221,128 @@ func TestPrivateSourceKustomizeOverlayIsRefused(t *testing.T) {
 			assert.Contains(t, strings.Join(res.Errors, "\n"), "sets patches")
 		})
 	}
+
+	// An open pull request that removes the base's overlay and merges
+	// cleanly passes: the checks read the prospective merge, not the base.
+	t.Run("removed by the open pull request", func(t *testing.T) {
+		f, remote, ctx, _, store := preflightFixture(t, ModeCommit)
+		seedSharedAgent(t, f, remote, ModeCommit, BuildValues(Spec{Name: "existing", ModelConfig: "own", Toolset: []string{"preset:read-only"}}, f.svc.cfg.Compose))
+		plain := remote.Files(orgRepo, "main")[kustomization]
+		require.NotEmpty(t, plain)
+		head := commitBranch("update", orgNS, "existing") + HeadSeparator + "earlier"
+		require.NoError(t, remote.Commit(ctx, orgRepo, "main", "overlay", map[string][]byte{kustomization: []byte("resources:\n- existing.yaml\npatches:\n" + patch)}))
+		require.NoError(t, remote.CreateBranch(ctx, orgRepo, head, "main"))
+		require.NoError(t, remote.Commit(ctx, orgRepo, head, "drop the overlay", map[string][]byte{kustomization: plain}))
+		_, err := remote.OpenPullRequest(ctx, orgRepo, head, "main", "earlier", "")
+		require.NoError(t, err)
+		beforeGit, beforeHead := remote.Files(orgRepo, "main"), remote.Files(orgRepo, head)
+
+		list := Skills{{Name: "private", Git: &GitSkill{URL: skillsRepo, Commit: tagHead}}}
+		_, err = f.svc.Update(ctx, Update{Location: In(orgNS), Name: "existing", Skills: &list, WriteOptions: WriteOptions{Mode: ModeCommit, DryRun: true}})
+		require.NoError(t, err)
+		res, err := f.svc.ValidateUpdate(ctx, Update{Location: In(orgNS), Name: "existing", Skills: &list, WriteOptions: WriteOptions{Mode: ModeCommit}})
+		require.NoError(t, err)
+		assert.True(t, res.Valid, "%v", res.Errors)
+		assert.Equal(t, beforeGit, remote.Files(orgRepo, "main"))
+		assert.Equal(t, beforeHead, remote.Files(orgRepo, head))
+		assert.Empty(t, store.records)
+		credentialUnchanged(t, f)
+	})
+}
+
+// A Flux Kustomization that patches what it builds can change a new agent's
+// release after its file: a commit-mode create into its target is refused,
+// in a preview, validate_agent and a write, before Git, the evidence or the
+// credential change.
+func TestPrivateSourceFluxKustomizationPatchesRefuseCreate(t *testing.T) {
+	f, remote, ctx, _, store := preflightFixture(t, ModeCommit)
+	src, err := f.dyn.Resource(ociGVR).Namespace(orgNS).Get(ctx, "agent", metav1.GetOptions{})
+	require.NoError(t, err)
+	src.SetLabels(map[string]string{KustomizationNameLabel: "agents", KustomizationNamespaceLabel: "flux-system"})
+	_, err = f.dyn.Resource(ociGVR).Namespace(orgNS).Update(ctx, src, metav1.UpdateOptions{})
+	require.NoError(t, err)
+	listIn(t, f, "flux-system", "agents", sourceID(orgNS))
+	ks, err := f.dyn.Resource(ksGVR).Namespace("flux-system").Get(ctx, "agents", metav1.GetOptions{})
+	require.NoError(t, err)
+	require.NoError(t, unstructured.SetNestedSlice(ks.Object, []any{map[string]any{"target": map[string]any{"kind": "HelmRelease"}, "patch": "- op: add\n  path: /spec/values/x\n  value: y\n"}}, "spec", "patches"))
+	_, err = f.dyn.Resource(ksGVR).Namespace("flux-system").Update(ctx, ks, metav1.UpdateOptions{})
+	require.NoError(t, err)
+	beforeFleet := remote.Files(fleetRepo, "main")
+
+	private := Skills{{Name: "private", Git: &GitSkill{URL: skillsRepo, Commit: tagHead}}}
+	for _, preview := range []bool{true, false} {
+		spec := createSpec(ModeCommit, private)
+		spec.DryRun = preview
+		_, err := f.svc.Create(ctx, spec)
+		require.ErrorIs(t, err, ErrConflict)
+		assert.Contains(t, err.Error(), "spec.patches")
+		assert.Empty(t, remote.PullRequests())
+		assert.Equal(t, beforeFleet, remote.Files(fleetRepo, "main"))
+		assert.Empty(t, store.records)
+		credentialUnchanged(t, f)
+	}
+	res, err := f.svc.ValidateCreate(ctx, createSpec(ModeCommit, private))
+	require.NoError(t, err)
+	assert.False(t, res.Valid)
+	assert.Contains(t, strings.Join(res.Errors, "\n"), "spec.patches")
+}
+
+// Where an open pull request would change the chart source's definition in
+// Git to another chart, Flux applies that after the merge whatever the live
+// one is: the update is refused, in a preview, validate_agent and a write,
+// before evidence or Git writes, though the live chart source matches.
+func TestPrivateSourceGitChartSourceOnTheMergeIsChecked(t *testing.T) {
+	f, remote, ctx, _, store := preflightFixture(t, ModeCommit)
+	seedSharedAgent(t, f, remote, ModeCommit, BuildValues(Spec{Name: "existing", ModelConfig: "own", Toolset: []string{"preset:read-only"}}, f.svc.cfg.Compose))
+	source := ociRepository(orgNS, "1.x")
+	head := commitBranch("update", orgNS, "existing") + HeadSeparator + "earlier"
+	require.NoError(t, remote.CreateBranch(ctx, orgRepo, head, "main"))
+	require.NoError(t, remote.Commit(ctx, orgRepo, head, "older chart", map[string][]byte{orgContent + "/agent-manager/agent.yaml": []byte(ToYAML(source))}))
+	_, err := remote.OpenPullRequest(ctx, orgRepo, head, "main", "earlier", "")
+	require.NoError(t, err)
+	beforeGit, beforeHead := remote.Files(orgRepo, "main"), remote.Files(orgRepo, head)
+
+	list := Skills{{Name: "private", Git: &GitSkill{URL: skillsRepo, Commit: tagHead}}}
+	for _, preview := range []bool{true, false} {
+		_, err = f.svc.Update(ctx, Update{Location: In(orgNS), Name: "existing", Skills: &list, WriteOptions: WriteOptions{Mode: ModeCommit, DryRun: preview}})
+		require.ErrorIs(t, err, ErrConflict)
+		assert.Contains(t, err.Error(), "ref.semver")
+		assert.Equal(t, beforeGit, remote.Files(orgRepo, "main"))
+		assert.Equal(t, beforeHead, remote.Files(orgRepo, head))
+		assert.Empty(t, store.records)
+		credentialUnchanged(t, f)
+	}
+	res, err := f.svc.ValidateUpdate(ctx, Update{Location: In(orgNS), Name: "existing", Skills: &list, WriteOptions: WriteOptions{Mode: ModeCommit}})
+	require.NoError(t, err)
+	assert.False(t, res.Valid)
+	assert.Contains(t, strings.Join(res.Errors, "\n"), "ref.semver")
+}
+
+// validate_agent on a commit-mode create whose open pull request cannot merge
+// answers the conflict, not pending ahead of it, and writes nothing.
+func TestPrivateSourceValidateCreateRunsTheCommitPrecheck(t *testing.T) {
+	f, remote, ctx, _, store := preflightFixture(t, ModeCommit)
+	path := orgContent + "/kustomization.yaml"
+	content := string(remote.Files(orgRepo, "main")[path])
+	head := commitBranch("create", orgNS, "new-agent") + HeadSeparator + "earlier"
+	require.NoError(t, remote.CreateBranch(ctx, orgRepo, head, "main"))
+	require.NoError(t, remote.Commit(ctx, orgRepo, head, "earlier", map[string][]byte{path: []byte(content + "# head\n")}))
+	_, err := remote.OpenPullRequest(ctx, orgRepo, head, "main", "earlier", "")
+	require.NoError(t, err)
+	require.NoError(t, remote.Commit(ctx, orgRepo, "main", "base", map[string][]byte{path: []byte(content + "# base\n")}))
+	beforeGit, beforeHead := remote.Files(orgRepo, "main"), remote.Files(orgRepo, head)
+
+	pending := Skills{{Name: "proposed", Git: &GitSkill{URL: proposedSource, Commit: tagHead}}}
+	res, err := f.svc.ValidateCreate(ctx, createSpec(ModeCommit, pending))
+	require.NoError(t, err)
+	assert.False(t, res.Valid)
+	require.Len(t, res.Errors, 1, "the conflict alone: %v", res.Errors)
+	assert.Contains(t, res.Errors[0], "without a conflict")
+	assert.Equal(t, beforeGit, remote.Files(orgRepo, "main"))
+	assert.Equal(t, beforeHead, remote.Files(orgRepo, head))
+	assert.Len(t, remote.PullRequests(), 1)
+	assert.Empty(t, store.records)
+	credentialUnchanged(t, f)
 }
 
 // testMerges is the fake remote of a preflightFixture answering GitHub's test

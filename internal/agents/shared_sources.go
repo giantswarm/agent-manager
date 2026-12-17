@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/giantswarm/gitops-commit/forge"
 	authorizationv1 "k8s.io/api/authorization/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -417,13 +418,8 @@ func (s *Service) requireValidatedChartSource(ctx context.Context, st *site, ns,
 	if err != nil {
 		return wrapKube(err, fmt.Sprintf("get OCIRepository %s/%s", ns, name))
 	}
-	want := BuildOCIRepository(ns, st.compose)
-	for _, field := range [][]string{{"spec", "url"}, {"spec", "ref", "semver"}, {"spec", "ref", "semverFilter"}, {"spec", "ref", "tag"}, {"spec", "ref", "digest"}} {
-		got, _, _ := unstructured.NestedString(existing.Object, field...)
-		expected, _, _ := unstructured.NestedString(want.Object, field...)
-		if got != expected {
-			return conflictf("the chart source OCIRepository %s/%s has %s %q, not the configured %q: private skill sources are validated against the configured chart only, so nothing was written; move the chart source to the configured chart (the migrate command does) and call again", ns, name, strings.Join(field[1:], "."), got, expected)
-		}
+	if err := configuredChartSource(st, existing, ns, name, "the chart source OCIRepository"); err != nil {
+		return err
 	}
 	// The version Flux resolved there is the chart it installs: it must be
 	// the version the values were rendered with. One not reconciled yet
@@ -432,6 +428,65 @@ func (s *Service) requireValidatedChartSource(ctx context.Context, st *site, ns,
 		return conflictf("the chart source OCIRepository %s/%s resolves agent chart %s, but the values were validated against %s: private skill sources need the chart Flux installs, so nothing was written; call again once Flux has reconciled the chart source", ns, name, resolved, st.sources.chartVersion)
 	}
 	return nil
+}
+
+// configuredChartSource refuses source, the OCIRepository ns/name as what
+// names it, unless it selects the configured chart: its URL and range, and no
+// tag or digest, which Flux prefers to the range.
+func configuredChartSource(st *site, source *unstructured.Unstructured, ns, name, what string) error {
+	want := BuildOCIRepository(ns, st.compose)
+	for _, field := range [][]string{{"spec", "url"}, {"spec", "ref", "semver"}, {"spec", "ref", "semverFilter"}, {"spec", "ref", "tag"}, {"spec", "ref", "digest"}} {
+		got, _, _ := unstructured.NestedString(source.Object, field...)
+		expected, _, _ := unstructured.NestedString(want.Object, field...)
+		if got != expected {
+			return conflictf("%s %s/%s has %s %q, not the configured %q: private skill sources are validated against the configured chart only, so nothing was written; move the chart source to the configured chart (the migrate command does) and call again", what, ns, name, strings.Join(field[1:], "."), got, expected)
+		}
+	}
+	return nil
+}
+
+// requireChartSourceInGit has c check, on the revision the write goes on
+// (a recheck: the base, or the prospective merge with an open pull request),
+// the chart source the release hr names as agent-manager's directory defines
+// it in Git, with the write planned there: Flux applies that definition after
+// the merge, so it must be the configured chart as the live one must be
+// (requireValidatedChartSource). A branch without the file leaves the live
+// one, which is checked.
+func (s *Service) requireChartSourceInGit(st *site, c *agentCommit, hr *unstructured.Unstructured) {
+	if !st.sources.needsAdmission() {
+		return
+	}
+	ns, name, ok := releaseChartSource(hr)
+	if !ok {
+		return
+	}
+	p := c.file(kindOCIRepository, name)
+	c.recheck(func(ctx context.Context, b branchRead) error {
+		content, planned := b.files[p]
+		if !planned {
+			var err error
+			content, err = b.remote.ReadFile(ctx, b.loc.Repository, b.loc.Branch, p)
+			switch {
+			case errors.Is(err, forge.ErrFileNotFound):
+				return nil
+			case err != nil:
+				return commitError(b.gh, err)
+			}
+		}
+		if content == nil {
+			return nil
+		}
+		objs, err := fileObjects(content)
+		if err != nil {
+			return conflictf("the chart source file %s in %s on %s cannot be read (%v): private skill sources are validated against the configured chart only, so nothing was written", p, b.loc.Repository, b.branchName(), err)
+		}
+		for _, o := range objs {
+			if o.GetKind() == kindOCIRepository && o.GetName() == name && orDefault(o.GetNamespace(), ns) == ns {
+				return configuredChartSource(st, o, ns, name, fmt.Sprintf("the chart source in %s on %s, OCIRepository", p, b.branchName()))
+			}
+		}
+		return nil
+	})
 }
 
 // artifactVersion is the chart version of an OCIRepository's current
