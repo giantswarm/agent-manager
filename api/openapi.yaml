@@ -1139,6 +1139,17 @@ components:
         latestSuccessfulRevision: { type: string }
         conditions: { type: array, items: { $ref: "#/components/schemas/Condition" } }
         warnings: { type: array, items: { type: string } }
+        gitSources:
+          type: array
+          description: The git sources of the rendered Agent's skills and plugins (spec.template.skills and spec.template.plugins), with the Secret each reads with
+          items:
+            type: object
+            properties:
+              kind: { type: string, enum: [skill, plugin] }
+              name: { type: string }
+              url: { type: string }
+              commit: { type: string }
+              credentialRef: { type: string, description: The Secret named by the source's credentialRef; absent for a public source }
     ToolBinding:
       type: object
       description: One MCP binding of the Agent (spec.template.tools[].mcp)

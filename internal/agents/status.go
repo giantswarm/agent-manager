@@ -185,7 +185,31 @@ func objectStatusOf(obj *unstructured.Unstructured) *ObjectStatus {
 	os.ResolvedRefs = conditionStatus(os.Conditions, conditionResolvedRefs)
 	os.Compatible = conditionStatus(os.Conditions, conditionCompatible)
 	os.Warnings, _, _ = unstructured.NestedStringSlice(obj.Object, "status", "warnings")
+	os.GitSources = renderedGitSources(obj)
 	return os
+}
+
+// renderedGitSources are the git sources of the Agent's rendered skills and
+// plugins.
+func renderedGitSources(obj *unstructured.Unstructured) []RenderedGitSource {
+	var out []RenderedGitSource
+	for _, kind := range []string{"skill", "plugin"} {
+		list, _, _ := unstructured.NestedSlice(obj.Object, "spec", "template", kind+"s")
+		for _, entry := range list {
+			item, _ := entry.(map[string]any)
+			git, found, _ := unstructured.NestedMap(item, "source", "git")
+			if !found {
+				continue
+			}
+			src := RenderedGitSource{Kind: kind}
+			src.Name, _, _ = unstructured.NestedString(item, "name")
+			src.URL, _, _ = unstructured.NestedString(git, "url")
+			src.Commit, _, _ = unstructured.NestedString(git, "commit")
+			src.CredentialRef, _, _ = unstructured.NestedString(git, "credentialRef", "name")
+			out = append(out, src)
+		}
+	}
+	return out
 }
 
 // objectReady is the Agent object's verdict: Ready and the desired revision

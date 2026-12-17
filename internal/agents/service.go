@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"path"
 	"slices"
 	"sort"
 	"strings"
@@ -898,11 +899,14 @@ func (s *Service) agentHelmReleases(ctx context.Context, st *site) (map[string]*
 	out := map[string]*unstructured.Unstructured{}
 	for i := range list.Items {
 		hr := &list.Items[i]
-		ref := chartRefOf(hr)
-		if ref == nil || ref.Kind != kindOCIRepository || !sources[ref.Name] {
-			continue
-		}
-		if ref.Namespace != "" && ref.Namespace != ns {
+		if ref := chartRefOf(hr); ref != nil {
+			if ref.Kind != kindOCIRepository || !sources[ref.Name] {
+				continue
+			}
+			if ref.Namespace != "" && ref.Namespace != ns {
+				continue
+			}
+		} else if !s.selectsAgentChart(hr) {
 			continue
 		}
 		if !st.ownsRelease(hr) {
@@ -911,6 +915,19 @@ func (s *Service) agentHelmReleases(ctx context.Context, st *site) (map[string]*
 		out[hr.GetName()] = hr
 	}
 	return out, nil
+}
+
+// selectsAgentChart reports whether a release without spec.chartRef selects
+// the agent chart by name with spec.chart (a chart template of a
+// HelmRepository, GitRepository or Bucket): such a release renders an agent
+// too, and is listed before helm-controller rendered its Agent.
+func (s *Service) selectsAgentChart(hr *unstructured.Unstructured) bool {
+	chart, _, _ := unstructured.NestedString(hr.Object, "spec", "chart", "spec", "chart")
+	chart = strings.TrimSuffix(strings.TrimSpace(chart), "/")
+	if chart == "" || s.cfg.Compose.ChartName == "" {
+		return false
+	}
+	return chart == s.cfg.Compose.ChartName || path.Base(chart) == s.cfg.Compose.ChartName
 }
 
 // ---- model configs ----------------------------------------------------------
@@ -2351,6 +2368,11 @@ func (s *Service) update(ctx context.Context, st *site, upd Update) (*UpdateResu
 		// The values the write starts from (the file in git in mode commit)
 		// already hold every shared reference: whatever else the save would
 		// normalize, or reformat in the file, is not written.
+		if upd.Mode != ModeCommit {
+			if err := s.resettleUnwrittenSave(ctx, st, upd, hr, after, res); err != nil {
+				return nil, err
+			}
+		}
 		agent, err := s.agentOfRelease(ctx, st, upd.Name, hr, true)
 		if err != nil {
 			return nil, err
@@ -2412,6 +2434,40 @@ func (s *Service) update(ctx context.Context, st *site, upd Update) (*UpdateResu
 	}
 	res.Agent = *agent
 	return res, nil
+}
+
+// resettleUnwrittenSave settles the grants of a live save that writes
+// nothing (onlySharedReferences on values already migrated) when the agent
+// has grants recorded at a generation below the release's: an earlier save
+// wrote the release and was interrupted before its settlement, so the grants
+// it was checked to keep would stay unusable on every rerun. They are settled
+// as a save without changes settles them (the saver must be able to update
+// the release and keep each grant, with no keepGrants exception), and only
+// when the settlement drops none: otherwise they are left as they are.
+func (s *Service) resettleUnwrittenSave(ctx context.Context, st *site, upd Update, hr *unstructured.Unstructured, after map[string]any, res *UpdateResult) error {
+	if s.cfg.Grants == nil {
+		return nil
+	}
+	save := grantSaveForUpdate(st, upd, hr, after, false)
+	rec, err := s.cfg.Grants.Get(ctx, save.agent)
+	if err != nil {
+		return err
+	}
+	if !slices.ContainsFunc(rec.Grants, func(g approvalgrants.Grant) bool { return g.Generation < save.generation }) {
+		return nil
+	}
+	if _, _, dropped, err := s.nextGrants(ctx, save, rec.Grants); err != nil {
+		return err
+	} else if len(dropped) > 0 {
+		s.log.WarnContext(ctx, "approval grants of an earlier generation left unsettled: the saver cannot keep them", append(s.approvalLogAttrs(ctx, upd.tool, save.agent.Key()), "generation", save.generation, "dropped", len(dropped))...)
+		return nil
+	}
+	if err := s.requireHelmReleaseUpdate(ctx, st, hr); err != nil {
+		return err
+	}
+	settle := upd
+	settle.KeepGrants = false
+	return s.settleSave(ctx, st, settle, hr, after, res, false)
 }
 
 // keptGrantsRefusal refuses a save with Update.KeepGrants that would drop

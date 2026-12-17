@@ -2,6 +2,7 @@ package agents
 
 import (
 	"context"
+	"fmt"
 	"testing"
 
 	"github.com/giantswarm/gitops-commit/forge"
@@ -13,6 +14,8 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	k8stesting "k8s.io/client-go/testing"
 	"sigs.k8s.io/yaml"
+
+	"github.com/giantswarm/agent-manager/internal/approvalgrants"
 )
 
 // migrationValues are an agent saved before shared credentials: a pinned git
@@ -373,6 +376,49 @@ func TestSharedMigrationOfAMigratedAgentIgnoresGrants(t *testing.T) {
 	assert.Equal(t, stored, a.stored(t))
 	assert.Empty(t, a.bindings.drops)
 	assert.Equal(t, before, a.values(t))
+}
+
+// A migration rerun after a live write whose settlement was interrupted
+// (the release is at generation 7, the grant still at 6) settles the grant at
+// the release's generation, so it is usable again, without writing the
+// release; a saver who could not keep it leaves it as it is.
+func TestSharedMigrationRerunSettlesGrantsOfAnInterruptedWrite(t *testing.T) {
+	values := map[string]any{
+		"agent":       map[string]any{"name": "alert-review"},
+		"modelConfig": map[string]any{"name": "default-model-config"},
+		"tools":       []any{"server:github", map[string]any{"tool:x_github_merge_pull_request": "Allow"}},
+		"extraAgentSpec": map[string]any{skillsValuesKey: []any{map[string]any{"name": "runbooks", "source": map[string]any{"git": map[string]any{
+			"url": skillsRepo, "commit": tagHead, "credentialRef": map[string]any{"name": sharedCredentialName, "key": "token"},
+		}}}}},
+	}
+	for _, admin := range []bool{false, true} {
+		t.Run(fmt.Sprintf("connector admin %v", admin), func(t *testing.T) {
+			a := newApprovalFixture(t, values)
+			a.svc.cfg.Compose.SharedSkillsSecretName = sharedCredentialName
+			a.grants.Put(alertAgent, approvalgrants.Grant{Entry: "tool:x_github_merge_pull_request", Server: "github", ConnectorNamespace: "muster", ConnectorUID: "uid-github", GrantedBy: "dana@example.com", Generation: 6})
+			a.admins["muster"] = admin
+			ctx := asPerson(t.Context(), "bob@example.com")
+			before := a.values(t)
+			a.dyn.ClearActions()
+
+			res, err := a.svc.UpdateAs(ctx, "update_agent", Update{Name: "alert-review", KeepGrants: true, OnlySharedReferences: true})
+			require.NoError(t, err)
+			assert.Empty(t, res.Changed)
+			assert.Empty(t, res.Dropped)
+			for _, act := range a.dyn.Actions() {
+				assert.False(t, act.GetVerb() == "update" && act.GetResource().Resource == "helmreleases", "the release is not written: %v", act)
+			}
+			assert.Equal(t, before, a.values(t))
+			stored := a.stored(t)
+			require.Len(t, stored, 1)
+			if admin {
+				assert.Equal(t, int64(7), stored[0].Generation, "the grant holds for the release again")
+				require.Len(t, res.Grants, 1)
+			} else {
+				assert.Equal(t, int64(6), stored[0].Generation, "a saver who cannot keep it leaves it")
+			}
+		})
+	}
 }
 
 // In mode commit every grant goes with the save, whoever saves: the

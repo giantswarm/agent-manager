@@ -88,6 +88,30 @@ type fakeAgent struct {
 	// observedGeneration and status.
 	hrObserved int64
 	hrStatus   string
+	// dropsCredentialRef: the chart renders the skills without their
+	// credentialRef (a chart version that does not pass it on).
+	dropsCredentialRef bool
+}
+
+// rendered is the Agent's spec.template skills as the chart renders the
+// values' overrides, without credentialRef where dropRef.
+func rendered(values map[string]any, dropRef bool) []agents.RenderedGitSource {
+	var out []agents.RenderedGitSource
+	extra, _ := values["extraAgentSpec"].(map[string]any)
+	list, _ := extra["skills"].([]any)
+	for _, entry := range list {
+		item, _ := entry.(map[string]any)
+		git, _ := item["source"].(map[string]any)["git"].(map[string]any)
+		src := agents.RenderedGitSource{Kind: "skill"}
+		src.Name, _ = item["name"].(string)
+		src.URL, _ = git["url"].(string)
+		src.Commit, _ = git["commit"].(string)
+		if ref, _ := git["credentialRef"].(map[string]any); ref != nil && !dropRef {
+			src.CredentialRef, _ = ref["name"].(string)
+		}
+		out = append(out, src)
+	}
+	return out
 }
 
 func (f *fakeAPI) add(name, managed string, values map[string]any, opts func(*fakeAgent)) {
@@ -126,7 +150,7 @@ func (f *fakeAPI) Status(_ context.Context, _, name string) (*agents.Status, err
 		v = agents.VerdictProgressing
 	}
 	st := &agents.Status{Verdict: v, Summary: "Harness: " + v + " fetching https://x-access-token:secret@github.com/example/shared-skills",
-		Agent:       &agents.ObjectStatus{Exists: true, Generation: fa.agentGen, ObservedGeneration: fa.observed},
+		Agent:       &agents.ObjectStatus{Exists: true, Generation: fa.agentGen, ObservedGeneration: fa.observed, GitSources: rendered(fa.a.Values, fa.dropsCredentialRef)},
 		HelmRelease: &agents.HelmReleaseStatus{Exists: true, Generation: fa.a.Generation, ETag: orDefault(fa.statusETag, fa.a.ETag), Conditions: []agents.Condition{{Type: "Ready", Status: fa.hrStatus, ObservedGeneration: fa.hrObserved}}},
 	}
 	if fa.ksReady != nil {
@@ -350,6 +374,26 @@ func TestPreviewThenApply(t *testing.T) {
 	assert.Equal(t, StatePendingReview, got["gitops"].State)
 	assert.Equal(t, "https://github.com/example/gitops/pull/7", got["gitops"].PullRequest)
 	assert.Equal(t, StateRefused, got["private"].State)
+}
+
+// A Ready Agent whose rendered spec does not read the shared sources with the
+// credential (a chart version that does not pass credentialRef on) is not
+// completion, however ready the release and the Agent report.
+func TestReferenceMissingFromTheRenderedAgentIsNotCompletion(t *testing.T) {
+	f := &fakeAPI{info: sharedInfo()}
+	f.add("live", agents.ManagedHelmRelease, withRef(true), func(a *fakeAgent) {
+		a.verdicts[1] = agents.VerdictReady
+		a.dropsCredentialRef = true
+	})
+	got := states(must(Run(context.Background(), f, Options{Apply: true})))
+	assert.Empty(t, f.writes, "the values already hold the reference")
+	assert.Equal(t, StateFailed, got["live"].State)
+	assert.Contains(t, got["live"].Detail, "skill runbooks")
+	assert.Contains(t, got["live"].Detail, "without it")
+
+	f.agents["live"].dropsCredentialRef = false
+	got = states(must(Run(context.Background(), f, Options{Apply: true})))
+	assert.Equal(t, StateCompleted, got["live"].State, "the rendered Agent reads with the credential")
 }
 
 // A rerun repeats no completed work, recognises the open pull request
@@ -742,7 +786,7 @@ func TestCommandCallsTheRESTAPIAsTheCaller(t *testing.T) {
 			_ = json.NewEncoder(w).Encode(agents.UpdateResult{Before: withRef(false), After: withRef(true), Changed: []string{"extraAgentSpec.skills"}, Agent: written})
 		case "GET /api/v1/agents/" + orgNS + "/live/status":
 			_ = json.NewEncoder(w).Encode(agents.Status{Name: "live", Namespace: orgNS, Verdict: agents.VerdictReady,
-				Agent:       &agents.ObjectStatus{Exists: true, Generation: 2, ObservedGeneration: 2},
+				Agent:       &agents.ObjectStatus{Exists: true, Generation: 2, ObservedGeneration: 2, GitSources: rendered(withRef(true), false)},
 				HelmRelease: &agents.HelmReleaseStatus{Exists: true, Generation: 3, ETag: "etag-3", Conditions: []agents.Condition{{Type: "Ready", Status: "True", ObservedGeneration: 3}}},
 			})
 		default:

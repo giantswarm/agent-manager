@@ -518,6 +518,22 @@ type ObjectStatus struct {
 	Conditions               []Condition `json:"conditions,omitempty"`
 	// Warnings are the Harness's non-blocking compatibility decisions.
 	Warnings []string `json:"warnings,omitempty"`
+	// GitSources are the git sources of the rendered skills and plugins
+	// (spec.template.skills and spec.template.plugins): what the values
+	// became once the chart rendered them.
+	GitSources []RenderedGitSource `json:"gitSources,omitempty"`
+}
+
+// RenderedGitSource is one git source of a rendered Agent's skill or plugin.
+type RenderedGitSource struct {
+	// Kind is skill or plugin.
+	Kind   string `json:"kind"`
+	Name   string `json:"name,omitempty"`
+	URL    string `json:"url"`
+	Commit string `json:"commit,omitempty"`
+	// CredentialRef is the Secret the source reads with; empty for a public
+	// source.
+	CredentialRef string `json:"credentialRef,omitempty"`
 }
 
 // ToolBinding is one MCP tool binding of the template (spec.template.tools[].mcp).

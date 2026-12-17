@@ -305,6 +305,33 @@ func TestReadModelFromTheRenderedObjects(t *testing.T) {
 	assert.Equal(t, "1.0.0", a.HelmRelease.ChartVersion)
 }
 
+// A release that selects the agent chart with spec.chart rather than
+// spec.chartRef is listed before helm-controller rendered its Agent, so a
+// bulk run over the listing sees it; a spec.chart release of another chart
+// is not an agent.
+func TestListFindsAChartTemplateReleaseWithoutItsAgent(t *testing.T) {
+	f := seeded(t)
+	withChart := func(name, chart string) *unstructured.Unstructured {
+		hr := helmRelease("kagent", name, map[string]any{"agent": map[string]any{"name": name}, "modelConfig": map[string]any{"name": "default-model-config"}}, false, nil)
+		unstructured.RemoveNestedField(hr.Object, "spec", "chartRef")
+		require.NoError(t, unstructured.SetNestedMap(hr.Object, map[string]any{"spec": map[string]any{"chart": chart, "version": "2.x", "sourceRef": map[string]any{"kind": "HelmRepository", "name": "agents"}}}, "spec", "chart"))
+		return hr
+	}
+	mustCreate(t, f, hrGVR, withChart("templated", f.svc.cfg.Compose.ChartName))
+	mustCreate(t, f, hrGVR, withChart("podinfo", "podinfo"))
+
+	list, err := f.svc.ListReadOnly(t.Context(), In(""), nil)
+	require.NoError(t, err)
+	names := map[string]Agent{}
+	for _, a := range list {
+		names[a.Name] = a
+	}
+	require.Contains(t, names, "templated")
+	assert.False(t, names["templated"].Exists, "listed from its HelmRelease alone")
+	assert.Equal(t, ManagedHelmRelease, names["templated"].Managed)
+	assert.NotContains(t, names, "podinfo")
+}
+
 func TestListMergesTemplatesAndHelmReleases(t *testing.T) {
 	f := seeded(t)
 	ctx := context.Background()
