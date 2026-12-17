@@ -123,6 +123,9 @@ func (c valuesCheck) err() error {
 func (s *Service) checkValues(ctx context.Context, st *site, name string, values map[string]any) (valuesCheck, error) {
 	sch, violations := ValidateValues(ctx, s.chart, values)
 	c := valuesCheck{schema: sch, violations: violations}
+	if st.sources != nil {
+		st.sources.chartVersion = sch.Version
+	}
 	if len(violations) > 0 {
 		return c, nil
 	}

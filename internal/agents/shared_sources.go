@@ -54,6 +54,9 @@ type sourcePreflight struct {
 	// unpublishedAt are configured sources whose runtime credential the
 	// issuer has yet to publish in the namespace: pending too.
 	unpublishedAt []string
+	// chartVersion is the agent chart version checkValues validated and
+	// rendered the values with.
+	chartVersion string
 }
 
 // needsAdmission reports whether the proposal has a private source, shared or
@@ -258,7 +261,9 @@ func (s *Service) checkSharedPublication(ctx context.Context, st *site, pre *sou
 		if src.Access != sourceevidence.AccessShared {
 			continue
 		}
-		src.Access, src.CredentialRef = sourceevidence.AccessPending, ""
+		// The proposed configuration keeps the credential reference, so
+		// the evidence does too; a pending source is in no projection.
+		src.Access = sourceevidence.AccessPending
 	}
 	pre.unpublishedAt = sharedAt
 	return nil
@@ -330,7 +335,7 @@ func (s *Service) requirePrivateSources(ctx context.Context, st *site, operation
 	var skillItems, pluginItems []skillmanager.Item
 	var skillAt, pluginAt []string
 	for _, p := range private {
-		if err := requireReadableRepo(ctx, s.pinner, seen, p.url, p.at); err != nil {
+		if err := requireFreshReadableRepo(ctx, s.pinner, seen, p.url, p.at); err != nil {
 			return err
 		}
 		if !skills.CommitPattern.MatchString(p.commit) {
@@ -423,7 +428,23 @@ func (s *Service) requireValidatedChartSource(ctx context.Context, st *site, ns,
 			return conflictf("the chart source OCIRepository %s/%s has %s %q, not the configured %q: private skill sources are validated against the configured chart only, so nothing was written; move the chart source to the configured chart (the migrate command does) and call again", ns, name, strings.Join(field[1:], "."), got, expected)
 		}
 	}
+	// The version Flux resolved there is the chart it installs: it must be
+	// the version the values were rendered with. One not reconciled yet
+	// resolves the newest in the range, as the validation did.
+	if resolved := artifactVersion(existing); resolved != "" && st.sources.chartVersion != "" && resolved != strings.TrimPrefix(st.sources.chartVersion, "v") {
+		return conflictf("the chart source OCIRepository %s/%s resolves agent chart %s, but the values were validated against %s: private skill sources need the chart Flux installs, so nothing was written; call again once Flux has reconciled the chart source", ns, name, resolved, st.sources.chartVersion)
+	}
 	return nil
+}
+
+// artifactVersion is the chart version of an OCIRepository's current
+// artifact (status.artifact.revision, <version>@<digest>), "" before Flux
+// resolved one.
+func artifactVersion(source *unstructured.Unstructured) string {
+	revision, _, _ := unstructured.NestedString(source.Object, "status", "artifact", "revision")
+	version, _, _ := strings.Cut(revision, "@")
+	version, _, _ = strings.Cut(version, "/")
+	return strings.TrimPrefix(version, "v")
 }
 
 // releaseChartSource is the namespace and name of the OCIRepository hr's

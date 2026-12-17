@@ -23,6 +23,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	k8stesting "k8s.io/client-go/testing"
 
+	"github.com/giantswarm/agent-manager/internal/chart"
 	"github.com/giantswarm/agent-manager/internal/idtoken"
 	"github.com/giantswarm/agent-manager/internal/skillmanager"
 	"github.com/giantswarm/agent-manager/internal/skills"
@@ -313,6 +314,36 @@ func TestPrivateSourceUpdateChecksRemainingSourcesOnly(t *testing.T) {
 				_, err = f.svc.Delete(ctx, In(orgNS), "existing", false, WriteOptions{})
 				require.NoError(t, err)
 			}
+		})
+	}
+}
+
+// stalePinner caches a public verdict for a repository made private since:
+// its cached RequireReadable passes, a fresh read refuses.
+type stalePinner struct{ SkillPinner }
+
+func (stalePinner) RequireReadable(context.Context, string) error { return nil }
+func (stalePinner) RequireReadableFresh(_ context.Context, repoURL string) error {
+	return fmt.Errorf("%w: %s is private", skills.ErrNotReadable, repoURL)
+}
+
+// The personal read of a private source never rests on a cached verdict: a
+// pinner that still holds a public answer for a repository made private is
+// asked afresh, and the write is refused in both modes with nothing written.
+func TestPrivateSourcePersonalReadIsNotCached(t *testing.T) {
+	for _, mode := range []string{ModeApply, ModeCommit} {
+		t.Run(mode, func(t *testing.T) {
+			f, remote, ctx, _, store := preflightFixture(t, mode)
+			f.svc.pinner = stalePinner{SkillPinner: f.svc.pinner}
+			beforeGit := remote.Files(orgRepo, "main")
+			f.dyn.ClearActions()
+			_, err := f.svc.Create(ctx, createSpec(mode, Skills{{Name: "private", Git: &GitSkill{URL: skillsRepo, Commit: tagHead}}}))
+			require.ErrorIs(t, err, ErrForbidden)
+			noPersistentWrites(t, f.dyn.Actions())
+			assert.Empty(t, remote.PullRequests())
+			assert.Equal(t, beforeGit, remote.Files(orgRepo, "main"))
+			assert.Empty(t, store.records)
+			credentialUnchanged(t, f)
 		})
 	}
 }
@@ -899,50 +930,71 @@ func TestPrivateSourceMismatchedChartSourceWritesNothing(t *testing.T) {
 			require.NoError(t, unstructured.SetNestedField(o.Object, "oci://example.com/charts/agent", "spec", "url"))
 		},
 	}
+	mismatches["resolved version"] = func(o *unstructured.Unstructured) {
+		require.NoError(t, unstructured.SetNestedField(o.Object, "2.0.0@sha256:"+strings.Repeat("a", 64), "status", "artifact", "revision"))
+	}
+	setSource := func(t *testing.T, f *fixture, change func(*unstructured.Unstructured)) {
+		t.Helper()
+		source, err := f.dyn.Resource(ociGVR).Namespace(orgNS).Get(context.Background(), "agent", metav1.GetOptions{})
+		require.NoError(t, err)
+		change(source)
+		_, err = f.dyn.Resource(ociGVR).Namespace(orgNS).Update(context.Background(), source, metav1.UpdateOptions{})
+		require.NoError(t, err)
+	}
 	private := Skills{{Name: "private", Git: &GitSkill{URL: skillsRepo, Commit: tagHead}}}
-	for name, mismatch := range mismatches {
-		t.Run("create/"+name, func(t *testing.T) {
-			f, _, ctx, _, store := preflightFixture(t, ModeApply)
-			source, err := f.dyn.Resource(ociGVR).Namespace(orgNS).Get(ctx, "agent", metav1.GetOptions{})
-			require.NoError(t, err)
-			mismatch(source)
-			_, err = f.dyn.Resource(ociGVR).Namespace(orgNS).Update(ctx, source, metav1.UpdateOptions{})
-			require.NoError(t, err)
-			f.dyn.ClearActions()
-			_, err = f.svc.Create(ctx, createSpec(ModeApply, private))
-			require.ErrorIs(t, err, ErrConflict)
-			assert.Contains(t, err.Error(), "chart source")
-			noPersistentWrites(t, f.dyn.Actions())
-			_, err = f.dyn.Resource(hrGVR).Namespace(orgNS).Get(ctx, "new-agent", metav1.GetOptions{})
-			assert.True(t, apierrors.IsNotFound(err), "no release")
-			assert.Empty(t, store.records)
-			credentialUnchanged(t, f)
+	for _, mode := range []string{ModeApply, ModeCommit} {
+		for name, mismatch := range mismatches {
+			t.Run(mode+"/create/"+name, func(t *testing.T) {
+				f, remote, ctx, _, store := preflightFixture(t, mode)
+				setSource(t, f, mismatch)
+				beforeGit := remote.Files(orgRepo, "main")
+				f.dyn.ClearActions()
+				_, err := f.svc.Create(ctx, createSpec(mode, private))
+				require.ErrorIs(t, err, ErrConflict)
+				assert.Contains(t, err.Error(), "chart source")
+				noPersistentWrites(t, f.dyn.Actions())
+				_, err = f.dyn.Resource(hrGVR).Namespace(orgNS).Get(ctx, "new-agent", metav1.GetOptions{})
+				assert.True(t, apierrors.IsNotFound(err), "no release")
+				assert.Empty(t, remote.PullRequests())
+				assert.Equal(t, beforeGit, remote.Files(orgRepo, "main"))
+				assert.Empty(t, store.records)
+				credentialUnchanged(t, f)
 
-			public := createSpec(ModeApply, Skills{{Name: "public", Git: &GitSkill{URL: publicSource, Commit: tagHead}}})
-			_, err = f.svc.Create(ctx, public)
-			require.NoError(t, err, "a public source is not bound to the chart")
-		})
-		t.Run("update/"+name, func(t *testing.T) {
-			f, remote, ctx, _, store := preflightFixture(t, ModeApply)
-			values := BuildValues(Spec{Name: "existing", ModelConfig: "own", Toolset: []string{"preset:read-only"}}, f.svc.cfg.Compose)
-			seedSharedAgent(t, f, remote, ModeApply, values)
-			source, err := f.dyn.Resource(ociGVR).Namespace(orgNS).Get(ctx, "agent", metav1.GetOptions{})
+				public := createSpec(mode, Skills{{Name: "public", Git: &GitSkill{URL: publicSource, Commit: tagHead}}})
+				_, err = f.svc.Create(ctx, public)
+				require.NoError(t, err, "a public source is not bound to the chart")
+			})
+			t.Run(mode+"/update/"+name, func(t *testing.T) {
+				f, remote, ctx, _, store := preflightFixture(t, mode)
+				values := BuildValues(Spec{Name: "existing", ModelConfig: "own", Toolset: []string{"preset:read-only"}}, f.svc.cfg.Compose)
+				seedSharedAgent(t, f, remote, mode, values)
+				setSource(t, f, mismatch)
+				before, err := f.dyn.Resource(hrGVR).Namespace(orgNS).Get(ctx, "existing", metav1.GetOptions{})
+				require.NoError(t, err)
+				beforeGit := remote.Files(orgRepo, "main")
+				f.dyn.ClearActions()
+				_, err = f.svc.Update(ctx, Update{Location: In(orgNS), Name: "existing", Skills: &private, WriteOptions: WriteOptions{Mode: mode}})
+				require.ErrorIs(t, err, ErrConflict)
+				assert.Contains(t, err.Error(), "chart source")
+				noPersistentWrites(t, f.dyn.Actions())
+				after, err := f.dyn.Resource(hrGVR).Namespace(orgNS).Get(ctx, "existing", metav1.GetOptions{})
+				require.NoError(t, err)
+				assert.Equal(t, before.GetResourceVersion(), after.GetResourceVersion(), "the release is unchanged")
+				assert.Empty(t, remote.PullRequests())
+				assert.Equal(t, beforeGit, remote.Files(orgRepo, "main"))
+				assert.Empty(t, store.records)
+				credentialUnchanged(t, f)
+			})
+		}
+		// A chart source that resolved the validated version passes.
+		t.Run(mode+"/resolved the validated version", func(t *testing.T) {
+			f, _, ctx, _, store := preflightFixture(t, mode)
+			setSource(t, f, func(o *unstructured.Unstructured) {
+				require.NoError(t, unstructured.SetNestedField(o.Object, chart.EmbeddedSchemaVersion+"@sha256:"+strings.Repeat("a", 64), "status", "artifact", "revision"))
+			})
+			_, err := f.svc.Create(ctx, createSpec(mode, private))
 			require.NoError(t, err)
-			mismatch(source)
-			_, err = f.dyn.Resource(ociGVR).Namespace(orgNS).Update(ctx, source, metav1.UpdateOptions{})
-			require.NoError(t, err)
-			before, err := f.dyn.Resource(hrGVR).Namespace(orgNS).Get(ctx, "existing", metav1.GetOptions{})
-			require.NoError(t, err)
-			f.dyn.ClearActions()
-			_, err = f.svc.Update(ctx, Update{Location: In(orgNS), Name: "existing", Skills: &private, WriteOptions: WriteOptions{Mode: ModeApply}})
-			require.ErrorIs(t, err, ErrConflict)
-			assert.Contains(t, err.Error(), "chart source")
-			noPersistentWrites(t, f.dyn.Actions())
-			after, err := f.dyn.Resource(hrGVR).Namespace(orgNS).Get(ctx, "existing", metav1.GetOptions{})
-			require.NoError(t, err)
-			assert.Equal(t, before.GetResourceVersion(), after.GetResourceVersion(), "the release is unchanged")
-			assert.Empty(t, store.records)
-			credentialUnchanged(t, f)
+			assert.Len(t, store.records, 1)
 		})
 	}
 }
@@ -1065,6 +1117,7 @@ func TestPrivateSourceUnpublishedCredentialIsPending(t *testing.T) {
 					}
 					require.Len(t, store.records, 1)
 					assert.True(t, store.records[0].Pending())
+					assert.Equal(t, sharedCredentialName, store.records[0].Sources[0].CredentialRef, "the evidence names the reference the configuration holds")
 					assert.Empty(t, sourceevidence.Projection(store.records[0]).Sources, "a pending source adds no admission scope")
 
 					// Once the issuer has published it, the same request passes.

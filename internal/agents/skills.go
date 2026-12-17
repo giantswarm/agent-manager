@@ -39,6 +39,30 @@ type ReadChecker interface {
 	RequireReadable(ctx context.Context, repoURL string) error
 }
 
+// FreshReadChecker is a ReadChecker that can also answer without reusing an
+// earlier verdict (skills.Resolver): the private source preflight asks it so,
+// since a repository that was public when cached may be private by now.
+type FreshReadChecker interface {
+	RequireReadableFresh(ctx context.Context, repoURL string) error
+}
+
+// requireFreshReadableRepo is requireReadableRepo without a cached verdict
+// where the pinner offers that.
+func requireFreshReadableRepo(ctx context.Context, pinner SkillPinner, seen map[string]bool, repoURL, what string) error {
+	fc, ok := pinner.(FreshReadChecker)
+	if !ok {
+		return requireReadableRepo(ctx, pinner, seen, repoURL, what)
+	}
+	if seen[repoURL] {
+		return nil
+	}
+	seen[repoURL] = true
+	if err := fc.RequireReadableFresh(ctx, repoURL); err != nil {
+		return sourceError(what, err)
+	}
+	return nil
+}
+
 // batchItem is a skill's or plugin's source as skill-manager takes it: a
 // git source with its ref to resolve (with refresh, or without a commit),
 // else its commit to keep.

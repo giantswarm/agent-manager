@@ -229,6 +229,28 @@ func TestPublicCheckerSeesARepositoryMadePrivate(t *testing.T) {
 	assert.Equal(t, 3, calls, "every write asks afresh")
 }
 
+// The in-process pinner's read check for the private source preflight never
+// reuses a cached public verdict: a repository made private after the cached
+// answer is refused at once, and the fresh answer replaces the cached one.
+func TestResolverFreshReadSeesARepositoryMadePrivate(t *testing.T) {
+	private := false
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		if private {
+			_, _ = w.Write([]byte(`{"private":true}`))
+			return
+		}
+		_, _ = w.Write([]byte(`{"private":false}`))
+	}))
+	defer ts.Close()
+	r := NewResolver(ts.URL, StaticToken("secret"), nil, nil)
+	repo := "https://github.com/giantswarm/agent-skills"
+	require.NoError(t, r.RequireReadable(t.Context(), repo), "public, and cached")
+	private = true
+	require.NoError(t, r.RequireReadable(t.Context(), repo), "the cached verdict")
+	require.ErrorIs(t, r.RequireReadableFresh(t.Context(), repo), ErrNotReadable, "no cached public verdict")
+	require.ErrorIs(t, r.RequireReadable(t.Context(), repo), ErrNotReadable, "the fresh answer replaced the cached one")
+}
+
 // A plugin is Claude-format by kagent's rule: a .claude-plugin/plugin.json
 // manifest and no root plugin.json.
 func TestResolverTellsClaudeFormatPlugins(t *testing.T) {

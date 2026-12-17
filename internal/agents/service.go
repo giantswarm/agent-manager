@@ -1952,6 +1952,11 @@ func (s *Service) createCommit(ctx context.Context, st *site, spec Spec, values 
 	body := fmt.Sprintf("Adds the agent `%s` to namespace `%s`: a HelmRelease of the agent chart (`%s`, range `%s`) with model config `%s` and toolset `%s`. Flux applies it after the merge, and the agent's Harness compiles it.",
 		spec.Name, ns, s.cfg.Compose.ChartOCIURL, s.cfg.Compose.ChartSemver, spec.ModelConfig, strings.Join(spec.Toolset, ", "))
 	if st.sources != nil {
+		// The live chart source the release will name must be the chart the
+		// values were validated against.
+		if err := s.requireValidatedChartSource(ctx, st, ns, BuildOCIRepository(ns, st.compose).GetName()); err != nil {
+			return nil, err
+		}
 		// Plan and dry-run the pull request, and check the head of its open
 		// one, before evidence or the shared credential change; nothing is
 		// written by this.
@@ -2390,22 +2395,22 @@ func (s *Service) update(ctx context.Context, st *site, upd Update) (*UpdateResu
 	// open one passed (precheck); in mode apply, after the API server
 	// accepted the release's dry run. A dry run runs the same checks first.
 	if st.sources != nil {
+		// The release installs the chart its chartRef names, in both modes:
+		// it must be the one the values were validated against.
+		sourceNS, source, ok := releaseChartSource(hr)
+		if !ok && st.sources.needsAdmission() {
+			return nil, conflictf("HelmRelease %s/%s names no OCIRepository chart source: private skill sources are validated against the configured chart only, so nothing was written", hr.GetNamespace(), hr.GetName())
+		}
+		if ok {
+			if err := s.requireValidatedChartSource(ctx, st, sourceNS, source); err != nil {
+				return nil, err
+			}
+		}
 		if upd.Mode == ModeCommit {
 			if err := c.precheck(ctx, st, map[string][]byte{file: []byte(res.Manifests.HelmRelease)}, nil, commitBranch("update", ns, upd.Name), upd.DryRun || st.sources.pending()); err != nil {
 				return nil, err
 			}
 		} else {
-			// The release installs the chart its chartRef names: it must be
-			// the one the values were validated against.
-			sourceNS, source, ok := releaseChartSource(hr)
-			if !ok && st.sources.needsAdmission() {
-				return nil, conflictf("HelmRelease %s/%s names no OCIRepository chart source: private skill sources are validated against the configured chart only, so nothing was written", hr.GetNamespace(), hr.GetName())
-			}
-			if ok {
-				if err := s.requireValidatedChartSource(ctx, st, sourceNS, source); err != nil {
-					return nil, err
-				}
-			}
 			if len(changed) > 0 {
 				if err := s.dryRunReleaseUpdate(ctx, st, hr, after); err != nil {
 					return nil, err

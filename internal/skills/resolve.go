@@ -79,7 +79,25 @@ func (r *Resolver) RequireReadable(ctx context.Context, repoURL string) error {
 	if ok && time.Now().Before(e.until) {
 		return e.err
 	}
-	err = r.readable(ctx, repoURL, owner, repo)
+	return r.ask(ctx, repoURL, owner, repo)
+}
+
+// RequireReadableFresh is RequireReadable asking GitHub every time: a
+// cached verdict is never reused, and the answer replaces it. The private
+// source preflight asks it so, since a repository public when cached may be
+// private by now.
+func (r *Resolver) RequireReadableFresh(ctx context.Context, repoURL string) error {
+	owner, repo, err := parseRepoURL(repoURL)
+	if err != nil {
+		return fmt.Errorf("%w: %v", ErrUnresolvable, err)
+	}
+	return r.ask(ctx, repoURL, owner, repo)
+}
+
+// ask asks GitHub and caches a readable or not-readable verdict.
+func (r *Resolver) ask(ctx context.Context, repoURL, owner, repo string) error {
+	key := strings.ToLower(owner + "/" + repo)
+	err := r.readable(ctx, repoURL, owner, repo)
 	if err != nil && !errors.Is(err, ErrNotReadable) {
 		return err // a failed lookup, a missing repository included, is not cached
 	}
