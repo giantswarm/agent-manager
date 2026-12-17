@@ -346,6 +346,45 @@ func TestSharedMigrationKeepsApprovalGrants(t *testing.T) {
 	assert.Empty(t, res.Dropped)
 }
 
+// An agent whose values already hold the shared reference is not refused for
+// a grant its saver cannot keep: with onlySharedReferences the save writes
+// nothing and drops nothing, at the preview and at the write, so the
+// migration reports it from its status rather than as refused.
+func TestSharedMigrationOfAMigratedAgentIgnoresGrants(t *testing.T) {
+	values := map[string]any{
+		"agent":       map[string]any{"name": "alert-review"},
+		"modelConfig": map[string]any{"name": "default-model-config"},
+		"tools":       []any{"server:github", map[string]any{"tool:x_github_merge_pull_request": "Allow"}},
+		"extraAgentSpec": map[string]any{skillsValuesKey: []any{map[string]any{"name": "runbooks", "source": map[string]any{"git": map[string]any{
+			"url": skillsRepo, "commit": tagHead, "credentialRef": map[string]any{"name": sharedCredentialName, "key": "token"},
+		}}}}},
+	}
+	a := newApprovalFixture(t, values)
+	a.svc.cfg.Compose.SharedSkillsSecretName = sharedCredentialName
+	a.grantMerge()
+	ctx := asPerson(t.Context(), "bob@example.com")
+	stored := a.stored(t)
+	before := a.values(t)
+	for _, dryRun := range []bool{true, false} {
+		res, err := a.svc.UpdateAs(ctx, "update_agent", Update{Name: "alert-review", KeepGrants: true, OnlySharedReferences: true, WriteOptions: WriteOptions{DryRun: dryRun}})
+		require.NoError(t, err, "dryRun=%v", dryRun)
+		assert.Empty(t, res.Dropped)
+	}
+	assert.Equal(t, stored, a.stored(t))
+	assert.Empty(t, a.bindings.drops)
+	assert.Equal(t, before, a.values(t))
+}
+
+// In mode commit every grant goes with the save, whoever saves: the
+// keepGrants refusal says so instead of sending the caller to a connector
+// admin.
+func TestKeptGrantsRefusalInModeCommit(t *testing.T) {
+	st := &site{}
+	dropped := []DroppedGrant{{Entry: "tool:x", Server: "github", Reason: "release managed in git (mode commit)"}}
+	assert.Contains(t, keptGrantsRefusal(st, "a", true, dropped).Error(), "drops every grant of the agent, whoever saves it")
+	assert.Contains(t, keptGrantsRefusal(st, "a", false, dropped).Error(), "A connector admin")
+}
+
 // A connector admin's access that goes between the write's check and the
 // grants' settlement after the release write does not drop the grant: the
 // write was checked to keep it, and it stays at the written generation.

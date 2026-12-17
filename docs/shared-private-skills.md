@@ -93,10 +93,14 @@ the shared repositories, the shared reference replaces the agent's own
 that would drop an approval grant of the agent (for example one on a
 connector the caller is no connector admin of) is `refused` at the preview
 and at the write, naming the grants, and the grants, the running sessions'
-marks and the release stay. Should the caller's connector access change
+marks and the release stay. An agent that already holds every shared
+reference is never refused for its grants: its save writes nothing. In mode
+`commit` every grant of the agent goes with the save, whoever saves: such an
+agent is refused, and an administrator saves it without the script, then
+grants its tools again once Flux applied the merge. Should the caller's connector access change
 between that check and the grants' settlement after a live write, the grants
-are kept at the written generation rather than dropped. A connector admin of those connectors runs the
-script for such agents. A release that Flux applies from git, or may apply
+are kept at the written generation rather than dropped. For a live release, a connector admin of those
+connectors runs the script for such agents. A release that Flux applies from git, or may apply
 (`managed: unconfirmed`), gets a pull request opened as the caller (mode
 `commit`, with the caller's GitHub App grant). Every other release is written
 live with the caller's Kubernetes access (mode `apply`). A release the caller

@@ -2330,19 +2330,24 @@ func (s *Service) update(ctx context.Context, st *site, upd Update) (*UpdateResu
 		return nil, err
 	}
 	res.Manifests = st.manifests(upd.Name, after)
-	if upd.DryRun || upd.KeepGrants {
+	// nothingToWrite: with onlySharedReferences, the values the save starts
+	// from already hold every shared reference, so the write writes nothing
+	// and drops no grant: the preview reports none, and keepGrants refuses
+	// nothing.
+	nothingToWrite := upd.OnlySharedReferences && !addsSharedReference(st, before, after)
+	if (upd.DryRun || upd.KeepGrants) && !nothingToWrite {
 		grants, dropped, err := s.previewGrants(ctx, grantSaveForUpdate(st, upd, hr, after, upd.Mode == ModeCommit), nil)
 		if err != nil {
 			return nil, err
 		}
 		if upd.KeepGrants && len(dropped) > 0 {
-			return nil, keptGrantsRefusal(st, upd.Name, dropped)
+			return nil, keptGrantsRefusal(st, upd.Name, upd.Mode == ModeCommit, dropped)
 		}
 		if upd.DryRun {
 			res.Grants, res.Dropped = grants, dropped
 		}
 	}
-	if upd.OnlySharedReferences && !upd.DryRun && !addsSharedReference(st, before, after) {
+	if nothingToWrite && !upd.DryRun {
 		// The values the write starts from (the file in git in mode commit)
 		// already hold every shared reference: whatever else the save would
 		// normalize, or reformat in the file, is not written.
@@ -2411,10 +2416,13 @@ func (s *Service) update(ctx context.Context, st *site, upd Update) (*UpdateResu
 
 // keptGrantsRefusal refuses a save with Update.KeepGrants that would drop
 // approval grants of the agent, naming them.
-func keptGrantsRefusal(st *site, name string, dropped []DroppedGrant) error {
+func keptGrantsRefusal(st *site, name string, commit bool, dropped []DroppedGrant) error {
 	names := make([]string, 0, len(dropped))
 	for _, d := range dropped {
 		names = append(names, fmt.Sprintf("%s on %s (%s)", d.Entry, d.Server, d.Reason))
+	}
+	if commit {
+		return invalidf("this save would drop approval grants of agent %s: %s; nothing was written. A save to git drops every grant of the agent, whoever saves it: save it without keepGrants, then grant them again (set_agent_approval) once Flux applied the merge", st.describe(name), strings.Join(names, "; "))
 	}
 	return invalidf("this save would drop approval grants of agent %s: %s; nothing was written. A connector admin of their connectors can save the agent, or grant them again afterwards", st.describe(name), strings.Join(names, "; "))
 }

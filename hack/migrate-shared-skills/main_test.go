@@ -153,7 +153,10 @@ func (f *fakeAPI) Update(_ context.Context, _, name string, body updateBody) (*a
 		current = fa.git
 	}
 	res := &agents.UpdateResult{Before: current, After: migrated(current), Changed: []string{}, Agent: fa.a}
-	if fa.dropsGrant && body.KeepGrants {
+	// With onlySharedReferences, a save that adds no reference writes and
+	// drops nothing, so keepGrants refuses nothing.
+	addsRef := !reflect.DeepEqual(migrated(current), current)
+	if fa.dropsGrant && body.KeepGrants && (addsRef || !body.OnlySharedReferences) {
 		return nil, &apiError{Status: 400, Code: "invalid_request", Message: "this save would drop approval grants of agent " + name + ": tool:x_github_merge_pull_request on github (saved by bob@example.com, not a connector admin of github); nothing was written"}
 	}
 	if own := droppedOwn(current, res.After); body.KeepCredentials && own != "" {
@@ -651,6 +654,17 @@ func TestApprovalGrantsAreKept(t *testing.T) {
 		assert.Equal(t, StateRefused, rep.Agents[0].State)
 		assert.Contains(t, rep.Agents[0].Detail, "approval grants")
 	}
+	assert.Empty(t, f.writes)
+
+	// An agent that already holds the reference is reported from its
+	// status, not refused for a grant the caller could not keep.
+	f = &fakeAPI{info: sharedInfo()}
+	f.add("migrated", agents.ManagedHelmRelease, withRef(true), func(a *fakeAgent) {
+		a.dropsGrant, a.verdicts[1] = true, agents.VerdictReady
+	})
+	rep, err := Run(context.Background(), f, Options{Apply: true})
+	require.NoError(t, err)
+	assert.Equal(t, StateCompleted, rep.Agents[0].State)
 	assert.Empty(t, f.writes)
 }
 
