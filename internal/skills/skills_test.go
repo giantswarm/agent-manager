@@ -233,6 +233,14 @@ func TestResolverPinsOCITags(t *testing.T) {
 	assert.ErrorIs(t, err, ErrUnresolvable, "the registry host is required")
 }
 
+// The default resolver asks a registry a user names as a public one: never
+// by IP address.
+func TestResolverRefusesAnOCIRegistryByIPAddress(t *testing.T) {
+	_, err := NewResolver("", nil, nil, nil).OCIDigest(t.Context(), "127.0.0.1:5000/skills/kubectl:1.4.0")
+	require.ErrorIs(t, err, ErrUnresolvable)
+	assert.ErrorContains(t, err, "is an IP address")
+}
+
 // resolveInsecure is OCIDigest against a plain-HTTP registry (tests only).
 func (r *Resolver) resolveInsecure(ctx context.Context, ref string) (string, error) {
 	img, err := oci.ParseImageReference(ref)
