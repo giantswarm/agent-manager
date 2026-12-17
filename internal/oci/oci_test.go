@@ -9,6 +9,7 @@ import (
 	"os"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -179,4 +180,102 @@ func TestRegistrySendsCredentialsOnlyToItsOwnRealm(t *testing.T) {
 	ref := oci.Reference{Host: strings.TrimPrefix(reg.URL, "http://"), Repository: "a/b", Insecure: true}
 	_, err := oci.NewRegistry(nil).WithCredentials(map[string]oci.Basic{ref.Host: {Username: "u", Password: "p"}}).ManifestDigest(context.Background(), ref, "1")
 	require.ErrorContains(t, err, "not on its own host")
+}
+
+// A registry a user names is never asked by IP address.
+func TestPublicRegistryRefusesAnIPAddressHost(t *testing.T) {
+	f := ocitest.New(t, "giantswarm/skills/kubectl")
+	f.Tags = []string{"1.4.0"}
+	_, err := oci.NewPublicRegistry(&http.Client{}).ManifestDigest(t.Context(), f.Reference(), "1.4.0")
+	require.ErrorIs(t, err, oci.ErrHostNotAllowed)
+	assert.Zero(t, f.TokenHits, "nothing was asked")
+}
+
+// A registry a user names cannot send the client to an internal address by
+// a redirect, a token realm or a pagination link, and the internal answer
+// never reaches the error.
+func TestPublicRegistryFollowsNothingToAnIPAddress(t *testing.T) {
+	internalHits := 0
+	internal := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		internalHits++
+		http.Error(w, "internal-secret", http.StatusForbidden)
+	}))
+	t.Cleanup(internal.Close)
+
+	for name, tc := range map[string]struct {
+		handler http.HandlerFunc
+		call    func(*oci.Registry, oci.Reference) error
+	}{
+		"redirect of the manifest GET": {
+			handler: func(w http.ResponseWriter, r *http.Request) {
+				if r.Method == http.MethodHead {
+					return // 200 without Docker-Content-Digest: the client GETs the manifest
+				}
+				http.Redirect(w, r, internal.URL+"/secret", http.StatusFound)
+			},
+			call: func(reg *oci.Registry, ref oci.Reference) error {
+				_, err := reg.ManifestDigest(t.Context(), ref, "1")
+				return err
+			},
+		},
+		"token realm": {
+			handler: func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().Set("Www-Authenticate", `Bearer realm="`+internal.URL+`/token",service="x"`)
+				w.WriteHeader(http.StatusUnauthorized)
+			},
+			call: func(reg *oci.Registry, ref oci.Reference) error {
+				_, err := reg.ManifestDigest(t.Context(), ref, "1")
+				return err
+			},
+		},
+		"pagination link": {
+			handler: func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().Set("Link", `<`+internal.URL+`/v2/a/b/tags/list?last=x>; rel="next"`)
+				_, _ = w.Write([]byte(`{"tags":["1"]}`))
+			},
+			call: func(reg *oci.Registry, ref oci.Reference) error {
+				_, err := reg.ListTags(t.Context(), ref)
+				return err
+			},
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			internalHits = 0
+			srv := httptest.NewServer(tc.handler)
+			t.Cleanup(srv.Close)
+			// The registry has a name; only where it points is an IP address.
+			ref := oci.Reference{Host: strings.Replace(strings.TrimPrefix(srv.URL, "http://"), "127.0.0.1", "localhost", 1), Repository: "a/b", Insecure: true}
+			err := tc.call(oci.NewPublicRegistry(&http.Client{}), ref)
+			require.ErrorIs(t, err, oci.ErrHostNotAllowed)
+			assert.NotContains(t, err.Error(), "internal-secret")
+			assert.Zero(t, internalHits, "the internal address is not asked")
+		})
+	}
+}
+
+// The default client of a public registry dials public addresses only,
+// whatever a name resolves to.
+func TestPublicRegistryDefaultClientDialsPublicAddressesOnly(t *testing.T) {
+	f := ocitest.New(t, "giantswarm/skills/kubectl")
+	f.Tags = []string{"1.4.0"}
+	ref := f.Reference()
+	ref.Host = strings.Replace(ref.Host, "127.0.0.1", "localhost", 1)
+	_, err := oci.NewPublicRegistry(nil).ManifestDigest(t.Context(), ref, "1.4.0")
+	require.ErrorContains(t, err, "not a public address")
+	assert.Zero(t, f.TokenHits)
+
+	client := oci.PublicClient(time.Second)
+	for _, addr := range []string{"10.0.0.1", "172.16.0.1", "192.168.0.1", "169.254.169.254", "100.64.0.1", "0.0.0.0", "[::1]", "[fe80::1]", "[fd00::1]", "[::ffff:10.0.0.1]"} {
+		_, err := client.Get("http://" + addr + ":1/") //nolint:noctx // refused before any connection
+		assert.ErrorContains(t, err, "not a public address", addr)
+	}
+}
+
+// A tag is one path segment of the manifest URL: it cannot add a query.
+func TestRegistryEscapesTheTag(t *testing.T) {
+	f := ocitest.New(t, "giantswarm/skills/kubectl")
+	f.Tags = []string{"1.4.0?x"}
+	digest, err := oci.NewRegistry(nil).ManifestDigest(t.Context(), f.Reference(), "1.4.0?x")
+	require.NoError(t, err)
+	assert.Equal(t, ocitest.Digest("1.4.0?x"), digest)
 }
