@@ -521,23 +521,25 @@ func addOrganizationTools(s *mcpserver.MCPServer, orgs *organizations.Service, l
 		return t.svc.SetConnector(ctx, organizations.ConnectorRequest(in))
 	}))
 
+	egressDestinations := map[string]any{
+		schemaType: schemaObject,
+		schemaProperties: map[string]any{
+			"origin":            schemaProp("string", "https://host[:port]; a host may start with *."),
+			argCredentialHeader: schemaProp("string", "Header the gateway adds; omit for no credential"),
+			"credentialPrefix":  schemaProp("string", "Text before the value, e.g. \"Bearer \""),
+			argCredentialSecret: schemaProp("string", credSecretDesc),
+			argCredentialKey:    schemaProp("string", "Key of that Secret; default token"),
+		},
+		"required": []string{"origin"},
+	}
 	t.addTool(s, mcp.NewTool(ToolSetOrganizationEgress,
 		tooldescmcpgo.Describe("Create or replace an organization's egress policy as you: origins its agents may reach, credentials by Secret name.",
 			t.text("destinations replaces the whole list. A credentialHeader makes the egress gateway add that header from the Secret (default tenant-credential-<policy>, key token). Never pass a value: a missing credential is a URL elicitation of the credential UI (credentials[].next); another login: 403 credential_operation_other_login. list_egress_policies lists them. Needs agent-platform:admin.", "destinations replaces the whole list. A credentialHeader makes the egress gateway add that header from the Secret (default: the origin's current one, else a new one credential-api names tenant-credential-egresspolicy-<policy>-<suffix>; key token). Never pass a value: a credential to enter is a URL elicitation of credential-api's page. list_egress_policies lists them. Needs agent-platform:admin.")),
 		orgProp,
 		orgPublicProp,
 		mcp.WithString(argName, mcp.Required(), mcp.Description("EgressPolicy name")),
-		mcp.WithArray(argDestinations, mcp.Required(), mcp.Description("Origins, each {origin, credentialHeader, credentialPrefix, credentialSecret, credentialKey}"), mcp.Items(map[string]any{
-			schemaType: schemaObject,
-			schemaProperties: map[string]any{
-				"origin":            schemaProp("string", "https://host[:port]; a host may start with *."),
-				argCredentialHeader: schemaProp("string", "Header the gateway adds; omit for no credential"),
-				"credentialPrefix":  schemaProp("string", "Text before the value, e.g. \"Bearer \""),
-				argCredentialSecret: schemaProp("string", credSecretDesc),
-				argCredentialKey:    schemaProp("string", "Key of that Secret; default token"),
-			},
-			"required": []string{"origin"},
-		})),
+		mcp.WithArray(argDestinations, mcp.Required(), mcp.Description("Origins, each {origin, credentialHeader, credentialPrefix, credentialSecret, credentialKey}"), mcp.Items(egressDestinations)),
+		mcp.WithArray("expectedDestinations", mcp.Description("The policy's original destinations list, as returned by list_egress_policies. Rejects the update if the list differs or the policy no longer exists."), mcp.Items(egressDestinations)),
 		mcp.WithBoolean(argCreate, mcp.Description("Only create: a policy of that name, live or in git, is refused with already_exists, not replaced (default false: create or replace)")),
 		credentialRequestID, dryRun, modeProp,
 		mcp.WithOutputSchema[organizations.ResourceResult](),
@@ -547,13 +549,14 @@ func addOrganizationTools(s *mcpserver.MCPServer, orgs *organizations.Service, l
 		mcp.WithOpenWorldHintAnnotation(false),
 	), t.runWrite(func(ctx context.Context, req mcp.CallToolRequest) (*organizations.ResourceResult, error) {
 		var in struct {
-			Organization string                            `json:"organization"`
-			Public       bool                              `json:"public"`
-			Name         string                            `json:"name"`
-			Destinations []organizations.EgressDestination `json:"destinations"`
-			Create       bool                              `json:"create"`
-			DryRun       bool                              `json:"dryRun"`
-			Mode         string                            `json:"mode"`
+			Organization         string                            `json:"organization"`
+			Public               bool                              `json:"public"`
+			Name                 string                            `json:"name"`
+			Destinations         []organizations.EgressDestination `json:"destinations"`
+			ExpectedDestinations []organizations.EgressDestination `json:"expectedDestinations"`
+			Create               bool                              `json:"create"`
+			DryRun               bool                              `json:"dryRun"`
+			Mode                 string                            `json:"mode"`
 		}
 		if err := bindArgs(req, &in); err != nil {
 			return nil, err
