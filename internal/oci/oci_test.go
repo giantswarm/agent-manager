@@ -261,7 +261,9 @@ func TestPublicRegistryDefaultClientDialsPublicAddressesOnly(t *testing.T) {
 	ref := f.Reference()
 	ref.Host = strings.Replace(ref.Host, "127.0.0.1", "localhost", 1)
 	_, err := oci.NewPublicRegistry(nil).ManifestDigest(t.Context(), ref, "1.4.0")
-	require.ErrorContains(t, err, "not a public address")
+	require.ErrorIs(t, err, oci.ErrHostNotAllowed)
+	assert.ErrorContains(t, err, "not a public address")
+	assert.NotContains(t, err.Error(), "127.0.0.1", "the address a name resolves to is not told")
 	assert.Zero(t, f.TokenHits)
 
 	client := oci.PublicClient(time.Second)
@@ -269,6 +271,21 @@ func TestPublicRegistryDefaultClientDialsPublicAddressesOnly(t *testing.T) {
 		_, err := client.Get("http://" + addr + ":1/") //nolint:noctx // refused before any connection
 		assert.ErrorContains(t, err, "not a public address", addr)
 	}
+}
+
+// The error of a registry a user names carries its status, never its body.
+func TestPublicRegistryErrorsCarryNoAnswerBody(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodHead {
+			return // 200 without Docker-Content-Digest: the client GETs the manifest
+		}
+		http.Error(w, "registry-secret", http.StatusForbidden)
+	}))
+	t.Cleanup(srv.Close)
+	ref := oci.Reference{Host: strings.Replace(strings.TrimPrefix(srv.URL, "http://"), "127.0.0.1", "localhost", 1), Repository: "a/b", Insecure: true}
+	_, err := oci.NewPublicRegistry(&http.Client{}).ManifestDigest(t.Context(), ref, "1")
+	require.ErrorContains(t, err, "403")
+	assert.NotContains(t, err.Error(), "registry-secret")
 }
 
 // A tag is one path segment of the manifest URL: it cannot add a query.

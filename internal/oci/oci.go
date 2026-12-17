@@ -52,6 +52,9 @@ var (
 	// IP address, as the registry, a redirect, a token realm or a
 	// pagination link.
 	ErrHostNotAllowed = errors.New("registry host not allowed")
+
+	// errNotPublic is PublicClient's refusal to dial an address.
+	errNotPublic = errors.New("not a public address")
 )
 
 // digestPattern is a sha256 digest as the registry reports it.
@@ -221,7 +224,7 @@ func PublicClient(timeout time.Duration) *http.Client {
 		}
 		ip, err := netip.ParseAddr(host)
 		if err != nil || !public(ip) {
-			return fmt.Errorf("%s is not a public address", host)
+			return fmt.Errorf("%s is %w", host, errNotPublic)
 		}
 		return nil
 	}}
@@ -544,9 +547,23 @@ func (c *Registry) request(ctx context.Context, method, target, accept, bearer s
 	}
 	resp, err := c.http.Do(req)
 	if err != nil {
+		if err := c.refusedDial(req.URL.Host, err); err != nil {
+			return nil, fmt.Errorf("%s %s: %w", method, req.URL.Host, err)
+		}
 		return nil, fmt.Errorf("%s %s: %w", method, target, err)
 	}
 	return resp, nil
+}
+
+// refusedDial is, in a public registry client, a host whose address
+// PublicClient refused to dial, named without that address: a user who names
+// an in-cluster name as a registry does not learn what it resolves to. nil
+// for any other error.
+func (c *Registry) refusedDial(host string, err error) error {
+	if !c.public || !errors.Is(err, errNotPublic) {
+		return nil
+	}
+	return fmt.Errorf("%w: %s resolves to %w", ErrHostNotAllowed, host, errNotPublic)
 }
 
 func (c *Registry) cachedToken(host, scope string) string {
@@ -594,6 +611,9 @@ func (c *Registry) fetchToken(ctx context.Context, ref Reference, challenge, fal
 	}
 	resp, err := c.http.Do(req)
 	if err != nil {
+		if err := c.refusedDial(req.URL.Host, err); err != nil {
+			return "", fmt.Errorf("registry %s token realm: %w", host, err)
+		}
 		return "", fmt.Errorf("token endpoint %s: %w", realm, err)
 	}
 	defer func() { _ = resp.Body.Close() }()
