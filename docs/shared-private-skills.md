@@ -43,7 +43,8 @@ removal and `delete_agent` need no read of it. Each private source needs:
 - write authority in the Organization: create on HelmReleases for a new agent,
   update on the agent's release otherwise;
 - the person's read of the repository at its pin and path, through
-  skill-manager (or the in-process pinner);
+  skill-manager (or the in-process pinner, asked afresh rather than from
+  its cache);
 - the runtime skills GitHub App's read of the commit and path, with the App's
   own token. Its refusal names the entry only, never GitHub's answer, and
   never falls back to the person's token.
@@ -67,13 +68,15 @@ dry-run answer for the Agent that names it: where the caller's RBAC leaves the
 Agent to Flux, a request with a private source is refused. Pending evidence
 and the shared credential come last: in apply mode after the API server's dry
 run of the HelmRelease, in commit mode after the pull request's plan, its dry
-run and the file checks on the head of the agent's open pull request, with
-the base merged into it first as the write does. That merge into the open
-pull request's branch is the one write made before the evidence: it stays
-when a later step refuses, as with any commit-mode write. A pending proposal
-and a preview write nothing: they check the head as it is and leave a file
-it lacks but the base has to that merge. A
-refusal at any of these records and publishes nothing.
+run and the file checks on the head of the agent's open pull request. These
+checks write nothing, the pull request's branch included. Where the open pull
+request's head refuses but the base passes, it lacks what the base has, and
+whether it is behind the base or removed it cannot be told without a merge:
+the request, preview or write, is refused as a conflict until the pull
+request is brought up to date with the base or closed. The live chart source
+the release names must be the configured chart (URL and range) and, once
+Flux resolved it, the version the values were rendered with, in both modes.
+A refusal at any of these records and publishes nothing.
 
 As the last step before the write of a request with a successful preflight
 (and before a pending one is refused), agent-manager stores evidence in a ConfigMap

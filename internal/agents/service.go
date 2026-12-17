@@ -1960,7 +1960,7 @@ func (s *Service) createCommit(ctx context.Context, st *site, spec Spec, values 
 		// Plan and dry-run the pull request, and check the head of its open
 		// one, before evidence or the shared credential change; nothing is
 		// written by this.
-		if err := c.precheck(ctx, st, write, nil, commitBranch("create", ns, spec.Name), spec.DryRun || st.sources.pending()); err != nil {
+		if err := c.precheck(ctx, st, write, nil, commitBranch("create", ns, spec.Name)); err != nil {
 			return nil, err
 		}
 	}
@@ -2407,7 +2407,7 @@ func (s *Service) update(ctx context.Context, st *site, upd Update) (*UpdateResu
 			}
 		}
 		if upd.Mode == ModeCommit {
-			if err := c.precheck(ctx, st, map[string][]byte{file: []byte(res.Manifests.HelmRelease)}, nil, commitBranch("update", ns, upd.Name), upd.DryRun || st.sources.pending()); err != nil {
+			if err := c.precheck(ctx, st, map[string][]byte{file: []byte(res.Manifests.HelmRelease)}, nil, commitBranch("update", ns, upd.Name)); err != nil {
 				return nil, err
 			}
 		} else {

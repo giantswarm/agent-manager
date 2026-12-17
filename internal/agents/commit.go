@@ -1500,17 +1500,17 @@ func (c *agentCommit) land(ctx context.Context, planners []*planner, object, tit
 // anything behind on a refusal, such as the shared credential, runs this
 // first.
 //
-// Where the object has an open pull request, the write goes on its head with
-// the base merged in (commitOn's CreateBranch): a file the base gained after
-// the pull request branched is there, one the pull request deleted is not.
-// The forge offers no read-only merge, so a write brings that head up to
-// date with the base here, as commitOn would also when a check then refuses,
-// and checks the merged head, the commit its own commit then goes on. A dry
-// run writes nothing: it checks the head as it is, and where that refuses
-// but the base passes, the merge decides at the write, so the preview does
-// not refuse. A write refused later anyway (a pending source) passes dryRun
-// so that its refusal leaves the pull request's head as it was.
-func (c *agentCommit) precheck(ctx context.Context, st *site, write map[string][]byte, removed map[string]*unstructured.Unstructured, object string, dryRun bool) error {
+// It writes nothing, the open pull request's branch included. Where the
+// object has an open pull request, the write goes on its head with the base
+// merged in (commitOn's CreateBranch). The forge offers neither a read-only
+// merge nor the merge base, so the head and the base are checked as they
+// are: the head's refusal stands. Where the head refuses but the base
+// passes, the pull request lacks what the base has, and whether the base
+// gained it after the pull request branched (the merge brings it) or the
+// pull request deleted it (the merge does not) cannot be told: the write is
+// refused as a conflict, nothing written, until the pull request is brought
+// up to date with the base or closed.
+func (c *agentCommit) precheck(ctx context.Context, st *site, write map[string][]byte, removed map[string]*unstructured.Unstructured, object string) error {
 	if _, err := c.open(ctx, st, write, removed, object, "", "", true); err != nil {
 		return err
 	}
@@ -1521,18 +1521,11 @@ func (c *agentCommit) precheck(ctx context.Context, st *site, write map[string][
 	if len(open) == 0 || len(c.rechecks) == 0 {
 		return nil
 	}
-	head := open[0].Head
-	if !dryRun {
-		if err := c.remote.CreateBranch(ctx, c.loc.Repository, head, c.loc.Branch); err != nil {
-			return commitError(c.gh, err)
-		}
-		return c.recheckAt(ctx, st, write, removed, head, true)
+	err = c.recheckAt(ctx, st, write, removed, open[0].Head, true)
+	if err == nil || c.recheckAt(ctx, st, write, removed, c.loc.Branch, false) != nil {
+		return err
 	}
-	err = c.recheckAt(ctx, st, write, removed, head, true)
-	if err == nil || c.recheckAt(ctx, st, write, removed, c.loc.Branch, false) == nil {
-		return nil
-	}
-	return err
+	return fmt.Errorf("%w: the open pull request %s of this agent lacks what %s has (%v): it is behind %s, or it removed it; nothing was written. Bring the pull request up to date with %s, or close it, and call again", ErrConflict, open[0].URL, c.loc.Branch, err, c.loc.Branch, c.loc.Branch)
 }
 
 // recheckAt runs the file checks of c on the head of branch with the write
