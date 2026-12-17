@@ -38,7 +38,7 @@ test-envtest: ## Run the envtest-backed tests against a real kube-apiserver (dow
 # generate-kagent`, and commit hack/kagent-proto/ and internal/kagent/gen/
 # together.
 KAGENT_PROTO_REPO ?= https://github.com/giantswarm/kagent-upstream.git
-KAGENT_PROTO_COMMIT ?= a48cddbd693686327eafb901b92a7b372904884e
+KAGENT_PROTO_COMMIT ?= cac2b5247a0a7a464444b340205aee2f7db7330a
 KAGENT_PROTO_FILES := common runtime sessions
 
 .PHONY: generate-kagent
