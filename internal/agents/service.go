@@ -606,6 +606,17 @@ func wrapKube(err error, what string) error {
 // read the Flux objects gets the Agent objects alone, each with
 // ReleaseWithheld set.
 func (s *Service) List(ctx context.Context, loc Location, filter tags.Filter) ([]Agent, error) {
+	return s.list(ctx, loc, filter, true)
+}
+
+// ListReadOnly is List without sending a pending session sync of the
+// agents' grants again: it only reads, for a preview that must write
+// nothing.
+func (s *Service) ListReadOnly(ctx context.Context, loc Location, filter tags.Filter) ([]Agent, error) {
+	return s.list(ctx, loc, filter, false)
+}
+
+func (s *Service) list(ctx context.Context, loc Location, filter tags.Filter, resendPendingSessionSync bool) ([]Agent, error) {
 	st, err := s.site(ctx, loc)
 	if err != nil {
 		return nil, err
@@ -689,7 +700,7 @@ func (s *Service) List(ctx context.Context, loc Location, filter tags.Filter) ([
 		}
 	}
 	def := s.defaultAgentAt(ctx, st)
-	s.attachGrants(ctx, st.ns(), out, true)
+	s.attachGrants(ctx, st.ns(), out, resendPendingSessionSync)
 	for i := range out {
 		s.markToolsetBound(&out[i])
 		s.effectiveDefaultToolchains(&out[i])
@@ -2128,6 +2139,11 @@ func (s *Service) mergedValues(ctx context.Context, st *site, upd Update, hr *un
 		if err := s.prepareSharedSources(ctx, st, after); err != nil {
 			return after, before, err
 		}
+		if upd.KeepCredentials {
+			if err := refuseDroppedCredentials(st, upd.Name, before, after); err != nil {
+				return after, before, err
+			}
+		}
 	}
 	if upd.Tools != nil || upd.Default != nil {
 		// Tools replaces the whole list; an empty list is refused (preset:none
@@ -2275,6 +2291,14 @@ func (s *Service) update(ctx context.Context, st *site, upd Update) (*UpdateResu
 		if c, file, current, err = s.releaseInGit(ctx, st, hr, upd.WriteOptions); err != nil {
 			return nil, err
 		}
+		if st.compose.SharedSkillsHere && st.compose.SharedSkillsSecretName != "" && c.release != nil {
+			// The live release's valuesFrom is checked below; the file in
+			// git, which the write rewrites, may carry one Flux has not
+			// applied yet.
+			if refs, _, _ := unstructured.NestedSlice(c.release.Object, "spec", "valuesFrom"); len(refs) > 0 {
+				return nil, invalidf("shared skill sources cannot be checked under valuesFrom (%s in git sets it); put the effective sources in the agent values", file)
+			}
+		}
 	}
 	after, before, err := s.mergedValues(ctx, st, upd, hr, current)
 	if err != nil {
@@ -2306,11 +2330,33 @@ func (s *Service) update(ctx context.Context, st *site, upd Update) (*UpdateResu
 		return nil, err
 	}
 	res.Manifests = st.manifests(upd.Name, after)
-	if upd.DryRun {
-		res.Grants, res.Dropped, err = s.previewGrants(ctx, grantSaveForUpdate(st, upd, hr, after, upd.Mode == ModeCommit), nil)
+	// nothingToWrite: with onlySharedReferences, the values the save starts
+	// from already hold every shared reference, so the write writes nothing
+	// and drops no grant: the preview reports none, and keepGrants refuses
+	// nothing.
+	nothingToWrite := upd.OnlySharedReferences && !addsSharedReference(st, before, after)
+	if (upd.DryRun || upd.KeepGrants) && !nothingToWrite {
+		grants, dropped, err := s.previewGrants(ctx, grantSaveForUpdate(st, upd, hr, after, upd.Mode == ModeCommit), nil)
 		if err != nil {
 			return nil, err
 		}
+		if upd.KeepGrants && len(dropped) > 0 {
+			return nil, keptGrantsRefusal(st, upd.Name, upd.Mode == ModeCommit, dropped)
+		}
+		if upd.DryRun {
+			res.Grants, res.Dropped = grants, dropped
+		}
+	}
+	if nothingToWrite && !upd.DryRun {
+		// The values the write starts from (the file in git in mode commit)
+		// already hold every shared reference: whatever else the save would
+		// normalize, or reformat in the file, is not written.
+		agent, err := s.agentOfRelease(ctx, st, upd.Name, hr, true)
+		if err != nil {
+			return nil, err
+		}
+		res.Changed, res.Agent = []string{}, *agent
+		return res, nil
 	}
 	if upd.Mode == ModeCommit {
 		return s.updateCommit(ctx, st, upd, hr, c, file, res)
@@ -2368,6 +2414,19 @@ func (s *Service) update(ctx context.Context, st *site, upd Update) (*UpdateResu
 	return res, nil
 }
 
+// keptGrantsRefusal refuses a save with Update.KeepGrants that would drop
+// approval grants of the agent, naming them.
+func keptGrantsRefusal(st *site, name string, commit bool, dropped []DroppedGrant) error {
+	names := make([]string, 0, len(dropped))
+	for _, d := range dropped {
+		names = append(names, fmt.Sprintf("%s on %s (%s)", d.Entry, d.Server, d.Reason))
+	}
+	if commit {
+		return invalidf("this save would drop approval grants of agent %s: %s; nothing was written. A save to git drops every grant of the agent, whoever saves it: save it without keepGrants, then grant them again (set_agent_approval) once Flux applied the merge", st.describe(name), strings.Join(names, "; "))
+	}
+	return invalidf("this save would drop approval grants of agent %s: %s; nothing was written. A connector admin of their connectors can save the agent, or grant them again afterwards", st.describe(name), strings.Join(names, "; "))
+}
+
 // updateCommit is Update in commit mode: the release's file p in
 // agent-manager's directory of c's target (releaseInGit), rewritten with the
 // merged values, in one pull request as the caller. Nothing is written live.
@@ -2375,6 +2434,12 @@ func (s *Service) updateCommit(ctx context.Context, st *site, upd Update, hr *un
 	ns := st.ns()
 	title := fmt.Sprintf("chore(agents): update agent %s in %s", upd.Name, ns)
 	body := fmt.Sprintf("Updates the agent `%s` in namespace `%s`: %s.", upd.Name, ns, strings.Join(res.Changed, ", "))
+	if c.release != nil {
+		// Mode apply changes the live release's spec.values alone: keep the
+		// file's other spec fields, labels and annotations in git too.
+		res.Manifests.HelmRelease = ToYAML(keepReleaseFile(st.helmRelease(upd.Name, res.After), c.release))
+	}
+	c.newPullRequest = upd.NewPullRequest
 	var err error
 	if res.Commit, err = c.open(ctx, st, map[string][]byte{p: []byte(res.Manifests.HelmRelease)}, nil, commitBranch("update", ns, upd.Name), title, body, upd.DryRun); err != nil {
 		return nil, err

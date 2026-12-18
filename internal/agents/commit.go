@@ -23,9 +23,11 @@ import (
 	"github.com/giantswarm/gitops-commit/layout"
 	"github.com/giantswarm/gitops-commit/provenance"
 	goyaml "go.yaml.in/yaml/v2"
+	"k8s.io/apimachinery/pkg/api/equality"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"sigs.k8s.io/yaml"
 )
@@ -81,6 +83,9 @@ type CommitResult struct {
 	// Repository is owner/name, Base the branch the change goes to.
 	Repository string `json:"repository"`
 	Base       string `json:"base"`
+	// BaseRevision is the commit of Base whose release file the write
+	// started from (an update), else the commit it was planned on.
+	BaseRevision string `json:"baseRevision,omitempty"`
 	// Directory is where the files go: CommitDirectory under the
 	// Kustomization's path (or the path the caller named).
 	Directory string `json:"directory"`
@@ -96,6 +101,9 @@ type CommitResult struct {
 	// on a dry run and when nothing changes.
 	PullRequest string `json:"pullRequest,omitempty"`
 	Number      int    `json:"number,omitempty"`
+	// OpenPullRequest, on a dry run that changes files, is the URL of the
+	// object's open pull request the write would add its commit to.
+	OpenPullRequest string `json:"openPullRequest,omitempty"`
 	// Author is the GitHub login the pull request is opened as.
 	Author string `json:"author,omitempty"`
 	// LiveSteps are what the merge alone does not do on the installation.
@@ -658,6 +666,28 @@ type agentCommit struct {
 	// again on the branch that the write commits to, before the commit
 	// (commitOn): the base read is the early answer, and the branch decides.
 	rechecks []branchCheck
+	// newPullRequest refuses a write while a pull request of the object is
+	// open, instead of adding to it (Update.NewPullRequest).
+	newPullRequest bool
+	// release is the release's object in its file on the base
+	// (releaseFileValues): a write keeps everything of it but spec.values.
+	release *unstructured.Unstructured
+	// fileRevision is the commit of the base that release was read at.
+	fileRevision string
+}
+
+// isCommitSHA reports whether ref is a full git commit SHA (40 or 64 hex
+// digits) rather than a branch name.
+func isCommitSHA(ref string) bool {
+	if len(ref) != 40 && len(ref) != 64 {
+		return false
+	}
+	for _, r := range ref {
+		if (r < '0' || r > '9') && (r < 'a' || r > 'f') {
+			return false
+		}
+	}
+	return true
 }
 
 // branchCheck is a file check of a write in mode commit, run again on b,
@@ -903,8 +933,14 @@ func (c *agentCommit) exists(ctx context.Context, p string) (bool, error) {
 // branch: its path and its content. A release the directory does not carry
 // is refused (releaseFileMissing).
 func (c *agentCommit) readReleaseFile(ctx context.Context, hr *unstructured.Unstructured) (string, []byte, error) {
+	return c.readReleaseFileAt(ctx, hr, c.loc.Branch)
+}
+
+// readReleaseFileAt is readReleaseFile at ref, a branch or a commit of the
+// base.
+func (c *agentCommit) readReleaseFileAt(ctx context.Context, hr *unstructured.Unstructured, ref string) (string, []byte, error) {
 	p := c.file("HelmRelease", hr.GetName())
-	content, err := c.remote.ReadFile(ctx, c.loc.Repository, c.loc.Branch, p)
+	content, err := c.remote.ReadFile(ctx, c.loc.Repository, ref, p)
 	if errors.Is(err, forge.ErrFileNotFound) {
 		return "", nil, c.releaseFileMissing(hr, p)
 	}
@@ -955,15 +991,47 @@ func (c *agentCommit) requireReleaseFile(ctx context.Context, hr *unstructured.U
 // branch that the write commits to (recheckRelease).
 func (c *agentCommit) releaseFileValues(ctx context.Context, hr *unstructured.Unstructured) (string, map[string]any, error) {
 	const why = "a write in mode commit starts from the values of that file: correct the file in git, then call again"
-	p, content, err := c.readReleaseFile(ctx, hr)
+	// Read the file at one commit of the base, which the answer names
+	// (CommitResult.BaseRevision): that commit holds exactly the values the
+	// write starts from, whatever lands on the base meanwhile.
+	revision := c.loc.Branch
+	if !isCommitSHA(revision) {
+		head, err := c.remote.Head(ctx, c.loc.Repository, c.loc.Branch)
+		if err != nil {
+			return "", nil, commitError(c.gh, err)
+		}
+		revision = head
+	}
+	p, content, err := c.readReleaseFileAt(ctx, hr, revision)
 	if err != nil {
 		return "", nil, err
 	}
+	c.fileRevision = revision
 	values, err := decodeReleaseValues(content, hr, c.loc)
 	if err != nil {
 		return "", nil, c.releaseFileRefused(p, hr, err, why)
 	}
+	c.release, _ = decodeRelease(content, hr, c.loc)
 	c.recheckRelease(p, hr, why)
+	read := c.release.DeepCopy()
+	c.recheck(func(ctx context.Context, b branchRead) error {
+		// A head cut from the base must still hold the release the write
+		// started from, values and every other field it keeps: a change
+		// merged since then would be overwritten. The head of an open pull
+		// request carries that pull request's commits.
+		if b.reused {
+			return nil
+		}
+		content, err := b.remote.ReadFile(ctx, b.loc.Repository, b.loc.Branch, p)
+		if err != nil {
+			return nil // recheckRelease answers a missing or unreadable file.
+		}
+		now, err := decodeRelease(content, hr, b.loc)
+		if err != nil || equality.Semantic.DeepEqual(now.Object, read.Object) {
+			return nil
+		}
+		return conflictf("%s in %s changed on %s while this write read it: a change merged meanwhile would be overwritten. Call again: agent-manager then starts from the file as it is now; nothing was written", p, b.loc.Repository, b.base)
+	})
 	return p, values, nil
 }
 
@@ -991,6 +1059,50 @@ func (c *agentCommit) recheckRelease(p string, hr *unstructured.Unstructured, wh
 		}
 		return nil
 	})
+}
+
+// keepReleaseFile is composed, the release rewritten with new values, with
+// what file, the release's file in git, sets besides spec.values: its other
+// spec fields and its labels and annotations, where composed has another
+// value or none. An update in mode apply changes the live release's
+// spec.values alone; in mode commit it leaves the rest of the file so too.
+func keepReleaseFile(composed, file *unstructured.Unstructured) *unstructured.Unstructured {
+	// Start from the file and replace its spec.values alone, as mode apply
+	// changes the live release: no spec field the file omits is added (an
+	// omitted serviceAccountName stays omitted, a spec.chart gets no
+	// spec.chartRef), so Flux reconciles the release as before.
+	out := file.DeepCopy()
+	delete(out.Object, "status")
+	spec, _, _ := unstructured.NestedMap(out.Object, "spec")
+	if spec == nil {
+		spec = map[string]any{}
+	}
+	if values, ok, _ := unstructured.NestedFieldNoCopy(composed.Object, "spec", "values"); ok {
+		spec["values"] = runtime.DeepCopyJSONValue(values)
+	} else {
+		delete(spec, "values")
+	}
+	out.Object["spec"] = spec
+	if out.GetNamespace() == "" {
+		out.SetNamespace(composed.GetNamespace())
+	}
+	for _, field := range []string{"labels", "annotations"} {
+		added, _, _ := unstructured.NestedStringMap(composed.Object, "metadata", field)
+		if len(added) == 0 {
+			continue
+		}
+		merged, _, _ := unstructured.NestedStringMap(out.Object, "metadata", field)
+		if merged == nil {
+			merged = map[string]string{}
+		}
+		for k, v := range added {
+			if _, set := merged[k]; !set {
+				merged[k] = v
+			}
+		}
+		_ = unstructured.SetNestedStringMap(out.Object, merged, "metadata", field)
+	}
+	return out
 }
 
 // releaseFileRefused is the conflict that refuses p, hr's file on the branch
@@ -1458,9 +1570,23 @@ func (c *agentCommit) land(ctx context.Context, planners []*planner, object, tit
 	out := &CommitResult{
 		Repository: c.loc.Repository.String(), Base: c.loc.Branch, Directory: c.loc.directory().Path(),
 		Kustomization: c.loc.kustomization, Prune: c.loc.prune, Branch: Head(object), Author: c.gh.Login,
+		BaseRevision: orDefault(c.fileRevision, base),
 	}
 	out.Files = commitFiles(files, dryRun)
-	if dryRun || len(changes) == 0 {
+	if len(changes) == 0 {
+		return out, nil
+	}
+	if dryRun {
+		// Name the pull request the write would add its commit to, so a
+		// preview tells a change awaiting review from one not proposed yet.
+		// The write reads the same list and fails without it.
+		open, err := PullRequestsOf(ctx, c.remote, c.loc.Repository, object)
+		if err != nil {
+			return nil, commitError(c.gh, err)
+		}
+		if len(open) > 0 {
+			out.OpenPullRequest, out.Branch = open[0].URL, open[0].Head
+		}
 		return out, nil
 	}
 	open, err := PullRequestsOf(ctx, c.remote, c.loc.Repository, object)
@@ -1468,6 +1594,9 @@ func (c *agentCommit) land(ctx context.Context, planners []*planner, object, tit
 		return nil, commitError(c.gh, err)
 	}
 	if len(open) > 0 {
+		if c.newPullRequest {
+			return nil, conflictf("the pull request %s of this agent is open, and this write asks for a pull request of its own: merge or close %s, then call again; nothing was written", open[0].URL, open[0].URL)
+		}
 		out.Branch = open[0].Head
 	}
 	pr, landed, err := c.commitOn(ctx, out.Branch, len(open) > 0, planners, title, body+"\n\nOpened by agent-manager as @"+c.gh.Login+".", others)

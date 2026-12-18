@@ -286,6 +286,22 @@ func TestReadsSendAPendingSyncAgain(t *testing.T) {
 	}
 }
 
+// A read-only listing, which a migration preview uses, leaves a pending
+// sync and the bindings as they are.
+func TestReadOnlyListingSendsNoPendingSync(t *testing.T) {
+	a := newApprovalFixture(t, nil)
+	a.grantMerge()
+	rec, _ := a.grants.Get(context.Background(), alertAgent)
+	rec.PendingSessionSync = true
+	require.NoError(t, a.grants.Replace(context.Background(), rec))
+	rec, _ = a.grants.Get(context.Background(), alertAgent)
+	_, err := a.svc.ListReadOnly(dana(t), Location{}, nil)
+	require.NoError(t, err)
+	assert.Empty(t, a.bindings.drops)
+	after, _ := a.grants.Get(context.Background(), alertAgent)
+	assert.Equal(t, rec, after)
+}
+
 // Start runs the sweep (cmd/serve.go calls it).
 func TestStartSweeps(t *testing.T) {
 	a := newApprovalFixture(t, nil)

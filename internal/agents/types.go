@@ -400,6 +400,24 @@ type Update struct {
 	// Skills or Plugins with a Ref goes to that ref's head — and changes
 	// nothing else on the release.
 	RefreshSkills bool `json:"refreshSkills,omitempty"`
+	// NewPullRequest, in mode commit, refuses the write as a conflict when a
+	// pull request of the agent is open, instead of adding to it: that pull
+	// request may hold a change the write, planned on the base, would undo.
+	NewPullRequest bool `json:"newPullRequest,omitempty"`
+	// OnlySharedReferences writes nothing, live or in git, unless the save
+	// adds the shared skills credential's reference to a git source that the
+	// values it starts from lack: the answer then has no changes and no
+	// commit. A dry run still reports the whole save.
+	OnlySharedReferences bool `json:"onlySharedReferences,omitempty"`
+	// KeepCredentials, while shared credentials are enabled, refuses the save
+	// when it would replace a source's own credentialRef, or remove the
+	// agent's skillsGitAuthSecretRef while a git source would not get the
+	// shared reference in its place.
+	KeepCredentials bool `json:"keepCredentials,omitempty"`
+	// KeepGrants refuses the save, at a dry run and at the write, when it
+	// would drop an approval grant of the agent (one the caller may not keep,
+	// such as a connector's grant without connector-admin rights).
+	KeepGrants bool `json:"keepGrants,omitempty"`
 	// Removed arguments: see Spec.
 	RemovedToolNames json.RawMessage `json:"toolNames,omitempty"`
 	RemovedRuntime   json.RawMessage `json:"runtime,omitempty"`
@@ -935,7 +953,14 @@ type Status struct {
 
 // HelmReleaseStatus is the release's conditions and recent history.
 type HelmReleaseStatus struct {
-	Exists                bool                 `json:"exists"`
+	Exists bool `json:"exists"`
+	// Generation is the release's metadata.generation as read: a Ready
+	// condition observed at an earlier one describes an earlier spec.
+	Generation int64 `json:"generation,omitempty"`
+	// ETag is the release's etag, as get_agent and list_agents report it
+	// (its UID and generation): a release replaced under the same name has
+	// another one, whatever its generation.
+	ETag                  string               `json:"etag,omitempty"`
 	Ready                 *bool                `json:"ready"`
 	Suspended             bool                 `json:"suspended"`
 	GitOpsOwned           bool                 `json:"gitOpsOwned"`
@@ -944,6 +969,23 @@ type HelmReleaseStatus struct {
 	Conditions            []Condition          `json:"conditions,omitempty"`
 	History               []HelmReleaseHistory `json:"history,omitempty"`
 	LastAttemptedRevision string               `json:"lastAttemptedRevision,omitempty"`
+	// Kustomization is the Flux Kustomization the release's Flux labels name,
+	// where it can be read: whether Flux applies the release's file.
+	Kustomization *KustomizationStatus `json:"kustomization,omitempty"`
+}
+
+// KustomizationStatus is the Ready state of the Flux Kustomization that
+// applies a release from git. Where agent-manager read an organization's own
+// Kustomization for a caller who may not, Message is left out: it may concern
+// every object the Kustomization applies.
+type KustomizationStatus struct {
+	Name                  string `json:"name"`
+	Namespace             string `json:"namespace"`
+	Ready                 *bool  `json:"ready"`
+	Reason                string `json:"reason,omitempty"`
+	Message               string `json:"message,omitempty"`
+	LastAppliedRevision   string `json:"lastAppliedRevision,omitempty"`
+	LastAttemptedRevision string `json:"lastAttemptedRevision,omitempty"`
 }
 
 // HelmReleaseHistory is one Helm release revision from status.history.

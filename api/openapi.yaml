@@ -189,6 +189,10 @@ paths:
           in: query
           description: Report every agent in full, system prompt and HelmRelease values included
           schema: { type: boolean }
+        - name: readOnly
+          in: query
+          description: Only read; do not send an agent's pending approval-grant session sync again, which a listing otherwise does
+          schema: { type: boolean }
         - $ref: "#/components/parameters/tagsQuery"
       responses:
         "200":
@@ -1100,6 +1104,10 @@ components:
         annotations: { type: object, additionalProperties: { type: string } }
         etag: { type: string, description: "The etag the agent was read at (Agent.etag): a release with another one refuses the write with 409 conflict (`agent <ns>/<name> changed since it was read`), checked against the live release, and nothing is written; omitted, the write goes ahead regardless. When given, expectedGeneration is ignored" }
         expectedGeneration: { type: integer, description: "Replaced by etag; this argument will be removed. The generation the agent was read at (Agent.generation): a release at another one refuses the write with 409 conflict (`agent <ns>/<name> changed since it was read (generation N now, expectedGeneration M)`), checked against the live release; omitted, the write goes ahead regardless" }
+        newPullRequest: { type: boolean, description: "Mode commit only: refuse the write with 409 conflict, writing nothing, when a pull request of the agent is open, instead of adding the change to it" }
+        onlySharedReferences: { type: boolean, description: "Write nothing, live or in git, unless the save adds the shared skills credential's reference to a git source the values it starts from lack; the answer then has no changes and no commit. A dry run still reports the whole save" }
+        keepCredentials: { type: boolean, description: "With shared skill credentials enabled: refuse with 400 invalid_request, writing nothing, when the save would replace a source's own credentialRef, or remove skillsGitAuthSecretRef while a git source would not get the shared reference" }
+        keepGrants: { type: boolean, description: "Refuse with 400 invalid_request, writing nothing, at a dry run and at the write, when the save would drop an approval grant of the agent (the answer's dropped)" }
         force: { type: boolean, description: Write a suspended release; a GitOps-owned one is never written live }
         mode: { type: string, enum: [apply, commit], default: apply }
         dryRun: { type: boolean, description: Return what would be written and write nothing }
@@ -1322,6 +1330,8 @@ components:
               content: { type: string, description: The new content, on a dry run }
         pullRequest: { type: string, description: URL; absent on a dry run and when nothing changes }
         number: { type: integer }
+        openPullRequest: { type: string, description: "URL of the object's open pull request a dry run that changes files would add its commit to" }
+        baseRevision: { type: string, description: "The commit of base whose release file an update started from (its before values), else the commit the write was planned on" }
         author: { type: string, description: The GitHub login the pull request is opened as }
         liveSteps: { type: array, items: { type: string }, description: What the merge alone does not do on the installation }
     Status:
@@ -1340,6 +1350,8 @@ components:
             exists: { type: boolean }
             ready: { type: [boolean, "null"] }
             suspended: { type: boolean }
+            generation: { type: integer, description: "The release's metadata.generation as read; a condition observed at an earlier generation describes an earlier spec" }
+            etag: { type: string, description: "The release's etag (its UID and generation), as get_agent reports it: a release replaced under the same name has another one" }
             gitOpsOwned: { type: boolean, description: "As HelmReleaseRef.gitOpsOwned" }
             gitOpsUnconfirmed: { type: string, description: "As HelmReleaseRef.gitOpsUnconfirmed" }
             deleting: { type: boolean }
@@ -1354,6 +1366,17 @@ components:
                   status: { type: string }
                   lastDeployed: { type: string }
             lastAttemptedRevision: { type: string }
+            kustomization:
+              type: object
+              description: "The Flux Kustomization that the release's Flux labels name, where it can be read: whether Flux applies the release's file. An organization's own Kustomization, read by agent-manager's ServiceAccount for a caller who may not, gives no message"
+              properties:
+                name: { type: string }
+                namespace: { type: string }
+                ready: { type: [boolean, "null"] }
+                reason: { type: string }
+                message: { type: string }
+                lastAppliedRevision: { type: string }
+                lastAttemptedRevision: { type: string }
         releaseWithheld: { type: string, description: "Set when the caller may not read the agent's HelmRelease: helmRelease is absent and the verdict comes from the Agent alone. The summary states that HelmRelease state was not read. Names the release's namespace and, within the site's Flux namespace, the role that grants the read (agent-platform:editor)" }
         events:
           type: array
