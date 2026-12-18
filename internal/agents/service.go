@@ -644,6 +644,10 @@ func (s *Service) list(ctx context.Context, loc Location, filter tags.Filter, re
 	for i := range servers.Items {
 		serverByName[servers.Items[i].GetName()] = &servers.Items[i]
 	}
+	policyByName, err := s.egressPoliciesByName(ctx, st)
+	if err != nil {
+		return nil, err
+	}
 	hrs, err := s.agentHelmReleases(ctx, st)
 	fluxReadDenied := errors.Is(err, ErrForbidden)
 	if fluxReadDenied {
@@ -656,7 +660,7 @@ func (s *Service) list(ctx context.Context, loc Location, filter tags.Filter, re
 	hasReleaseProvenance := make(map[string]bool, len(objects.Items))
 	for i := range objects.Items {
 		obj := &objects.Items[i]
-		a := agentFromObject(obj, serverByName[obj.GetName()], s.cfg.Tags)
+		a := agentFromObject(obj, serverByName[obj.GetName()], policyByName[ownEgressPolicyName(obj)], s.cfg.Tags)
 		a.Target = st.loc.Target
 		hrName, releaseNamespace := ownerOf(obj)
 		if hrName == "" {
@@ -741,7 +745,11 @@ func (s *Service) agentOf(ctx context.Context, st *site, name string, obj, hr *u
 		if err != nil {
 			return nil, err
 		}
-		a = agentFromObject(obj, server, s.cfg.Tags)
+		ownEgress, err := s.getOwnEgressPolicy(ctx, st, obj)
+		if err != nil {
+			return nil, err
+		}
+		a = agentFromObject(obj, server, ownEgress, s.cfg.Tags)
 	} else {
 		a = Agent{Name: name, Namespace: st.ns(), Managed: ManagedNone}
 	}
@@ -2273,8 +2281,13 @@ func (s *Service) mergedValues(ctx context.Context, st *site, upd Update, hr *un
 	if current == nil {
 		current = map[string]any{}
 	}
+	// kagent.version is set on both sides: a release written by an earlier
+	// agent-manager gains it with its next change, and it is never a change of
+	// its own (an unchanged save writes nothing).
 	before := runtime.DeepCopyJSON(current)
+	SetKagentVersion(before)
 	after := runtime.DeepCopyJSON(current)
+	SetKagentVersion(after)
 	agentBlock, _ := after["agent"].(map[string]any)
 	if agentBlock == nil {
 		agentBlock = map[string]any{}
@@ -3236,9 +3249,10 @@ func chartRefOf(hr *unstructured.Unstructured) *ChartRef {
 }
 
 // agentFromObject reads the Agent object (its inline template, its Harness
-// reference and its status) and the agent's RemoteMCPServer (nil when absent)
-// into the view.
-func agentFromObject(obj, server *unstructured.Unstructured, rule *tags.Rule) Agent {
+// reference and its status), the agent's RemoteMCPServer and, on kagent 2,
+// the EgressPolicy of its own origins (ownEgressPolicyName) into the view;
+// server and ownEgress are nil when absent.
+func agentFromObject(obj, server, ownEgress *unstructured.Unstructured, rule *tags.Rule) Agent {
 	a := Agent{Name: obj.GetName(), Namespace: obj.GetNamespace(), Exists: true, Managed: ManagedNone}
 	if PlatformOwned(obj) {
 		a.Managed = ManagedPlatform
@@ -3251,12 +3265,13 @@ func agentFromObject(obj, server *unstructured.Unstructured, rule *tags.Rule) Ag
 	a.DefaultWorkspace = obj.GetAnnotations()[DefaultWorkspaceAnnotation]
 	a.DefaultToolchains = splitList(obj.GetAnnotations()[DefaultToolchainsAnnotation])
 	a.Harness, _, _ = unstructured.NestedString(obj.Object, "spec", "harnessRef", "name")
-	a.Description, _, _ = unstructured.NestedString(obj.Object, "spec", "template", "description")
-	a.ModelConfig, _, _ = unstructured.NestedString(obj.Object, "spec", "template", "modelConfig", "name")
-	a.SystemMessage, _, _ = unstructured.NestedString(obj.Object, "spec", "template", "systemPrompt")
+	template := agentTemplate(obj)
+	a.Description, _, _ = unstructured.NestedString(template, "description")
+	a.ModelConfig, _, _ = unstructured.NestedString(template, "modelConfig", "name")
+	a.SystemMessage, _, _ = unstructured.NestedString(template, "systemPrompt")
 	a.Skills = skillsFromObject(obj)
 	a.Plugins = pluginsFromObject(obj)
-	a.Egress = egressFromObject(obj)
+	a.Egress = egressFromObject(obj, ownEgress)
 	a.EgressPolicyRefs = egressPolicyRefsFromObject(obj)
 	a.Tools = toolBindingsOf(obj)
 	a.Toolset, a.ImplicitFullAccess = toolsetOf(obj, server)
@@ -3265,9 +3280,10 @@ func agentFromObject(obj, server *unstructured.Unstructured, rule *tags.Rule) Ag
 	return a
 }
 
-// toolBindingsOf reads spec.template.tools[].mcp.
+// toolBindingsOf reads tools[].mcp of the Agent object's template
+// (agentTemplate).
 func toolBindingsOf(obj *unstructured.Unstructured) []ToolBinding {
-	tools, _, _ := unstructured.NestedSlice(obj.Object, "spec", "template", "tools")
+	tools, _ := agentTemplate(obj)["tools"].([]any)
 	var out []ToolBinding
 	for _, t := range tools {
 		m, _ := t.(map[string]any)

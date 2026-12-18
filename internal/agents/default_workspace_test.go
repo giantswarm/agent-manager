@@ -82,7 +82,7 @@ func TestCreateKeepsTheDefaultWorkspaceAsAnAnnotation(t *testing.T) {
 func TestTheAgentObjectReportsItsDefaultWorkspace(t *testing.T) {
 	obj := agentObject("kagent", "bare", "", "", true, true)
 	obj.SetAnnotations(map[string]string{DefaultWorkspaceAnnotation: "kagent/platform"})
-	assert.Equal(t, "kagent/platform", agentFromObject(obj, nil, nil).DefaultWorkspace)
+	assert.Equal(t, "kagent/platform", agentFromObject(obj, nil, nil, nil).DefaultWorkspace)
 }
 
 func TestUpdateChangesOrRemovesTheDefaultWorkspace(t *testing.T) {
