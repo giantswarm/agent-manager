@@ -35,6 +35,20 @@ tests:
       - notExists:
           path: spec.template.spec.containers[0].args[?(@ =~ /^--target-muster-url=/)]
 
+  - it: forwards muster's audience for the Actor's JWT when set
+    set:
+      muster:
+        actorJwtAudience: https://muster.example
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].args
+          content: --muster-actor-jwt-audience=https://muster.example
+
+  - it: renders no muster audience for the Actor's JWT by default
+    asserts:
+      - notExists:
+          path: spec.template.spec.containers[0].args[?(@ =~ /^--muster-actor-jwt-audience=/)]
+
   - it: filters the chart's tags only when a filter is set
     asserts:
       - notExists:
