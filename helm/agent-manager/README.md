@@ -31,6 +31,8 @@ the RemoteMCPServer and the HelmRelease. Readiness is the Agent's own
   copy is the offline fallback).
 - `muster.url` is the platform's muster MCP URL composed into every agent as
   the chart value `muster.url`; empty leaves the Generic chart's default.
+- `muster.resourceIdentifier` is muster's OAuth resource identifier (RFC 8707),
+  composed as `muster.actorJwt.audiences`; empty composes nothing.
 - `skillManager.url` names skill-manager: skills and plugins are pinned
   through it and `list_skills` proxies its catalogue, as the caller.
 - Without it (deprecated): `skills.repositories` are the GitHub repositories
@@ -172,6 +174,7 @@ meta chart (`components.agent-manager.enabled`), which sets `kagent.namespace`,
 | github.tokenExchange.existingSecret | string | `""` | Existing Secret in the release namespace with `client-secret` (and `client-id` when `clientID` is empty). Required with `tokenEndpoint` unless `clientSecret` is set. |
 | github.tokenExchange.caSecretName | string | `""` | Optional existing Secret with `ca.crt` for the token endpoint's private CA. |
 | muster.url | string | `""` | The platform's muster MCP URL, composed into every agent as the chart value `muster.url` (the URL of the agent's own RemoteMCPServer). Empty composes nothing and the Generic chart's default applies (`http://muster.agent-platform.svc.cluster.local:8090/mcp`). The `agent-platform` meta chart forwards it from its connectivity helper. |
+| muster.resourceIdentifier | string | `""` | muster's OAuth resource identifier (RFC 8707), composed into every agent as the chart value `muster.actorJwt.audiences`: agents ask kagent for their Actor JWT with it as the audience, and the egress gateway adds that JWT to the agent's calls to muster (kagent 2.0, needs the Generic chart with `muster.actorJwt`). Empty composes nothing. The `agent-platform` meta chart sets it while muster trusts the Actor's JWT. |
 | muster.targetUrl | string | `""` | The muster MCP URL composed into an agent placed on a workload cluster (create_agent with organization and cluster): one those clusters reach, the installation's public muster endpoint. Empty refuses target clusters. |
 | muster.bindingsUrl | string | `"http://muster.agent-platform.svc.cluster.local:8090/session-bindings"` | muster's session bindings endpoint: `start_session` binds the sandbox actor of every Session with providers to the caller there, as the caller, before its first turn, and `delete_session` unbinds it, so muster releases the person's provider token to that sandbox alone. Rendered with the session tools (`oauth.enabled` and `kagent.controllerTarget`); empty refuses a workspace grant. With `networkPolicy.enabled` the policy opens egress to it: the Service's namespace for an in-cluster host, every address otherwise. |
 | muster.bindingsCA | object | `{"configMapName":"","key":"ca.crt"}` | CA trusted beside the system's for an https `bindingsUrl`: a ConfigMap of the release namespace (`configMapName`, key `key`), passed as `--muster-bindings-ca-file`. The default is plain http to muster's Service. |

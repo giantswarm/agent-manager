@@ -54,18 +54,19 @@ type serveOptions struct {
 	kubeContext string
 	inCluster   bool
 
-	kagentNamespace   string
-	managedNamespaces string
-	kagentAPIVersion  string
-	harnessName       string
-	harnessEgress     string
-	toolchainRepo     string
-	toolchainRegCfg   string
-	musterURL         string
-	targetMusterURL   string
-	musterBindingsURL string
-	musterActorBearer bool
-	musterMCPURL      string
+	kagentNamespace          string
+	managedNamespaces        string
+	kagentAPIVersion         string
+	harnessName              string
+	harnessEgress            string
+	toolchainRepo            string
+	toolchainRegCfg          string
+	musterURL                string
+	musterResourceIdentifier string
+	targetMusterURL          string
+	musterBindingsURL        string
+	musterActorBearer        bool
+	musterMCPURL             string
 	// approvalSenderTokenFile is agent-manager's projected ServiceAccount
 	// token (audience muster), sent with binds so muster takes approval
 	// settings from them.
@@ -183,6 +184,7 @@ environment variable named next to it; flags win over the environment.`,
 	f.StringVar(&o.toolchainRegCfg, "toolchain-registry-config", envOr("AGENT_MANAGER_TOOLCHAIN_REGISTRY_CONFIG", ""), "A Docker config file, the .dockerconfigjson of a kubernetes.io/dockerconfigjson Secret: the toolchains of a registry host it has credentials for are read with them, a private source's. Empty, or no file at the path: every registry is read anonymously. Read at start. Needs --toolchain-repository (AGENT_MANAGER_TOOLCHAIN_REGISTRY_CONFIG)")
 	f.StringVar(&o.harnessEgress, "harness-egress", envOr("AGENT_MANAGER_HARNESS_EGRESS", ""), "JSON object of the origins a coding agent (on a Harness whose runtime is not kagent) reaches, by Harness name ({\"claude\": [\"https://github.com\"]}): written into the Agent's spec.egress, and the only origins such an agent may name; a coding Harness without an entry is refused, an empty list reaches none (AGENT_MANAGER_HARNESS_EGRESS)")
 	f.StringVar(&o.musterURL, "muster-url", envOr("AGENT_MUSTER_URL", ""), "The platform's muster MCP URL, composed into every agent as the chart value muster.url; empty composes nothing and the chart default applies (AGENT_MUSTER_URL)")
+	f.StringVar(&o.musterResourceIdentifier, "muster-resource-identifier", envOr("AGENT_MANAGER_MUSTER_RESOURCE_IDENTIFIER", ""), "muster's OAuth resource identifier (RFC 8707), composed into every agent as the chart value muster.actorJwt.audiences: agents ask kagent for their Actor JWT with it as the audience, and the egress gateway adds that JWT to the agent's calls to muster (kagent 2.0). Empty composes nothing (AGENT_MANAGER_MUSTER_RESOURCE_IDENTIFIER)")
 	f.BoolVar(&o.musterActorBearer, "muster-actor-bearer", envBool("AGENT_MANAGER_MUSTER_ACTOR_BEARER", false), "muster trusts the actor JWT of a bound session: get_agent, list_agents and get_info report an agent's toolset as bound to each session at its start, which every session start_session binds carries. Needs --muster-bindings-url (AGENT_MANAGER_MUSTER_ACTOR_BEARER)")
 	f.StringVar(&o.musterBindingsURL, "muster-bindings-url", envOr("AGENT_MANAGER_MUSTER_BINDINGS_URL", ""), "muster's session bindings endpoint (http(s)://host[:port]/session-bindings), which start_session binds the sandbox of every Session with providers to the caller at and delete_session unbinds it from, as the caller. Empty: start_session refuses a workspace grant. Needs --kagent-target (AGENT_MANAGER_MUSTER_BINDINGS_URL)")
 	f.StringVar(&o.musterMCPURL, "muster-mcp-url", envOr("AGENT_MANAGER_MUSTER_MCP_URL", ""), "muster's MCP endpoint (http(s)://host[:port]/mcp), where start_session calls, as the caller, the workspace-manager's authorize_workspace for an agent's default workspace when the start names no workspace, and the toolchain-manager's list_toolchains. Needs --workspaces-tools-prefix or --toolchains-tools-prefix (AGENT_MANAGER_MUSTER_MCP_URL)")
@@ -602,6 +604,7 @@ func runServe(ctx context.Context, o *serveOptions) error {
 			HelmReleaseAPIVersion:            helmReleaseAPI,
 			OCIRepositoryAPIVersion:          ociRepositoryAPI,
 			MusterURL:                        o.musterURL,
+			MusterResourceIdentifier:         o.musterResourceIdentifier,
 			TargetMusterURL:                  o.targetMusterURL,
 			HarnessName:                      o.harnessName,
 			SkillsGitAuthSecretName:          o.skillsGitAuth,

@@ -39,7 +39,12 @@ var (
 // service is the status reader, as in the command.
 func (c *cluster) runnerV2(t *testing.T, opts Options, latest string) *Runner {
 	t.Helper()
-	ch := fakeChart{latest: latest}
+	return c.runnerV2On(t, opts, fakeChart{latest: latest})
+}
+
+// runnerV2On is runnerV2 over the given chart.
+func (c *cluster) runnerV2On(t *testing.T, opts Options, ch fakeChart) *Runner {
+	t.Helper()
 	p := agents.InProcessPinner(pinner{git: skills.NewResolver(fakeGitHub(t).URL, skills.StaticToken(""), nil, nil)})
 	svc := agents.New(kube.NewServiceAccountProvider(c.client), ch, nil, p, agents.Config{
 		DefaultNamespace: opts.Namespaces[0], ManagedNamespaces: opts.Namespaces, Compose: agents.ComposeConfig{HarnessName: kagentNS}, KagentAPIVersion: "v1alpha3",
