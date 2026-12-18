@@ -8,6 +8,8 @@ import (
 	"slices"
 	"strings"
 
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 
 	"github.com/giantswarm/agent-manager/internal/kagent"
@@ -57,6 +59,10 @@ const (
 	// maxToolchainEgress bounds a toolchain's origins, as kagent bounds a
 	// tool image's.
 	maxToolchainEgress = 32
+	// maxToolchainFallbacks bounds the older versions one start tries for a
+	// toolchain named without a version whose origin the kagent controller
+	// refuses.
+	maxToolchainFallbacks = 3
 )
 
 var (
@@ -100,6 +106,18 @@ type Toolchain struct {
 	Version string   `json:"version,omitempty"`
 	Image   string   `json:"image"`
 	Egress  []string `json:"egress,omitempty"`
+
+	fallback *toolchainFallback
+}
+
+// toolchainFallback is what a toolchain named without a version may start
+// with instead when the kagent controller refuses an egress origin of the
+// version picked: the older versions the toolchain-manager lists, newest
+// first, and the images it lists for each. what prefixes every refusal.
+type toolchainFallback struct {
+	what   string
+	older  []string
+	images map[string][]string
 }
 
 // toolchainRef is a toolchain as a request names it: name[@version]. listed
@@ -110,6 +128,7 @@ type toolchainRef struct {
 	name, version string
 	listed        string
 	repository    *oci.Reference
+	fallback      *toolchainFallback
 }
 
 func (r toolchainRef) String() string {
@@ -270,7 +289,7 @@ func (s *Service) resolveToolchains(ctx context.Context, harness, runtime string
 		if len(egress) > maxToolchainEgress {
 			return nil, invalidf("toolchain %s@%s declares %d egress origins, more than %d", ref.name, version, len(egress), maxToolchainEgress)
 		}
-		out = append(out, Toolchain{Name: ref.name, Version: orDefault(ref.listed, version), Image: image.Pinned(), Egress: egress})
+		out = append(out, Toolchain{Name: ref.name, Version: orDefault(ref.listed, version), Image: image.Pinned(), Egress: egress, fallback: ref.fallback})
 	}
 	return out, nil
 }
@@ -375,7 +394,8 @@ func (s *Service) resolveSessionToolchains(ctx context.Context, token string, re
 
 // offeredToolchains holds each toolchain to the versions the
 // toolchain-manager lists for the caller: a named version must be listed,
-// and none names the newest listed. The version becomes its image tag,
+// and none names the newest listed, keeping the older ones as its fallback
+// (createSessionFallingBack). The version becomes its image tag,
 // X.Y.Z of the listed vX.Y.Z, read from the repository of the source that
 // offers it (offeredRepository). A toolchain or a version not listed,
 // deprecated or never published, starts nothing. Without a catalog the refs
@@ -407,6 +427,9 @@ func (s *Service) offeredToolchains(ctx context.Context, token, what string, ref
 			return nil, invalidf("%s: toolchain %s is not offered: the toolchain-manager's list_toolchains lists the offered toolchains", what, ref.name)
 		}
 		listed := offer.Versions[0]
+		if (ref.version == "" || ref.version == latestToolchainVersion) && len(offer.Versions) > 1 {
+			out[i].fallback = &toolchainFallback{what: what, older: slices.Clone(offer.Versions[1:]), images: offer.Images}
+		}
 		if ref.version != "" && ref.version != latestToolchainVersion {
 			listed = "v" + strings.TrimPrefix(ref.version, "v")
 			if !slices.Contains(offer.Versions, listed) {
@@ -517,4 +540,101 @@ func mountedToolchains(session *apiv1alpha1.Session, requested []Toolchain) ([]T
 		out = append(out, t)
 	}
 	return out, true
+}
+
+// refusedEgressPattern matches the kagent controller's refusal of a tool
+// image that names an egress origin outside the controller's allowlist
+// (KAGENT_SESSION_TOOL_IMAGE_EGRESS_ORIGINS). kagent answers it as
+// InvalidArgument with no reason of its own, so the message is matched
+// until it carries one.
+var refusedEgressPattern = regexp.MustCompile(`tool image "([^"]+)" names egress origin "([^"]+)", which this controller does not allow`)
+
+// refusedEgress is the tool image and the origin of a CreateSession the
+// kagent controller refused for an egress origin it does not allow.
+func refusedEgress(err error) (tool, origin string, ok bool) {
+	st, isStatus := status.FromError(err)
+	if err == nil || !isStatus || st.Code() != codes.InvalidArgument {
+		return "", "", false
+	}
+	m := refusedEgressPattern.FindStringSubmatch(st.Message())
+	if m == nil {
+		return "", "", false
+	}
+	return m[1], m[2], true
+}
+
+// createSessionFallingBack is createSession, except when the kagent
+// controller refuses an egress origin of a toolchain named without a
+// version: the start is repeated with the toolchain's next older listed
+// version, at most maxToolchainFallbacks times per toolchain, and each step
+// back is a warning. The controller checks a request's tool images before
+// it records the request id, so the repeat keeps it. A toolchain named with
+// a version, or one with no older version left, keeps the refusal.
+func (s *Service) createSessionFallingBack(ctx context.Context, token string, create kagent.SessionCreate, toolchains []Toolchain) (*apiv1alpha1.Session, []Toolchain, []string, error) {
+	var warnings []string
+	tried := map[string]int{}
+	harness, runtime := "", ""
+	for {
+		session, err := s.createSession(ctx, token, create)
+		tool, origin, refused := refusedEgress(err)
+		if !refused {
+			return session, toolchains, warnings, err
+		}
+		i := slices.IndexFunc(toolchains, func(t Toolchain) bool { return t.Name == tool })
+		if i < 0 || toolchains[i].fallback == nil || tried[tool] >= maxToolchainFallbacks {
+			return nil, toolchains, warnings, err
+		}
+		tried[tool]++
+		if harness == "" {
+			var herr error
+			if harness, runtime, herr = s.agentHarness(ctx, create.Agent); herr != nil {
+				return nil, toolchains, warnings, err
+			}
+		}
+		refusedVersion := toolchains[i].Version
+		older, oerr := s.olderToolchain(ctx, harness, runtime, toolchains[i])
+		if oerr != nil {
+			s.log.WarnContext(ctx, "no older version of the toolchain to fall back to", UserAttr(ctx), "agent", create.Agent.Tenant(), "toolchain", tool, "version", refusedVersion, "origin", origin, "error", oerr)
+			return nil, toolchains, warnings, err
+		}
+		s.log.WarnContext(ctx, "toolchain falls back to an older version: the kagent controller does not allow one of its egress origins", UserAttr(ctx), "agent", create.Agent.Tenant(), "toolchain", tool, "refused", refusedVersion, "origin", origin, "version", older.Version)
+		warnings = append(warnings, fmt.Sprintf("toolchain %s %s names egress origin %s, which this installation's kagent controller does not allow: started with %s instead", tool, refusedVersion, origin, older.Version))
+		toolchains = slices.Clone(toolchains)
+		toolchains[i] = older
+		create.ToolImages = toolImages(toolchains)
+	}
+}
+
+// olderToolchain resolves the newest of t's fallback versions that resolves
+// for the Harness, keeping the ones older still as its own fallback. An
+// error when none does.
+func (s *Service) olderToolchain(ctx context.Context, harness, runtime string, t Toolchain) (Toolchain, error) {
+	fb := t.fallback
+	if fb == nil || len(fb.older) == 0 {
+		return Toolchain{}, invalidf("toolchain %s: no older version is offered", t.Name)
+	}
+	var last error
+	for i, listed := range fb.older {
+		repo, err := s.offeredRepository(fb.what, t.Name, listed, fb.images[listed])
+		if err != nil {
+			last = err
+			continue
+		}
+		var rest *toolchainFallback
+		if i+1 < len(fb.older) {
+			rest = &toolchainFallback{what: fb.what, older: fb.older[i+1:], images: fb.images}
+		}
+		resolved, err := s.resolveToolchains(ctx, harness, runtime, []toolchainRef{{name: t.Name, version: strings.TrimPrefix(listed, "v"), listed: listed, repository: repo, fallback: rest}})
+		if err != nil {
+			last = err
+			continue
+		}
+		return resolved[0], nil
+	}
+	return Toolchain{}, last
+}
+
+// joinWarnings is the non-empty warnings as one, separated by "; ".
+func joinWarnings(warnings []string) string {
+	return strings.Join(slices.DeleteFunc(slices.Clone(warnings), func(w string) bool { return w == "" }), "; ")
 }
