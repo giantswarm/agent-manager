@@ -45,6 +45,11 @@ type ComposeConfig struct {
 	// MusterURL is the platform's muster MCP URL, composed as the chart value
 	// muster.url; empty composes nothing and the chart default applies.
 	MusterURL string
+	// MusterResourceIdentifier is muster's OAuth resource identifier (RFC 8707),
+	// composed as the chart value muster.actorJwt.audiences: agents ask kagent
+	// for their Actor JWT with it as the audience, and the egress gateway adds
+	// that JWT to the agent's calls to muster. Empty composes nothing.
+	MusterResourceIdentifier string
 	// TargetMusterURL is the muster MCP URL composed into an agent on a
 	// workload cluster: one those clusters reach (the installation's public
 	// endpoint). Empty: agents are refused a target cluster.
@@ -276,8 +281,8 @@ func BuildValues(spec Spec, cfg ComposeConfig) map[string]any {
 		// muster.tools: that key narrows the binding, not the toolset.
 		values[ToolsetValuesKey] = toAnySlice(spec.Toolset)
 	}
-	if cfg.MusterURL != "" {
-		values["muster"] = map[string]any{"url": cfg.MusterURL}
+	if muster := musterValues(cfg); len(muster) > 0 {
+		values["muster"] = muster
 	}
 	if len(spec.Labels) > 0 {
 		values["labels"] = toAnyMap(spec.Labels)
@@ -438,6 +443,18 @@ func orDefault(v, def string) string {
 		return def
 	}
 	return v
+}
+
+// musterValues is the platform's part of the chart's muster block.
+func musterValues(cfg ComposeConfig) map[string]any {
+	muster := map[string]any{}
+	if cfg.MusterURL != "" {
+		muster["url"] = cfg.MusterURL
+	}
+	if cfg.MusterResourceIdentifier != "" {
+		muster["actorJwt"] = map[string]any{"audiences": []any{cfg.MusterResourceIdentifier}}
+	}
+	return muster
 }
 
 func toAnySlice(in []string) []any {

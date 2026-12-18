@@ -35,6 +35,20 @@ tests:
       - notExists:
           path: spec.template.spec.containers[0].args[?(@ =~ /^--target-muster-url=/)]
 
+  - it: forwards muster's resource identifier when set
+    set:
+      muster:
+        resourceIdentifier: https://muster.example
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].args
+          content: --muster-resource-identifier=https://muster.example
+
+  - it: renders no muster resource identifier by default
+    asserts:
+      - notExists:
+          path: spec.template.spec.containers[0].args[?(@ =~ /^--muster-resource-identifier=/)]
+
   - it: filters the chart's tags only when a filter is set
     asserts:
       - notExists:

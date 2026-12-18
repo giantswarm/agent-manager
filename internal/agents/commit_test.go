@@ -1104,6 +1104,29 @@ func TestCommitWritesRefuseAReleaseFileOfMoreThanOneDocument(t *testing.T) {
 	}
 }
 
+func TestYAMLDocuments(t *testing.T) {
+	for _, testCase := range []struct {
+		name    string
+		content string
+		want    int
+	}{
+		{name: "duplicate keys", content: "kind: Secret\nkind: ConfigMap\n", want: 1},
+		{name: "null and empty documents", content: "null\n---\nkind: ConfigMap\n---\n# empty\n---\n~\n", want: 1},
+		{name: "empty stream"},
+	} {
+		t.Run(testCase.name, func(t *testing.T) {
+			count, err := yamlDocuments([]byte(testCase.content))
+			require.NoError(t, err)
+			require.Equal(t, testCase.want, count)
+		})
+	}
+
+	t.Run("malformed document", func(t *testing.T) {
+		_, err := yamlDocuments([]byte("kind: ConfigMap\n---\ninvalid: [\n"))
+		require.Error(t, err)
+	})
+}
+
 func TestCommitDeleteOpensTheRemovingPullRequest(t *testing.T) {
 	f, fake, ctx := gitOpsFixture(t, false)
 	res, err := f.svc.Delete(ctx, In(""), "gitops", false, WriteOptions{Mode: ModeCommit})
