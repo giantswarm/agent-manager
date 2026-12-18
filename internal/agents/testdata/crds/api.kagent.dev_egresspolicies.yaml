@@ -3,7 +3,7 @@ apiVersion: apiextensions.k8s.io/v1
 kind: CustomResourceDefinition
 metadata:
   annotations:
-    controller-gen.kubebuilder.io/version: v0.19.0
+    controller-gen.kubebuilder.io/version: v0.22.0
     helm.sh/resource-policy: keep
   name: egresspolicies.api.kagent.dev
 spec:
@@ -22,7 +22,7 @@ spec:
       openAPIV3Schema:
         description: |-
           EgressPolicy is a reusable grant of additional network access. Workloads in its
-          namespace select it explicitly; changing it affects newly prepared revisions.
+          namespace select it explicitly; changes update their existing runtime Actors.
         properties:
           apiVersion:
             description: |-
@@ -59,6 +59,67 @@ spec:
                         Authentication replaces a placeholder header at the gateway. Requests
                         must send the header; its credential value is never supplied to the runtime.
                       properties:
+                        actorJwt:
+                          description: ActorJWT authenticates as the executing Actor.
+                            The gateway mints and injects the token.
+                          properties:
+                            audiences:
+                              description: |-
+                                Audiences names the services permitted to accept this token. The runtime
+                                control-plane audience is reserved and cannot be exported downstream.
+                              items:
+                                maxLength: 512
+                                minLength: 1
+                                type: string
+                              maxItems: 16
+                              minItems: 1
+                              type: array
+                              x-kubernetes-list-type: set
+                              x-kubernetes-validations:
+                              - message: the runtime control-plane audience is reserved
+                                rule: '!self.exists(a, a == ''kagent-runtime'')'
+                            expirationSeconds:
+                              default: 900
+                              description: |-
+                                ExpirationSeconds requests a token lifetime. Substrate refreshes tokens at
+                                the gateway independently of the invocation caller's token lifetime.
+                              format: int64
+                              maximum: 3600
+                              minimum: 300
+                              type: integer
+                          required:
+                          - audiences
+                          type: object
+                        credentialProvider:
+                          description: |-
+                            CredentialProvider selects a credential served by an external credential
+                            provider registered with the egress gateway. Kagent does not check that the
+                            provider or the credential exists.
+                          properties:
+                            name:
+                              description: |-
+                                Name is the provider's name as registered with the egress gateway, a
+                                lowercase DNS name. k8s.io and kagent.dev names are reserved.
+                              maxLength: 253
+                              pattern: ^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?(\.[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?)*$
+                              type: string
+                              x-kubernetes-validations:
+                              - message: this credential provider name is reserved
+                                rule: self != 'k8s.io' && self != 'kagent.dev' &&
+                                  !self.endsWith('.kagent.dev')
+                            path:
+                              description: |-
+                                Path identifies the credential within the provider, as one or more
+                                segments separated by "/". The provider defines its meaning. The
+                                namespace of the resource naming the provider always precedes it and
+                                cannot be overridden.
+                              maxLength: 512
+                              pattern: ^[A-Za-z0-9][A-Za-z0-9._-]*(/[A-Za-z0-9][A-Za-z0-9._-]*)*$
+                              type: string
+                          required:
+                          - name
+                          - path
+                          type: object
                         header:
                           description: |-
                             Header is the request header carrying the credential, for example
@@ -72,9 +133,25 @@ spec:
                               ''content-length'', ''transfer-encoding'', ''te'', ''trailer'',
                               ''upgrade'', ''keep-alive'', ''proxy-authorization'',
                               ''proxy-authenticate'', ''cookie''])'
+                        pathPrefix:
+                          description: |-
+                            PathPrefix limits the credential to requests whose path is under this
+                            literal prefix. Other requests to the origin get the same header's
+                            credential without a path prefix, if one is granted, and none otherwise.
+                            The longest matching prefix wins. Matching is case-sensitive, ignores the
+                            query and stops at a segment boundary, and a trailing slash is
+                            significant: "/api/" matches "/api/v4" but not "/api". The prefix uses
+                            URI unreserved characters and slashes, without dot or empty segments.
+                            Omitted means every request to the origin.
+                          maxLength: 1024
+                          pattern: ^/([A-Za-z0-9._~-]+/)*[A-Za-z0-9._~-]*$
+                          type: string
+                          x-kubernetes-validations:
+                          - message: pathPrefix cannot contain . or .. segments
+                            rule: '!self.matches(''(^|/)[.][.]?(/|$)'')'
                         prefix:
                           description: |-
-                            Prefix is prepended verbatim to the Secret value, for example "Bearer ".
+                            Prefix is prepended verbatim to the credential value, for example "Bearer ".
                             Include any separating space. Omitted or empty means no prefix.
                           maxLength: 256
                           pattern: ^[^\x00-\x08\x0a-\x1f\x7f]*$
@@ -112,8 +189,12 @@ spec:
                             rule: '!has(self.optional) || !self.optional'
                       required:
                       - header
-                      - secretKeyRef
                       type: object
+                      x-kubernetes-validations:
+                      - message: exactly one of the fields in [secretKeyRef actorJwt
+                          credentialProvider] must be set
+                        rule: (has(self.secretKeyRef)?1:0)+(has(self.actorJwt)?1:0)+(has(self.credentialProvider)?1:0)
+                          == 1
                     origin:
                       description: |-
                         Origin is a scheme, DNS hostname, and port, optional for HTTP(S). A
@@ -129,9 +210,9 @@ spec:
                   - origin
                   type: object
                   x-kubernetes-validations:
-                  - message: authentication requires an exact HTTPS origin
-                    rule: '!has(self.authentication) || (self.origin.startsWith(''https://'')
-                      && !self.origin.contains(''*''))'
+                  - message: authentication requires an exact HTTP(S) origin
+                    rule: '!has(self.authentication) || !(self.origin.contains(''*'')
+                      || self.origin.startsWith(''tls://''))'
                   - message: a tls:// origin requires a port
                     rule: '!self.origin.startsWith(''tls://'') || self.origin.matches('':[0-9]+$'')'
                 maxItems: 64
