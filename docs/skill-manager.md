@@ -14,7 +14,11 @@ map to `403` (repository not readable), `400` (invalid item, unknown
 repository, ref, path or tag), `401` (bearer refused) and `502`
 (skill-manager, GitHub or a registry failing).
 
-Without it, discovery and pinning run in process (deprecated).
+Without it, discovery and pinning run in process (deprecated). In process,
+an OCI tag is resolved against the registry the reference names, on public
+addresses only and never by IP address. That client dials directly and
+ignores `HTTP_PROXY` and `HTTPS_PROXY`: an installation that reaches
+registries only through a proxy needs skill-manager.
 
 ## Connecting GitHub to skill-manager
 

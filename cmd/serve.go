@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io/fs"
 	"log/slog"
+	"net/http"
 	"os"
 	"os/signal"
 	"slices"
@@ -24,6 +25,8 @@ import (
 	"github.com/giantswarm/mcp-toolkit/telemetry/tracing"
 	urlelicitationmcpgo "github.com/giantswarm/mcp-toolkit/urlelicitation/mcpgo"
 	"github.com/spf13/cobra"
+	"go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp"
+	"go.opentelemetry.io/otel/propagation"
 
 	"github.com/giantswarm/agent-manager/internal/agents"
 	"github.com/giantswarm/agent-manager/internal/api"
@@ -214,7 +217,7 @@ environment variable named next to it; flags win over the environment.`,
 	f.StringVar(&o.sharedSkillsRepos, "skills-shared-repositories", envOr("AGENT_MANAGER_SKILLS_SHARED_REPOSITORIES", ""), "Comma-separated https://github.com/<owner>/<repository> URLs of the installation's skill sources the shared skills credential reads, all of the skills GitHub App installation's account (AGENT_MANAGER_SKILLS_SHARED_REPOSITORIES)")
 	f.Int64Var(&o.sharedSkillsRevision, "skills-shared-revision", 0, "Helm release revision of the shared skills configuration; required while shared credentials are enabled, to refuse an older issuer after a rollout")
 	f.StringVar(&o.defaultModelAgent, "default-model-agent", envOr("AGENT_MANAGER_DEFAULT_MODEL_AGENT", ""), "Agent in --kagent-namespace whose empty modelConfig is filled with the namespace's default model, never changed once set; checked at start and every 30s as the ServiceAccount (get and patch on that Agent, list on ModelConfigs); empty: off (AGENT_MANAGER_DEFAULT_MODEL_AGENT)")
-	f.StringVar(&o.skillManagerURL, "skill-manager-url", envOr("AGENT_MANAGER_SKILL_MANAGER_URL", ""), "Base URL of skill-manager (http://skill-manager.agent-platform.svc:8080): skills and plugins are pinned through its POST /v1/resolve and list_skills proxies its GET /v1/skills, as the caller; --skills-repositories is then unused. Empty: skills are discovered and pinned in process, deprecated (AGENT_MANAGER_SKILL_MANAGER_URL)")
+	f.StringVar(&o.skillManagerURL, "skill-manager-url", envOr("AGENT_MANAGER_SKILL_MANAGER_URL", ""), "Base URL of skill-manager (http://skill-manager.agent-platform.svc:8080): skills and plugins are pinned through its POST /v1/resolve and list_skills proxies its GET /v1/skills, as the caller; --skills-repositories is then unused. Empty: skills are discovered and pinned in process, deprecated; an OCI tag is then resolved by dialling the registry directly, never through HTTP(S)_PROXY (AGENT_MANAGER_SKILL_MANAGER_URL)")
 	f.DurationVar(&o.skillsCacheTTL, "skills-cache-ttl", envDuration("AGENT_MANAGER_SKILLS_CACHE_TTL", 5*time.Minute), "How long a repository's discovered skills are reused (AGENT_MANAGER_SKILLS_CACHE_TTL)")
 	f.StringVar(&o.kagentTarget, "kagent-target", envOr("AGENT_MANAGER_KAGENT_TARGET", ""), "The kagent controller's gRPC target through agentgateway, which list_sessions, get_session, get_session_turn, start_session and delete_session call as the caller: grpc://host:port (h2c, the in-cluster agentgateway Service) or grpcs://host[:port] (TLS). Empty: the session tools answer unsupported. Needs --enable-oauth for a caller token (AGENT_MANAGER_KAGENT_TARGET)")
 	f.BoolVar(&o.multiTenant, "multi-tenant", envBool("AGENT_MANAGER_MULTI_TENANT", false), "Manage the organization namespaces beside the configured ones: those labelled "+apov1alpha1.OrganizationLabel+", which agent-platform-operator keeps (never --kagent-namespace), found by label with the ServiceAccount's read of namespaces; and serve the organization tools, which act as the caller. Needs --downstream-oauth (AGENT_MANAGER_MULTI_TENANT)")
@@ -745,7 +748,12 @@ func toolchainSource(raw, registryConfig string) (*agents.ToolchainSource, error
 	if err != nil {
 		return nil, err
 	}
-	return &agents.ToolchainSource{Repository: ref.Reference, Registry: oci.NewRegistry(nil).WithCredentials(creds)}, nil
+	registryHTTP := &http.Client{
+		Timeout: 60 * time.Second,
+		Transport: otelhttp.NewTransport(http.DefaultTransport,
+			otelhttp.WithPropagators(propagation.NewCompositeTextMapPropagator())),
+	}
+	return &agents.ToolchainSource{Repository: ref.Reference, Registry: oci.NewRegistry(registryHTTP).WithCredentials(creds)}, nil
 }
 
 // toolchainRegistryCredentials reads --toolchain-registry-config; none when

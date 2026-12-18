@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"encoding/pem"
 	"fmt"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -231,6 +232,40 @@ func TestResolverPinsOCITags(t *testing.T) {
 	assert.Equal(t, "ghcr.io/giantswarm/skills/kubectl@"+digest, pinned, "a digest needs no registry call")
 	_, err = r.OCIDigest(ctx, "kubectl:1.4.0")
 	assert.ErrorIs(t, err, ErrUnresolvable, "the registry host is required")
+}
+
+// The default resolver asks a registry a user names as a public one: never
+// by IP address.
+func TestResolverRefusesAnOCIRegistryByIPAddress(t *testing.T) {
+	_, err := NewResolver("", nil, nil, nil).OCIDigest(t.Context(), "127.0.0.1:5000/skills/kubectl:1.4.0")
+	require.ErrorIs(t, err, ErrUnresolvable)
+	assert.ErrorContains(t, err, "is an IP address")
+}
+
+// The default resolver dials public addresses only, also when the caller
+// passes its own HTTP client for GitHub: a registry name that resolves to
+// loopback is refused before any connection.
+func TestResolverDialsOCIRegistriesOnPublicAddressesWhateverTheClient(t *testing.T) {
+	var mu sync.Mutex
+	conns := 0
+	srv := httptest.NewUnstartedServer(http.NotFoundHandler())
+	srv.Config.ConnState = func(_ net.Conn, s http.ConnState) {
+		if s == http.StateNew {
+			mu.Lock()
+			conns++
+			mu.Unlock()
+		}
+	}
+	srv.Start()
+	t.Cleanup(srv.Close)
+	host := strings.Replace(srv.Listener.Addr().String(), "127.0.0.1", "localhost", 1)
+
+	_, err := NewResolver("", nil, &http.Client{}, nil).OCIDigest(t.Context(), host+"/skills/kubectl:1.4.0")
+	require.ErrorIs(t, err, ErrUnresolvable)
+	assert.ErrorContains(t, err, "resolves to not a public address")
+	mu.Lock()
+	defer mu.Unlock()
+	assert.Zero(t, conns, "the loopback registry gets no connection")
 }
 
 // resolveInsecure is OCIDigest against a plain-HTTP registry (tests only).

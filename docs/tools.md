@@ -1570,6 +1570,38 @@ destinations replaces the whole list. A credentialHeader makes the egress gatewa
       "description": "Check every write with the API server as you and write nothing (default false)",
       "type": "boolean"
     },
+    "expectedDestinations": {
+      "description": "The policy's original destinations list, as returned by list_egress_policies. Rejects the update if the list differs or the policy no longer exists.",
+      "items": {
+        "properties": {
+          "credentialHeader": {
+            "description": "Header the gateway adds; omit for no credential",
+            "type": "string"
+          },
+          "credentialKey": {
+            "description": "Key of that Secret; default token",
+            "type": "string"
+          },
+          "credentialPrefix": {
+            "description": "Text before the value, e.g. \"Bearer \"",
+            "type": "string"
+          },
+          "credentialSecret": {
+            "description": "Secret in the target namespace, by name; organizations need tenant-credential-...; never a value",
+            "type": "string"
+          },
+          "origin": {
+            "description": "https://host[:port]; a host may start with *.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "origin"
+        ],
+        "type": "object"
+      },
+      "type": "array"
+    },
     "mode": {
       "description": "apply (default): write live as you; refused with gitops_owned for what git applies. commit: dry-run as you, then open a pull request as you",
       "enum": [
@@ -1780,9 +1812,9 @@ Refused with conflict while the agent has no ready revision (get_agent_status). 
 ## `toolchain_users`
 
 ```text
-Name who uses a toolchain: the agents whose defaultToolchains name it and the sessions that mount it.
+Get toolchain usage: the agents whose defaultToolchains name it and the sessions that mount it.
 
-Read as you in every managed namespace, every person's sessions where the controller lets you; what you cannot read is under unreadable. With version only the agents naming that version and the sessions holding its digest. The toolchain-manager's deprecate_toolchain asks it first.
+Read as you in every managed namespace, every person's sessions where the controller lets you; what you cannot read is under unreadable. With version only the agents naming that version and the sessions holding its digest. Use this to inspect usage before deprecating a toolchain.
 ```
 
 ```json
