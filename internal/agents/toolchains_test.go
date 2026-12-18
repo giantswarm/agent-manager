@@ -466,7 +466,7 @@ func TestCreateAndUpdateKeepTheDefaultToolchainsAsAnAnnotation(t *testing.T) {
 func TestTheAgentObjectReportsItsDefaultToolchains(t *testing.T) {
 	obj := agentObject("kagent", "bare", "", "", true, true)
 	obj.SetAnnotations(map[string]string{DefaultToolchainsAnnotation: "go,node@1.0.0"})
-	assert.Equal(t, []string{"go", "node@1.0.0"}, agentFromObject(obj, nil, nil).DefaultToolchains)
+	assert.Equal(t, []string{"go", "node@1.0.0"}, agentFromObject(obj, nil, nil, nil).DefaultToolchains)
 }
 
 func TestDefaultToolchainsOnAWorkloadClusterAreRefused(t *testing.T) {

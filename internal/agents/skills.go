@@ -400,10 +400,10 @@ func skillsFromValues(values map[string]any) Skills {
 	return out
 }
 
-// skillsFromObject reads the Agent object's spec.template.skills[] ({name,
-// source: {git: {url, commit}, path} | {oci}}).
+// skillsFromObject reads the skills[] of the Agent object's template
+// (agentTemplate) ({name, source: {git: {url, commit}, path} | {oci}}).
 func skillsFromObject(obj *unstructured.Unstructured) Skills {
-	raw, _, _ := unstructured.NestedSlice(obj.Object, "spec", "template", skillsValuesKey)
+	raw, _ := agentTemplate(obj)[skillsValuesKey].([]any)
 	var out Skills
 	for _, item := range raw {
 		m, ok := item.(map[string]any)

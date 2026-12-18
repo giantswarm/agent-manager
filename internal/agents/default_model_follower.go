@@ -74,7 +74,7 @@ func (f *DefaultModelFollower) Follow(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	if current, _, _ := unstructured.NestedString(obj.Object, "spec", "template", "modelConfig", "name"); current != "" {
+	if current, _, _ := unstructured.NestedString(agentTemplate(obj), "modelConfig", "name"); current != "" {
 		return nil
 	}
 	list, err := f.dyn.Resource(f.models).Namespace(f.namespace).List(ctx, metav1.ListOptions{})

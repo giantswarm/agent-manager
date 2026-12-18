@@ -16,8 +16,8 @@ func TestEgressReadBack(t *testing.T) {
 	require.Equal(t, []string{"https://github.com:443"}, egressFromValues(values))
 	require.Nil(t, egressFromValues(map[string]any{"agent": map[string]any{}}))
 	obj := &unstructured.Unstructured{Object: map[string]any{"spec": map[string]any{"egress": []any{"https://*.githubusercontent.com"}}}}
-	require.Equal(t, []string{"https://*.githubusercontent.com"}, egressFromObject(obj))
-	require.Nil(t, egressFromObject(&unstructured.Unstructured{Object: map[string]any{"spec": map[string]any{}}}))
+	require.Equal(t, []string{"https://*.githubusercontent.com"}, egressFromObject(obj, nil))
+	require.Nil(t, egressFromObject(&unstructured.Unstructured{Object: map[string]any{"spec": map[string]any{}}}, nil))
 }
 
 // A tls:// destination passes create, validate and update into agent.egress
@@ -224,4 +224,38 @@ func TestEgressPolicyRefsRefusedOnCodingHarness(t *testing.T) {
 	_, err = f.svc.Update(ctx, Update{Name: "verifier", Harness: &claude})
 	require.ErrorIs(t, err, ErrInvalid)
 	require.ErrorContains(t, err, "egressPolicyRefs github: an agent on coding Harness claude")
+}
+
+// On kagent 2 the template sits under spec.template.inline and the agent's own
+// origins are the EgressPolicy <agent>-egress, which the view reports as its
+// egress, not as a picked policy.
+func TestAgentFromAKagent2Object(t *testing.T) {
+	obj := agentObject("kagent", "sre", "sre", "kagent", true, true)
+	template, _, _ := unstructured.NestedMap(obj.Object, "spec", "template")
+	require.NoError(t, unstructured.SetNestedMap(obj.Object, map[string]any{"inline": template}, "spec", "template"))
+	require.NoError(t, unstructured.SetNestedSlice(obj.Object, []any{
+		map[string]any{"name": "github"},
+		map[string]any{"name": "sre-egress"},
+	}, "spec", "egressPolicyRefs"))
+	own := &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": kagentAPI, "kind": "EgressPolicy",
+		"metadata": map[string]any{"name": "sre-egress", "namespace": "kagent"},
+		"spec": map[string]any{"destinations": []any{
+			map[string]any{"origin": "https://github.com:443"},
+			map[string]any{"origin": "tls://db.example.com:5432"},
+		}},
+	}}
+
+	a := agentFromObject(obj, nil, own, nil)
+	require.Equal(t, "desc sre", a.Description)
+	require.Equal(t, "default-model-config", a.ModelConfig)
+	require.Equal(t, "You are sre", a.SystemMessage)
+	require.Len(t, a.Skills, 1)
+	require.Equal(t, []ToolBinding{{Server: "sre"}}, a.Tools)
+	require.Equal(t, []string{"https://github.com:443", "tls://db.example.com:5432"}, a.Egress)
+	require.Equal(t, []string{"github"}, a.EgressPolicyRefs)
+
+	require.Nil(t, agentFromObject(obj, nil, nil, nil).Egress, "no readable policy: no origins, never another agent's")
+	require.Equal(t, "sre-egress", ownEgressPolicyName(obj))
+	require.Empty(t, ownEgressPolicyName(agentObject("kagent", "sre", "sre", "kagent", true, true)), "kagent 1 carries spec.egress")
 }

@@ -41,8 +41,9 @@ import (
 // `agent.egress` takes HTTP(S) origins and tls://<host>:<port>;
 // `agent.egressPolicyRefs` names EgressPolicies of the agent's namespace;
 // `agent.platformPrompt.egressNote` appends the egress note to the prompt;
-// `agent.tags` takes tags checked against $defs/tag.schema.json.
-const EmbeddedSchemaVersion = "2.6.1"
+// `agent.tags` takes tags checked against $defs/tag.schema.json; `kagent.version`
+// names the kagent release line, whose major decides the Agent's shape.
+const EmbeddedSchemaVersion = "2.8.0"
 
 //go:embed embedded/agent.tgz
 var embeddedArchive []byte
