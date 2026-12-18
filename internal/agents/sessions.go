@@ -54,8 +54,8 @@ type SessionClient interface {
 }
 
 // SessionBinder is muster's session bindings, called as the caller: a
-// workspace Session's sandbox actor bound to the person who started it is
-// what muster releases that person's provider tokens to (muster.Client).
+// Session's sandbox actor bound to the person who started it is what muster
+// releases that person's provider tokens to (muster.Client).
 type SessionBinder interface {
 	Bind(ctx context.Context, token string, b muster.Binding) (muster.BindResult, error)
 	Unbind(ctx context.Context, token, actor string) error

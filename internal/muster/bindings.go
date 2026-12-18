@@ -1,7 +1,7 @@
 // Package muster calls muster's session bindings as the caller: the binding
-// of a workspace Session's sandbox actor to the person who started it, which
-// muster checks before it answers the egress gateway a person's provider
-// token for that actor. Every call carries the caller's IdP token as
+// of a Session's sandbox actor to the person who started it, which muster
+// checks before it answers the egress gateway a person's provider token for
+// that actor. Every call carries the caller's IdP token as
 // `Authorization: Bearer` and nothing else that identifies anyone; muster
 // files the binding under that token's subject and refuses a binding of
 // another person's actor. agent-manager holds no token: the binding names
