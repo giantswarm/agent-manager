@@ -104,7 +104,7 @@ func TestBuildValuesIsTheChartContract(t *testing.T) {
 	minimal := BuildValues(Spec{Name: "sre", ModelConfig: "default-model-config", Description: "  "}, cfg)
 	assert.Equal(t, map[string]any{
 		"agent":       map[string]any{"name": "sre", "harness": "kagent"},
-		"kagent":      map[string]any{"version": KagentVersion},
+		"kagent":      map[string]any{"version": kagentVersion},
 		"modelConfig": map[string]any{"name": "default-model-config"},
 	}, minimal, "the platform Harness and the kagent line are always composed, the caller's fields only when set")
 
@@ -131,7 +131,7 @@ func TestBuildValuesIsTheChartContract(t *testing.T) {
 			"iconUrl": "https://avatars.example/v1/sre.png", "harness": "claude",
 			"egress": []any{"https://github.com:443", "https://*.githubusercontent.com"},
 		},
-		"kagent":      map[string]any{"version": KagentVersion},
+		"kagent":      map[string]any{"version": kagentVersion},
 		"modelConfig": map[string]any{"name": "mc"},
 		"skills": []any{
 			map[string]any{"name": "runbooks", "path": "nested/runbooks", "git": map[string]any{"url": skillsRepo, "commit": mainHead}},

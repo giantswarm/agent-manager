@@ -83,9 +83,9 @@ type Config struct {
 	// Sessions is the kagent controller the session operations call through
 	// agentgateway as the caller. Nil: they are refused as unsupported.
 	Sessions SessionClient
-	// Bindings is muster's session bindings, which bind a workspace
-	// Session's sandbox to the person who started it. Nil: a Session is
-	// started in no workspace.
+	// Bindings is muster's session bindings, which bind a Session's sandbox
+	// actor to the person who started it. Nil: no Session is bound in muster
+	// and start_session refuses a workspace grant.
 	Bindings SessionBinder
 	// Workspaces is the workspace-manager behind muster, which start_session
 	// asks as the caller for a grant of an agent's default workspace. Nil:
@@ -2281,13 +2281,13 @@ func (s *Service) mergedValues(ctx context.Context, st *site, upd Update, hr *un
 	if current == nil {
 		current = map[string]any{}
 	}
-	// kagent.version is set on both sides: a release written by an earlier
+	// kagent.version is set on the live side: a release written by an earlier
 	// agent-manager gains it with its next change, and it is never a change of
-	// its own (an unchanged save writes nothing).
+	// its own (an unchanged save writes nothing). Before stays the release's
+	// values as they are.
 	before := runtime.DeepCopyJSON(current)
-	SetKagentVersion(before)
 	after := runtime.DeepCopyJSON(current)
-	SetKagentVersion(after)
+	setKagentVersion(after)
 	agentBlock, _ := after["agent"].(map[string]any)
 	if agentBlock == nil {
 		agentBlock = map[string]any{}
@@ -2614,7 +2614,9 @@ func (s *Service) update(ctx context.Context, st *site, upd Update) (*UpdateResu
 		// with it were validated.
 		keepOmittedAgentName(before, after)
 	}
-	changed := changedPaths("", before, after)
+	changed := slices.DeleteFunc(changedPaths("", before, after), func(path string) bool {
+		return path == kagentValuesKey+".version"
+	})
 	if changed == nil {
 		changed = []string{}
 	}
@@ -3246,6 +3248,16 @@ func chartRefOf(hr *unstructured.Unstructured) *ChartRef {
 	out.Name, _ = ref["name"].(string)
 	out.Namespace, _ = ref["namespace"].(string)
 	return out
+}
+
+// agentTemplate is an Agent object's template: spec.template.inline on
+// kagent 2, spec.template on kagent 1.
+func agentTemplate(obj *unstructured.Unstructured) map[string]any {
+	if inline, ok, _ := unstructured.NestedMap(obj.Object, "spec", "template", "inline"); ok {
+		return inline
+	}
+	template, _, _ := unstructured.NestedMap(obj.Object, "spec", "template")
+	return template
 }
 
 // agentFromObject reads the Agent object (its inline template, its Harness

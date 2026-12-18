@@ -18,16 +18,6 @@ func egressFromValues(values map[string]any) []string {
 	return stringsOf(raw)
 }
 
-// agentTemplate is an Agent object's template: spec.template.inline on
-// kagent 2, spec.template on kagent 1.
-func agentTemplate(obj *unstructured.Unstructured) map[string]any {
-	if inline, ok, _ := unstructured.NestedMap(obj.Object, "spec", "template", "inline"); ok {
-		return inline
-	}
-	template, _, _ := unstructured.NestedMap(obj.Object, "spec", "template")
-	return template
-}
-
 // ownEgressPolicyName is the EgressPolicy that carries an Agent's own origins
 // on kagent 2: <agent>-egress, the name the agent chart renders and kagent's
 // 1.x to 2.0 conversion gives it. Empty on kagent 1, where the origins are

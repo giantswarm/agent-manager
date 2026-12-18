@@ -298,27 +298,27 @@ func BuildValues(spec Spec, cfg ComposeConfig) map[string]any {
 	}
 	setDefaultWorkspace(values, spec.DefaultWorkspace)
 	setDefaultToolchains(values, spec.DefaultToolchains)
-	SetKagentVersion(values)
+	setKagentVersion(values)
 	return values
 }
 
-// KagentVersion is the kagent release line every agent runs on: agent-manager
+// kagentVersion is the kagent release line every agent runs on: agent-manager
 // calls kagent.api.v1, which only kagent 2 serves.
-const KagentVersion = "2"
+const kagentVersion = "2"
 
-// KagentValuesKey is the agent chart's block that names the kagent the agent
+// kagentValuesKey is the agent chart's block that names the kagent the agent
 // runs on; its version decides the shape of the rendered Agent.
-const KagentValuesKey = "kagent"
+const kagentValuesKey = "kagent"
 
-// SetKagentVersion sets the agent chart's kagent.version to KagentVersion,
+// setKagentVersion sets the agent chart's kagent.version to kagentVersion,
 // keeping any other key of the block.
-func SetKagentVersion(values map[string]any) {
-	block, _ := values[KagentValuesKey].(map[string]any)
+func setKagentVersion(values map[string]any) {
+	block, _ := values[kagentValuesKey].(map[string]any)
 	if block == nil {
 		block = map[string]any{}
 	}
-	block["version"] = KagentVersion
-	values[KagentValuesKey] = block
+	block["version"] = kagentVersion
+	values[kagentValuesKey] = block
 }
 
 // BuildHelmRelease composes the HelmRelease of an agent.

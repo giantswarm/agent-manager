@@ -629,7 +629,7 @@ func TestCreateValidatesPinsThenAppliesBothObjects(t *testing.T) {
 	values, _, _ := unstructured.NestedMap(hr.Object, "spec", "values")
 	assert.Equal(t, map[string]any{
 		"agent":       map[string]any{"name": "sre", "displayName": "SRE", "description": "helps", "systemMessage": "Be brief.", "iconUrl": "https://avatars.example/v1/sre.png", "harness": "kagent"},
-		"kagent":      map[string]any{"version": KagentVersion},
+		"kagent":      map[string]any{"version": kagentVersion},
 		"modelConfig": map[string]any{"name": "qwen3-8-27b"},
 		"skills": []any{
 			map[string]any{"name": "runbooks", "path": "runbooks", "git": map[string]any{"url": skillsRepo, "commit": mainHead}},
@@ -1720,12 +1720,14 @@ func TestAnUpdateWritesTheKagentVersionOfAnOlderRelease(t *testing.T) {
 	ctx := t.Context()
 	hr, err := f.dyn.Resource(hrGVR).Namespace("kagent").Get(ctx, "verifier", metav1.GetOptions{})
 	require.NoError(t, err)
-	require.NotContains(t, mustValues(hr), KagentValuesKey, "the fixture predates kagent.version")
+	require.NotContains(t, mustValues(hr), kagentValuesKey, "the fixture predates kagent.version")
 
 	res, err := f.svc.Update(ctx, Update{Name: "verifier", Description: new("now with a description")})
 	require.NoError(t, err)
+	assert.NotContains(t, res.Before, kagentValuesKey, "before is the release's values")
 	assert.Equal(t, []string{"agent.description"}, res.Changed)
+	assert.Equal(t, map[string]any{"version": kagentVersion}, res.After[kagentValuesKey])
 	hr, err = f.dyn.Resource(hrGVR).Namespace("kagent").Get(ctx, "verifier", metav1.GetOptions{})
 	require.NoError(t, err)
-	assert.Equal(t, map[string]any{"version": KagentVersion}, mustValues(hr)[KagentValuesKey])
+	assert.Equal(t, map[string]any{"version": kagentVersion}, mustValues(hr)[kagentValuesKey])
 }
