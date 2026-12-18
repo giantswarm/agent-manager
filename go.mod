@@ -9,7 +9,7 @@ require (
 	github.com/a2aproject/a2a-go/v2 v2.9.0
 	// The release candidate with the Organization kind (giantswarm/agent-platform-operator#69).
 	github.com/giantswarm/agent-platform-operator v0.9.6
-	github.com/giantswarm/gitops-commit v0.20.0
+	github.com/giantswarm/gitops-commit v0.23.1
 	github.com/giantswarm/mcp-oauth v1.40.2
 	github.com/giantswarm/mcp-toolkit v0.22.0
 	github.com/giantswarm/mcp-toolkit/k8s v0.5.0
