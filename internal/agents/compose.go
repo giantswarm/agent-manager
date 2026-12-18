@@ -45,10 +45,11 @@ type ComposeConfig struct {
 	// MusterURL is the platform's muster MCP URL, composed as the chart value
 	// muster.url; empty composes nothing and the chart default applies.
 	MusterURL string
-	// MusterActorJWTAudience is muster's audience for the Actor's JWT, composed
-	// as the chart value muster.actorJwt.audiences: the egress gateway adds the
-	// Actor's JWT to the agent's calls to muster. Empty composes nothing.
-	MusterActorJWTAudience string
+	// MusterResourceIdentifier is muster's OAuth resource identifier (RFC 8707),
+	// composed as the chart value muster.actorJwt.audiences: agents ask kagent
+	// for their Actor JWT with it as the audience, and the egress gateway adds
+	// that JWT to the agent's calls to muster. Empty composes nothing.
+	MusterResourceIdentifier string
 	// TargetMusterURL is the muster MCP URL composed into an agent on a
 	// workload cluster: one those clusters reach (the installation's public
 	// endpoint). Empty: agents are refused a target cluster.
@@ -396,8 +397,8 @@ func musterValues(cfg ComposeConfig) map[string]any {
 	if cfg.MusterURL != "" {
 		muster["url"] = cfg.MusterURL
 	}
-	if cfg.MusterActorJWTAudience != "" {
-		muster["actorJwt"] = map[string]any{"audiences": []any{cfg.MusterActorJWTAudience}}
+	if cfg.MusterResourceIdentifier != "" {
+		muster["actorJwt"] = map[string]any{"audiences": []any{cfg.MusterResourceIdentifier}}
 	}
 	return muster
 }

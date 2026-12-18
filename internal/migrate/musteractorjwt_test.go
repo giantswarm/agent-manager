@@ -12,7 +12,7 @@ import (
 	"github.com/giantswarm/agent-manager/internal/chart"
 )
 
-func TestSetMusterActorJWT(t *testing.T) {
+func TestSetMusterActorJWTAudience(t *testing.T) {
 	const audience = "https://muster.example"
 	scenarios := []struct {
 		name   string
@@ -48,7 +48,7 @@ func TestSetMusterActorJWT(t *testing.T) {
 		t.Run(s.name, func(t *testing.T) {
 			ch := &ValueChanges{}
 
-			setMusterActorJWT(s.values, audience, ch)
+			setMusterActorJWTAudience(s.values, audience, ch)
 
 			require.Equal(t, s.want, s.values)
 			require.Equal(t, s.set, ch.Set)
@@ -59,7 +59,7 @@ func TestSetMusterActorJWT(t *testing.T) {
 		values := map[string]any{"muster": map[string]any{"url": "http://muster/mcp"}}
 		ch := &ValueChanges{}
 
-		setMusterActorJWT(values, "", ch)
+		setMusterActorJWTAudience(values, "", ch)
 
 		require.Equal(t, map[string]any{"muster": map[string]any{"url": "http://muster/mcp"}}, values)
 		require.Empty(t, ch.Set)
@@ -88,7 +88,7 @@ func TestMusterActorJWTIsWrittenIntoAnExisting2xRelease(t *testing.T) {
 	values := map[string]any{"agent": map[string]any{"name": "a"}, "modelConfig": map[string]any{"name": "default-model-config"}, "muster": map[string]any{"url": "http://muster/mcp"}}
 	c := newCluster(ociRepository(kagentNS, v2Target), helmRelease(kagentNS, "a", values, "2.6.1"), agentObj(kagentNS, "a", "a", kagentNS, true))
 
-	res, err := c.runnerV2(t, Options{Namespaces: []string{kagentNS}, MusterActorJWTAudience: audience}, chart.EmbeddedSchemaVersion).Run(ctx)
+	res, err := c.runnerV2(t, Options{Namespaces: []string{kagentNS}, MusterResourceIdentifier: audience}, chart.EmbeddedSchemaVersion).Run(ctx)
 
 	require.NoError(t, err)
 	rels := byRelease(res.Reports[0])
@@ -105,7 +105,7 @@ func TestMusterActorJWTOnAChartWithoutTheKeyLeavesTheRelease(t *testing.T) {
 	c := newCluster(ociRepository(kagentNS, v2Target), helmRelease(kagentNS, "a", values, "2.6.1"), agentObj(kagentNS, "a", "a", kagentNS, true))
 	old := fakeChart{latest: "2.6.1", schema: &chart.Schema{Document: chart26Schema(), Version: "2.6.1", Source: chart.SourceRegistry}}
 
-	res, err := c.runnerV2On(t, Options{Namespaces: []string{kagentNS}, MusterActorJWTAudience: "https://muster.example"}, old).Run(ctx)
+	res, err := c.runnerV2On(t, Options{Namespaces: []string{kagentNS}, MusterResourceIdentifier: "https://muster.example"}, old).Run(ctx)
 
 	require.NoError(t, err)
 	rels := byRelease(res.Reports[0])

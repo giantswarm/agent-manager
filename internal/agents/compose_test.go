@@ -462,9 +462,9 @@ func TestBuildValuesMusterActorJWT(t *testing.T) {
 
 	t.Run("Given a muster audience, when an agent is composed, assert that its muster block carries the audience beside the URL", func(t *testing.T) {
 		values := BuildValues(spec, ComposeConfig{
-			MusterURL:              "http://muster.agent-platform.svc.cluster.local:8090/mcp",
-			MusterActorJWTAudience: "https://muster.example",
-			HarnessName:            "kagent",
+			MusterURL:                "http://muster.agent-platform.svc.cluster.local:8090/mcp",
+			MusterResourceIdentifier: "https://muster.example",
+			HarnessName:              "kagent",
 		})
 
 		require.Equal(t, map[string]any{

@@ -395,10 +395,6 @@
                     "type": "boolean",
                     "description": "muster trusts the actor JWT of a bound session (muster's `credentialProvider.actorBearer`): every session `start_session` binds carries the agent's toolset, and `get_agent`, `list_agents` and `get_info` report a toolset as bound to each session at its start. Rendered with `bindingsUrl`. The agent-platform chart sets it with workspaces on."
                 },
-                "actorJwtAudience": {
-                    "type": "string",
-                    "description": "muster's audience for the Actor's JWT (muster's `credentialProvider.actorBearer` audience), composed into every agent as the chart value `muster.actorJwt.audiences`: the egress gateway adds the Actor's JWT to the agent's calls to muster (kagent 2.0, needs the Generic chart with `muster.actorJwt`). Empty composes nothing. The `agent-platform` meta chart sets it while muster trusts the Actor's JWT."
-                },
                 "bindingsCA": {
                     "type": "object",
                     "description": "CA trusted beside the system's for an https `bindingsUrl`: a ConfigMap of the release namespace (`configMapName`, key `key`), passed as `--muster-bindings-ca-file`. The default is plain http to muster's Service.",
@@ -490,6 +486,10 @@
                 "mcpUrl": {
                     "type": "string",
                     "description": "muster's MCP endpoint, the muster Service of `bindingsUrl`: `start_session` calls there, as the caller, the workspace-manager's `authorize_workspace` for an agent's default workspace when the start names no workspace (rendered with `bindingsUrl` and `workspacesToolsPrefix`), and the toolchain-manager's `list_toolchains` (rendered with `toolchains.repository` and `toolchainsToolsPrefix`)."
+                },
+                "resourceIdentifier": {
+                    "type": "string",
+                    "description": "muster's OAuth resource identifier (RFC 8707), composed into every agent as the chart value `muster.actorJwt.audiences`: agents ask kagent for their Actor JWT with it as the audience, and the egress gateway adds that JWT to the agent's calls to muster (kagent 2.0, needs the Generic chart with `muster.actorJwt`). Empty composes nothing. The `agent-platform` meta chart sets it while muster trusts the Actor's JWT."
                 },
                 "targetUrl": {
                     "type": "string",

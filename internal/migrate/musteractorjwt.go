@@ -1,10 +1,10 @@
 package migrate
 
-// setMusterActorJWT writes muster's audience for the Actor's JWT as the
-// release's muster.actorJwt.audiences, as serve composes it into a new agent,
+// setMusterActorJWTAudience writes muster's OAuth resource identifier as the
+// release's muster.actorJwt.audiences, the audience of its Actor JWT, as serve composes it into a new agent,
 // so an agent composed before has its muster calls carry the Actor's JWT too.
 // An empty audience changes nothing; so does a release that has it already.
-func setMusterActorJWT(values map[string]any, audience string, ch *ValueChanges) {
+func setMusterActorJWTAudience(values map[string]any, audience string, ch *ValueChanges) {
 	if audience == "" {
 		return
 	}

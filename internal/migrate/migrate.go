@@ -138,10 +138,10 @@ type Options struct {
 	// still names a previous one: agent-manager's chart creates it, and its
 	// rollout may trail the run. Zero does not wait.
 	SkillsGitAuthWait time.Duration
-	// MusterActorJWTAudience is muster's audience for the Actor's JWT, as
-	// serve composes it: every release gets muster.actorJwt.audiences, also
+	// MusterResourceIdentifier is muster's OAuth resource identifier, as serve
+	// composes it: every release gets muster.actorJwt.audiences, also
 	// when its values are on the target major already.
-	MusterActorJWTAudience string
+	MusterResourceIdentifier string
 	// MovedConnectors are the connectors moved from muster's namespace to
 	// MovedConnectorsNamespace: the server selectors that name one are
 	// renamed in every release (moved.go). Empty renames nothing.
@@ -797,7 +797,7 @@ func (r *Runner) planRelease(ctx context.Context, st *nsState, rel *release, cha
 		return rep
 	}
 	renameWarning := r.renameSkillsGitAuth(ctx, rel, rewritten, changes)
-	setMusterActorJWT(rewritten, r.opts.MusterActorJWTAudience, changes)
+	setMusterActorJWTAudience(rewritten, r.opts.MusterResourceIdentifier, changes)
 	onTargetValues := changes.Empty() && reflect.DeepEqual(values, rewritten)
 	if err := renameMovedTools(rewritten, r.opts.MovedConnectors, keepsToolNames(r.opts.PlatformNamespaces), changes); err != nil {
 		rep.Action, rep.Reason = ActionFailed, err.Error()
