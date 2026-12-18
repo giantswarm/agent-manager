@@ -609,10 +609,8 @@ paths:
         running and its answer is read with `GET /api/v1/sessions/{id}`. An
         Agent without a ready revision is `409 conflict`. `requestId` makes a
         retry idempotent: the controller answers the session the first
-        attempt created. A session kagent gives providers (a
-        `workspaceGrant`'s, and muster itself where muster verifies the
-        sandbox's own JWT, with or without a workspace) has its sandbox actor
-        bound to the caller at muster's session bindings, as the caller,
+        attempt created. Every session with a Substrate actor has its sandbox
+        actor bound to the caller at muster's session bindings, as the caller,
         before the first message: muster releases the caller's provider
         tokens and tools to that sandbox alone. A bind muster refuses deletes
         the session again and is answered with muster's reason; a
