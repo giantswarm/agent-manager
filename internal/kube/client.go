@@ -14,11 +14,14 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net/http"
 	"os"
 	"sync"
 	"time"
 
 	"github.com/giantswarm/mcp-oauth/handler"
+	toolkitk8s "github.com/giantswarm/mcp-toolkit/k8s"
+	"go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp"
 	"k8s.io/client-go/discovery"
 	"k8s.io/client-go/dynamic"
 	"k8s.io/client-go/kubernetes"
@@ -88,10 +91,6 @@ func (c *Clients) Typed() kubernetes.Interface { return c.typed }
 // Discovery implements Client.
 func (c *Clients) Discovery() discovery.DiscoveryInterface { return c.discovery }
 
-// RESTConfig is the rest.Config the clients were built from; nil for
-// clients wrapped with FromInterfaces.
-func (c *Clients) RESTConfig() *rest.Config { return c.restCfg }
-
 // FromInterfaces wraps existing clients (tests use the fakes).
 func FromInterfaces(dyn dynamic.Interface, typed kubernetes.Interface, disc discovery.DiscoveryInterface) *Clients {
 	return &Clients{dynamic: dyn, typed: typed, discovery: disc}
@@ -131,41 +130,32 @@ const (
 	clientBurst = 100
 )
 
-func fromRESTConfig(restCfg *rest.Config) (*Clients, error) {
-	if restCfg.QPS == 0 && restCfg.Burst == 0 && restCfg.RateLimiter == nil {
-		restCfg = rest.CopyConfig(restCfg)
-		restCfg.QPS, restCfg.Burst = clientQPS, clientBurst
+func withDefaultRateLimit(config *rest.Config) *rest.Config {
+	if config.QPS != 0 || config.Burst != 0 || config.RateLimiter != nil {
+		return config
 	}
-	dyn, err := dynamic.NewForConfig(restCfg)
+	config = rest.CopyConfig(config)
+	config.QPS, config.Burst = clientQPS, clientBurst
+	return config
+}
+
+func fromRESTConfig(restCfg *rest.Config) (*Clients, error) {
+	restCfg = withDefaultRateLimit(restCfg)
+	clientConfig := rest.CopyConfig(restCfg)
+	clientConfig.Wrap(func(transport http.RoundTripper) http.RoundTripper { return otelhttp.NewTransport(transport) })
+	dyn, err := dynamic.NewForConfig(clientConfig)
 	if err != nil {
 		return nil, fmt.Errorf("dynamic client: %w", err)
 	}
-	disc, err := discovery.NewDiscoveryClientForConfig(restCfg)
+	disc, err := discovery.NewDiscoveryClientForConfig(clientConfig)
 	if err != nil {
 		return nil, fmt.Errorf("discovery client: %w", err)
 	}
-	cs, err := kubernetes.NewForConfig(restCfg)
+	cs, err := kubernetes.NewForConfig(clientConfig)
 	if err != nil {
 		return nil, fmt.Errorf("clientset: %w", err)
 	}
 	return &Clients{dynamic: dyn, typed: cs, discovery: disc, restCfg: restCfg}, nil
-}
-
-// ForToken returns clients that authenticate to the API server with token (an
-// OIDC id_token the apiserver trusts) instead of the ServiceAccount. Server
-// address, CA and TLS settings are kept; every credential of the base config
-// is dropped so nothing but the caller's token is presented.
-func (c *Clients) ForToken(token string) (*Clients, error) {
-	if token == "" {
-		return nil, ErrNoCallerToken
-	}
-	if c.restCfg == nil {
-		return nil, fmt.Errorf("caller clients need a REST config (built with New)")
-	}
-	cfg := rest.AnonymousClientConfig(c.restCfg)
-	cfg.BearerToken = token
-	cfg.UserAgent = c.restCfg.UserAgent
-	return fromRESTConfig(cfg)
 }
 
 // remoteRESTConfig reads a kubeconfig's current context into a REST config.
@@ -199,7 +189,11 @@ func FromKubeconfigForToken(kubeconfig []byte, token string) (*Clients, error) {
 	if err != nil {
 		return nil, err
 	}
-	return (&Clients{restCfg: cfg}).ForToken(token)
+	factory, err := toolkitk8s.NewUserClients(withDefaultRateLimit(cfg), nil)
+	if err != nil {
+		return nil, err
+	}
+	return callerClientsForToken(factory, token)
 }
 
 func restConfig(cfg Config) (*rest.Config, error) {
@@ -271,25 +265,14 @@ func (p *ServiceAccountProvider) Identity() string { return IdentityServiceAccou
 // operation stays bounded by the caller's own credential. Clients are cached
 // per token until the token's exp.
 type CallerProvider struct {
-	base *Clients
-	log  *slog.Logger
+	callerClients func() (*toolkitk8s.UserClients, error)
+	log           *slog.Logger
 
-	mu      sync.Mutex
-	byToken map[[32]byte]*callerEntry
+	mu                  sync.Mutex
+	loggedExpiredTokens map[[32]byte]struct{}
 }
 
-// callerEntry caches the clients built for one caller token.
-type callerEntry struct {
-	clients *Clients
-	expires time.Time
-	// expiredLogged: the expiry is logged once per token, not on every call
-	// a request makes after its token ran out.
-	expiredLogged bool
-}
-
-// maxCallerClients bounds the per-token cache; entries expire with their token
-// anyway, this only guards against a flood of distinct tokens.
-const maxCallerClients = 256
+const maxLoggedExpiredTokens = 256
 
 // NewCallerProvider builds per-caller clients from base (its server address,
 // CA and TLS settings; never its credentials).
@@ -297,7 +280,13 @@ func NewCallerProvider(base *Clients, log *slog.Logger) *CallerProvider {
 	if log == nil {
 		log = slog.Default()
 	}
-	return &CallerProvider{base: base, log: log, byToken: map[[32]byte]*callerEntry{}}
+	return &CallerProvider{
+		callerClients: sync.OnceValues(func() (*toolkitk8s.UserClients, error) {
+			return toolkitk8s.NewUserClients(base.restCfg, nil)
+		}),
+		log:                 log,
+		loggedExpiredTokens: make(map[[32]byte]struct{}),
+	}
 }
 
 // Client implements Provider.
@@ -306,30 +295,43 @@ func (p *CallerProvider) Client(ctx context.Context) (Client, error) {
 	if !ok {
 		return nil, ErrNoCallerToken
 	}
-	key := sha256.Sum256([]byte(token))
-	now := time.Now()
+	factory, err := p.callerClients()
+	if err != nil {
+		return nil, fmt.Errorf("caller clients: %w", err)
+	}
+	clients, err := callerClientsForToken(factory, token)
+	if err != nil {
+		return nil, fmt.Errorf("caller clients: %w", err)
+	}
+	expiry := idtoken.ClaimsOf(token).Expiry
+	if !expiry.IsZero() && !time.Now().Before(expiry) && p.firstExpiryWarning(token) {
+		user, _ := handler.UserInfoFromContext(ctx)
+		p.log.WarnContext(ctx, "caller token expired; the Kubernetes API will reject the remaining calls of this request (the ServiceAccount holds no permissions)",
+			slog.Any("user", user), "expired", expiry.UTC().Format(time.RFC3339))
+	}
+	return clients, nil
+}
 
+func callerClientsForToken(factory *toolkitk8s.UserClients, token string) (*Clients, error) {
+	clients, err := factory.ForToken(token)
+	if err != nil {
+		return nil, err
+	}
+	return FromInterfaces(clients.Dynamic, clients.Clientset, clients.Discovery), nil
+}
+
+func (p *CallerProvider) firstExpiryWarning(token string) bool {
+	key := sha256.Sum256([]byte(token))
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	e, cached := p.byToken[key]
-	if !cached {
-		if len(p.byToken) >= maxCallerClients {
-			p.evictLocked(now)
-		}
-		clients, err := p.base.ForToken(token)
-		if err != nil {
-			return nil, fmt.Errorf("caller clients: %w", err)
-		}
-		e = &callerEntry{clients: clients, expires: idtoken.ClaimsOf(token).Expiry}
-		p.byToken[key] = e
+	if _, logged := p.loggedExpiredTokens[key]; logged {
+		return false
 	}
-	if !e.expires.IsZero() && now.After(e.expires) && !e.expiredLogged {
-		e.expiredLogged = true
-		user, _ := handler.UserInfoFromContext(ctx)
-		p.log.Warn("caller token expired; the Kubernetes API will reject the remaining calls of this request (the ServiceAccount holds no permissions)",
-			slog.Any("user", user), "expired", e.expires.UTC().Format(time.RFC3339))
+	if len(p.loggedExpiredTokens) >= maxLoggedExpiredTokens {
+		clear(p.loggedExpiredTokens)
 	}
-	return e.clients, nil
+	p.loggedExpiredTokens[key] = struct{}{}
+	return true
 }
 
 // Identity implements Provider.
@@ -343,19 +345,6 @@ func (p *CallerProvider) Remote(ctx context.Context, kubeconfig []byte) (Client,
 		return nil, ErrNoCallerToken
 	}
 	return FromKubeconfigForToken(kubeconfig, token)
-}
-
-// evictLocked drops expired entries, and when nothing expired the whole cache
-// (a token flood is not worth an LRU).
-func (p *CallerProvider) evictLocked(now time.Time) {
-	for k, e := range p.byToken {
-		if !e.expires.IsZero() && now.After(e.expires) {
-			delete(p.byToken, k)
-		}
-	}
-	if len(p.byToken) >= maxCallerClients {
-		p.byToken = map[[32]byte]*callerEntry{}
-	}
 }
 
 // DiscoverVersion returns the API version of group that serves resource,

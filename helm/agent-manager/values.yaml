@@ -113,7 +113,8 @@ harness:
   # into the Agent's `spec.egress` and refuses any other origin; an agent on a
   # coding Harness without an entry is refused, an empty list reaches none. Origins are `http(s)://host[:port]`, a host may start with `*.`.
   # A toolchain's registries are not listed here: a session reaches the origins its toolchains declare (`toolchains.repository`).
-  # @default -- GitHub for `claude`, `codex` and `omp`
+  # The codex default includes https://files.openai.com, where Codex uploads the files an Apps tool takes as arguments; the host accepts a PUT to any signed URL, from any OpenAI account, so an installation that does not use such tools can set its codex list without it.
+  # @default -- GitHub for `claude`, `codex` and `omp`, plus OpenAI file storage for `codex`
   egress:  # @schema additionalProperties: true
     claude:
       - https://github.com
@@ -125,6 +126,7 @@ harness:
       - https://api.github.com
       - https://codeload.github.com
       - https://*.githubusercontent.com
+      - https://files.openai.com
     omp:
       - https://github.com
       - https://api.github.com
@@ -537,6 +539,13 @@ muster:
   # (`http://muster.agent-platform.svc.cluster.local:8090/mcp`). The
   # `agent-platform` meta chart forwards it from its connectivity helper.
   url: ""
+  # -- muster's OAuth resource identifier (RFC 8707), composed into every agent
+  # as the chart value `muster.actorJwt.audiences`: agents ask kagent for their
+  # Actor JWT with it as the audience, and the egress gateway adds that JWT to
+  # the agent's calls to muster (kagent 2.0, needs the Generic chart with
+  # `muster.actorJwt`). Empty composes nothing. The `agent-platform` meta chart
+  # sets it while muster trusts the Actor's JWT.
+  resourceIdentifier: ""
   # -- The muster MCP URL composed into an agent placed on a workload cluster
   # (create_agent with organization and cluster): one those clusters reach,
   # the installation's public muster endpoint. Empty refuses target clusters.

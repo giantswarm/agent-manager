@@ -244,7 +244,10 @@ func TestAnAgentWithoutDefaultsStartsWithGithub(t *testing.T) {
 	assert.Equal(t, "go", images[0].GetName())
 
 	reg.images["github"]["0.1.0"] = reg.images["github"]["latest"]
-	catalog := &fakeCatalog{offers: map[string][]string{"github": {"v0.1.0"}}}
+	catalog := &fakeCatalog{
+		offers: map[string][]string{"github": {"v0.1.0"}},
+		images: map[string]map[string][]string{"github": {"v0.1.0": {toolchainRepo + "/github:0.1.0"}}},
+	}
 	svc.cfg.ToolchainCatalog = catalog
 	started, err = svc.StartSession(ctx, StartSession{Name: "sre"})
 	require.NoError(t, err)

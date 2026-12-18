@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/giantswarm/credential-api/client"
+	"github.com/giantswarm/gitops-commit/forge/forgetest"
 
 	"github.com/stretchr/testify/require"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -298,10 +299,18 @@ func TestReplaceCredentialInCommitModeConfirmsTheConsumersInGit(t *testing.T) {
 	liveModel, liveEgress := sharedModel("token"), sharedEgress()
 	liveModel.SetLabels(fromGitLabels("payments"))
 	liveEgress.SetLabels(fromGitLabels("payments"))
-	fixture, _ := commitFixture(t, base, liveModel, liveEgress)
+	remote := &movingRemote{
+		directory: paymentsPath,
+		move:      map[string][]byte{egressFile: nil},
+	}
+	fixture, repository := commitFixtureWith(t, base, func(fake *forgetest.Remote) organizations.GitHubRemote {
+		remote.Remote = fake
+		return remote
+	}, liveModel, liveEgress)
 	seedSecret(t, fixture, sharedSecret, "token")
 
 	replaceCredential(t, fixture, map[string]any{"mode": "commit"})
+	require.NotContains(t, repository.Files(mcRepo, "main"), egressFile)
 	require.Equal(t, []client.Consumer{
 		{Kind: "EgressPolicy", Name: "github"},
 		{Kind: "ModelConfig", Name: "claude"},

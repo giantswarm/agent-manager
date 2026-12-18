@@ -14,6 +14,7 @@ import (
 	"strings"
 
 	"github.com/giantswarm/credential-api/client"
+	"github.com/giantswarm/gitops-commit/forge"
 	"github.com/giantswarm/gitops-commit/layout"
 	"github.com/giantswarm/gitops-commit/sopsenc"
 	"github.com/giantswarm/mcp-oauth/providers"
@@ -205,6 +206,14 @@ func (s *Service) landResource(ctx context.Context, w *contentWriter, writes []w
 	if err != nil {
 		return err
 	}
+	if w.mode == agents.ModeCommit && !result.DryRun && len(writes) > 0 &&
+		slices.ContainsFunc(result.Credentials, func(credential Credential) bool {
+			return credentialVerb(credential) != ""
+		}) {
+		if _, err := w.commitWrites(ctx, writes, true, verb, title, nil, nil); err != nil {
+			return err
+		}
+	}
 	live, err := s.unwrittenObjects(ctx, caller, w.org.Name, writes)
 	if err != nil {
 		return err
@@ -301,16 +310,30 @@ func (s *Service) consumers(ctx context.Context, caller kube.Client, w *contentW
 	if w.mode != agents.ModeCommit {
 		return live, nil
 	}
-	files, err := w.commit.list(ctx, w.dir.Path())
+	if w.credentialConsumerRevision == "" {
+		location := w.commit.cfg.Objects
+		revision, err := w.commit.remote.Head(ctx, location.Repository, location.Branch)
+		if err != nil {
+			return nil, commitError(w.commit.gh, err)
+		}
+		w.credentialConsumerRevision = revision
+	}
+	revision := w.credentialConsumerRevision
+	files, err := w.commit.listAt(ctx, revision, w.dir.Path())
 	if err != nil {
 		return nil, err
 	}
+	files = slices.DeleteFunc(slices.Clone(files), func(file string) bool { return !w.holdsConsumer(file) })
+	manifests, err := forge.ReadFilesAt(ctx, w.commit.remote, w.commit.cfg.Objects.Repository, revision, files, 8)
+	if errors.Is(err, forge.ErrFileNotFound) {
+		return nil, fmt.Errorf("%w: could not read a credential consumer at the listed revision: %w", agents.ErrConflict, err)
+	}
+	if err != nil {
+		return nil, commitError(w.commit.gh, err)
+	}
 	var planned []write
-	for _, file := range files {
-		if !w.holdsConsumer(file) {
-			continue
-		}
-		object, err := w.commit.read(ctx, file)
+	for index, manifest := range manifests {
+		object, err := w.commit.parseObject(files[index], manifest)
 		if err != nil {
 			return nil, err
 		}
@@ -328,7 +351,7 @@ func (s *Service) consumers(ctx context.Context, caller kube.Client, w *contentW
 			op = opUpdate
 		}
 		object.SetNamespace(w.org.Name)
-		planned = append(planned, write{gvr: s.kagentGVR(info.resource), kind: info.kubeKind, op: op, obj: object.Object, ns: w.org.Name, name: object.GetName(), what: objectName(info.kubeKind, w.org.Name, object.GetName()) + " from " + file, reason: s.wayIn(w.org.Name)})
+		planned = append(planned, write{gvr: s.kagentGVR(info.resource), kind: info.kubeKind, op: op, obj: object.Object, ns: w.org.Name, name: object.GetName(), what: objectName(info.kubeKind, w.org.Name, object.GetName()) + " from " + files[index], reason: s.wayIn(w.org.Name)})
 	}
 	return admit(ctx, caller, planned)
 }
@@ -622,9 +645,9 @@ func credentialAPIError(err error) error {
 
 func credentialInputMessage(result *ResourceResult, credential Credential) string {
 	if result.Kind == KindCredential {
-		return fmt.Sprintf("Enter a new value of credential %s on credential-api's page, which lists every object that uses it.", credential.Secret)
+		return fmt.Sprintf("Review the resources shown for credential %s and enter its new value.", credential.Secret)
 	}
-	return fmt.Sprintf("Enter the credential that %s %s uses on credential-api's page.", result.Kind, result.Name)
+	return fmt.Sprintf("Enter the credential for %s %s.", result.Kind, result.Name)
 }
 
 // admit dry-runs writes as the caller and returns the objects as the API

@@ -90,18 +90,14 @@ func (e *ResolveError) Unwrap() error { return e.kind }
 type Config struct {
 	// URL is skill-manager's base URL (http://skill-manager.agent-platform.svc:8080).
 	URL string
-	// Token is the bearer of a resolve with no caller on its context: the
-	// service token of the migrate command. Empty sends none.
-	Token string
 	// HTTPClient overrides the client (tests); default 30s timeout.
 	HTTPClient *http.Client
 }
 
 // Client calls skill-manager as the caller.
 type Client struct {
-	base  *url.URL
-	token string
-	http  *http.Client
+	base *url.URL
+	http *http.Client
 
 	// formats are the git plugins' formats resolve reported, by
 	// formatKey.
@@ -118,7 +114,7 @@ func New(cfg Config) (*Client, error) {
 	if hc == nil {
 		hc = &http.Client{Timeout: 30 * time.Second}
 	}
-	return &Client{base: u, token: cfg.Token, http: hc, formats: lru.New(maxFormats)}, nil
+	return &Client{base: u, http: hc, formats: lru.New(maxFormats)}, nil
 }
 
 // URL is skill-manager's base URL.
@@ -233,9 +229,6 @@ func formatKey(caller, repoURL, commit, at string) string {
 // sends, so no bearer is kept.
 func (c *Client) callerKey(ctx context.Context) string {
 	bearer, _ := idtoken.FromContext(ctx)
-	if bearer == "" {
-		bearer = c.token
-	}
 	sum := sha256.Sum256([]byte(bearer))
 	return hex.EncodeToString(sum[:])
 }
@@ -284,8 +277,10 @@ func (c *Client) do(ctx context.Context, method, p string, q url.Values, body an
 		req.Header.Set("Content-Type", "application/json")
 	}
 	req.Header.Set("Accept", "application/json")
-	if err := c.authorize(ctx, req, p); err != nil {
-		return nil, err
+	// The bearer is the caller's ID token as agent-manager received it; with
+	// no caller, none.
+	if bearer, _ := idtoken.FromContext(ctx); bearer != "" {
+		req.Header.Set("Authorization", "Bearer "+bearer)
 	}
 	resp, err := c.http.Do(req)
 	if err != nil {
@@ -300,20 +295,6 @@ func (c *Client) do(ctx context.Context, method, p string, q url.Values, body an
 		return raw, nil
 	}
 	return nil, answerError(method, p, resp.StatusCode, raw)
-}
-
-// authorize sets the bearer as agent-manager received it, the caller's ID
-// token; with no caller, the service token on POST /v1/resolve, the one call
-// skill-manager takes it on.
-func (c *Client) authorize(ctx context.Context, req *http.Request, p string) error {
-	bearer, _ := idtoken.FromContext(ctx)
-	if bearer == "" && p == resolvePath {
-		bearer = c.token
-	}
-	if bearer != "" {
-		req.Header.Set("Authorization", "Bearer "+bearer)
-	}
-	return nil
 }
 
 // connectRequired stands for skill-manager's text of a refusal that carries

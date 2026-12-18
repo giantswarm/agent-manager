@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io/fs"
 	"log/slog"
+	"net/http"
 	"os"
 	"os/signal"
 	"slices"
@@ -24,6 +25,8 @@ import (
 	"github.com/giantswarm/mcp-toolkit/telemetry/tracing"
 	urlelicitationmcpgo "github.com/giantswarm/mcp-toolkit/urlelicitation/mcpgo"
 	"github.com/spf13/cobra"
+	"go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp"
+	"go.opentelemetry.io/otel/propagation"
 
 	"github.com/giantswarm/agent-manager/internal/agents"
 	"github.com/giantswarm/agent-manager/internal/api"
@@ -51,18 +54,19 @@ type serveOptions struct {
 	kubeContext string
 	inCluster   bool
 
-	kagentNamespace   string
-	managedNamespaces string
-	kagentAPIVersion  string
-	harnessName       string
-	harnessEgress     string
-	toolchainRepo     string
-	toolchainRegCfg   string
-	musterURL         string
-	targetMusterURL   string
-	musterBindingsURL string
-	musterActorBearer bool
-	musterMCPURL      string
+	kagentNamespace          string
+	managedNamespaces        string
+	kagentAPIVersion         string
+	harnessName              string
+	harnessEgress            string
+	toolchainRepo            string
+	toolchainRegCfg          string
+	musterURL                string
+	musterResourceIdentifier string
+	targetMusterURL          string
+	musterBindingsURL        string
+	musterActorBearer        bool
+	musterMCPURL             string
 	// approvalSenderTokenFile is agent-manager's projected ServiceAccount
 	// token (audience muster), sent with binds so muster takes approval
 	// settings from them.
@@ -180,6 +184,7 @@ environment variable named next to it; flags win over the environment.`,
 	f.StringVar(&o.toolchainRegCfg, "toolchain-registry-config", envOr("AGENT_MANAGER_TOOLCHAIN_REGISTRY_CONFIG", ""), "A Docker config file, the .dockerconfigjson of a kubernetes.io/dockerconfigjson Secret: the toolchains of a registry host it has credentials for are read with them, a private source's. Empty, or no file at the path: every registry is read anonymously. Read at start. Needs --toolchain-repository (AGENT_MANAGER_TOOLCHAIN_REGISTRY_CONFIG)")
 	f.StringVar(&o.harnessEgress, "harness-egress", envOr("AGENT_MANAGER_HARNESS_EGRESS", ""), "JSON object of the origins a coding agent (on a Harness whose runtime is not kagent) reaches, by Harness name ({\"claude\": [\"https://github.com\"]}): written into the Agent's spec.egress, and the only origins such an agent may name; a coding Harness without an entry is refused, an empty list reaches none (AGENT_MANAGER_HARNESS_EGRESS)")
 	f.StringVar(&o.musterURL, "muster-url", envOr("AGENT_MUSTER_URL", ""), "The platform's muster MCP URL, composed into every agent as the chart value muster.url; empty composes nothing and the chart default applies (AGENT_MUSTER_URL)")
+	f.StringVar(&o.musterResourceIdentifier, "muster-resource-identifier", envOr("AGENT_MANAGER_MUSTER_RESOURCE_IDENTIFIER", ""), "muster's OAuth resource identifier (RFC 8707), composed into every agent as the chart value muster.actorJwt.audiences: agents ask kagent for their Actor JWT with it as the audience, and the egress gateway adds that JWT to the agent's calls to muster (kagent 2.0). Empty composes nothing (AGENT_MANAGER_MUSTER_RESOURCE_IDENTIFIER)")
 	f.BoolVar(&o.musterActorBearer, "muster-actor-bearer", envBool("AGENT_MANAGER_MUSTER_ACTOR_BEARER", false), "muster trusts the actor JWT of a bound session: get_agent, list_agents and get_info report an agent's toolset as bound to each session at its start, which every session start_session binds carries. Needs --muster-bindings-url (AGENT_MANAGER_MUSTER_ACTOR_BEARER)")
 	f.StringVar(&o.musterBindingsURL, "muster-bindings-url", envOr("AGENT_MANAGER_MUSTER_BINDINGS_URL", ""), "muster's session bindings endpoint (http(s)://host[:port]/session-bindings), which start_session binds the sandbox of every Session with providers to the caller at and delete_session unbinds it from, as the caller. Empty: start_session refuses a workspace grant. Needs --kagent-target (AGENT_MANAGER_MUSTER_BINDINGS_URL)")
 	f.StringVar(&o.musterMCPURL, "muster-mcp-url", envOr("AGENT_MANAGER_MUSTER_MCP_URL", ""), "muster's MCP endpoint (http(s)://host[:port]/mcp), where start_session calls, as the caller, the workspace-manager's authorize_workspace for an agent's default workspace when the start names no workspace, and the toolchain-manager's list_toolchains. Needs --workspaces-tools-prefix or --toolchains-tools-prefix (AGENT_MANAGER_MUSTER_MCP_URL)")
@@ -214,7 +219,7 @@ environment variable named next to it; flags win over the environment.`,
 	f.StringVar(&o.sharedSkillsRepos, "skills-shared-repositories", envOr("AGENT_MANAGER_SKILLS_SHARED_REPOSITORIES", ""), "Comma-separated https://github.com/<owner>/<repository> URLs of the installation's skill sources the shared skills credential reads, all of the skills GitHub App installation's account (AGENT_MANAGER_SKILLS_SHARED_REPOSITORIES)")
 	f.Int64Var(&o.sharedSkillsRevision, "skills-shared-revision", 0, "Helm release revision of the shared skills configuration; required while shared credentials are enabled, to refuse an older issuer after a rollout")
 	f.StringVar(&o.defaultModelAgent, "default-model-agent", envOr("AGENT_MANAGER_DEFAULT_MODEL_AGENT", ""), "Agent in --kagent-namespace whose empty modelConfig is filled with the namespace's default model, never changed once set; checked at start and every 30s as the ServiceAccount (get and patch on that Agent, list on ModelConfigs); empty: off (AGENT_MANAGER_DEFAULT_MODEL_AGENT)")
-	f.StringVar(&o.skillManagerURL, "skill-manager-url", envOr("AGENT_MANAGER_SKILL_MANAGER_URL", ""), "Base URL of skill-manager (http://skill-manager.agent-platform.svc:8080): skills and plugins are pinned through its POST /v1/resolve and list_skills proxies its GET /v1/skills, as the caller; --skills-repositories is then unused. Empty: skills are discovered and pinned in process, deprecated (AGENT_MANAGER_SKILL_MANAGER_URL)")
+	f.StringVar(&o.skillManagerURL, "skill-manager-url", envOr("AGENT_MANAGER_SKILL_MANAGER_URL", ""), "Base URL of skill-manager (http://skill-manager.agent-platform.svc:8080): skills and plugins are pinned through its POST /v1/resolve and list_skills proxies its GET /v1/skills, as the caller; --skills-repositories is then unused. Empty: skills are discovered and pinned in process, deprecated; an OCI tag is then resolved by dialling the registry directly, never through HTTP(S)_PROXY (AGENT_MANAGER_SKILL_MANAGER_URL)")
 	f.DurationVar(&o.skillsCacheTTL, "skills-cache-ttl", envDuration("AGENT_MANAGER_SKILLS_CACHE_TTL", 5*time.Minute), "How long a repository's discovered skills are reused (AGENT_MANAGER_SKILLS_CACHE_TTL)")
 	f.StringVar(&o.kagentTarget, "kagent-target", envOr("AGENT_MANAGER_KAGENT_TARGET", ""), "The kagent controller's gRPC target through agentgateway, which list_sessions, get_session, get_session_turn, start_session and delete_session call as the caller: grpc://host:port (h2c, the in-cluster agentgateway Service) or grpcs://host[:port] (TLS). Empty: the session tools answer unsupported. Needs --enable-oauth for a caller token (AGENT_MANAGER_KAGENT_TARGET)")
 	f.BoolVar(&o.multiTenant, "multi-tenant", envBool("AGENT_MANAGER_MULTI_TENANT", false), "Manage the organization namespaces beside the configured ones: those labelled "+apov1alpha1.OrganizationLabel+", which agent-platform-operator keeps (never --kagent-namespace), found by label with the ServiceAccount's read of namespaces; and serve the organization tools, which act as the caller. Needs --downstream-oauth (AGENT_MANAGER_MULTI_TENANT)")
@@ -599,6 +604,7 @@ func runServe(ctx context.Context, o *serveOptions) error {
 			HelmReleaseAPIVersion:            helmReleaseAPI,
 			OCIRepositoryAPIVersion:          ociRepositoryAPI,
 			MusterURL:                        o.musterURL,
+			MusterResourceIdentifier:         o.musterResourceIdentifier,
 			TargetMusterURL:                  o.targetMusterURL,
 			HarnessName:                      o.harnessName,
 			SkillsGitAuthSecretName:          o.skillsGitAuth,
@@ -745,7 +751,12 @@ func toolchainSource(raw, registryConfig string) (*agents.ToolchainSource, error
 	if err != nil {
 		return nil, err
 	}
-	return &agents.ToolchainSource{Repository: ref.Reference, Registry: oci.NewRegistry(nil).WithCredentials(creds)}, nil
+	registryHTTP := &http.Client{
+		Timeout: 60 * time.Second,
+		Transport: otelhttp.NewTransport(http.DefaultTransport,
+			otelhttp.WithPropagators(propagation.NewCompositeTextMapPropagator())),
+	}
+	return &agents.ToolchainSource{Repository: ref.Reference, Registry: oci.NewRegistry(registryHTTP).WithCredentials(creds)}, nil
 }
 
 // toolchainRegistryCredentials reads --toolchain-registry-config; none when

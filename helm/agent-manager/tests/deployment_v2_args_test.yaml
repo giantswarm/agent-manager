@@ -6,11 +6,11 @@ suite: deployment kagent v2 arguments
 templates:
   - templates/deployment.yaml
 tests:
-  - it: tracks the Generic chart at 2.x and names the platform Harness by default
+  - it: tracks the Generic chart from 2.8.0 and names the platform Harness by default
     asserts:
       - contains:
           path: spec.template.spec.containers[0].args
-          content: --agent-chart-semver=2.x
+          content: --agent-chart-semver=>=2.8.0 <3.0.0
       - contains:
           path: spec.template.spec.containers[0].args
           content: --harness-name=kagent
@@ -34,6 +34,20 @@ tests:
     asserts:
       - notExists:
           path: spec.template.spec.containers[0].args[?(@ =~ /^--target-muster-url=/)]
+
+  - it: forwards muster's resource identifier when set
+    set:
+      muster:
+        resourceIdentifier: https://muster.example
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].args
+          content: --muster-resource-identifier=https://muster.example
+
+  - it: renders no muster resource identifier by default
+    asserts:
+      - notExists:
+          path: spec.template.spec.containers[0].args[?(@ =~ /^--muster-resource-identifier=/)]
 
   - it: filters the chart's tags only when a filter is set
     asserts:

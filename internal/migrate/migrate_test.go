@@ -125,11 +125,23 @@ func (p pinner) OCIDigest(_ context.Context, ref string) (string, error) {
 // fakeChart is the agent chart as the registry reports it: the 1.x schema
 // compiled in, and latest the newest version in the target range ("" when
 // none is published yet).
-type fakeChart struct{ latest string }
+// fakeChart serves the embedded schema, or schema when it is set.
+type fakeChart struct {
+	latest string
+	schema *chart.Schema
+}
 
-func (fakeChart) Schema(context.Context) chart.Schema { return chart.EmbeddedSchema() }
+func (c fakeChart) Schema(context.Context) chart.Schema {
+	if c.schema != nil {
+		return *c.schema
+	}
+	return chart.EmbeddedSchema()
+}
 func (c fakeChart) Info(context.Context) chart.Info {
 	info := chart.Info{OCIURL: agents.DefaultChartOCIURL, Semver: target, LatestVersion: c.latest, SchemaVersion: chart.EmbeddedSchemaVersion, SchemaSource: chart.SourceEmbedded}
+	if c.schema != nil {
+		info.SchemaVersion, info.SchemaSource = c.schema.Version, c.schema.Source
+	}
 	if c.latest == "" {
 		info.Error = "no chart version satisfies \"1.x\""
 	}
