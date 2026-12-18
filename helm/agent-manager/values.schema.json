@@ -219,7 +219,7 @@
             "properties": {
                 "egress": {
                     "type": "object",
-                    "description": "The origins a coding agent (on a Harness whose runtime is not kagent: claude, codex, byo) reaches, by Harness name: the installation's forge and git hosts. agent-manager writes the list into the Agent's `spec.egress` and refuses any other origin; an agent on a coding Harness without an entry is refused, an empty list reaches none. Origins are `http(s)://host[:port]`, a host may start with `*.`. A toolchain's registries are not listed here: a session reaches the origins its toolchains declare (`toolchains.repository`).",
+                    "description": "The origins a coding agent (on a Harness whose runtime is not kagent: claude, codex, byo) reaches, by Harness name: the installation's forge and git hosts. agent-manager writes the list into the Agent's `spec.egress` and refuses any other origin; an agent on a coding Harness without an entry is refused, an empty list reaches none. Origins are `http(s)://host[:port]`, a host may start with `*.`. A toolchain's registries are not listed here: a session reaches the origins its toolchains declare (`toolchains.repository`). The codex default includes https://files.openai.com, where Codex uploads the files an Apps tool takes as arguments; the host accepts a PUT to any signed URL, from any OpenAI account, so an installation that does not use such tools can set its codex list without it.",
                     "additionalProperties": true,
                     "properties": {
                         "claude": {
@@ -352,7 +352,7 @@
                 },
                 "controllerTarget": {
                     "type": "string",
-                    "description": "The kagent controller's gRPC API through agentgateway, which `list_sessions`, `get_session`, `start_session` and `delete_session` call as the caller (SessionService and the A2A service, the caller's IdP token as the bearer): `grpc://host:port` (h2c, the in-cluster agentgateway Service) or `grpcs://host[:port]` (TLS). Rendered only with `oauth.enabled`, since the calls never run as the ServiceAccount; empty turns the session tools off (`get_info` capabilities.sessions). With `networkPolicy.enabled` the policy opens egress to it: the Service's namespace for an in-cluster host, every address otherwise."
+                    "description": "The kagent controller's gRPC API through agentgateway, which `list_sessions`, `get_session`, `start_session`, `send_session_message` and `delete_session` call as the caller (SessionService and the A2A service, the caller's IdP token as the bearer): `grpc://host:port` (h2c, the in-cluster agentgateway Service) or `grpcs://host[:port]` (TLS). Rendered only with `oauth.enabled`, since the calls never run as the ServiceAccount; empty turns the session tools off (`get_info` capabilities.sessions). With `networkPolicy.enabled` the policy opens egress to it: the Service's namespace for an in-cluster host, every address otherwise."
                 },
                 "namespace": {
                     "type": "string",
@@ -1450,6 +1450,24 @@
                     "items": {
                         "type": "string"
                     }
+                },
+                "sharedCredential": {
+                    "type": "object",
+                    "description": "Opt-in shared private repositories for all Organization namespaces. Needs github.app.secretName, tenants.enabled and replicaCount=1. The chart uses Recreate and passes its Helm release revision to fence older issuers. A contents:read token and its protected retirement history are kept in the reserved Secret. Additions and renewal preserve overlap tokens; removals retire all unexpired tokens with removed access, retrying after restart. Private sources outside this list are refused before writes; public sources fetch anonymously, using selective extraAgentSpec credential references. Everyone who may write or run a consuming agent can read the shared files. See docs/shared-private-skills.md. get_info reports sharedSkills health.",
+                    "additionalProperties": false,
+                    "properties": {
+                        "repositories": {
+                            "type": "array",
+                            "description": "`https://github.com/<owner>/<repository>` URLs, all of the skills GitHub App installation's account and installed there.",
+                            "items": {
+                                "type": "string"
+                            }
+                        },
+                        "secretName": {
+                            "type": "string",
+                            "description": "The Secret's name; never under the `tenant-credential-` prefix and never the installation's skills credential. Empty: off."
+                        }
+                    }
                 }
             }
         },
@@ -1492,7 +1510,7 @@
                 },
                 "fluxNamespace": {
                     "type": "string",
-                    "description": "The namespace where agent-platform-operator keeps each organization's own Flux Kustomizations (`agents-<name>`, `public-agents-<name>`); the Agent Platform chart sets it from `agentPlatformOrganizations.fluxNamespace`. An organization's members may not read those Kustomizations, so agent-manager's ServiceAccount reads them for the inventory check of `mode: commit` and `mode: apply`. With this value it reads one only where the object's `kustomize.toolkit.fluxcd.io/namespace` label names this namespace; a label that names another namespace is the caller's refused read. Empty: the `kustomize.toolkit.fluxcd.io/name` label alone decides, so a member who sets the namespace label to another namespace, where the ServiceAccount's read is refused, keeps a release out of the inventory check. The check needs this value. With it, the ServiceAccount also reads the Kustomization that an `Organization`'s labels name (the installation's, which an organizations-admin may not read), in this namespace only; empty, it reads none for an `Organization`."
+                    "description": "The namespace where agent-platform-operator keeps each organization's own Flux Kustomizations (`agents-<name>`, `public-agents-<name>`); the Agent Platform chart sets it from `agentPlatformOrganizations.fluxNamespace`. An organization's members may not read those Kustomizations, so agent-manager's ServiceAccount reads them for the inventory check of `mode: commit` and `mode: apply`. With this value it reads one only where the object's `kustomize.toolkit.fluxcd.io/namespace` label names this namespace; a label that names another namespace is the caller's refused read. Empty: the `kustomize.toolkit.fluxcd.io/name` label alone decides, so a member who sets the namespace label to another namespace, where the ServiceAccount's read is refused, keeps a release out of the inventory check. The check needs this value. With it, the ServiceAccount also reads the Kustomization that an `Organization`'s labels name (the installation's, which an organizations-admin may not read), in this namespace only; empty, it reads none for an `Organization`. A new agent of an organization namespace goes to the directory of the Kustomization here whose `spec.targetNamespace` is that namespace, which the ServiceAccount lists here only (`list` on Kustomizations and `get` on GitRepositories in this namespace); a directory other than the content path (`commit.contentPrefix`) is a conflict."
                 }
             }
         },

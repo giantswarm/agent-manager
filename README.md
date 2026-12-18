@@ -33,7 +33,7 @@ The same operations are exposed twice from one process:
 - **MCP** (streamable HTTP, `/mcp`) for muster — tools `get_info`,
   `list_agents`, `get_agent`, `create_agent`, `update_agent`, `delete_agent`,
   `get_agent_status`, `validate_agent`, `list_model_configs`, `list_egress_policies`, `list_skills`,
-  `list_sessions`, `get_session`, `get_session_turn`, `start_session`
+  `list_sessions`, `get_session`, `get_session_turn`, `start_session`, `send_session_message`
   (through muster: `x_agent-manager_<tool>`). Every tool sets all four
   annotations: read-only, destructive, idempotent and open-world (true for the
   tools that resolve a caller-named GitHub repository or OCI reference).
@@ -65,6 +65,7 @@ MCP-server-writer half.
 | Skills (`SKILL.md`) of the configured GitHub repositories, grouped by repository with its head commit, tags from `metadata.tags`; `tags` keeps those with any of them | `GET /api/v1/skills[?repository=&ref=&refresh=&tags=]` | `list_skills` | no |
 | Sessions of an agent, as the caller (`SessionService/ListSessions`; `allCreators` when the controller grants it) | `GET /api/v1/agents/{ns}/{name}/sessions[?allCreators=true][&pageToken=…]` | `list_sessions` | no |
 | Start a session: create it (in a workspace with `workspaceGrant`), send the first message when one is given and answer once the turn is accepted; without `message` only create it | `POST /api/v1/agents/{ns}/{name}/sessions` | `start_session` | a kagent Session |
+| Send the next message of one of the caller's sessions and answer once the turn is accepted, or ask the person to answer a turn that waits for input | — | `send_session_message` | the session's conversation |
 | One session and its conversation, one turn per A2A task of its context, oldest first, within `maxBytes`: a summary per turn by default, a transcript or the raw tasks on request | `GET /api/v1/sessions/{id}[?detail=&lastTurns=&maxBytes=]` | `get_session` | no |
 | One turn of a session: its messages, paged within `maxBytes`, or one tool call whole | `GET /api/v1/sessions/{id}/turns/{turn}[?detail=&toolCall=&fromMessage=&maxBytes=]` | `get_session_turn` | no |
 | Rename one of the caller's sessions (`SessionService/UpdateSessionName`) | `PATCH /api/v1/sessions/{id}` | `rename_session` | the kagent Session |
@@ -366,6 +367,10 @@ Two credentials are involved, neither of them a person's token:
   name holds its token, waiting up to `--skills-git-auth-wait` for agent-manager's
   rollout to create and fill it (a GitOps-owned release gets the diff), and while minting the old Secrets are rendered and filled too,
   so an agent not yet moved keeps booting.
+- **Shared skills credential** (Organization namespaces): an opt-in runtime
+  credential for explicitly shared repositories. See [shared private skills](docs/shared-private-skills.md)
+  for the audience, preflight checks, renewal and durable withdrawal.
+
 
 A private repository is only for the people who can read it themselves:
 `list_skills` shows it only to a caller whose GitHub login has read access
@@ -933,25 +938,36 @@ The organization tools (every name holds `organization`):
   `set_organization_egress_policy`; `delete_organization_object`; and
   `replace_organization_credential` (a new value for one key of a credential
   Secret, for every object that reads it, writing the Secret only).
-- for everyone: `list_organizations`, the organizations the caller manages
-  or belongs to. agent-manager's ServiceAccount lists the Organizations and
-  keeps those with the Agent Platform enabled; SelfSubjectAccessReviews as
-  the caller decide each one's `permissions`: `manage` (update the
-  Organization), `member`
-  (list the Agents of its namespace, which every organization role grants)
-  and `createAgents` (create on Flux HelmReleases in its namespace, the
-  review `create_agent` and `get_info` `namespaces.managed` ask, because
+- for everyone: `list_organizations`, the organizations the caller can
+  access. agent-manager's ServiceAccount lists the Organizations and keeps
+  those with the Agent Platform enabled; SelfSubjectAccessReviews as the
+  caller decide each one's `permissions`, each named after what it allows: `updateOrganization` (update the Organization), `listAgents` (list
+  the Agents of its namespace, which every organization role grants) and
+  `createAgents` (create on Flux HelmReleases in its namespace, the review
+  `create_agent` and `get_info` `namespaces.managed` ask, because
   `create_agent` writes the HelmRelease as the caller and helm-controller
   writes the Agent; `agent-platform:editor` and `agent-platform:admin` grant
   it and `agent-platform:user` does not; false while it has no namespace). An
-  organization with neither `manage` nor `member` is not listed; one the
-  caller only belongs to carries its status alone (namespace, `orphaned`,
-  `deleting`), and one the caller manages also its summary (`organization`).
-  A New agent can be created where `createAgents` is true. When the review
-  for `createAgents` fails (an error, not a denial), the field is left out:
-  a missing `createAgents` means not known. A failed review for `manage` or
-  `member` answers false, because those two decide whether the organization
-  is listed at all, and a missing one could not say whether to list it.
+  organization with neither `updateOrganization` nor `listAgents` is not
+  listed; one the caller may only list the agents of carries its status
+  alone (namespace, `orphaned`, `deleting`), and one the caller may update
+  also its summary (`organization`). A New agent can be created where
+  `createAgents` is true. When the review for `createAgents` fails (an error,
+  not a denial), the field is left out: a missing `createAgents` means not
+  known. A failed review for `updateOrganization` or `listAgents` answers
+  false, because those two decide whether the organization is listed at all,
+  and a missing one could not say whether to list it.
+  `member` says whether the organization is one of the caller's own, which
+  matters for a caller with cluster-wide rights whose `permissions` are the
+  same everywhere: true when a RoleBinding in its namespace names the
+  caller's user, one of their groups or their ServiceAccount, as RBAC matches
+  subjects, whatever role it binds: wider than the roles
+  `list_organization_members` lists. It is read as
+  the caller: a SelfSubjectReview (`authentication.k8s.io/v1`) says who the
+  API server authenticates them as, and the namespace's RoleBindings where
+  they are bound. When either read fails or is refused, or the organization
+  has no namespace yet, `member` is left out: not known. It grants and
+  refuses nothing.
 
 Every write is dry-run as the caller first, all of a call's writes before any
 of them, so RBAC, schemas and admission refuse before anything changes; a
@@ -1014,8 +1030,8 @@ namespaces in which the caller may create a HelmRelease.
 
 ## Sessions
 
-`list_sessions`, `get_session`, `get_session_turn`, `start_session` and
-`delete_session` let a caller, a meta agent working through muster for
+`list_sessions`, `get_session`, `get_session_turn`, `start_session`,
+`send_session_message` and `delete_session` let a caller, a meta agent working through muster for
 instance, talk to an agent, read what it did and remove the conversation. A
 conversation is a kagent `Session` of the `Agent` (kagent 1.3, `SessionService`),
 held in the controller's database. agent-manager calls the controller's gRPC
@@ -1045,9 +1061,35 @@ and without the caller's token a session operation is `401 unauthenticated`.
   (reuse one only when no answer came back).
 - `message` is optional: without it `start_session` only creates the session
   and answers `{session, workspace}` with no `turn`. The caller then sends the
-  first message itself over A2A, with the Agent as `tenant` and the session's
-  `contextId` as `message.contextId`, for instance one that carries file parts
-  or that the caller streams. A whitespace-only `message` is refused.
+  first message with `send_session_message`, or itself over A2A, with the Agent as
+  `tenant` and the session's `contextId` as `message.contextId`, for instance
+  one that carries file parts or that the caller streams. A whitespace-only
+  `message` is refused.
+- `send_session_message` with `message` sends the next message of a session
+  as the caller, over the same A2A call, and answers once the turn is
+  accepted: poll `get_session` with `lastTurns: 1`. While the last turn is
+  `SUBMITTED` or `WORKING` it is refused `conflict`. `requestId` makes a retry
+  idempotent, as on `start_session`: the message id is derived from the
+  session and the `requestId`, and a newest turn that already carries it is
+  answered and nothing is sent.
+- A turn in `INPUT_REQUIRED` or `AUTH_REQUIRED` waits on a request of kagent's
+  HITL extension, which `get_session` and `get_session_turn` show as the
+  turn's `input` (questions, tool calls to approve, a URL to open). The
+  person answers it, never the caller: `send_session_message` without
+  `message` asks them with an MCP form elicitation (an input request of
+  protocol 2026-07-28, a server-initiated `elicitation/create` before), one
+  field per question or one yes/no per tool call with an optional rejection
+  reason, and sends the accepted answer to the paused task, the decision in
+  the message's metadata under the extension's URI and, since A2A refuses a
+  message without parts, a text part that says it in words. A tool call runs
+  only when the person approved it. Declined or cancelled, nothing is sent and
+  the turn keeps waiting. A client without form elicitation is refused
+  `501`, and so is a sign-in (`url_elicitation_request`), which
+  `send_session_message` does not answer yet. With `message` a paused turn is
+  refused `400`. kagent checks that an answer answers the request and refuses
+  it otherwise (`400`); an answer to an input the turn no longer waits on is
+  refused `conflict`. The answer's message id is derived from the session,
+  the turn and the request, so a retry sends it once.
 - `workspaceGrant` on `start_session` starts the session in a workspace: the
   grant is the signed, short-lived token a workspace manager's
   `authorize_workspace` returned to the caller once they may read every

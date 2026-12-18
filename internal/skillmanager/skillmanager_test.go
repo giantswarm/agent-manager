@@ -135,9 +135,9 @@ func (f *fakeSkillManager) calls() int {
 	return len(f.requests)
 }
 
-func newClient(t *testing.T, f *fakeSkillManager, token string) *Client {
+func newClient(t *testing.T, f *fakeSkillManager) *Client {
 	t.Helper()
-	c, err := New(Config{URL: f.start(t).URL + "/", Token: token})
+	c, err := New(Config{URL: f.start(t).URL + "/"})
 	require.NoError(t, err)
 	return c
 }
@@ -147,7 +147,7 @@ func newClient(t *testing.T, f *fakeSkillManager, token string) *Client {
 // a plugin is answered with its format.
 func TestResolvePinsSkillsAndPluginsInOneCall(t *testing.T) {
 	f := &fakeSkillManager{}
-	c := newClient(t, f, "")
+	c := newClient(t, f)
 	ctx := idtoken.ContextWith(t.Context(), "id-token")
 
 	gotSkills, gotPlugins, err := c.Resolve(ctx,
@@ -189,7 +189,7 @@ func TestResolvePinsSkillsAndPluginsInOneCall(t *testing.T) {
 // skill-manager cleaned it, without another call.
 func TestTheFormatIsFoundByTheAskedAndTheCleanedPath(t *testing.T) {
 	f := &fakeSkillManager{}
-	c := newClient(t, f, "")
+	c := newClient(t, f)
 	ctx := idtoken.ContextWith(t.Context(), "id-token")
 
 	_, got, err := c.Resolve(ctx, nil, []Item{{Path: "./claude/review/", Git: &Git{URL: repo, Ref: "main"}}, {Git: &Git{URL: repo, Ref: "main"}}})
@@ -212,7 +212,7 @@ func TestTheFormatIsFoundByTheAskedAndTheCleanedPath(t *testing.T) {
 // own GitHub grant is skill-manager's to fetch.
 func TestTheCallersIDTokenIsTheOnlyCredentialSent(t *testing.T) {
 	f := &fakeSkillManager{}
-	c := newClient(t, f, "service")
+	c := newClient(t, f)
 	ctx := idtoken.ContextWith(t.Context(), "id-token")
 
 	_, _, err := c.Resolve(ctx, []Item{{Name: "r", Git: &Git{URL: repo, Ref: "main"}}}, nil)
@@ -222,28 +222,23 @@ func TestTheCallersIDTokenIsTheOnlyCredentialSent(t *testing.T) {
 	assert.Empty(t, req.Header.Get("X-Muster-Id-Token"))
 }
 
-// The migrate command has no caller: the service token is the bearer of a
-// resolve, and of nothing else.
-func TestWithoutACallerTheServiceTokenIsTheBearer(t *testing.T) {
+// Without a caller no bearer is sent: skill-manager decides as for an
+// anonymous call.
+func TestWithoutACallerNoBearerIsSent(t *testing.T) {
 	f := &fakeSkillManager{}
-	c := newClient(t, f, "service")
+	c := newClient(t, f)
 
-	got, _, err := c.Resolve(t.Context(), []Item{{Name: "r", Git: &Git{URL: repo, Ref: "main"}}}, nil)
+	_, _, err := c.Resolve(t.Context(), []Item{{Name: "r", Git: &Git{URL: repo, Ref: "main"}}}, nil)
 	require.NoError(t, err)
-	assert.Equal(t, mainHead, got[0].Git.Commit)
 	req, _ := f.last()
-	assert.Equal(t, "Bearer service", req.Header.Get("Authorization"))
-
-	_, _ = c.Skills(t.Context(), "", false)
-	req, _ = f.last()
-	assert.Empty(t, req.Header.Get("Authorization"), "the service token is a resolve's only")
+	assert.Empty(t, req.Header.Get("Authorization"))
 }
 
 // Readability is skill-manager's, inside resolve: a repository the caller
 // cannot read is refused naming its item.
 func TestResolveRefusesARepositoryTheCallerCannotRead(t *testing.T) {
 	f := &fakeSkillManager{}
-	c := newClient(t, f, "t")
+	c := newClient(t, f)
 	_, _, err := c.Resolve(t.Context(), nil, []Item{{Git: &Git{URL: privateRepo}}})
 	require.ErrorIs(t, err, skills.ErrNotReadable)
 	var refused *ResolveError
@@ -270,7 +265,7 @@ func TestResolveErrorsAreMapped(t *testing.T) {
 	} {
 		t.Run(http.StatusText(tc.status), func(t *testing.T) {
 			f := &fakeSkillManager{fail: tc.status, failBody: tc.body}
-			c := newClient(t, f, "t")
+			c := newClient(t, f)
 			_, _, err := c.Resolve(t.Context(), []Item{{Git: &Git{URL: repo}}}, nil)
 			require.ErrorIs(t, err, tc.is)
 			var refused *ResolveError
@@ -285,11 +280,12 @@ func TestResolveErrorsAreMapped(t *testing.T) {
 func TestAMissingGrantNamesSkillManagersApp(t *testing.T) {
 	grantRequired := `{"code":"grant_required","apps":["skill-manager-app"],"message":"grant it","item":0,"list":"skills"}`
 	f := &fakeSkillManager{fail: http.StatusForbidden, failBody: grantRequired}
-	c := newClient(t, f, "t")
+	c := newClient(t, f)
 	_, _, err := c.Resolve(t.Context(), []Item{{Git: &Git{URL: repo}}}, nil)
 	grant, ok := errors.AsType[*GrantRequiredError](err)
 	require.True(t, ok, "%v", err)
 	require.Equal(t, "skill-manager-app", grant.App)
+	require.Empty(t, grant.ConnectURL, "muster keeps the grant")
 	require.ErrorContains(t, err, "core_auth_login app=skill-manager-app")
 	require.NotErrorIs(t, err, ErrUnauthenticated)
 	require.NotErrorIs(t, err, skills.ErrNotReadable)
@@ -309,13 +305,53 @@ func TestAMissingGrantNamesSkillManagersApp(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			f := &fakeSkillManager{fail: answer.status, failBody: answer.body}
-			c := newClient(t, f, "t")
+			c := newClient(t, f)
 			_, _, err := c.Resolve(t.Context(), []Item{{Git: &Git{URL: repo}}}, nil)
 			_, isGrant := errors.AsType[*GrantRequiredError](err)
 			require.False(t, isGrant)
 			require.ErrorIs(t, err, answer.is)
 		})
 	}
+}
+
+// skill-manager keeping the grant itself answers its connect link: the
+// error carries it, typed, on resolve and on the catalogue, and no error
+// text quotes it, also when the answer has no error message of its own.
+func TestAMissingGrantCarriesSkillManagersConnectURL(t *testing.T) {
+	const connectURL = "https://skill-manager.example/connect/github?link=alice"
+	for name, body := range map[string]string{
+		"with an error message":             `{"error":"connect GitHub","code":"grant_required","apps":["skill-manager-app"],"message":"connect GitHub","connectUrl":"` + connectURL + `","item":0,"list":"plugins"}`,
+		"without one":                       `{"code":"grant_required","apps":["skill-manager-app"],"connectUrl":"` + connectURL + `","item":0,"list":"plugins"}`,
+		"repeating the link":                `{"error":"connect GitHub at ` + connectURL + `","code":"grant_required","apps":["skill-manager-app"],"message":"open ` + connectURL + `","connectUrl":"` + connectURL + `","item":0,"list":"plugins"}`,
+		"with a field that does not decode": `{"error":"connect GitHub at ` + connectURL + `","code":"grant_required","apps":["skill-manager-app"],"connectUrl":"` + connectURL + `","item":"first","list":"plugins"}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			c := newClient(t, &fakeSkillManager{fail: http.StatusForbidden, failBody: body})
+			_, _, resolveErr := c.Resolve(t.Context(), nil, []Item{{Git: &Git{URL: privateRepo, Commit: mainHead}}})
+			_, listErr := c.Skills(t.Context(), "", false)
+			for call, err := range map[string]error{"resolve": resolveErr, "skills": listErr} {
+				grant, ok := errors.AsType[*GrantRequiredError](err)
+				require.True(t, ok, "%s: %v", call, err)
+				assert.Equal(t, "skill-manager-app", grant.App, call)
+				assert.Equal(t, connectURL, grant.ConnectURL, call)
+				assert.NotContains(t, err.Error(), "skill-manager.example", call)
+				assert.Contains(t, err.Error(), "connect GitHub to skill-manager when your client asks you to", call)
+			}
+			var refused *ResolveError
+			require.ErrorAs(t, resolveErr, &refused)
+			assert.NotContains(t, refused.Message, "skill-manager.example")
+			assert.Equal(t, ListPlugins, refused.List)
+		})
+	}
+	t.Run("an answer that is no JSON", func(t *testing.T) {
+		c := newClient(t, &fakeSkillManager{fail: http.StatusForbidden, failBody: `{"code":"grant_required","connectUrl":"` + connectURL})
+		_, _, resolveErr := c.Resolve(t.Context(), nil, []Item{{Git: &Git{URL: privateRepo, Commit: mainHead}}})
+		_, listErr := c.Skills(t.Context(), "", false)
+		for _, err := range []error{resolveErr, listErr} {
+			require.Error(t, err)
+			assert.NotContains(t, err.Error(), "skill-manager.example")
+		}
+	})
 }
 
 func TestAnUnreachableSkillManagerIsUnavailable(t *testing.T) {
@@ -341,7 +377,7 @@ func TestAMalformedPinIsUnavailable(t *testing.T) {
 
 func TestSkillsProxiesTheCatalogue(t *testing.T) {
 	f := &fakeSkillManager{}
-	c := newClient(t, f, "")
+	c := newClient(t, f)
 	ctx := idtoken.ContextWith(t.Context(), "id-token")
 
 	got, err := c.Skills(ctx, repo, true)
@@ -362,7 +398,7 @@ func TestSkillsProxiesTheCatalogue(t *testing.T) {
 
 func TestSkillsErrorsAreMapped(t *testing.T) {
 	f := &fakeSkillManager{fail: http.StatusBadRequest, failBody: `{"error":"source https://github.com/x/y is not configured"}`}
-	c := newClient(t, f, "")
+	c := newClient(t, f)
 	_, err := c.Skills(t.Context(), "https://github.com/x/y", false)
 	require.ErrorIs(t, err, ErrInvalid)
 	assert.Contains(t, err.Error(), "is not configured")

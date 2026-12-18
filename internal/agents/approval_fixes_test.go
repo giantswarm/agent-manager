@@ -12,6 +12,7 @@ import (
 
 	"github.com/giantswarm/mcp-oauth/handler"
 	"github.com/giantswarm/mcp-oauth/providers"
+	toolkitk8s "github.com/giantswarm/mcp-toolkit/k8s"
 
 	"github.com/giantswarm/agent-manager/internal/approvalgrants"
 	"github.com/giantswarm/agent-manager/internal/idtoken"
@@ -227,6 +228,56 @@ func TestSetAgentApprovalRefusesAListThatMoved(t *testing.T) {
 	require.ErrorIs(t, err, ErrConflict)
 	assert.Equal(t, []any{"server:github"}, a.values(t)[ToolsValuesKey], "the other save's removal stands")
 	assert.Empty(t, a.stored(t))
+}
+
+// set_agent_approval checks the caller's etag again when it writes: another
+// save that changes only the description while the approval is prepared,
+// leaving the list as it was, still refuses it.
+func TestSetAgentApprovalRechecksTheETagAfterPreparing(t *testing.T) {
+	a := newApprovalFixture(t, nil)
+	a.admins["muster"] = true
+	read := toolkitk8s.ETag(a.liveRelease(t))
+	a.reporter.onCall = func() {
+		a.reporter.onCall = nil
+		hr := a.liveRelease(t)
+		require.NoError(t, unstructured.SetNestedField(hr.Object, "changed elsewhere", "spec", "values", "agent", "description"))
+		hr.SetGeneration(hr.GetGeneration() + 1)
+		_, err := a.dyn.Resource(hrGVR).Namespace("kagent").Update(context.Background(), hr, metav1.UpdateOptions{})
+		require.NoError(t, err)
+	}
+	before := a.values(t)[ToolsValuesKey]
+	_, err := a.svc.SetApproval(dana(t), SetApproval{Name: "alert-review", Settings: map[string]string{"server:github": "Ask", "tool:x_github_merge_pull_request": "Allow"}, ETag: read})
+	require.ErrorIs(t, err, ErrConflict)
+	assert.Contains(t, err.Error(), "read it again with get_agent and apply the change to what it holds now")
+	assert.Nil(t, a.reporter.onCall, "the other save ran while the approval was prepared")
+	assert.Equal(t, before, a.values(t)[ToolsValuesKey], "approval settings unchanged")
+	assert.Equal(t, "changed elsewhere", a.values(t)["agent"].(map[string]any)["description"])
+	assert.Empty(t, a.stored(t), "no grant recorded")
+}
+
+// A release recreated with the same list while set_agent_approval prepares
+// its save is the one the save writes: the answer's uid and etag both name
+// it, not the release the call first read.
+func TestSetAgentApprovalNamesTheReleaseItWrote(t *testing.T) {
+	a := newApprovalFixture(t, nil)
+	a.admins["muster"] = true
+	a.reporter.onCall = func() {
+		a.reporter.onCall = nil
+		old := a.liveRelease(t)
+		require.NoError(t, a.dyn.Tracker().Delete(hrGVR, "kagent", "alert-review"))
+		fresh := old.DeepCopy()
+		fresh.SetUID("uid-recreated")
+		fresh.SetGeneration(1)
+		fresh.SetResourceVersion("")
+		require.NoError(t, a.dyn.Tracker().Create(hrGVR, fresh, "kagent"))
+	}
+	res, err := a.svc.SetApproval(dana(t), SetApproval{Name: "alert-review", Settings: map[string]string{"server:github": "Ask", "tool:x_github_merge_pull_request": "Allow"}})
+	require.NoError(t, err)
+	require.Nil(t, a.reporter.onCall, "the release was recreated while the approval was prepared")
+	written := a.liveRelease(t)
+	require.Equal(t, "uid-recreated", string(written.GetUID()))
+	assert.Equal(t, string(written.GetUID()), res.Agent.UID)
+	assert.Equal(t, toolkitk8s.ETag(written), res.Agent.ETag)
 }
 
 // a start that read the release before a save wrote it never

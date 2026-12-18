@@ -1,7 +1,6 @@
 package kube
 
 import (
-	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -13,7 +12,10 @@ import (
 	"github.com/stretchr/testify/require"
 	"golang.org/x/sync/errgroup"
 	authorizationv1 "k8s.io/api/authorization/v1"
+	"k8s.io/apiserver/pkg/authorization/authorizer"
 	"k8s.io/client-go/rest"
+
+	"github.com/giantswarm/agent-manager/internal/idtoken"
 )
 
 // Under client-go's default limit (5 a second, burst 10) the 60
@@ -30,16 +32,15 @@ func TestACallerClientSendsSixtyReviewsWithoutWaiting(t *testing.T) {
 	defer srv.Close()
 	base, err := fromRESTConfig(&rest.Config{Host: srv.URL})
 	require.NoError(t, err)
-	c, err := base.ForToken("token")
+	c, err := NewCallerProvider(base, nil).Client(idtoken.ContextWith(t.Context(), "token"))
 	require.NoError(t, err)
 
-	g, ctx := errgroup.WithContext(context.Background())
+	g, ctx := errgroup.WithContext(t.Context())
 	g.SetLimit(8)
 	start := time.Now()
 	for range 60 {
 		g.Go(func() error {
-			_, err := toolkitk8s.ReviewAccess(ctx, c.Typed(), authorizationv1.ResourceAttributes{Verb: "list", Resource: "agents"})
-			return err
+			return toolkitk8s.RequireAllowed(ctx, (&toolkitk8s.Clients{Clientset: c.Typed()}).Authorizer(), authorizer.AttributesRecord{Verb: "list", Resource: "agents", ResourceRequest: true})
 		})
 	}
 	require.NoError(t, g.Wait())

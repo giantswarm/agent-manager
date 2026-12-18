@@ -3,7 +3,9 @@
 agent-manager uses MCP URL mode elicitation for its own credential entry
 pages when `credentials.apiURL` is set. It also relays URL interactions that
 Muster requests for sign-in, consent and credential setup, preserving the
-producer's message and URL.
+producer's message and URL. And it asks the person to connect GitHub to
+skill-manager when skill-manager answers a source check with its connect
+link ([Connecting GitHub to skill-manager](skill-manager.md#connecting-github-to-skill-manager)).
 
 A client declaring the `elicitation.url` capability gets an `input_required`
 result on MCP 2026-07-28 or JSON-RPC error `-32042` on 2025-11-25.

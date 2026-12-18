@@ -975,12 +975,13 @@ func TestAMergedDeleteThatDidNotRemoveTheFileErasesNothing(t *testing.T) {
 // the scan's list and its reads.
 type movingRemote struct {
 	*forgetest.Remote
-	move map[string][]byte
+	directory string
+	move      map[string][]byte
 }
 
 func (r *movingRemote) ListFiles(ctx context.Context, repo forge.Repository, ref, dir string) ([]string, error) {
 	files, err := r.Remote.ListFiles(ctx, repo, ref, dir)
-	if err == nil && dir == objectsPath && r.move != nil {
+	if err == nil && dir == r.directory && r.move != nil {
 		move := r.move
 		r.move = nil
 		if err := r.Commit(ctx, repo, "main", "another writer moves the definition", move); err != nil {
@@ -998,7 +999,7 @@ func TestACommitDuringTheScanDoesNotHideTheDefinition(t *testing.T) {
 	archived := objectsPath + "/archive/payments.yaml"
 	for _, confirm := range []string{"", "payments"} {
 		t.Run("confirm "+confirm, func(t *testing.T) {
-			remote := &movingRemote{}
+			remote := &movingRemote{directory: objectsPath}
 			f, fake := gitOrganizationWith(t, func(fake *forgetest.Remote) organizations.GitHubRemote {
 				remote.Remote = fake
 				return remote
@@ -1294,7 +1295,7 @@ func TestANamespaceWithAnEmptyOrganizationLabelIsRefusedNamingTheLabel(t *testin
 		needs string
 	}{
 		{"an organization namespace", "agents-unnamed", map[string]string{apov1alpha1.OrganizationLabel: ""}, "in the organization namespace agents-unnamed, mode commit takes a target that you name only where agent-manager finds none, and then only the organization's content path"},
-		{"a public namespace", "public-agents-unnamed", map[string]string{apov1alpha1.OrganizationLabel: "", organizations.SpaceLabel: organizations.SpacePublic}, "mode commit writes the public namespace public-agents-unnamed into its organization's public path"},
+		{"a public namespace", "public-agents-unnamed", map[string]string{apov1alpha1.OrganizationLabel: "", apov1alpha1.SpaceLabel: apov1alpha1.SpacePublic}, "mode commit writes the public namespace public-agents-unnamed into its organization's public path"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f, fake := commitFixture(t, nil, in(ownModel(), tc.ns), in(orgChartSource(), tc.ns))

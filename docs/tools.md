@@ -30,6 +30,7 @@ Generated from the registered tools (`make tools-doc`); through muster every too
 | `remove_organization_member` | write, destructive |
 | `rename_session` | write |
 | `replace_organization_credential` | write, destructive |
+| `send_session_message` | write |
 | `set_agent_approval` | write, destructive |
 | `set_organization_connector` | write, destructive |
 | `set_organization_egress_policy` | write, destructive |
@@ -751,7 +752,7 @@ erases lists, as you can read them in the organization namespace, its agents, He
 ```text
 Read a conversation's turns, oldest first. To poll, use lastTurns: 1 until the last turn's state is final.
 
-Final states: COMPLETED, FAILED, CANCELED, REJECTED, INPUT_REQUIRED. Oldest turns are dropped to fit maxBytes (default 100000; omittedTurns counts them); summary and transcript answer at most 200 turns. One turn or tool call whole: get_session_turn. detail full with a large maxBytes answers the whole session, one GetTask call per turn, far beyond a context window: write it to a file (muster call <tool> --output json, after muster auth login). It holds all the agent saw: customer data.
+Final states: COMPLETED, FAILED, CANCELED, REJECTED, INPUT_REQUIRED, AUTH_REQUIRED (send_session_message). Oldest turns drop to fit maxBytes (default 100000; omittedTurns counts them); summary and transcript answer at most 200 turns. One turn or tool call whole: get_session_turn. detail full with a large maxBytes answers all turns, far beyond a context window: write it to a file (muster call <tool> --output json, after muster auth login). It holds all the agent saw: customer data.
 ```
 
 ```json
@@ -1033,9 +1034,9 @@ Read as you; every member role (user, editor or admin) may read them, from agent
 ## `list_organizations`
 
 ```text
-List the organizations (Organizations with the Agent Platform) you manage or belong to.
+List the organizations (Organizations with the Agent Platform) you can access.
 
-Each with its namespace, Orphaned condition, deleting, and permissions (manage, member, createAgents: create on HelmReleases there, what create_agent needs), asked as you; a missing createAgents is not known. Where you manage it, organization is its summary (admins, harnesses, workers, Ready, DefaultModelConfigured, the last revision Flux applied (lastAppliedRevision) and in mode commit its commit and file (lastAppliedRevisionUrl, lastAppliedFile, lastAppliedFileUrl)). none says who can add you.
+Each with namespace, Orphaned, deleting, permissions asked as you (updateOrganization, listAgents, createAgents: what create_agent needs; missing: not known), and member: a RoleBinding there names you or your group, your own organization, not your rights (missing: not known). Where you may update it, organization is its summary (admins, harnesses, workers, Ready, DefaultModelConfigured, lastAppliedRevision; in mode commit lastAppliedRevisionUrl, lastAppliedFile, lastAppliedFileUrl). none says who can add you.
 ```
 
 ```json
@@ -1311,6 +1312,37 @@ Only the Secret is written, by credential-api; its page lists the consumers and 
 }
 ```
 
+## `send_session_message`
+
+```text
+Send the next message of a conversation as you, or have the person answer a turn that waits for input.
+
+With message it starts the next turn and answers once the agent accepted it: poll get_session with lastTurns: 1. Refused with conflict while the last turn runs. Without message, when the last turn is INPUT_REQUIRED (a question or tool approval), it asks the person with a form elicitation and sends their answer; that needs a client with form elicitation. Another person's session is not_found. Reuse requestId on a retry: it never sends twice.
+```
+
+```json
+{
+  "properties": {
+    "message": {
+      "description": "The user message, text only, at most 32000 characters; omit it to answer the turn that waits for input.",
+      "type": "string"
+    },
+    "requestId": {
+      "description": "Idempotency key of a message (max 128 chars): reuse it on a retry after a lost answer, else the message is sent again.",
+      "type": "string"
+    },
+    "sessionId": {
+      "description": "Session id (a UUID, from start_session or list_sessions)",
+      "type": "string"
+    }
+  },
+  "required": [
+    "sessionId"
+  ],
+  "type": "object"
+}
+```
+
 ## `set_agent_approval`
 
 ```text
@@ -1345,8 +1377,12 @@ settings names entries of the agent's tools ({"tool:x": "Allow"}; "" removes a s
       "description": "Return what the write would do, the manifests and with mode commit the pull request's files, and write nothing (default false).",
       "type": "boolean"
     },
+    "etag": {
+      "description": "The etag get_agent reported: refused with conflict when the agent changed since (omit to write regardless). Wins over expectedGeneration",
+      "type": "string"
+    },
     "expectedGeneration": {
-      "description": "The generation get_agent reported: the write is refused with conflict when the agent changed since (omit to write regardless)",
+      "description": "Replaced by etag; this argument will be removed. The generation get_agent reported: refused with conflict when the agent changed since",
       "type": "integer"
     },
     "force": {
@@ -1534,6 +1570,38 @@ destinations replaces the whole list. A credentialHeader makes the egress gatewa
       "description": "Check every write with the API server as you and write nothing (default false)",
       "type": "boolean"
     },
+    "expectedDestinations": {
+      "description": "The policy's original destinations list, as returned by list_egress_policies. Rejects the update if the list differs or the policy no longer exists.",
+      "items": {
+        "properties": {
+          "credentialHeader": {
+            "description": "Header the gateway adds; omit for no credential",
+            "type": "string"
+          },
+          "credentialKey": {
+            "description": "Key of that Secret; default token",
+            "type": "string"
+          },
+          "credentialPrefix": {
+            "description": "Text before the value, e.g. \"Bearer \"",
+            "type": "string"
+          },
+          "credentialSecret": {
+            "description": "Secret in the target namespace, by name; organizations need tenant-credential-...; never a value",
+            "type": "string"
+          },
+          "origin": {
+            "description": "https://host[:port]; a host may start with *.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "origin"
+        ],
+        "type": "object"
+      },
+      "type": "array"
+    },
     "mode": {
       "description": "apply (default): write live as you; refused with gitops_owned for what git applies. commit: dry-run as you, then open a pull request as you",
       "enum": [
@@ -1680,14 +1748,14 @@ A new model becomes the default when none is set; default true moves the mark. N
 ```text
 Start a conversation with an agent as you, optionally sending the first message. Read replies with get_session.
 
-Refused with conflict while the agent has no ready revision (get_agent_status). With message it answers once the agent accepted the turn; the agent keeps working. Without it, send the first message yourself over A2A (tenant <namespace>/<name>, the session's contextId). The agent runs its tools as you, within toolset (the answer's: bound to the session; update_agent applies to new sessions). Pass a requestId and reuse it on a retry: it never starts a second turn.
+Refused with conflict while the agent has no ready revision (get_agent_status). With message it answers once the agent accepted the turn; the agent keeps working. Without it, send the first message with send_session_message. The agent runs its tools as you, within toolset (the answer's: bound to the session; update_agent applies to new sessions). Pass a requestId and reuse it on a retry: it never starts a second turn.
 ```
 
 ```json
 {
   "properties": {
     "message": {
-      "description": "The first user message, text only, at most 32000 characters; omit it to send the first message yourself.",
+      "description": "The first user message, text only, at most 32000 characters; omit it to send the first message with send_session_message.",
       "type": "string"
     },
     "name": {
@@ -1744,9 +1812,9 @@ Refused with conflict while the agent has no ready revision (get_agent_status). 
 ## `toolchain_users`
 
 ```text
-Name who uses a toolchain: the agents whose defaultToolchains name it and the sessions that mount it.
+Get toolchain usage: the agents whose defaultToolchains name it and the sessions that mount it.
 
-Read as you in every managed namespace, every person's sessions where the controller lets you; what you cannot read is under unreadable. With version only the agents naming that version and the sessions holding its digest. The toolchain-manager's deprecate_toolchain asks it first.
+Read as you in every managed namespace, every person's sessions where the controller lets you; what you cannot read is under unreadable. With version only the agents naming that version and the sessions holding its digest. Use this to inspect usage before deprecating a toolchain.
 ```
 
 ```json
@@ -1808,8 +1876,12 @@ Change what an agent is: name, description, prompt, model, tags, labels, annotat
       "description": "Return what the write would do, the manifests and with mode commit the pull request's files, and write nothing (default false).",
       "type": "boolean"
     },
+    "etag": {
+      "description": "The etag get_agent reported: refused with conflict when the agent changed since (omit to write regardless). Wins over expectedGeneration",
+      "type": "string"
+    },
     "expectedGeneration": {
-      "description": "The generation get_agent reported: the write is refused with conflict when the agent changed since (omit to write regardless)",
+      "description": "Replaced by etag; this argument will be removed. The generation get_agent reported: refused with conflict when the agent changed since",
       "type": "integer"
     },
     "force": {
@@ -1939,8 +2011,12 @@ Only fields passed change; a list replaces the whole value. Presets: preset:read
       },
       "type": "array"
     },
+    "etag": {
+      "description": "The etag get_agent reported: refused with conflict when the agent changed since (omit to write regardless). Wins over expectedGeneration",
+      "type": "string"
+    },
     "expectedGeneration": {
-      "description": "The generation get_agent reported: the write is refused with conflict when the agent changed since (omit to write regardless)",
+      "description": "Replaced by etag; this argument will be removed. The generation get_agent reported: refused with conflict when the agent changed since",
       "type": "integer"
     },
     "force": {
@@ -2288,8 +2364,12 @@ Checks the name, modelConfig (omitted: the default), egressPolicyRefs, connector
       },
       "type": "array"
     },
+    "etag": {
+      "description": "The etag get_agent reported: refused with conflict when the agent changed since (omit to write regardless). Wins over expectedGeneration",
+      "type": "string"
+    },
     "expectedGeneration": {
-      "description": "The generation get_agent reported: the write is refused with conflict when the agent changed since (omit to write regardless)",
+      "description": "Replaced by etag; this argument will be removed. The generation get_agent reported: refused with conflict when the agent changed since",
       "type": "integer"
     },
     "force": {

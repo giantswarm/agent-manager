@@ -20,7 +20,7 @@ import (
 func TestContentLocationIsTheOrganizationsContentPath(t *testing.T) {
 	finder := NewNamespaces(kubefake.NewClientset(
 		orgNamespace("agents-payments-x7k2q", "payments"),
-		&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "public-agents-payments", Labels: map[string]string{apov1alpha1.OrganizationLabel: "payments", SpaceLabel: SpacePublic}}},
+		&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "public-agents-payments", Labels: map[string]string{apov1alpha1.OrganizationLabel: "payments", apov1alpha1.SpaceLabel: apov1alpha1.SpacePublic}}},
 		orgNamespace("agents-unnamed-a1b2c", ""),
 		&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "org-acme", Labels: map[string]string{"giantswarm.io/organization": "acme"}}},
 	), nil, "kagent")

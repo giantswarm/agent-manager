@@ -346,10 +346,15 @@ type Spec struct {
 type Update struct {
 	Location
 	Name string `json:"name"`
+	// ETag, when set, is the release etag the caller read (get_agent's
+	// etag): a release with another one refuses the write as a conflict,
+	// checked against the live release on every attempt of the write. It
+	// replaces ExpectedGeneration, which is ignored when ETag is set.
+	ETag string `json:"etag,omitempty"`
 	// ExpectedGeneration, when set, is the release generation the caller
 	// read (get_agent's generation): a release at another one refuses the
 	// write as a conflict, checked against the live release on every
-	// attempt of the write.
+	// attempt of the write. Replaced by ETag; it will be removed.
 	ExpectedGeneration *int64  `json:"expectedGeneration,omitempty"`
 	DisplayName        *string `json:"displayName,omitempty"`
 	Description        *string `json:"description,omitempty"`
@@ -601,6 +606,10 @@ type Agent struct {
 	// update_agent, update_agent_access and set_agent_approval take as
 	// expectedGeneration; absent for a bare Agent.
 	Generation int64 `json:"generation,omitempty"`
+	// ETag is the owning HelmRelease's opaque etag (k8s.ETag), which
+	// update_agent, update_agent_access and set_agent_approval take back as
+	// etag to refuse a stale write; absent for a bare Agent.
+	ETag string `json:"etag,omitempty"`
 	// release is the owning HelmRelease's uid and generation, which the
 	// grants are keyed and checked by, and whether it takes valuesFrom.
 	releaseUID        string
@@ -658,6 +667,7 @@ type AgentSummary struct {
 	ApprovalEnforcement       string      `json:"approvalEnforcement,omitempty"`
 	ApprovalEnforced          *bool       `json:"approvalEnforced,omitempty"`
 	Generation                int64       `json:"generation,omitempty"`
+	ETag                      string      `json:"etag,omitempty"`
 	Connectors                []string    `json:"connectors,omitempty"`
 	ImplicitFullAccess        bool        `json:"implicitFullAccess,omitempty"`
 	ToolsetBound              bool        `json:"toolsetBound,omitempty"`
@@ -700,6 +710,7 @@ func (a Agent) Summary() AgentSummary {
 		ApprovalEnforcement:       a.ApprovalEnforcement,
 		ApprovalEnforced:          a.ApprovalEnforced,
 		Generation:                a.Generation,
+		ETag:                      a.ETag,
 		Connectors:                a.Connectors,
 		ImplicitFullAccess:        a.ImplicitFullAccess,
 		ToolsetBound:              a.ToolsetBound,
@@ -978,6 +989,11 @@ type GrantRequiredError struct {
 	App string
 	// Reason says what the grant is for.
 	Reason string
+	// ConnectURL, when set, is where the person connects GitHub to the
+	// service that keeps the grant itself (skill-manager), bound to them. It
+	// is for the person's browser only: an MCP URL elicitation or the REST
+	// error, never Reason, a log or a tool result's text.
+	ConnectURL string
 }
 
 func (e *GrantRequiredError) Error() string { return ErrAuthRequired.Error() + ": " + e.Reason }

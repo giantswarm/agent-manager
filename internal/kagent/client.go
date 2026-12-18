@@ -33,6 +33,7 @@ import (
 	"google.golang.org/grpc/credentials"
 	"google.golang.org/grpc/credentials/insecure"
 	"google.golang.org/grpc/metadata"
+	"google.golang.org/protobuf/types/known/structpb"
 
 	apiv1alpha1 "github.com/giantswarm/agent-manager/internal/kagent/gen/kagent/api/v1alpha1"
 )
@@ -370,28 +371,53 @@ func (c *Client) CreateSession(ctx context.Context, token string, in SessionCrea
 	return resp.GetSession(), nil
 }
 
-// SendMessage opens A2AService/SendStreamingMessage with one user text message
-// to the session (the Agent as tenant, the session as the message's context)
-// and answers the first event, the gateway's acknowledgement that the runtime
+// Message is one user message of a session's conversation.
+type Message struct {
+	// ContextID is the session's A2A context.
+	ContextID string
+	MessageID string
+	// TaskID is the paused task (INPUT_REQUIRED, AUTH_REQUIRED) the message
+	// answers; empty starts a task.
+	TaskID string
+	// Text is the message's text part; empty sends none.
+	Text string
+	// HITL is a decision of the kagent HITL extension, a JSON object such as
+	// AskUserResponse, carried in the message's metadata under the
+	// extension's URI.
+	HITL any
+}
+
+// SendMessage opens A2AService/SendStreamingMessage with one user message to
+// the session (the Agent as tenant, the session as the message's context) and
+// answers the first event, the gateway's acknowledgement that the runtime
 // took the turn, then closes the stream: disconnecting an observer does not
 // cancel the turn, and the session's tasks show it finish.
-func (c *Client) SendMessage(ctx context.Context, token string, agent Ref, contextID, messageID, text string) (*a2apb.StreamResponse, error) {
+func (c *Client) SendMessage(ctx context.Context, token string, agent Ref, m Message) (*a2apb.StreamResponse, error) {
 	ctx, err := asCaller(ctx, token)
 	if err != nil {
 		return nil, err
 	}
+	msg := &a2apb.Message{
+		MessageId: m.MessageID,
+		ContextId: m.ContextID,
+		TaskId:    m.TaskID,
+		Role:      a2apb.Role_ROLE_USER,
+	}
+	if m.Text != "" {
+		msg.Parts = []*a2apb.Part{{Content: &a2apb.Part_Text{Text: m.Text}}}
+	}
+	if m.HITL != nil {
+		payload, err := hitlPayload(m.HITL)
+		if err != nil {
+			return nil, err
+		}
+		msg.Metadata = &structpb.Struct{Fields: map[string]*structpb.Value{hitlExtensionURI: structpb.NewStructValue(payload)}}
+		msg.Extensions = []string{hitlExtensionURI}
+	}
 	ctx = metadata.AppendToOutgoingContext(ctx, a2a.SvcParamExtensions, hitlExtensionURI)
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	stream, err := c.a2a.SendStreamingMessage(ctx, &a2apb.SendMessageRequest{
-		Tenant: agent.Tenant(),
-		Message: &a2apb.Message{
-			MessageId: messageID,
-			ContextId: contextID,
-			Role:      a2apb.Role_ROLE_USER,
-			Parts:     []*a2apb.Part{{Content: &a2apb.Part_Text{Text: text}}},
-		},
-	})
+	stream, err := c.a2a.SendStreamingMessage(ctx, &a2apb.SendMessageRequest{Tenant: agent.Tenant(), Message: msg})
 	if err != nil {
 		return nil, err
 	}

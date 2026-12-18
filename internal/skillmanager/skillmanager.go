@@ -7,6 +7,8 @@ package skillmanager
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -39,14 +41,22 @@ var (
 )
 
 // GrantRequiredError is skill-manager refusing a call that needs the
-// person's grant of its GitHub App, which they have not given in muster: a
-// 403 whose body is {"code": "grant_required", "apps": [<app>], ...}.
+// person's grant of its GitHub App, which they have not given: a 403 whose
+// body is {"code": "grant_required", "apps": [<app>], ...}, with
+// "connectUrl" when skill-manager keeps the grant itself.
 type GrantRequiredError struct {
 	// App is the provider App, by muster's name for it.
 	App string
+	// ConnectURL is where the person connects GitHub to skill-manager, bound
+	// to them; empty when muster keeps the grant. It is a link for the
+	// person's browser only: never in Error, a log or a model-visible answer.
+	ConnectURL string
 }
 
 func (e *GrantRequiredError) Error() string {
+	if e.ConnectURL != "" {
+		return fmt.Sprintf("skill-manager reads this private repository with your GitHub authorization, which you have not given: connect GitHub to skill-manager when your client asks you to (or grant the GitHub App %s in muster, core_auth_login app=%s), then call again", e.App, e.App)
+	}
 	return fmt.Sprintf("skill-manager reads this private repository with your grant of the GitHub App %s, which you have not given: grant it in muster (core_auth_login app=%s), then call again", e.App, e.App)
 }
 
@@ -80,18 +90,14 @@ func (e *ResolveError) Unwrap() error { return e.kind }
 type Config struct {
 	// URL is skill-manager's base URL (http://skill-manager.agent-platform.svc:8080).
 	URL string
-	// Token is the bearer of a resolve with no caller on its context: the
-	// service token of the migrate command. Empty sends none.
-	Token string
 	// HTTPClient overrides the client (tests); default 30s timeout.
 	HTTPClient *http.Client
 }
 
 // Client calls skill-manager as the caller.
 type Client struct {
-	base  *url.URL
-	token string
-	http  *http.Client
+	base *url.URL
+	http *http.Client
 
 	// formats are the git plugins' formats resolve reported, by
 	// formatKey.
@@ -108,7 +114,7 @@ func New(cfg Config) (*Client, error) {
 	if hc == nil {
 		hc = &http.Client{Timeout: 30 * time.Second}
 	}
-	return &Client{base: u, token: cfg.Token, http: hc, formats: lru.New(maxFormats)}, nil
+	return &Client{base: u, http: hc, formats: lru.New(maxFormats)}, nil
 }
 
 // URL is skill-manager's base URL.
@@ -176,24 +182,26 @@ func (c *Client) Resolve(ctx context.Context, skillItems, pluginItems []Item) ([
 			}
 		}
 	}
+	caller := c.callerKey(ctx)
 	for i, it := range out.Plugins {
 		if it.Git == nil || it.ClaudeFormat == nil {
 			continue
 		}
 		// Under the item as skill-manager answered it and as it was asked
 		// (the URL and path an agent's values keep).
-		c.formats.Add(formatKey(it.Git.URL, it.Git.Commit, it.Path), *it.ClaudeFormat)
+		c.formats.Add(formatKey(caller, it.Git.URL, it.Git.Commit, it.Path), *it.ClaudeFormat)
 		if asked := pluginItems[i]; asked.Git != nil {
-			c.formats.Add(formatKey(asked.Git.URL, it.Git.Commit, asked.Path), *it.ClaudeFormat)
+			c.formats.Add(formatKey(caller, asked.Git.URL, it.Git.Commit, asked.Path), *it.ClaudeFormat)
 		}
 	}
 	return out.Skills, out.Plugins, nil
 }
 
-// ClaudeFormatPlugin answers from the formats resolve reported, else
-// resolves the plugin at commit to learn it.
+// ClaudeFormatPlugin answers from the formats resolve reported to the same
+// caller, else resolves the plugin at commit as the caller to learn it: one
+// person's lookup never answers another's, who skill-manager checks again.
 func (c *Client) ClaudeFormatPlugin(ctx context.Context, repoURL, commit, at string) (bool, error) {
-	if claude, ok := c.formats.Get(formatKey(repoURL, commit, at)); ok {
+	if claude, ok := c.formats.Get(formatKey(c.callerKey(ctx), repoURL, commit, at)); ok {
 		return claude.(bool), nil
 	}
 	_, got, err := c.Resolve(ctx, nil, []Item{{Path: at, Git: &Git{URL: repoURL, Commit: commit}}})
@@ -209,11 +217,20 @@ func (c *Client) ClaudeFormatPlugin(ctx context.Context, repoURL, commit, at str
 // maxFormats bounds the remembered plugin formats.
 const maxFormats = 4096
 
-// formatKey keys a plugin's format by its repository, commit and path, the
-// path cleaned as skill-manager cleans it ("./p/" is "p", "." is "").
-func formatKey(repoURL, commit, at string) string {
+// formatKey keys a plugin's format by the caller skill-manager checked it
+// for, its repository, commit and path, the path cleaned as skill-manager
+// cleans it ("./p/" is "p", "." is "").
+func formatKey(caller, repoURL, commit, at string) string {
 	at = path.Clean("/" + strings.TrimSpace(at))[1:]
-	return strings.TrimSpace(repoURL) + "@" + commit + ":" + at
+	return caller + " " + strings.TrimSpace(repoURL) + "@" + commit + ":" + at
+}
+
+// callerKey names the caller of a resolve by a digest of the bearer it
+// sends, so no bearer is kept.
+func (c *Client) callerKey(ctx context.Context) string {
+	bearer, _ := idtoken.FromContext(ctx)
+	sum := sha256.Sum256([]byte(bearer))
+	return hex.EncodeToString(sum[:])
 }
 
 // Skills is GET /v1/skills: the catalogue of every configured source, or of
@@ -260,8 +277,10 @@ func (c *Client) do(ctx context.Context, method, p string, q url.Values, body an
 		req.Header.Set("Content-Type", "application/json")
 	}
 	req.Header.Set("Accept", "application/json")
-	if err := c.authorize(ctx, req, p); err != nil {
-		return nil, err
+	// The bearer is the caller's ID token as agent-manager received it; with
+	// no caller, none.
+	if bearer, _ := idtoken.FromContext(ctx); bearer != "" {
+		req.Header.Set("Authorization", "Bearer "+bearer)
 	}
 	resp, err := c.http.Do(req)
 	if err != nil {
@@ -278,19 +297,9 @@ func (c *Client) do(ctx context.Context, method, p string, q url.Values, body an
 	return nil, answerError(method, p, resp.StatusCode, raw)
 }
 
-// authorize sets the bearer as agent-manager received it, the caller's ID
-// token; with no caller, the service token on POST /v1/resolve, the one call
-// skill-manager takes it on.
-func (c *Client) authorize(ctx context.Context, req *http.Request, p string) error {
-	bearer, _ := idtoken.FromContext(ctx)
-	if bearer == "" && p == resolvePath {
-		bearer = c.token
-	}
-	if bearer != "" {
-		req.Header.Set("Authorization", "Bearer "+bearer)
-	}
-	return nil
-}
+// connectRequired stands for skill-manager's text of a refusal that carries
+// a connect link.
+const connectRequired = "the private repository needs your GitHub connection to skill-manager"
 
 // answerError maps skill-manager's refusal
 // ({"error": "...", "item": n, "list": "skills" | "plugins"}).
@@ -301,9 +310,18 @@ func answerError(method, p string, status int, raw []byte) error {
 		List  string   `json:"list"`
 		Code  string   `json:"code"`
 		Apps  []string `json:"apps"`
+		// ConnectURL never goes into an error's text.
+		ConnectURL string `json:"connectUrl"`
 	}
 	msg := strings.TrimSpace(string(raw))
-	if json.Unmarshal(raw, &body) == nil && body.Error != "" {
+	// A field of the wrong type fails the decode but leaves the others set.
+	parsed := json.Unmarshal(raw, &body) == nil
+	switch {
+	case body.ConnectURL != "" || bytes.Contains(raw, []byte(`"connectUrl"`)):
+		// Nothing of an answer carrying a connect link is quoted, whether it
+		// decoded or not: its text may repeat the link.
+		msg = connectRequired
+	case parsed && body.Error != "":
 		msg = body.Error
 	}
 	if msg == "" {
@@ -313,7 +331,7 @@ func answerError(method, p string, status int, raw []byte) error {
 	var kind error
 	switch {
 	case status == http.StatusForbidden && body.Code == "grant_required" && len(body.Apps) > 0 && body.Apps[0] != "":
-		kind = &GrantRequiredError{App: body.Apps[0]}
+		kind = &GrantRequiredError{App: body.Apps[0], ConnectURL: body.ConnectURL}
 	case status == http.StatusForbidden:
 		kind = skills.ErrNotReadable
 	case status == http.StatusUnauthorized:

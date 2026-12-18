@@ -76,6 +76,17 @@ type errorBody struct {
 type errorDetail struct {
 	Code    string `json:"code"`
 	Message string `json:"message"`
+	// Grant is the provider App grant an auth_required answer needs.
+	Grant *grantDetail `json:"grant,omitempty"`
+}
+
+// grantDetail is a missing provider App grant: the App, by muster's name for
+// it, and, when the service behind keeps the grant itself, where the person
+// connects GitHub to it. The link is bound to the authenticated person and is
+// for their browser.
+type grantDetail struct {
+	App        string `json:"app"`
+	ConnectURL string `json:"connectUrl,omitempty"`
 }
 
 // validateRequest decodes updates with the same field-presence semantics as PATCH.
@@ -514,7 +525,11 @@ func (h *REST) writeError(w http.ResponseWriter, err error) {
 	if status >= http.StatusInternalServerError {
 		h.log.Error("request failed", "status", status, "error", err)
 	}
-	writeJSON(w, status, errorBody{Error: errorDetail{Code: code, Message: err.Error()}})
+	detail := errorDetail{Code: code, Message: err.Error()}
+	if grant, ok := errors.AsType[*agents.GrantRequiredError](err); ok {
+		detail.Grant = &grantDetail{App: grant.App, ConnectURL: grant.ConnectURL}
+	}
+	writeJSON(w, status, errorBody{Error: detail})
 }
 
 // errorCodes maps the domain sentinels, in match order, to HTTP status and a
