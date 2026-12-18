@@ -78,7 +78,8 @@ func TestOfferedAsTheCaller(t *testing.T) {
 				}},
 				{"name": "gopls", "versions": []string{"v1.0.0"}},
 			},
-			"message": "3 toolchains",
+			"unreachable": []map[string]any{{"inaccessible": true}},
+			"message":     "3 toolchains",
 		}, "3 toolchains")
 	}}
 	c := f.start(t)
@@ -134,6 +135,12 @@ func TestOfferedAnswers(t *testing.T) {
 		"no JSON": {
 			answer: mcp.NewToolResultText("3 toolchains"),
 			check:  func(t *testing.T, err error) { require.ErrorIs(t, err, mustermcp.ErrMalformed) },
+		},
+		"incomplete catalog": {
+			answer: mcp.NewToolResultText(`{"toolchains":[{"name":"go","versions":["v1.0.0"],"published":[{"version":"v1.0.0","image":"registry.acme.io/toolchains/go:1.0.0"}]}],"unreachable":[{"source":"platform","reason":"timeout"}]}`),
+			check: func(t *testing.T, err error) {
+				require.ErrorContains(t, err, "eligible toolchain sources could not be read")
+			},
 		},
 		"JSON as text": {
 			answer: mcp.NewToolResultText(`{"toolchains":[{"name":"go","versions":["v1.0.0"]}]}`),

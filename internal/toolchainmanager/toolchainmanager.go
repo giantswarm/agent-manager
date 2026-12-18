@@ -79,9 +79,12 @@ func (c *Client) Offered(ctx context.Context, bearer, name string) (Offer, error
 		return Offer{}, err
 	}
 	var out struct {
-		Status     string   `json:"status"`
-		Apps       []string `json:"apps"`
-		Message    string   `json:"message"`
+		Status      string   `json:"status"`
+		Apps        []string `json:"apps"`
+		Message     string   `json:"message"`
+		Unreachable []struct {
+			Inaccessible bool `json:"inaccessible"`
+		} `json:"unreachable"`
 		Toolchains []struct {
 			Name      string   `json:"name"`
 			Versions  []string `json:"versions"`
@@ -100,6 +103,11 @@ func (c *Client) Offered(ctx context.Context, bearer, name string) (Offer, error
 	}
 	if out.Status != "" {
 		return Offer{}, fmt.Errorf("%s: %w: status %q: %s", tool, mustermcp.ErrMalformed, out.Status, out.Message)
+	}
+	for _, source := range out.Unreachable {
+		if !source.Inaccessible {
+			return Offer{}, fmt.Errorf("%s: one or more eligible toolchain sources could not be read", tool)
+		}
 	}
 	offer := Offer{Images: map[string][]string{}}
 	for _, t := range out.Toolchains {

@@ -30,9 +30,13 @@ A second object on an existing credential, or an object sending it to a new
 origin, asks nothing of a person. Whether the Secret exists is a dry-run
 create as the caller, which also refuses a caller who may not create it.
 
+In commit mode, agent-manager checks the GitOps manifest paths against the
+repository's rules before opening an operation. It checks them again before
+committing the encrypted credential and the manifests in one pull request.
+
 agent-manager opens the operation through
 [`credential-api/client`](https://github.com/giantswarm/credential-api/tree/main/client),
-naming the person, the namespace, every object that uses the credential (kind
+naming the person, the namespace, the ModelConfig and EgressPolicy consumers it finds (kind
 and name, shown on the page as text), and the keys to ask for, from the
 objects as the API server admits them (defaults included). The call then
 answers pending, writing nothing:

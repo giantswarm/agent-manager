@@ -103,6 +103,42 @@ func TestANewCredentialInCommitModeLandsInOnePullRequest(t *testing.T) {
 	requireNoSecret(t, fixture, newModelCredential)
 }
 
+func TestCommitRejectsModelAtSecretPathBeforeOpeningCredentialPage(t *testing.T) {
+	for _, dryRun := range []bool{true, false} {
+		fixture, repository := commitFixture(t, map[string][]byte{
+			".sops.yaml": sopsCovering(t, `^agent-platform/organizations/.*(secret|credential).*.yaml$`),
+		})
+		arguments := modelArguments(map[string]any{
+			"name": "claude-credential", "mode": "commit", "dryRun": dryRun,
+		})
+		answer, failed := fixture.call(t, ToolSetOrganizationModel, arguments)
+		require.True(t, failed, answer)
+		require.Contains(t, answer, "only v1 Secrets may be written to a secret file")
+		require.Empty(t, fixture.credentials.opened)
+		require.Empty(t, repository.PullRequests())
+	}
+}
+
+func TestCommitRejectsModelWhenTheSOPSRuleChangesDuringCredentialEntry(t *testing.T) {
+	fixture, repository := commitFixture(t, nil)
+	arguments := modelArguments(map[string]any{"mode": "commit"})
+	prepareModelOperation(t, fixture, arguments)
+	fixture.credentials.save(t, fixture.dyn, "synthetic-value")
+
+	rules := strings.ReplaceAll(
+		string(repository.Files(mcRepo, "main")[".sops.yaml"]),
+		`.*\.enc\.yaml$`,
+		`.*\.yaml$`,
+	)
+	require.NoError(t, repository.Commit(t.Context(), mcRepo, "main", "widen SOPS rule", map[string][]byte{".sops.yaml": []byte(rules)}))
+
+	answer, failed := fixture.call(t, ToolSetOrganizationModel, arguments)
+	require.True(t, failed, answer)
+	require.Contains(t, answer, "only v1 Secrets may be written to a secret file")
+	require.Len(t, fixture.credentials.opened, 1)
+	require.Empty(t, repository.PullRequests())
+}
+
 func mustJSON(t *testing.T, value any) string {
 	t.Helper()
 	raw, err := json.Marshal(value)

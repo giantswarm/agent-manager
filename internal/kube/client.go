@@ -14,11 +14,13 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net/http"
 	"os"
 	"sync"
 	"time"
 
 	"github.com/giantswarm/mcp-oauth/handler"
+	"go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp"
 	"k8s.io/client-go/discovery"
 	"k8s.io/client-go/dynamic"
 	"k8s.io/client-go/kubernetes"
@@ -136,15 +138,19 @@ func fromRESTConfig(restCfg *rest.Config) (*Clients, error) {
 		restCfg = rest.CopyConfig(restCfg)
 		restCfg.QPS, restCfg.Burst = clientQPS, clientBurst
 	}
-	dyn, err := dynamic.NewForConfig(restCfg)
+	clientConfig := rest.CopyConfig(restCfg)
+	clientConfig.Wrap(func(transport http.RoundTripper) http.RoundTripper {
+		return otelhttp.NewTransport(transport)
+	})
+	dyn, err := dynamic.NewForConfig(clientConfig)
 	if err != nil {
 		return nil, fmt.Errorf("dynamic client: %w", err)
 	}
-	disc, err := discovery.NewDiscoveryClientForConfig(restCfg)
+	disc, err := discovery.NewDiscoveryClientForConfig(clientConfig)
 	if err != nil {
 		return nil, fmt.Errorf("discovery client: %w", err)
 	}
-	cs, err := kubernetes.NewForConfig(restCfg)
+	cs, err := kubernetes.NewForConfig(clientConfig)
 	if err != nil {
 		return nil, fmt.Errorf("clientset: %w", err)
 	}

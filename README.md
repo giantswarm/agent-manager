@@ -1365,8 +1365,9 @@ fields) are dropped from the HelmRelease, and everything else (`agent.*`,
 ### Moved connectors
 
 When an installation moves connectors (muster `MCPServer`s) from muster's
-namespace to `public-agents`, muster keys each one `public-agents/<name>` and
-exposes its tools as `x_public-agents_<prefix>_<tool>` in place of
+namespace to `public-agents`, muster keys each one `public-agents/<name>`.
+Unless muster lists `public-agents` in its `platformNamespaces`, it also
+exposes the connector's tools as `x_public-agents_<prefix>_<tool>` in place of
 `x_<prefix>_<tool>`, with no alias for the old names. `--moved-connectors`
 (`AGENT_MANAGER_MIGRATE_MOVED_CONNECTORS`) names them, comma-separated: each
 `<name>`, or `<name>=<toolPrefix>` for a connector whose `spec.toolPrefix` is
@@ -1380,8 +1381,21 @@ value stays:
 |---|---|
 | `server:<name>` | `server:public-agents/<name>` |
 
-No `tool:` selector is renamed. muster does not repeat a server's prefix in
-front of a tool whose own name starts with it, so before the move
+No `tool:` selector is renamed. What happens to a release with one depends on
+`--platform-namespaces` (`AGENT_MANAGER_MIGRATE_PLATFORM_NAMESPACES`,
+comma-separated namespace names, empty by default), which gives the run
+muster's own `platformNamespaces`. An empty entry or a name that is not a
+DNS-1123 label fails the run before it reads anything.
+
+When it lists `public-agents`, muster exposes the moved connectors' tools as
+`x_<prefix>_<tool>`, as before the move, so the move renames no tool: every
+`tool:` selector stays as it is, with its setting (`Block`, `Ask`, ...), and
+only the `server:` selectors are renamed. Give it only where muster lists
+`public-agents`: elsewhere the kept tool selectors match nothing after the
+move.
+
+When it does not list `public-agents`, muster does not repeat a server's
+prefix in front of a tool whose own name starts with it, so before the move
 `x_github_delete_repo` names the connector's tool `delete_repo` or its tool
 `github_delete_repo`. After the move these are
 `x_public-agents_github_delete_repo` and

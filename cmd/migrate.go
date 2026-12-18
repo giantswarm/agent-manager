@@ -57,8 +57,12 @@ type migrateOptions struct {
 	// labelled as an organization's), "none", or a comma-separated list.
 	organizations string
 	// movedConnectors lists the connectors moved to public-agents
-	// (migrate.ParseMovedConnectors); empty renames no tool selector.
+	// (migrate.ParseMovedConnectors); empty renames no selector.
 	movedConnectors string
+	// platformNamespaces lists muster's platformNamespaces
+	// (migrate.ParsePlatformNamespaces): with public-agents among them, a
+	// move renames no tool and keeps every tool: selector.
+	platformNamespaces string
 }
 
 func newMigrateCmd() *cobra.Command {
@@ -105,15 +109,17 @@ values are on the target major already; a GitOps-owned release gets the diff.
 With --moved-connectors, the connectors (muster MCPServers) the installation
 moves from muster's namespace to public-agents, every release's tools and
 toolset selectors server:<name> of one become server:public-agents/<name>.
-No tool: selector is renamed: muster's name after the move of
-tool:x_<prefix>_<tool> is x_public-agents_<prefix>_<tool> or
-x_public-agents_<prefix>_<prefix>_<tool>, and the old name does not tell
-which. A release with a tool: selector that starts with x_<prefix>_ of a
-moved connector fails and is not written, its server: selectors neither: the
-report names each such selector for the move change to fix by hand. A tool
-of a server that stays and whose prefix starts with a moved connector's
-prefix and _ (github_enterprise beside a moved github) fails its release the
-same way. A release whose values are on the target major already is renamed
+No tool: selector is renamed. With --platform-namespaces listing
+public-agents, as muster's platformNamespaces does, the move renames no tool:
+every tool: selector stays as it is, with its setting. Without it, muster's
+name after the move of tool:x_<prefix>_<tool> is
+x_public-agents_<prefix>_<tool> or x_public-agents_<prefix>_<prefix>_<tool>,
+and the old name does not tell which. Then a release with a tool: selector
+that starts with x_<prefix>_ of a moved connector fails and is not written,
+its server: selectors neither: the report names each such selector for the
+move change to fix by hand. A tool of a server that stays and whose prefix
+starts with a moved connector's prefix and _ (github_enterprise beside a
+moved github) fails its release the same way. A release whose values are on the target major already is renamed
 whatever its chart source and its siblings; a GitOps-owned or external
 release gets the diff, which holds neither the phase nor an organization's
 ready mark. A dry run before the move reports the diffs and the failures; a
@@ -182,7 +188,8 @@ variable named next to it; flags win.`,
 	f.StringVar(&o.musterActorJWTAud, "muster-actor-jwt-audience", envOr("AGENT_MANAGER_MUSTER_ACTOR_JWT_AUDIENCE", ""), "muster's audience for the Actor's JWT, as serve takes it: every release gets muster.actorJwt.audiences, also when its values are on the target major already. Empty changes nothing (AGENT_MANAGER_MUSTER_ACTOR_JWT_AUDIENCE)")
 	f.StringVar(&o.reportConfigMap, "report-configmap", envOr("AGENT_MANAGER_MIGRATE_REPORT_CONFIGMAP", migrate.DefaultReportConfigMap), "Name of the report ConfigMap written in every managed namespace (AGENT_MANAGER_MIGRATE_REPORT_CONFIGMAP)")
 	f.StringVar(&o.organizations, "organization-namespaces", envOr("AGENT_MANAGER_MIGRATE_ORGANIZATION_NAMESPACES", "auto"), "Organization namespaces migrated like the managed ones, their chart sources excepted: those are the agent-platform-operator's, which moves one across a major only once the namespace's report carries agent-platform.giantswarm.io/agent-chart-ready-major (every release there on the target major's values). Releases agent-manager owns are rewritten, GitOps-owned ones get their diff; one not on target values keeps the run pending. auto: on the 2.x -> 3.x path every namespace labelled agent-platform.giantswarm.io/organization (an unreadable list fails the run), none on the others; none: skip; or a comma-separated list (AGENT_MANAGER_MIGRATE_ORGANIZATION_NAMESPACES)")
-	f.StringVar(&o.movedConnectors, "moved-connectors", envOr("AGENT_MANAGER_MIGRATE_MOVED_CONNECTORS", ""), "Comma-separated connectors (muster MCPServers) moved from muster's namespace to "+migrate.MovedConnectorsNamespace+", each <name>, or <name>=<toolPrefix> where its spec.toolPrefix is not its name: the tools and toolset selectors server:<name> of one become server:"+migrate.MovedConnectorsNamespace+"/<name> in every release, a GitOps-owned or external release gets the diff. A release with a tool:x_<prefix>_<tool> selector of one, whose name after the move cannot be known, fails and is not written; so does one with a tool of a server that stays and whose prefix starts with a moved connector's prefix and _. A renamed release loses its approval grants. Empty renames nothing; an empty or malformed entry fails the run before it reads anything (AGENT_MANAGER_MIGRATE_MOVED_CONNECTORS)")
+	f.StringVar(&o.movedConnectors, "moved-connectors", envOr("AGENT_MANAGER_MIGRATE_MOVED_CONNECTORS", ""), "Comma-separated connectors (muster MCPServers) moved from muster's namespace to "+migrate.MovedConnectorsNamespace+", each <name>, or <name>=<toolPrefix> where its spec.toolPrefix is not its name: the tools and toolset selectors server:<name> of one become server:"+migrate.MovedConnectorsNamespace+"/<name> in every release, a GitOps-owned or external release gets the diff. Unless --platform-namespaces lists "+migrate.MovedConnectorsNamespace+", a release with a tool:x_<prefix>_<tool> selector of one, whose name after the move cannot be known, fails and is not written; so does one with a tool of a server that stays and whose prefix starts with a moved connector's prefix and _. With it, every tool: selector stays as it is. A renamed release loses its approval grants. Empty renames nothing; an empty or malformed entry fails the run before it reads anything (AGENT_MANAGER_MIGRATE_MOVED_CONNECTORS)")
+	f.StringVar(&o.platformNamespaces, "platform-namespaces", envOr("AGENT_MANAGER_MIGRATE_PLATFORM_NAMESPACES", ""), "Comma-separated namespaces whose servers muster exposes without the namespace segment, as x_<prefix>_<tool>: give muster's own platformNamespaces. When they list "+migrate.MovedConnectorsNamespace+", a move renames no tool, and --moved-connectors renames only the server: selectors and keeps every tool: selector with its setting; if muster does not list it, those tool selectors match nothing after the move. Empty: the move renames the tools, and a release with a tool selector of a moved connector fails. An empty entry or a name that is not a DNS-1123 label fails the run before it reads anything (AGENT_MANAGER_MIGRATE_PLATFORM_NAMESPACES)")
 	f.BoolVar(&o.dryRun, "dry-run", envBool("AGENT_MANAGER_MIGRATE_DRY_RUN", false), "Print the report and the diffs; write nothing, not even the report (AGENT_MANAGER_MIGRATE_DRY_RUN)")
 	return cmd
 }
@@ -192,6 +199,10 @@ func runMigrate(ctx context.Context, out io.Writer, o *migrateOptions) error {
 	moved, err := migrate.ParseMovedConnectors(o.movedConnectors)
 	if err != nil {
 		return fmt.Errorf("--moved-connectors: %w — nothing was read or changed", err)
+	}
+	platformNamespaces, err := migrate.ParsePlatformNamespaces(o.platformNamespaces)
+	if err != nil {
+		return fmt.Errorf("--platform-namespaces: %w — nothing was read or changed", err)
 	}
 	clients, err := kube.New(kube.Config{Kubeconfig: o.kubeconfig, Context: o.kubeContext, InCluster: o.inCluster})
 	if err != nil {
@@ -268,13 +279,14 @@ func runMigrate(ctx context.Context, out io.Writer, o *migrateOptions) error {
 
 		MusterActorJWTAudience: o.musterActorJWTAud,
 
-		MovedConnectors: moved,
+		MovedConnectors:    moved,
+		PlatformNamespaces: platformNamespaces,
 	}, log)
 	if err != nil {
 		return err
 	}
 	log.Info("agent-manager migrate starting", "version", build.Version, "commit", build.Commit, "namespaces", namespaces, "organizationNamespaces", orgs, "gitopsNamespaces", splitList(o.gitopsNamespaces),
-		"chart", o.chartOCIURL, "targetSemver", o.chartSemver, "targetMajor", major, "targetSemverFilter", o.chartSemverFilter, "targetSemverFilterSet", o.chartSemverFilterSet, "harness", o.harnessName, "kagentAPI", kagentVersion, "dryRun", o.dryRun, "report", o.reportConfigMap, "githubToken", o.skillsToken != "", "skillManager", o.skillManagerURL, "skillsGitAuthSecretName", o.skillsGitAuth, "skillsGitAuthPreviousSecretNames", splitList(o.skillsGitAuthPrev), "movedConnectors", moved)
+		"chart", o.chartOCIURL, "targetSemver", o.chartSemver, "targetMajor", major, "targetSemverFilter", o.chartSemverFilter, "targetSemverFilterSet", o.chartSemverFilterSet, "harness", o.harnessName, "kagentAPI", kagentVersion, "dryRun", o.dryRun, "report", o.reportConfigMap, "githubToken", o.skillsToken != "", "skillManager", o.skillManagerURL, "skillsGitAuthSecretName", o.skillsGitAuth, "skillsGitAuthPreviousSecretNames", splitList(o.skillsGitAuthPrev), "movedConnectors", moved, "platformNamespaces", platformNamespaces)
 
 	res, runErr := runner.Run(ctx)
 	if res != nil {

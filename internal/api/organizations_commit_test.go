@@ -979,12 +979,13 @@ func TestAMergedDeleteThatDidNotRemoveTheFileErasesNothing(t *testing.T) {
 // the scan's list and its reads.
 type movingRemote struct {
 	*commit.Fake
-	move map[string][]byte
+	directory string
+	move      map[string][]byte
 }
 
 func (r *movingRemote) ListFiles(ctx context.Context, repo commit.Repository, ref, dir string) ([]string, error) {
 	files, err := r.Fake.ListFiles(ctx, repo, ref, dir)
-	if err == nil && dir == objectsPath && r.move != nil {
+	if err == nil && dir == r.directory && r.move != nil {
 		move := r.move
 		r.move = nil
 		if err := r.Commit(ctx, repo, "main", "another writer moves the definition", move); err != nil {
@@ -1002,7 +1003,7 @@ func TestACommitDuringTheScanDoesNotHideTheDefinition(t *testing.T) {
 	archived := objectsPath + "/archive/payments.yaml"
 	for _, confirm := range []string{"", "payments"} {
 		t.Run("confirm "+confirm, func(t *testing.T) {
-			remote := &movingRemote{}
+			remote := &movingRemote{directory: objectsPath}
 			f, fake := gitOrganizationWith(t, func(fake *commit.Fake) organizations.GitHubRemote {
 				remote.Fake = fake
 				return remote
