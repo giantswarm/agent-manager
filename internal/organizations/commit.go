@@ -798,6 +798,7 @@ func fromGit(obj *unstructured.Unstructured) bool {
 // live in apply mode; in commit mode as files of the organization's content
 // path, after the same dry run as the caller.
 type contentWriter struct {
+	checkSource                func(context.Context, string) error
 	credentialConsumerRevision string
 	mode                       string
 	org                        Namespace
@@ -918,6 +919,11 @@ func (s *Service) contentWriter(ctx context.Context, org Namespace, mode string)
 // content path or public path is refused while its own kustomization file
 // is not a kustomization.yaml (requireKustomizationYAML).
 func (w *contentWriter) kustomized(ctx context.Context, ref string) error {
+	if w.checkSource != nil {
+		if err := w.checkSource(ctx, ref); err != nil {
+			return err
+		}
+	}
 	dir := w.dir
 	dir.Branch = ref
 	if w.org.Public {
@@ -1070,6 +1076,10 @@ func (w *contentWriter) land(ctx context.Context, s *Service, writes []write, dr
 	if err := apply(ctx, c.Dynamic(), writes, true); err != nil {
 		return nil, err
 	}
+	return w.commitWrites(ctx, writes, dryRun, verb, title, files, encrypted)
+}
+
+func (w *contentWriter) commitWrites(ctx context.Context, writes []write, dryRun bool, verb, title string, files map[string][]byte, encrypted []string) (*CommitResult, error) {
 	ch := fileChange{dir: w.dir, write: map[string][]byte{}, update: map[string]string{}, content: w.org.Scope != scopePlatform, public: w.org.Public, check: w.kustomized}
 	for _, wr := range writes {
 		if err := segment(wr.kind+" name", wr.name); err != nil {

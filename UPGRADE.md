@@ -7,6 +7,14 @@ A section is headed with the version that ships it (`## 4.1.0 — <title>`).
 A pull request that adds notes heads them `## Next — <title>`; the release
 renames each `Next` to its version.
 
+## Next — migrate pins skills in process
+
+`migrate` no longer calls skill-manager: `--skill-manager-url`,
+`--skill-manager-token` and their variables `AGENT_MANAGER_SKILL_MANAGER_URL`
+and `SKILL_MANAGER_TOKEN` are removed. Only the 0.x to 1.x hop pins skills,
+and it now pins them in process with `--skills-github-token`. A run that
+passes either flag fails with an unknown flag; the variables are ignored.
+
 ## Next — one OAuth encryption key
 
 `oauth.encryptionKey.secretKeyRef` names agent-manager's own 32-byte key,

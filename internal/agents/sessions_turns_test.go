@@ -174,6 +174,40 @@ func TestASessionWithoutTurnsAnswersAnEmptyList(t *testing.T) {
 	}
 }
 
+func TestGetSessionSummaryJoinsStreamedTextWithinArtifacts(t *testing.T) {
+	svc, ctrl := newSessionFixture(t)
+	ctx := idtoken.ContextWith(t.Context(), callerToken)
+	task := taskOf("task-0", a2apb.TaskState_TASK_STATE_COMPLETED, "", userSays("check the build"))
+	task.Artifacts = []*a2apb.Artifact{
+		{ArtifactId: "a1", Parts: []*a2apb.Part{kagenttest.Text("I"), kagenttest.Text("'ll"), kagenttest.Text(" check.")}},
+		{ArtifactId: "a2", Parts: []*a2apb.Part{kagenttest.Text("```sh\n"), kagenttest.Text("go"), kagenttest.Text(" test ./...\n```")}},
+	}
+	session := ctrl.AddSession("kagent", "sre", task)
+
+	got, err := svc.GetSession(ctx, SessionQuery{SessionID: session.GetId(), LastTurns: 1})
+	require.NoError(t, err)
+	require.Len(t, got.Turns, 1)
+	assert.Equal(t, "I'll check.\n```sh\ngo test ./...\n```", got.Turns[0].Reply)
+}
+
+func TestGetSessionSummaryPreservesMessagePartsAndPrefersStatus(t *testing.T) {
+	svc, ctrl := newSessionFixture(t)
+	ctx := idtoken.ContextWith(t.Context(), callerToken)
+	user := kagenttest.Message(a2apb.Role_ROLE_USER, kagenttest.Text("first"), kagenttest.Text("second"))
+	task := taskOf("task-0", a2apb.TaskState_TASK_STATE_COMPLETED, "", user)
+	task.Status.Message = agentSays(kagenttest.Text("one"), kagenttest.Text("two"))
+	task.Artifacts = []*a2apb.Artifact{
+		{ArtifactId: "a1", Parts: []*a2apb.Part{kagenttest.Text("fallback")}},
+	}
+	session := ctrl.AddSession("kagent", "sre", task)
+
+	got, err := svc.GetSession(ctx, SessionQuery{SessionID: session.GetId()})
+	require.NoError(t, err)
+	require.Len(t, got.Turns, 1)
+	assert.Equal(t, "first\nsecond", got.Turns[0].User)
+	assert.Equal(t, "one\ntwo", got.Turns[0].Reply)
+}
+
 func TestAnArtifactReplyIsAnswered(t *testing.T) {
 	svc, ctrl := newSessionFixture(t)
 	ctx := idtoken.ContextWith(t.Context(), callerToken)

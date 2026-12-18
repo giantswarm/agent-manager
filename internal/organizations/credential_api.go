@@ -206,6 +206,14 @@ func (s *Service) landResource(ctx context.Context, w *contentWriter, writes []w
 	if err != nil {
 		return err
 	}
+	if w.mode == agents.ModeCommit && !result.DryRun && len(writes) > 0 &&
+		slices.ContainsFunc(result.Credentials, func(credential Credential) bool {
+			return credentialVerb(credential) != ""
+		}) {
+		if _, err := w.commitWrites(ctx, writes, true, verb, title, nil, nil); err != nil {
+			return err
+		}
+	}
 	live, err := s.unwrittenObjects(ctx, caller, w.org.Name, writes)
 	if err != nil {
 		return err
