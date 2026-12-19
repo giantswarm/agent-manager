@@ -12,7 +12,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 
-	apiv1alpha1 "github.com/giantswarm/agent-manager/internal/kagent/gen/kagent/api/v1alpha1"
+	apiv1 "github.com/giantswarm/agent-manager/internal/kagent/gen/kagent/api/v1"
 	"github.com/giantswarm/agent-manager/internal/kagent/kagenttest"
 	"github.com/giantswarm/agent-manager/internal/workspaces"
 )
@@ -82,7 +82,7 @@ func TestCreateKeepsTheDefaultWorkspaceAsAnAnnotation(t *testing.T) {
 func TestTheAgentObjectReportsItsDefaultWorkspace(t *testing.T) {
 	obj := agentObject("kagent", "bare", "", "", true, true)
 	obj.SetAnnotations(map[string]string{DefaultWorkspaceAnnotation: "kagent/platform"})
-	assert.Equal(t, "kagent/platform", agentFromObject(obj, nil, nil).DefaultWorkspace)
+	assert.Equal(t, "kagent/platform", agentFromObject(obj, nil, nil, nil).DefaultWorkspace)
 }
 
 func TestUpdateChangesOrRemovesTheDefaultWorkspace(t *testing.T) {
@@ -171,12 +171,11 @@ func TestABareStartBeginsInTheAgentsDefaultWorkspaceAsTheCaller(t *testing.T) {
 	assert.Equal(t, "kagent/platform", started.Workspace)
 	reqs := createRequests(ctrl)
 	require.Len(t, reqs, 1)
-	want := &apiv1alpha1.CreateSessionRequest{
-		Agent:          &apiv1alpha1.ResourceReference{Namespace: "kagent", Name: "sre"},
+	want := &apiv1.CreateSessionRequest{
+		Agent:          &apiv1.ResourceReference{Namespace: "kagent", Name: "sre"},
 		RequestId:      "req-1",
 		VolumeSource:   platformVolume(),
 		AdmissionToken: grant,
-		BindActor:      true,
 	}
 	assert.True(t, proto.Equal(want, reqs[0]), "the grant goes to CreateSession as a surface's does: %v", reqs[0])
 	_ = bindings

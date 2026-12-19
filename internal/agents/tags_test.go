@@ -84,10 +84,10 @@ func TestAgentReadsTags(t *testing.T) {
 	annotations := obj.GetAnnotations()
 	annotations[TagsAnnotation] = "util, marketing"
 	obj.SetAnnotations(annotations)
-	a := agentFromObject(obj, nil, rule)
+	a := agentFromObject(obj, nil, nil, rule)
 	assert.Equal(t, []string{"util", "marketing"}, a.Tags, "from the annotation")
 	assert.Equal(t, []string{"util", "marketing"}, a.Summary().Tags)
-	assert.Nil(t, agentFromObject(obj, nil, nil).Tags, "a chart without a tag rule: no tags")
+	assert.Nil(t, agentFromObject(obj, nil, nil, nil).Tags, "a chart without a tag rule: no tags")
 
 	// No Agent yet: the release's values.
 	pending := Agent{Name: "pending", Namespace: "kagent", Managed: ManagedNone}
@@ -117,7 +117,7 @@ func TestAgentReadsTagsFromTheValuesFirst(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			obj := agentObject("kagent", "sre", "sre", "kagent", true, true)
 			obj.SetAnnotations(map[string]string{TagsAnnotation: "stale"})
-			a := agentFromObject(obj, nil, rule)
+			a := agentFromObject(obj, nil, nil, rule)
 			hr := helmRelease("kagent", "sre", tc.values, true, nil)
 			if tc.valuesFrom != nil {
 				require.NoError(t, unstructured.SetNestedSlice(hr.Object, tc.valuesFrom, "spec", "valuesFrom"))
@@ -144,7 +144,7 @@ func TestAgentReadsHandSetTagsNormalized(t *testing.T) {
 		t.Run(tc.name+"/annotation", func(t *testing.T) {
 			obj := agentObject("kagent", "bare", "", "", true, true)
 			obj.SetAnnotations(map[string]string{TagsAnnotation: tc.annotation})
-			assert.Equal(t, tc.want, agentFromObject(obj, nil, rule).Tags)
+			assert.Equal(t, tc.want, agentFromObject(obj, nil, nil, rule).Tags)
 		})
 		t.Run(tc.name+"/release values", func(t *testing.T) {
 			var tags any

@@ -53,31 +53,47 @@ func (d *dryRuns) last(kind string) *unstructured.Unstructured {
 	return nil
 }
 
-// longOrigin is an origin the chart's schema takes and the Agent CRD refuses:
-// 271 characters, one over the CRD's maxLength.
+// longOrigin is an origin the chart's schema takes and the API server is made
+// to refuse: 271 characters.
 var longOrigin = "https://" + strings.Repeat(strings.Repeat("a", 63)+".", 4) + "example"
 
-// tooLong is the API server's refusal of an Agent with longOrigin, as a
-// StatusError of reason Invalid carries it.
+// tooLong is the API server's refusal of the EgressPolicy carrying
+// longOrigin, as a StatusError of reason Invalid carries it.
 func tooLong(name string) error {
-	return apierrors.NewInvalid(schema.GroupKind{Group: "api.kagent.dev", Kind: "Agent"}, name, field.ErrorList{
-		field.TooLong(field.NewPath("spec", "egress").Index(0), longOrigin, 270),
+	return apierrors.NewInvalid(schema.GroupKind{Group: "api.kagent.dev", Kind: "EgressPolicy"}, name, field.ErrorList{
+		field.TooLong(field.NewPath("spec", "destinations").Index(0).Child("origin"), longOrigin, 270),
 	})
 }
 
-// The rendered Agent and RemoteMCPServer are dry-run as they would be
-// installed, a tls:// origin among the Agent's egress, and the create goes on.
+// originsOf reads the origins of a rendered EgressPolicy.
+func originsOf(policy *unstructured.Unstructured) []string {
+	destinations, _, _ := unstructured.NestedSlice(policy.Object, "spec", "destinations")
+	var out []string
+	for _, d := range destinations {
+		if m, ok := d.(map[string]any); ok {
+			if origin, ok := m["origin"].(string); ok {
+				out = append(out, origin)
+			}
+		}
+	}
+	return out
+}
+
+// The rendered Agent, the EgressPolicy of its own origins (a tls:// origin
+// among them) and the RemoteMCPServer are dry-run as they would be installed,
+// and the create goes on.
 func TestCreateDryRunsTheRenderedObjects(t *testing.T) {
 	f := seeded(t)
 	spec := Spec{Name: "dba", ModelConfig: "default-model-config", Toolset: []string{"preset:read-only"}, Egress: []string{"tls://db.example.com:5432"}}
 
 	_, err := f.svc.Create(t.Context(), spec)
 	require.NoError(t, err)
-	assert.Equal(t, []string{"Agent/dba", "RemoteMCPServer/dba"}, f.dryRuns.kinds())
+	assert.Equal(t, []string{"Agent/dba", "EgressPolicy/dba-egress", "RemoteMCPServer/dba"}, f.dryRuns.kinds())
 	agent := f.dryRuns.last("Agent")
 	assert.Equal(t, "kagent", agent.GetNamespace())
-	egress, _, _ := unstructured.NestedStringSlice(agent.Object, "spec", "egress")
-	assert.Equal(t, []string{"tls://db.example.com:5432"}, egress)
+	refs := egressPolicyRefsFromObject(agent)
+	assert.Empty(t, refs, "the agent's own policy is its egress, not a pick")
+	assert.Equal(t, []string{"tls://db.example.com:5432"}, originsOf(f.dryRuns.last("EgressPolicy")))
 	_, err = f.dyn.Resource(hrGVR).Namespace("kagent").Get(t.Context(), "dba", metav1.GetOptions{})
 	require.NoError(t, err, "the HelmRelease is written once the dry-run passes")
 }
@@ -89,14 +105,13 @@ func TestTheAPIServersRefusalIsTheAnswer(t *testing.T) {
 	f := seeded(t)
 	ctx := t.Context()
 	f.dryRuns.Refuse = func(obj *unstructured.Unstructured) error {
-		egress, _, _ := unstructured.NestedStringSlice(obj.Object, "spec", "egress")
-		if obj.GetKind() == "Agent" && slices.Contains(egress, longOrigin) {
+		if obj.GetKind() == "EgressPolicy" && slices.Contains(originsOf(obj), longOrigin) {
 			return tooLong(obj.GetName())
 		}
 		return nil
 	}
 	refusal := func(name string) string {
-		return fmt.Sprintf(`Agent kagent/%s is invalid: spec.egress[0]: Too long: may not be more than 270 bytes`, name)
+		return fmt.Sprintf(`EgressPolicy kagent/%s-egress is invalid: spec.destinations[0].origin: Too long: may not be more than 270 bytes`, name)
 	}
 	spec := Spec{Name: "dba", ModelConfig: "default-model-config", Toolset: []string{"preset:read-only"}, Egress: []string{longOrigin}}
 

@@ -95,8 +95,9 @@ spec:
           port: {{ .port }}
     {{- end }}
     {{- with include "agent-manager.musterBindingsEgress" . | fromYaml }}
-    # muster: its session bindings (a workspace session bound to its person)
-    # and its MCP endpoint (the workspace-manager and the toolchain-manager).
+    # muster: its session bindings (a session's sandbox actor bound to its
+    # person) and its MCP endpoint (the workspace-manager and the
+    # toolchain-manager).
     - to:
         {{- if .namespace }}
         - namespaceSelector:

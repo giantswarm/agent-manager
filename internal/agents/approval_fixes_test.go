@@ -16,7 +16,6 @@ import (
 
 	"github.com/giantswarm/agent-manager/internal/approvalgrants"
 	"github.com/giantswarm/agent-manager/internal/idtoken"
-	apiv1alpha1 "github.com/giantswarm/agent-manager/internal/kagent/gen/kagent/api/v1alpha1"
 	"github.com/giantswarm/agent-manager/internal/kube"
 	"github.com/giantswarm/agent-manager/internal/muster"
 )
@@ -70,9 +69,8 @@ func TestSettingsAreRefusedWhereNothingBindsThem(t *testing.T) {
 // startErr starts a session of alert-review and returns its error.
 func (a *approvalFixture) startErr(t *testing.T) error {
 	t.Helper()
-	svc, ctrl, _ := newBoundSessionFixtureWithService(t, a.fixture)
+	svc, _, _ := newBoundSessionFixtureWithService(t, a.fixture)
 	svc.cfg.Bindings = a.bindings
-	ctrl.ActorJWTProviders = []*apiv1alpha1.SessionProvider{musterProvider()}
 	_, err := svc.StartSession(dana(t), StartSession{Name: "alert-review", Message: "hello"})
 	return err
 }

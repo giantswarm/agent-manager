@@ -7,6 +7,24 @@ A section is headed with the version that ships it (`## 4.1.0 — <title>`).
 A pull request that adds notes heads them `## Next — <title>`; the release
 renames each `Next` to its version.
 
+## Next — kagent 2.0 sessions
+
+**Breaking.** Take it only with the agent-platform chart that runs kagent 2.0
+and a muster that binds a session without providers
+(giantswarm/muster#2174), not through a version range.
+
+- **The session tools call `kagent.api.v1`.** A kagent 1.x controller, which
+  serves only `kagent.api.v1alpha1`, answers every session tool
+  `unimplemented`.
+- **A session's `agent` is `{"ref": {"namespace", "name"}, "uid"}`** in every
+  session tool and REST answer, the kagent 2.0 Session as the controller
+  answers it, and `providers` is gone. Clients that read `agent.namespace`
+  and `agent.name` read `agent.ref.namespace` and `agent.ref.name`.
+- **Every session with a Substrate actor is bound in muster**, with the
+  agent's toolset and approval settings and no provider list: muster allows
+  the actor every provider the egress policy kagent compiles for it asks for.
+  An older muster refuses that bind, and the start fails.
+
 ## Next — migrate pins skills in process
 
 `migrate` no longer calls skill-manager: `--skill-manager-url`,

@@ -1,6 +1,7 @@
 kagent's own `api.kagent.dev` Agent, RemoteMCPServer, ModelConfig and
 EgressPolicy CRDs, from giantswarm/kagent-upstream `helm/kagent-crds/templates/`
-(branch `giantswarm`, commit a894bfc5b1a496f452755488d94a09774c9ef5d8). The
+at commit a76f7e3195963b5ca38d0aa0d61e570688399d96 (the same pin as
+`KAGENT_PROTO_COMMIT`). The
 envtest suites of `internal/agents` and `internal/organizations` serve them so
 a dry-run is judged by the real schema and CEL rules; refresh them with a
 kagent bump.

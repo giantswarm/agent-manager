@@ -262,7 +262,7 @@ func loadFixture(t *testing.T, name string) *unstructured.Unstructured {
 
 func TestReadModelFromTheRenderedObjects(t *testing.T) {
 	obj, server := loadFixture(t, "agent-full.yaml"), loadFixture(t, "remotemcpserver.yaml")
-	a := agentFromObject(obj, server, nil)
+	a := agentFromObject(obj, server, nil, nil)
 	assert.Equal(t, "SRE Assistant", a.DisplayName, "display name from the annotation")
 	assert.Equal(t, "https://avatars.example/v1/sre.png", a.IconURL, "icon URL from the annotation")
 	assert.Equal(t, "helps", a.Description)
@@ -290,10 +290,10 @@ func TestReadModelFromTheRenderedObjects(t *testing.T) {
 
 	// A carrier without the header is implicit full access; no carrier bound
 	// at all (preset:none) is neither.
-	implicit := agentFromObject(obj, remoteMCPServer("kagent", "sre"), nil)
+	implicit := agentFromObject(obj, remoteMCPServer("kagent", "sre"), nil, nil)
 	assert.Nil(t, implicit.Toolset)
 	assert.True(t, implicit.ImplicitFullAccess)
-	none := agentFromObject(agentObject("kagent", "quiet", "quiet", "kagent", true, false), nil, nil)
+	none := agentFromObject(agentObject("kagent", "quiet", "quiet", "kagent", true, false), nil, nil, nil)
 	assert.Nil(t, none.Toolset)
 	assert.False(t, none.ImplicitFullAccess)
 
@@ -550,7 +550,7 @@ func TestCreateValidatesPinsThenAppliesBothObjects(t *testing.T) {
 	assert.False(t, res.Agent.ImplicitFullAccess)
 	assert.Equal(t, ManagedHelmRelease, res.Agent.Managed)
 	assert.Contains(t, res.Manifests.HelmRelease, "kind: HelmRelease")
-	assert.Contains(t, res.Manifests.OCIRepository, "semver: 2.x")
+	assert.Contains(t, res.Manifests.OCIRepository, "semver: '>=2.8.0 <3.0.0'")
 	require.NotNil(t, res.Status)
 	assert.Equal(t, VerdictProgressing, res.Status.Verdict)
 
@@ -559,6 +559,7 @@ func TestCreateValidatesPinsThenAppliesBothObjects(t *testing.T) {
 	values, _, _ := unstructured.NestedMap(hr.Object, "spec", "values")
 	assert.Equal(t, map[string]any{
 		"agent":       map[string]any{"name": "sre", "displayName": "SRE", "description": "helps", "systemMessage": "Be brief.", "iconUrl": "https://avatars.example/v1/sre.png", "harness": "kagent"},
+		"kagent":      map[string]any{"version": kagentVersion},
 		"modelConfig": map[string]any{"name": "qwen3-8-27b"},
 		"skills": []any{
 			map[string]any{"name": "runbooks", "path": "runbooks", "git": map[string]any{"url": skillsRepo, "commit": mainHead}},
@@ -586,7 +587,7 @@ func TestCreateValidatesPinsThenAppliesBothObjects(t *testing.T) {
 	url, _, _ := unstructured.NestedString(repo.Object, "spec", "url")
 	assert.Equal(t, DefaultChartOCIURL, url)
 	semver, _, _ := unstructured.NestedString(repo.Object, "spec", "ref", "semver")
-	assert.Equal(t, "2.x", semver)
+	assert.Equal(t, DefaultChartSemver, semver)
 }
 
 func TestValidateCreateIsADryRun(t *testing.T) {
@@ -1135,7 +1136,7 @@ func TestListModelConfigsAndInfo(t *testing.T) {
 	assert.Equal(t, "kagent", info.Harness.Name)
 	assert.Equal(t, "http://muster.agent-platform.svc.cluster.local:8090/mcp", info.Muster.URL)
 	assert.Equal(t, DefaultChartOCIURL, info.Chart.OCIURL)
-	assert.Equal(t, "2.x", info.Chart.Semver)
+	assert.Equal(t, ">=2.8.0 <3.0.0", info.Chart.Semver)
 
 	_, err = f.svc.ListSkills(ctx, "", "", false, nil)
 	assert.ErrorIs(t, err, ErrUnsupported)
@@ -1639,4 +1640,24 @@ func TestRenderedAgent(t *testing.T) {
 		secret, ns, name := renderedAgent(hr)
 		assert.Equal(t, want, [3]string{secret, ns, name}, hr.GetName())
 	}
+}
+
+// A release an earlier agent-manager wrote has no kagent.version. Its next
+// change writes the kagent line with it, and the line is never a change of its
+// own.
+func TestAnUpdateWritesTheKagentVersionOfAnOlderRelease(t *testing.T) {
+	f := seeded(t)
+	ctx := t.Context()
+	hr, err := f.dyn.Resource(hrGVR).Namespace("kagent").Get(ctx, "verifier", metav1.GetOptions{})
+	require.NoError(t, err)
+	require.NotContains(t, mustValues(hr), kagentValuesKey, "the fixture predates kagent.version")
+
+	res, err := f.svc.Update(ctx, Update{Name: "verifier", Description: new("now with a description")})
+	require.NoError(t, err)
+	assert.NotContains(t, res.Before, kagentValuesKey, "before is the release's values")
+	assert.Equal(t, []string{"agent.description"}, res.Changed)
+	assert.Equal(t, map[string]any{"version": kagentVersion}, res.After[kagentValuesKey])
+	hr, err = f.dyn.Resource(hrGVR).Namespace("kagent").Get(ctx, "verifier", metav1.GetOptions{})
+	require.NoError(t, err)
+	assert.Equal(t, map[string]any{"version": kagentVersion}, mustValues(hr)[kagentValuesKey])
 }

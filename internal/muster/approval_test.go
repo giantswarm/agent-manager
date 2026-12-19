@@ -43,7 +43,7 @@ func TestABindCarriesTheApprovalAndTheSenderTokenReadPerCall(t *testing.T) {
 	c = c.WithSenderTokenFile(token)
 	assert.True(t, c.SendsApproval())
 
-	b := Binding{Actor: actor, Session: "kagent/0199", Providers: []string{"muster"}, Toolset: []string{"server:github"}, Agent: "kagent/alert-review",
+	b := Binding{Actor: actor, Session: "kagent/0199", Toolset: []string{"server:github"}, Agent: "kagent/alert-review",
 		Approval: &Approval{Entries: []ApprovalEntry{{Entry: "server:github", Setting: "Ask"}}, Default: "Block", Grants: []Grant{{Entry: "default", Server: "github", UID: "u", Tools: []string{"merge"}}}}}
 	_, err = c.Bind(t.Context(), "id-token", b)
 	require.NoError(t, err)
@@ -93,7 +93,7 @@ func TestBindReadsWhatMusterDidWithTheSettings(t *testing.T) {
 		t.Cleanup(srv.Close)
 		return srv
 	}
-	b := Binding{Actor: actor, Session: "kagent/0199", Providers: []string{"muster"}, Agent: "kagent/a"}
+	b := Binding{Actor: actor, Session: "kagent/0199", Agent: "kagent/a"}
 
 	c, err := New(answer(http.StatusNoContent, SettingsBound, "").URL+"/session-bindings", nil)
 	require.NoError(t, err)
@@ -127,7 +127,7 @@ func TestTheClientFollowsNoRedirect(t *testing.T) {
 	t.Cleanup(redirect.Close)
 	c, err := New(redirect.URL+"/session-bindings", &http.Client{})
 	require.NoError(t, err)
-	_, err = c.Bind(t.Context(), "id-token", Binding{Actor: actor, Providers: []string{"github"}})
+	_, err = c.Bind(t.Context(), "id-token", Binding{Actor: actor})
 	require.Error(t, err)
 	assert.False(t, reached, "the redirect was not followed")
 }
@@ -139,7 +139,7 @@ func TestBindLimitFitsTheApprovalSettings(t *testing.T) {
 	srv := recorder(t, &got)
 	c, err := New(srv.URL+"/session-bindings", nil)
 	require.NoError(t, err)
-	big := Binding{Actor: actor, Session: "kagent/0199", Providers: []string{"muster"}, Agent: "kagent/a", Approval: &Approval{}}
+	big := Binding{Actor: actor, Session: "kagent/0199", Agent: "kagent/a", Approval: &Approval{}}
 	for i := 0; i < 128; i++ {
 		sel := fmt.Sprintf("tool:x_github_tool_with_a_long_name_%03d", i)
 		big.Toolset = append(big.Toolset, sel)
@@ -174,7 +174,7 @@ func TestDropGrantsWithTheSenderTokenAlone(t *testing.T) {
 	require.Len(t, got, 1)
 	assert.Empty(t, got[0].auth, "no person bearer")
 	assert.Equal(t, "sa-token", got[0].sender)
-	_, err = c.Bind(t.Context(), "", Binding{Actor: actor, Providers: []string{"github"}})
+	_, err = c.Bind(t.Context(), "", Binding{Actor: actor})
 	require.ErrorIs(t, err, ErrUnauthenticated)
 }
 
@@ -219,14 +219,14 @@ func TestTheBindingsClientTrustsTheConfiguredCA(t *testing.T) {
 
 	plain, err := New(srv.URL+"/session-bindings", nil)
 	require.NoError(t, err)
-	_, err = plain.Bind(t.Context(), "id-token", Binding{Actor: actor, Providers: []string{"github"}})
+	_, err = plain.Bind(t.Context(), "id-token", Binding{Actor: actor})
 	require.Error(t, err, "an unknown CA is refused")
 
 	trusting, err := New(srv.URL+"/session-bindings", nil)
 	require.NoError(t, err)
 	trusting, err = trusting.WithCAFile(caFile)
 	require.NoError(t, err)
-	res, err := trusting.Bind(t.Context(), "id-token", Binding{Actor: actor, Providers: []string{"github"}})
+	res, err := trusting.Bind(t.Context(), "id-token", Binding{Actor: actor})
 	require.NoError(t, err)
 	assert.Equal(t, SettingsNone, res.Settings)
 
@@ -246,7 +246,7 @@ func TestABindWithoutToolApprovalSendsNoSenderToken(t *testing.T) {
 	require.NoError(t, err)
 	assert.False(t, c.SendsApproval())
 
-	_, err = c.Bind(t.Context(), "id-token", Binding{Actor: actor, Session: "kagent/0199", Providers: []string{"muster"}, Toolset: []string{"preset:read-only"}})
+	_, err = c.Bind(t.Context(), "id-token", Binding{Actor: actor, Session: "kagent/0199", Toolset: []string{"preset:read-only"}})
 	require.NoError(t, err)
 	require.NoError(t, c.Unbind(t.Context(), "id-token", actor))
 
@@ -272,13 +272,13 @@ func TestASenderTokenMusterRefusesIsItsOwnSentinel(t *testing.T) {
 	c, err := New(srv.URL+"/session-bindings", nil)
 	require.NoError(t, err)
 
-	_, err = c.WithSenderTokenFile(token).Bind(t.Context(), "id-token", Binding{Actor: actor, Providers: []string{"muster"}})
+	_, err = c.WithSenderTokenFile(token).Bind(t.Context(), "id-token", Binding{Actor: actor})
 	require.ErrorIs(t, err, ErrSenderRefused)
 	assert.NotErrorIs(t, err, ErrForbidden, "not another person's actor")
 	assert.NotContains(t, err.Error(), "sa-token")
 
 	plain, err := New(srv.URL+"/session-bindings", nil)
 	require.NoError(t, err)
-	_, err = plain.Bind(t.Context(), "id-token", Binding{Actor: actor, Providers: []string{"muster"}})
+	_, err = plain.Bind(t.Context(), "id-token", Binding{Actor: actor})
 	require.ErrorIs(t, err, ErrForbidden, "without a sender token the refusal cannot be the sender's")
 }

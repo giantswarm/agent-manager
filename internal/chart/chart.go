@@ -43,8 +43,9 @@ import (
 // `agent.platformPrompt.egressNote` appends the egress note to the prompt;
 // `agent.tags` takes tags checked against $defs/tag.schema.json;
 // `muster.actorJwt.audiences` names the audience of the Actor's JWT the
-// egress gateway adds on calls to muster (spec.actorJwt).
-const EmbeddedSchemaVersion = "2.7.0"
+// egress gateway adds on calls to muster (spec.actorJwt); `kagent.version`
+// names the kagent release line, whose major decides the Agent's shape.
+const EmbeddedSchemaVersion = "2.8.0"
 
 //go:embed embedded/agent.tgz
 var embeddedArchive []byte

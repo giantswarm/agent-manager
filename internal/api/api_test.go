@@ -520,7 +520,7 @@ func TestMCPToolsMirrorREST(t *testing.T) {
 	assert.NotContains(t, text, "\n", "tool results are compact JSON")
 	assert.Contains(t, text, `"identity":"serviceAccount"`)
 	assert.Contains(t, text, `"agent":"api.kagent.dev/v1alpha3"`)
-	assert.Contains(t, text, `"semver":"2.x"`)
+	assert.Contains(t, text, `"semver":"\u003e=2.8.0 \u003c3.0.0"`)
 
 	text, isErr = callTool(t, srv, ToolCreateAgent, map[string]any{"name": "sre", "modelConfig": "nope", "toolset": []string{"preset:read-only"}})
 	assert.True(t, isErr)

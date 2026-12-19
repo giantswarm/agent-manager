@@ -1,5 +1,5 @@
-# muster's session bindings, which start_session binds a workspace session's
-# sandbox at: rendered with the session tools only (OAuth and a controller
+# muster's session bindings, which start_session binds a session's sandbox
+# actor at: rendered with the session tools only (OAuth and a controller
 # target), and the egress rule to it.
 #
 # Run with: make helm-test (helm unittest helm/agent-manager)

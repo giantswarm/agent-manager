@@ -5,6 +5,7 @@ import (
 	"sort"
 	"strings"
 
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
@@ -17,10 +18,33 @@ func egressFromValues(values map[string]any) []string {
 	return stringsOf(raw)
 }
 
-// egressFromObject reads spec.egress from an Agent object.
-func egressFromObject(obj *unstructured.Unstructured) []string {
-	raw, _, _ := unstructured.NestedSlice(obj.Object, "spec", "egress")
-	return stringsOf(raw)
+// ownEgressPolicyName is the EgressPolicy that carries an Agent's own origins
+// on kagent 2: <agent>-egress, the name the agent chart renders and kagent's
+// 1.x to 2.0 conversion gives it. Empty on kagent 1, where the origins are
+// the Agent's spec.egress.
+func ownEgressPolicyName(obj *unstructured.Unstructured) string {
+	if _, ok, _ := unstructured.NestedFieldNoCopy(obj.Object, "spec", "template", "inline"); !ok {
+		return ""
+	}
+	return obj.GetName() + "-egress"
+}
+
+// egressFromObject reads an Agent object's own origins: spec.egress on
+// kagent 1, the destinations of own (the EgressPolicy ownEgressPolicyName
+// names, nil when there is none) on kagent 2.
+func egressFromObject(obj, own *unstructured.Unstructured) []string {
+	if ownEgressPolicyName(obj) == "" {
+		raw, _, _ := unstructured.NestedSlice(obj.Object, "spec", "egress")
+		return stringsOf(raw)
+	}
+	if own == nil {
+		return nil
+	}
+	var out []string
+	for _, d := range egressPolicyOf(own).Destinations {
+		out = append(out, d.Origin)
+	}
+	return out
 }
 
 // egressPolicyRefsFromValues reads agent.egressPolicyRefs from a release's
@@ -32,16 +56,15 @@ func egressPolicyRefsFromValues(values map[string]any) []string {
 }
 
 // egressPolicyRefsFromObject reads the names of spec.egressPolicyRefs from an
-// Agent object.
+// Agent object, without the policy that carries its own origins on kagent 2
+// (ownEgressPolicyName): those are the agent's egress.
 func egressPolicyRefsFromObject(obj *unstructured.Unstructured) []string {
 	raw, _, _ := unstructured.NestedSlice(obj.Object, "spec", "egressPolicyRefs")
-	if len(raw) == 0 {
-		return nil
-	}
-	out := make([]string, 0, len(raw))
+	own := ownEgressPolicyName(obj)
+	var out []string
 	for _, v := range raw {
 		if ref, ok := v.(map[string]any); ok {
-			if name, ok := ref["name"].(string); ok {
+			if name, ok := ref["name"].(string); ok && name != own {
 				out = append(out, name)
 			}
 		}
@@ -91,6 +114,44 @@ func (s *Service) listEgressPolicies(ctx context.Context, st *site) ([]EgressPol
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
 	return out, nil
+}
+
+// egressPoliciesByName maps the site namespace's EgressPolicies by name, for
+// the agents' own origins on kagent 2 (ownEgressPolicyName). A caller who may
+// not list them gets an empty map: the agents are listed without those
+// origins.
+func (s *Service) egressPoliciesByName(ctx context.Context, st *site) (map[string]*unstructured.Unstructured, error) {
+	ns := st.ns()
+	list, err := st.agent.Resource(s.egressPolicyGVR()).Namespace(ns).List(ctx, metav1.ListOptions{})
+	if apierrors.IsForbidden(err) {
+		return map[string]*unstructured.Unstructured{}, nil
+	}
+	if err != nil {
+		return nil, wrapKube(err, "list egresspolicies in "+ns)
+	}
+	out := make(map[string]*unstructured.Unstructured, len(list.Items))
+	for i := range list.Items {
+		out[list.Items[i].GetName()] = &list.Items[i]
+	}
+	return out, nil
+}
+
+// getOwnEgressPolicy reads the EgressPolicy of an Agent object's own origins
+// on kagent 2 (ownEgressPolicyName); nil on kagent 1, when it does not exist
+// or when the caller may not read it.
+func (s *Service) getOwnEgressPolicy(ctx context.Context, st *site, obj *unstructured.Unstructured) (*unstructured.Unstructured, error) {
+	name := ownEgressPolicyName(obj)
+	if name == "" {
+		return nil, nil
+	}
+	policy, err := st.agent.Resource(s.egressPolicyGVR()).Namespace(st.ns()).Get(ctx, name, metav1.GetOptions{})
+	if apierrors.IsNotFound(err) || apierrors.IsForbidden(err) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, wrapKube(err, "get egresspolicy "+st.ns()+"/"+name)
+	}
+	return policy, nil
 }
 
 // egressPolicyOf reads an EgressPolicy's destinations: each origin with the
