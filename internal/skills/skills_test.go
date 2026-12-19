@@ -163,6 +163,7 @@ func TestListRejectsNonGitHubRepositoriesAndReportsUnreadableOnes(t *testing.T) 
 
 func TestResolverPinsGitRefs(t *testing.T) {
 	ts, _ := fakeGitHub(t)
+	calls := 0
 	ctx := context.Background()
 	r := NewResolver(ts.URL, StaticToken("secret"), nil, nil)
 	repo := "https://github.com/giantswarm/agent-skills"
@@ -185,9 +186,48 @@ func TestResolverPinsGitRefs(t *testing.T) {
 	require.ErrorIs(t, err, ErrUnresolvable)
 	assert.Contains(t, err.Error(), "https://github.com/giantswarm/private-skills")
 	assert.Contains(t, err.Error(), "skills GitHub App")
+	// The anonymous visibility check tells "private or missing" (a 404)
+	// from a failed lookup.
+	assert.ErrorIs(t, anonymous.RequireReadable(ctx, "https://github.com/giantswarm/private-skills"), ErrNotFound)
+	// A missing repository is not cached: the in-process pinner sees one
+	// created or made public at once, as before.
+	notFound := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		calls++
+		http.Error(w, `{"message":"Not Found"}`, http.StatusNotFound)
+	}))
+	defer notFound.Close()
+	uncached := NewResolver(notFound.URL, nil, nil, nil)
+	for range 2 {
+		assert.ErrorIs(t, uncached.RequireReadable(ctx, "https://github.com/giantswarm/private-skills"), ErrNotFound)
+	}
+	assert.Equal(t, 2, calls, "a not-found answer is asked again")
 	got, err := r.GitHead(ctx, "https://github.com/giantswarm/private-skills", "")
 	require.NoError(t, err)
 	assert.Equal(t, tagCommit, got)
+}
+
+// The check that decides whether a source skips the private checks caches
+// no verdict: a repository made private, or public again, is seen at once.
+func TestPublicCheckerSeesARepositoryMadePrivate(t *testing.T) {
+	private, calls := false, 0
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		calls++
+		if private {
+			http.Error(w, `{"message":"Not Found"}`, http.StatusNotFound)
+			return
+		}
+		_, _ = w.Write([]byte(`{"private":false}`))
+	}))
+	defer ts.Close()
+	checker := PublicChecker{Resolver: NewResolver(ts.URL, nil, nil, nil)}
+	repo := "https://github.com/giantswarm/agent-skills"
+	require.NoError(t, checker.RequireReadable(t.Context(), repo))
+	private = true
+	require.ErrorIs(t, checker.RequireReadable(t.Context(), repo), ErrNotFound, "no cached public verdict")
+	// Made public again: seen at once too, never refused from a cache.
+	private = false
+	require.NoError(t, checker.RequireReadable(t.Context(), repo), "no cached private verdict")
+	assert.Equal(t, 3, calls, "every write asks afresh")
 }
 
 // A plugin is Claude-format by kagent's rule: a .claude-plugin/plugin.json

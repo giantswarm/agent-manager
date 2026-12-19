@@ -28,6 +28,7 @@ import (
 	"github.com/giantswarm/agent-manager/internal/chart"
 	"github.com/giantswarm/agent-manager/internal/kube"
 	"github.com/giantswarm/agent-manager/internal/skills"
+	"github.com/giantswarm/agent-manager/internal/sourceevidence"
 	"github.com/giantswarm/agent-manager/internal/tags"
 )
 
@@ -68,6 +69,16 @@ type Config struct {
 	// SharedSkillsPublic checks unlisted repositories anonymously. It cannot
 	// grant private access or widen the configured runtime App scope.
 	SharedSkillsPublic ReadChecker
+	// SourceRuntime checks every private source with the runtime
+	// installation App. Nil: configured sources are not checked with it, and
+	// an unlisted private source is refused as before rather than pending.
+	SourceRuntime RuntimeSourceChecker
+	// SourceEvidence keeps the evidence of each successful private source
+	// preflight; nil: none is kept.
+	SourceEvidence SourceEvidenceStore
+	// OrganizationIdentity names the Organization (name and UID) of an
+	// organization namespace for the evidence. Nil: Tenants' owner name only.
+	OrganizationIdentity func(ctx context.Context, ns string) (sourceevidence.Organization, error)
 	// Sessions is the kagent controller the session operations call through
 	// agentgateway as the caller. Nil: they are refused as unsupported.
 	Sessions SessionClient
@@ -1191,7 +1202,11 @@ func (s *Service) guardUpdate(ctx context.Context, st *site, upd Update, before,
 	var accepted Plugins
 	sameHarness := s.releaseHarnessName(before) == s.releaseHarnessName(after)
 	if sameHarness {
-		accepted = pluginsFromValues(before)
+		// A private plugin's format is part of its preflight: it is checked
+		// again even where the Harness and the pin are unchanged.
+		accepted = slices.DeleteFunc(effectivePlugins(before), func(p Plugin) bool {
+			return p.Git != nil && st.sources.privatePlugin(p.Git.URL, p.Git.Commit, p.Path)
+		})
 	}
 	errs = append(errs, s.checkPlugins(ctx, harness, h, after, accepted)...)
 	if upd.DefaultToolchains != nil || !sameHarness {
@@ -1325,7 +1340,7 @@ func (s *Service) ValidateCreateWithApproval(ctx context.Context, spec Spec, app
 		spec.Skills, spec.Plugins = sk, pl
 	}
 	values := BuildValues(spec, st.compose)
-	if err := s.prepareSharedSources(ctx, st, values); err != nil {
+	if err := s.prepareSharedSources(ctx, st, values, "create", spec.Name, nil); err != nil {
 		res.addError(err)
 	}
 	takes, version := s.sourceTakesTools(ctx, st)
@@ -1361,6 +1376,9 @@ func (s *Service) ValidateCreateWithApproval(ctx context.Context, spec Spec, app
 	res.Errors = append(res.Errors, check.violations...)
 	res.Notes = append(res.Notes, check.notes...)
 	res.SchemaVersion, res.SchemaSource = check.schema.Version, check.schema.Source
+	if err := st.sources.pendingError(false); err != nil {
+		res.addError(err)
+	}
 	res.Manifests = st.manifests(spec.Name, values)
 	if approval != nil && len(res.Errors) == 0 {
 		err := s.validateApprovalForProposedAgent(ctx, st, spec, *approval, values, mode)
@@ -1586,6 +1604,16 @@ func (s *Service) validateUpdate(ctx context.Context, upd Update, approval *Appr
 	}
 	res := &ValidateResult{Mode: "update"}
 	live, _, _ := unstructured.NestedMap(hr.Object, "spec", "values")
+	if upd.Mode == ModeCommit && st.compose.SharedSkillsHere && st.compose.SharedSkillsSecretName != "" {
+		// The private source preflight checks what the commit would write:
+		// the values of the release's file in Git, which may hold sources
+		// Flux has not applied yet.
+		_, _, inGit, err := s.releaseInGit(ctx, st, hr, upd.WriteOptions)
+		if err != nil {
+			return nil, fmt.Errorf("the release's values in Git, which the private source checks need in mode commit, could not be read: %w", err)
+		}
+		live = inGit
+	}
 	values, before, err := s.mergedValues(ctx, st, upd, hr, live)
 	if err != nil {
 		if !isDomainError(err) {
@@ -1645,6 +1673,9 @@ func (s *Service) validateUpdate(ctx context.Context, upd Update, approval *Appr
 	res.Errors = append(res.Errors, check.violations...)
 	res.Notes = append(res.Notes, check.notes...)
 	res.SchemaVersion, res.SchemaSource = check.schema.Version, check.schema.Source
+	if err := st.sources.pendingError(false); err != nil {
+		res.addError(err)
+	}
 	res.Manifests = st.manifests(upd.Name, values)
 	res.Valid = len(res.Errors) == 0
 	if res.Valid {
@@ -1677,7 +1708,9 @@ func isDomainError(err error) bool {
 // values (checkValues: the chart schema, then the API server's dry-run of the
 // rendered objects). Nothing is written when a check fails, or
 // on a dry run. In commit mode the two land as files of a pull request in the
-// repository that owns the namespace instead.
+// repository that owns the namespace instead. The evidence of a private
+// source preflight is stored as the last step before the write
+// (recordSourceEvidence).
 func (s *Service) Create(ctx context.Context, spec Spec) (*CreateResult, error) {
 	ns, err := s.Namespace(ctx, spec.Namespace)
 	if err != nil {
@@ -1742,7 +1775,7 @@ func (s *Service) Create(ctx context.Context, spec Spec) (*CreateResult, error) 
 		return nil, err
 	}
 	values := BuildValues(spec, st.compose)
-	if err := s.prepareSharedSources(ctx, st, values); err != nil {
+	if err := s.prepareSharedSources(ctx, st, values, "create", spec.Name, nil); err != nil {
 		return nil, err
 	}
 	takes, version := s.sourceTakesTools(ctx, st)
@@ -1773,12 +1806,47 @@ func (s *Service) Create(ctx context.Context, spec Spec) (*CreateResult, error) 
 	}
 
 	res := &CreateResult{RequestedBy: RequestedBy(ctx), ModelConfig: mc.Name, ModelConfigFromDefault: fromDefault, WriteOutcome: WriteOutcome{Mode: mode, DryRun: spec.DryRun}}
-	if err := s.requireSharedCredential(ctx, st, values, spec.DryRun); err != nil {
-		return nil, err
-	}
 	res.Manifests = st.manifests(spec.Name, values)
+	// The evidence (and a pending refusal) and the shared credential are the
+	// last steps before the write; in mode commit, after the target and the
+	// pull request's plan passed (createCommit). A dry run, which stores
+	// nothing, runs the same checks first, so a preview answers pending only
+	// for a proposal that passes them.
+	beforeWrite := func() error {
+		var err error
+		if res.SourceEvidence, err = s.recordSourceEvidence(ctx, st, mode, values, spec.DryRun); err != nil {
+			return err
+		}
+		return s.requireSharedCredential(ctx, st, values, spec.DryRun)
+	}
 	if mode == ModeCommit {
-		return s.createCommit(ctx, st, spec, values, res)
+		return s.createCommit(ctx, st, spec, values, res, beforeWrite)
+	}
+	if st.sources != nil {
+		// The API server's answer for the release itself comes before
+		// pending evidence and the shared credential.
+		// So does the chart source's creation where the namespace has none,
+		// and an existing one must be the chart the values were validated
+		// against.
+		ociRepo := BuildOCIRepository(st.fluxNS, st.compose)
+		if err := s.requireValidatedChartSource(ctx, st, st.fluxNS, ociRepo.GetName()); err != nil {
+			return nil, err
+		}
+		ociClient := st.flux.Resource(s.ociRepositoryGVR()).Namespace(st.fluxNS)
+		if _, err := ociClient.Get(ctx, ociRepo.GetName(), metav1.GetOptions{}); apierrors.IsNotFound(err) {
+			if _, err := ociClient.Create(ctx, ociRepo, metav1.CreateOptions{FieldManager: FieldManager, DryRun: []string{metav1.DryRunAll}}); err != nil {
+				return nil, wrapKube(err, fmt.Sprintf("dry-run create OCIRepository %s/%s", st.fluxNS, ociRepo.GetName()))
+			}
+		} else if err != nil {
+			return nil, wrapKube(err, fmt.Sprintf("get OCIRepository %s/%s", st.fluxNS, ociRepo.GetName()))
+		}
+		hr := st.helmRelease(spec.Name, values)
+		if _, err := st.flux.Resource(s.helmReleaseGVR()).Namespace(st.fluxNS).Create(ctx, hr, metav1.CreateOptions{FieldManager: FieldManager, DryRun: []string{metav1.DryRunAll}}); err != nil {
+			return nil, wrapKube(err, fmt.Sprintf("dry-run create HelmRelease %s/%s", st.fluxNS, hr.GetName()))
+		}
+	}
+	if err := beforeWrite(); err != nil {
+		return nil, err
 	}
 
 	// The chart source is shared per namespace: create it once, reuse it after.
@@ -1840,7 +1908,7 @@ func (s *Service) Create(ctx context.Context, spec Spec) (*CreateResult, error) 
 // (writeChartSource). An organization's content path never takes the chart
 // source: the namespace must have agent-platform-operator's. Nothing is
 // written live.
-func (s *Service) createCommit(ctx context.Context, st *site, spec Spec, values map[string]any, res *CreateResult) (*CreateResult, error) {
+func (s *Service) createCommit(ctx context.Context, st *site, spec Spec, values map[string]any, res *CreateResult, beforeWrite func() error) (*CreateResult, error) {
 	ns, dyn := st.fluxNS, st.flux
 	if err := s.requireOwnFile(st.releaseName(spec.Name)); err != nil {
 		return nil, err
@@ -1883,6 +1951,19 @@ func (s *Service) createCommit(ctx context.Context, st *site, spec Spec, values 
 	title := fmt.Sprintf("feat(agents): add agent %s in %s", spec.Name, ns)
 	body := fmt.Sprintf("Adds the agent `%s` to namespace `%s`: a HelmRelease of the agent chart (`%s`, range `%s`) with model config `%s` and toolset `%s`. Flux applies it after the merge, and the agent's Harness compiles it.",
 		spec.Name, ns, s.cfg.Compose.ChartOCIURL, s.cfg.Compose.ChartSemver, spec.ModelConfig, strings.Join(spec.Toolset, ", "))
+	if st.sources != nil {
+		// Plan and dry-run the pull request, and check the head of its open
+		// one, before evidence or the shared credential change; nothing is
+		// written by this.
+		if err := c.precheck(ctx, st, write, nil, commitBranch("create", ns, spec.Name), spec.DryRun || st.sources.pending()); err != nil {
+			return nil, err
+		}
+	}
+	if beforeWrite != nil {
+		if err := beforeWrite(); err != nil {
+			return nil, err
+		}
+	}
 	if res.Commit, err = c.open(ctx, st, write, nil, commitBranch("create", ns, spec.Name), title, body, spec.DryRun); err != nil {
 		return nil, err
 	}
@@ -2125,7 +2206,7 @@ func (s *Service) mergedValues(ctx context.Context, st *site, upd Update, hr *un
 		if refs, _, _ := unstructured.NestedSlice(hr.Object, "spec", "valuesFrom"); len(refs) > 0 {
 			return after, before, invalidf("shared skill sources cannot be checked under valuesFrom; put the effective sources in the agent values")
 		}
-		if err := s.prepareSharedSources(ctx, st, after); err != nil {
+		if err := s.prepareSharedSources(ctx, st, after, "update", upd.Name, hr); err != nil {
 			return after, before, err
 		}
 	}
@@ -2302,10 +2383,42 @@ func (s *Service) update(ctx context.Context, st *site, upd Update) (*UpdateResu
 		changed = []string{}
 	}
 	res := &UpdateResult{Before: before, After: after, Changed: changed, RequestedBy: RequestedBy(ctx), WriteOutcome: WriteOutcome{Mode: upd.Mode, DryRun: upd.DryRun}}
+	res.Manifests = st.manifests(upd.Name, after)
+	// The evidence (and a pending refusal) and the shared credential are the
+	// last steps before the write: in mode commit, after the pull request's
+	// planning, its dry-run of the release and the checks on the head of its
+	// open one passed (precheck); in mode apply, after the API server
+	// accepted the release's dry run. A dry run runs the same checks first.
+	if st.sources != nil {
+		if upd.Mode == ModeCommit {
+			if err := c.precheck(ctx, st, map[string][]byte{file: []byte(res.Manifests.HelmRelease)}, nil, commitBranch("update", ns, upd.Name), upd.DryRun || st.sources.pending()); err != nil {
+				return nil, err
+			}
+		} else {
+			// The release installs the chart its chartRef names: it must be
+			// the one the values were validated against.
+			sourceNS, source, ok := releaseChartSource(hr)
+			if !ok && st.sources.needsAdmission() {
+				return nil, conflictf("HelmRelease %s/%s names no OCIRepository chart source: private skill sources are validated against the configured chart only, so nothing was written", hr.GetNamespace(), hr.GetName())
+			}
+			if ok {
+				if err := s.requireValidatedChartSource(ctx, st, sourceNS, source); err != nil {
+					return nil, err
+				}
+			}
+			if len(changed) > 0 {
+				if err := s.dryRunReleaseUpdate(ctx, st, hr, after); err != nil {
+					return nil, err
+				}
+			}
+		}
+	}
+	if res.SourceEvidence, err = s.recordSourceEvidence(ctx, st, upd.Mode, after, upd.DryRun); err != nil {
+		return nil, err
+	}
 	if err := s.requireSharedCredential(ctx, st, after, upd.DryRun); err != nil {
 		return nil, err
 	}
-	res.Manifests = st.manifests(upd.Name, after)
 	if upd.DryRun {
 		res.Grants, res.Dropped, err = s.previewGrants(ctx, grantSaveForUpdate(st, upd, hr, after, upd.Mode == ModeCommit), nil)
 		if err != nil {
@@ -2366,6 +2479,20 @@ func (s *Service) update(ctx context.Context, st *site, upd Update) (*UpdateResu
 	}
 	res.Agent = *agent
 	return res, nil
+}
+
+// dryRunReleaseUpdate asks the API server, as the caller, whether it takes
+// hr with values: the release's own admission answer, before anything the
+// write depends on is written.
+func (s *Service) dryRunReleaseUpdate(ctx context.Context, st *site, hr *unstructured.Unstructured, values map[string]any) error {
+	proposed := hr.DeepCopy()
+	if err := unstructured.SetNestedMap(proposed.Object, values, "spec", "values"); err != nil {
+		return fmt.Errorf("set values: %w", err)
+	}
+	if _, err := st.flux.Resource(s.helmReleaseGVR()).Namespace(proposed.GetNamespace()).Update(ctx, proposed, metav1.UpdateOptions{FieldManager: FieldManager, DryRun: []string{metav1.DryRunAll}}); err != nil {
+		return wrapKube(err, fmt.Sprintf("dry-run update HelmRelease %s/%s", proposed.GetNamespace(), proposed.GetName()))
+	}
+	return nil
 }
 
 // updateCommit is Update in commit mode: the release's file p in

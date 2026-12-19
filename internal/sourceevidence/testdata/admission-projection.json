@@ -1,0 +1,12 @@
+{
+  "apiVersion": "evidence.agent-manager.giantswarm.io/v1",
+  "kind": "SourceAdmission",
+  "namespace": "org-pay",
+  "agent": "sre",
+  "sources": [
+    {
+      "repository": "https://github.com/example/shared-skills",
+      "credentialRef": "agent-platform-shared-skills-token"
+    }
+  ]
+}

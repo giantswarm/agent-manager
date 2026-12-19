@@ -159,6 +159,7 @@ spec:
             {{- fail "skills.sharedCredential needs tenants.enabled: the shared skills credential is kept in the organization namespaces" }}
             {{- end }}
             - --skills-shared-secret-name={{ . }}
+            - --source-evidence-namespace={{ include "agent-manager.grantsNamespace" $ }}
             - --skills-shared-revision={{ $.Release.Revision }}
             - --skills-shared-repositories={{ required "skills.sharedCredential.repositories is required with skills.sharedCredential.secretName" (join "," $.Values.skills.sharedCredential.repositories | default "") }}
             {{- end }}

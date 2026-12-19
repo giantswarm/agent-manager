@@ -1494,6 +1494,72 @@ func (c *agentCommit) land(ctx context.Context, planners []*planner, object, tit
 	return out, nil
 }
 
+// precheck runs the checks the write of object would run before its commit:
+// the plan and its dry run at the base (land), and the file checks of c on
+// the commit the write would go on (commitOn). A write that must not leave
+// anything behind on a refusal, such as the shared credential, runs this
+// first.
+//
+// Where the object has an open pull request, the write goes on its head with
+// the base merged in (commitOn's CreateBranch): a file the base gained after
+// the pull request branched is there, one the pull request deleted is not.
+// The forge offers no read-only merge, so a write brings that head up to
+// date with the base here, as commitOn would also when a check then refuses,
+// and checks the merged head, the commit its own commit then goes on. A dry
+// run writes nothing: it checks the head as it is, and where that refuses
+// but the base passes, the merge decides at the write, so the preview does
+// not refuse. A write refused later anyway (a pending source) passes dryRun
+// so that its refusal leaves the pull request's head as it was.
+func (c *agentCommit) precheck(ctx context.Context, st *site, write map[string][]byte, removed map[string]*unstructured.Unstructured, object string, dryRun bool) error {
+	if _, err := c.open(ctx, st, write, removed, object, "", "", true); err != nil {
+		return err
+	}
+	open, err := PullRequestsOf(ctx, c.remote, c.loc.Repository, object)
+	if err != nil {
+		return commitError(c.gh, err)
+	}
+	if len(open) == 0 || len(c.rechecks) == 0 {
+		return nil
+	}
+	head := open[0].Head
+	if !dryRun {
+		if err := c.remote.CreateBranch(ctx, c.loc.Repository, head, c.loc.Branch); err != nil {
+			return commitError(c.gh, err)
+		}
+		return c.recheckAt(ctx, st, write, removed, head, true)
+	}
+	err = c.recheckAt(ctx, st, write, removed, head, true)
+	if err == nil || c.recheckAt(ctx, st, write, removed, c.loc.Branch, false) == nil {
+		return nil
+	}
+	return err
+}
+
+// recheckAt runs the file checks of c on the head of branch with the write
+// planned there: the head of the object's open pull request (reused), or the
+// base, as commitOn runs them.
+func (c *agentCommit) recheckAt(ctx context.Context, st *site, write map[string][]byte, removed map[string]*unstructured.Unstructured, branch string, reused bool) error {
+	sha, err := c.remote.Head(ctx, c.loc.Repository, branch)
+	if err != nil {
+		return commitError(c.gh, err)
+	}
+	changes, _, intended, err := planAll(ctx, []*planner{c.planner(st, write, removed)}, sha)
+	if err != nil {
+		return err
+	}
+	files := map[string][]byte{}
+	for _, ch := range changes {
+		maps.Copy(files, ch.Files)
+	}
+	b := branchRead{agentCommit: c.at(sha, branch), base: c.loc.Branch, files: files, intended: intended, reused: reused}
+	for _, check := range c.rechecks {
+		if err := check(ctx, b); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // commitFiles are files as the answer names them, with their content on a
 // dry run.
 func commitFiles(files []layout.File, dryRun bool) []CommitFile {

@@ -129,6 +129,8 @@ func TestSharedRequestWaitsForReplacementPublication(t *testing.T) {
 					remote.AddBranch(orgRepo, "main", map[string][]byte{orgContent + "/kustomization.yaml": []byte("resources: []\n")})
 				}
 				namespaces := func(context.Context) ([]string, error) { return []string{orgNS}, nil }
+				// The credential the previous configuration published.
+				require.NoError(t, f.typed.CoreV1().Secrets(orgNS).Delete(ctx, sharedCredentialName, metav1.DeleteOptions{}))
 				old := skills.NewSharedSecret(sharedRequestTokens{token: "old-test-token", repositories: []string{"prior"}}, f.typed, sharedCredentialName, 1, namespaces, nil)
 				require.NoError(t, old.Refresh(ctx))
 				f.svc.cfg.SharedSkillsSecret = skills.NewSharedSecret(sharedRequestTokens{token: "new-test-token", repositories: []string{"prior", "agent-skills"}}, f.typed, sharedCredentialName, 2, namespaces, nil)
