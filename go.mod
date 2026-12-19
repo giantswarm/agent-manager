@@ -8,7 +8,7 @@ require (
 	github.com/Masterminds/semver/v3 v3.5.0
 	github.com/a2aproject/a2a-go/v2 v2.9.0
 	// The release candidate with the Organization kind (giantswarm/agent-platform-operator#69).
-	github.com/giantswarm/agent-platform-operator v0.9.8
+	github.com/giantswarm/agent-platform-operator v0.9.9
 	github.com/giantswarm/gitops-commit v0.23.1
 	github.com/giantswarm/mcp-oauth v1.40.2
 	github.com/giantswarm/mcp-toolkit v0.22.0
