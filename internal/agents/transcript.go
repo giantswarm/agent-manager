@@ -265,7 +265,7 @@ func (t *turn) summary() Turn {
 	if out.Reply == "" {
 		var texts []string
 		for _, artifact := range t.task.GetArtifacts() {
-			if text := partsText(artifact.GetParts()); text != "" {
+			if text := partsText(artifact.GetParts(), ""); text != "" {
 				texts = append(texts, text)
 			}
 		}
@@ -517,16 +517,16 @@ func onlyKeys(m map[string]any, keys ...string) bool {
 	return true
 }
 
-func messageText(msg *a2apb.Message) string { return partsText(msg.GetParts()) }
+func messageText(msg *a2apb.Message) string { return partsText(msg.GetParts(), "\n") }
 
-func partsText(parts []*a2apb.Part) string {
+func partsText(parts []*a2apb.Part, separator string) string {
 	var texts []string
 	for _, part := range parts {
 		if text := part.GetText(); text != "" {
 			texts = append(texts, text)
 		}
 	}
-	return strings.Join(texts, "\n")
+	return strings.Join(texts, separator)
 }
 
 func jsonText(m proto.Message) string {

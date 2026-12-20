@@ -47,10 +47,13 @@ var ErrNotReadable = errors.New("skill repository not readable")
 var ErrNotFound = errors.New("not found on GitHub")
 
 // NewResolver builds a resolver for the GitHub API at apiURL (tokens nil for
-// anonymous) and any OCI registry. registry may be nil.
+// anonymous) and the OCI registries skill references name. client is the
+// GitHub API's only. registry may be nil: then a public registry client that
+// dials public addresses only (oci.NewPublicRegistry(nil)), whatever client
+// is, since a user names the registry.
 func NewResolver(apiURL string, tokens TokenSource, client *http.Client, registry *oci.Registry) *Resolver {
 	if registry == nil {
-		registry = oci.NewRegistry(client)
+		registry = oci.NewPublicRegistry(nil)
 	}
 	return &Resolver{gh: newGitHub(apiURL, tokens, client), registry: registry, access: map[string]accessEntry{}}
 }

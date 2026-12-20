@@ -4,7 +4,10 @@
 // (WithCredentials), the tag list of a repository, one file out of a Helm
 // chart archive, and the digest a tag resolves to — the way Flux's
 // source-controller reads the agent chart, and the way a tagged skill image is
-// pinned to the digest kagent requires.
+// pinned to the digest kagent requires. A registry a user names (a skill or
+// plugin reference) is asked through NewPublicRegistry: never by IP address,
+// on public addresses only, for every redirect, token realm and pagination
+// link too.
 package oci
 
 import (
@@ -18,11 +21,14 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"regexp"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 )
 
@@ -39,8 +45,17 @@ const (
 	maxChartBytes = 8 << 20
 )
 
-// ErrNotFound is a registry's 404: the repository, tag or blob is not there.
-var ErrNotFound = errors.New("not found")
+var (
+	// ErrNotFound is a registry's 404: the repository, tag or blob is not there.
+	ErrNotFound = errors.New("not found")
+	// ErrHostNotAllowed is a host a public registry client does not ask: an
+	// IP address, as the registry, a redirect, a token realm or a
+	// pagination link.
+	ErrHostNotAllowed = errors.New("registry host not allowed")
+
+	// errNotPublic is PublicClient's refusal to dial an address.
+	errNotPublic = errors.New("not a public address")
+)
 
 // digestPattern is a sha256 digest as the registry reports it.
 var digestPattern = regexp.MustCompile(`^sha256:[0-9a-f]{64}$`)
@@ -138,6 +153,8 @@ type Registry struct {
 	mu    sync.Mutex
 	// tokens caches the bearer per host and scope until it expires.
 	tokens map[string]token
+	// public is a client of registries a user names: see NewPublicRegistry.
+	public bool
 }
 
 // Basic is a registry's username and password.
@@ -157,6 +174,98 @@ func NewRegistry(client *http.Client) *Registry {
 		client = &http.Client{Timeout: 60 * time.Second}
 	}
 	return &Registry{http: client, tokens: map[string]token{}}
+}
+
+// NewPublicRegistry builds a client of registries a user names, such as a
+// skill or plugin image. It asks no host by IP address, follows a redirect,
+// a token realm or a pagination link only to a host it would ask itself, and
+// an error names the status, never the answer's body. A nil client dials
+// public addresses only (PublicClient).
+func NewPublicRegistry(client *http.Client) *Registry {
+	if client == nil {
+		client = PublicClient(60 * time.Second)
+	}
+	r := &Registry{tokens: map[string]token{}, public: true}
+	c := *client
+	c.CheckRedirect = func(req *http.Request, via []*http.Request) error {
+		if len(via) >= 10 {
+			return errors.New("stopped after 10 redirects")
+		}
+		return r.allowed(req.URL.Host)
+	}
+	r.http = &c
+	return r
+}
+
+// allowed refuses, in a public registry client, a host that is an IP
+// address.
+func (c *Registry) allowed(host string) error {
+	if !c.public {
+		return nil
+	}
+	name := host
+	if h, _, err := net.SplitHostPort(host); err == nil {
+		name = h
+	}
+	if _, err := netip.ParseAddr(strings.Trim(name, "[]")); err == nil {
+		return fmt.Errorf("%w: %s is an IP address", ErrHostNotAllowed, host)
+	}
+	return nil
+}
+
+// PublicClient is an HTTP client that dials public addresses only: no
+// loopback, private, link-local, unspecified, multicast or other
+// special-purpose address, whatever a name resolves to.
+func PublicClient(timeout time.Duration) *http.Client {
+	dialer := &net.Dialer{Timeout: 10 * time.Second, Control: func(_, address string, _ syscall.RawConn) error {
+		host, _, err := net.SplitHostPort(address)
+		if err != nil {
+			return err
+		}
+		ip, err := netip.ParseAddr(host)
+		if err != nil || !public(ip) {
+			return fmt.Errorf("%s is %w", host, errNotPublic)
+		}
+		return nil
+	}}
+	transport := http.DefaultTransport.(*http.Transport).Clone()
+	transport.Proxy = nil
+	transport.DialContext = dialer.DialContext
+	return &http.Client{Timeout: timeout, Transport: transport}
+}
+
+// nonPublic are the special-purpose ranges (RFC 6890 and successors) the
+// net/netip predicates do not cover: shared address space (CGNAT, used for
+// pod and service networks), IETF protocol assignments, benchmarking,
+// documentation, reserved, and their IPv6 counterparts.
+var nonPublic = []netip.Prefix{
+	netip.MustParsePrefix("0.0.0.0/8"),
+	netip.MustParsePrefix("100.64.0.0/10"),
+	netip.MustParsePrefix("192.0.0.0/24"),
+	netip.MustParsePrefix("192.0.2.0/24"),
+	netip.MustParsePrefix("198.18.0.0/15"),
+	netip.MustParsePrefix("198.51.100.0/24"),
+	netip.MustParsePrefix("203.0.113.0/24"),
+	netip.MustParsePrefix("240.0.0.0/4"),
+	netip.MustParsePrefix("64:ff9b::/96"),
+	netip.MustParsePrefix("64:ff9b:1::/48"),
+	netip.MustParsePrefix("100::/64"),
+	netip.MustParsePrefix("2001::/23"),
+	netip.MustParsePrefix("2001:db8::/32"),
+}
+
+// public reports whether ip is a public unicast address.
+func public(ip netip.Addr) bool {
+	ip = ip.Unmap()
+	if !ip.IsGlobalUnicast() || ip.IsPrivate() {
+		return false
+	}
+	for _, p := range nonPublic {
+		if p.Contains(ip) {
+			return false
+		}
+	}
+	return true
 }
 
 // WithCredentials has the registry ask the token endpoint of each host in
@@ -210,7 +319,7 @@ func nextLink(ref Reference, header string) string {
 // ManifestDigest resolves a tag to the digest of its manifest: the registry's
 // Docker-Content-Digest on a HEAD, else the sha256 of the manifest body.
 func (c *Registry) ManifestDigest(ctx context.Context, ref Reference, tag string) (string, error) {
-	manifestURL := fmt.Sprintf("%s/v2/%s/manifests/%s", ref.baseURL(), ref.Repository, tag)
+	manifestURL := fmt.Sprintf("%s/v2/%s/manifests/%s", ref.baseURL(), ref.Repository, url.PathEscape(tag))
 	resp, err := c.do(ctx, ref, http.MethodHead, manifestURL, manifestAccept)
 	if err != nil {
 		return "", err
@@ -319,7 +428,7 @@ func (c *Registry) ReadChartFile(ctx context.Context, ref Reference, tag, file s
 
 // ReadChart pulls the chart at tag and returns its gzipped tar archive.
 func (c *Registry) ReadChart(ctx context.Context, ref Reference, tag string) ([]byte, error) {
-	manifestURL := fmt.Sprintf("%s/v2/%s/manifests/%s", ref.baseURL(), ref.Repository, tag)
+	manifestURL := fmt.Sprintf("%s/v2/%s/manifests/%s", ref.baseURL(), ref.Repository, url.PathEscape(tag))
 	resp, err := c.do(ctx, ref, http.MethodGet, manifestURL, ociManifestMediaType)
 	if err != nil {
 		return nil, err
@@ -404,9 +513,16 @@ func (c *Registry) do(ctx context.Context, ref Reference, method, target, accept
 		}
 	}
 	if resp.StatusCode < 200 || resp.StatusCode > 299 {
-		body, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
+		var err error
+		if c.public {
+			// A user names this registry: its answer's body stays out of
+			// the error the user reads.
+			err = fmt.Errorf("%s %s/%s: registry answered %d", method, ref.Host, ref.Repository, resp.StatusCode)
+		} else {
+			body, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
+			err = fmt.Errorf("%s %s: HTTP %d: %s", method, target, resp.StatusCode, strings.TrimSpace(string(body)))
+		}
 		_ = resp.Body.Close()
-		err := fmt.Errorf("%s %s: HTTP %d: %s", method, target, resp.StatusCode, strings.TrimSpace(string(body)))
 		if resp.StatusCode == http.StatusNotFound {
 			err = fmt.Errorf("%w: %w", ErrNotFound, err)
 		}
@@ -420,6 +536,9 @@ func (c *Registry) request(ctx context.Context, method, target, accept, bearer s
 	if err != nil {
 		return nil, err
 	}
+	if err := c.allowed(req.URL.Host); err != nil {
+		return nil, fmt.Errorf("%s %s: %w", method, req.URL.Host, err)
+	}
 	if accept != "" {
 		req.Header.Set("Accept", accept)
 	}
@@ -428,9 +547,23 @@ func (c *Registry) request(ctx context.Context, method, target, accept, bearer s
 	}
 	resp, err := c.http.Do(req)
 	if err != nil {
+		if err := c.refusedDial(req.URL.Host, err); err != nil {
+			return nil, fmt.Errorf("%s %s: %w", method, req.URL.Host, err)
+		}
 		return nil, fmt.Errorf("%s %s: %w", method, target, err)
 	}
 	return resp, nil
+}
+
+// refusedDial is, in a public registry client, a host whose address
+// PublicClient refused to dial, named without that address: a user who names
+// an in-cluster name as a registry does not learn what it resolves to. nil
+// for any other error.
+func (c *Registry) refusedDial(host string, err error) error {
+	if !c.public || !errors.Is(err, errNotPublic) {
+		return nil
+	}
+	return fmt.Errorf("%w: %s resolves to %w", ErrHostNotAllowed, host, errNotPublic)
 }
 
 func (c *Registry) cachedToken(host, scope string) string {
@@ -467,6 +600,9 @@ func (c *Registry) fetchToken(ctx context.Context, ref Reference, challenge, fal
 	if err != nil {
 		return "", err
 	}
+	if err := c.allowed(req.URL.Host); err != nil {
+		return "", fmt.Errorf("registry %s token realm: %w", host, err)
+	}
 	if b, ok := c.creds[host]; ok {
 		if req.URL.Host != host || (req.URL.Scheme != "https" && !ref.Insecure) {
 			return "", fmt.Errorf("registry %s: its token realm %s is not on its own host over https: its credentials are not sent there", host, realm)
@@ -475,6 +611,9 @@ func (c *Registry) fetchToken(ctx context.Context, ref Reference, challenge, fal
 	}
 	resp, err := c.http.Do(req)
 	if err != nil {
+		if err := c.refusedDial(req.URL.Host, err); err != nil {
+			return "", fmt.Errorf("registry %s token realm: %w", host, err)
+		}
 		return "", fmt.Errorf("token endpoint %s: %w", realm, err)
 	}
 	defer func() { _ = resp.Body.Close() }()

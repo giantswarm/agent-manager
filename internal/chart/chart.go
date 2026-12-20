@@ -41,8 +41,10 @@ import (
 // `agent.egress` takes HTTP(S) origins and tls://<host>:<port>;
 // `agent.egressPolicyRefs` names EgressPolicies of the agent's namespace;
 // `agent.platformPrompt.egressNote` appends the egress note to the prompt;
-// `agent.tags` takes tags checked against $defs/tag.schema.json.
-const EmbeddedSchemaVersion = "2.6.1"
+// `agent.tags` takes tags checked against $defs/tag.schema.json;
+// `muster.actorJwt.audiences` names the audience of the Actor's JWT the
+// egress gateway adds on calls to muster (spec.actorJwt).
+const EmbeddedSchemaVersion = "2.7.0"
 
 //go:embed embedded/agent.tgz
 var embeddedArchive []byte

@@ -22,7 +22,7 @@ import (
 	"github.com/giantswarm/gitops-commit/forge"
 	"github.com/giantswarm/gitops-commit/layout"
 	"github.com/giantswarm/gitops-commit/provenance"
-	goyaml "go.yaml.in/yaml/v2"
+	goyaml "go.yaml.in/yaml/v4"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -1341,17 +1341,17 @@ func (b branchRead) chartSourceAlone(ctx context.Context, p, group, ns, name str
 	return conflictf("%s in %s on %s does not hold the chart source OCIRepository %s/%s alone now (%v), and this write, planned before that, %s it: the other objects would leave git, and Flux would prune them. Call again: agent-manager then plans the write against the file as it is now; nothing was written", p, b.loc.Repository, b.base, ns, name, refused, does)
 }
 
-// yamlDocuments counts the YAML documents of content that are not empty. It
-// reads them with the YAML parser of sigs.k8s.io/yaml, which decodeObject
-// decodes the file's first document with, and it does not change the file's
-// bytes. A document that is null, or of comments alone, such as one after a
-// trailing "---", is empty, as Kustomize leaves it out.
+// yamlDocuments counts non-null YAML documents. Duplicate keys are allowed
+// because sigs.k8s.io/yaml accepts them when decoding the objects.
 func yamlDocuments(content []byte) (int, error) {
-	dec := goyaml.NewDecoder(bytes.NewReader(content))
+	loader, err := goyaml.NewLoader(bytes.NewReader(content), goyaml.WithUniqueKeys(false))
+	if err != nil {
+		return 0, err
+	}
 	n := 0
 	for {
 		var doc any
-		err := dec.Decode(&doc)
+		err := loader.Load(&doc)
 		if errors.Is(err, io.EOF) {
 			return n, nil
 		}

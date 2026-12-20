@@ -74,6 +74,9 @@ spec:
             {{- with .Values.muster.url }}
             - --muster-url={{ . }}
             {{- end }}
+            {{- with .Values.muster.resourceIdentifier }}
+            - --muster-resource-identifier={{ . }}
+            {{- end }}
             {{- with .Values.muster.targetUrl }}
             - --target-muster-url={{ . }}
             {{- end }}
