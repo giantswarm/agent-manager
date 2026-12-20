@@ -42,9 +42,10 @@ removal and `delete_agent` need no read of it. Each private source needs:
 
 - write authority in the Organization: create on HelmReleases for a new agent,
   update on the agent's release otherwise;
-- the person's read of the repository at its pin and path, through
-  skill-manager (or the in-process pinner, asked afresh rather than from
-  its cache);
+- the person's read of the repository at its pin and path through
+  skill-manager. Preflight accepts skill-manager's normal permission cache,
+  so a revocation may take up to five minutes to take effect. The in-process
+  pinner checks visibility on every write and supports public sources only;
 - the runtime skills GitHub App's read of the commit and path, with the App's
   own token. Its refusal names the entry only, never GitHub's answer, and
   never falls back to the person's token.

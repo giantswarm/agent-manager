@@ -1847,33 +1847,39 @@ func TestPrivateSourceMismatchedChartSourceWritesNothing(t *testing.T) {
 }
 
 func TestPrivateSourceRefusesUnresolvedChartWithEmbeddedFallback(t *testing.T) {
+	excluded := "!=" + chart.EmbeddedSchemaVersion
 	for _, mode := range []string{ModeApply, ModeCommit} {
-		t.Run(mode, func(t *testing.T) {
-			f, remote, ctx, _, store := preflightFixture(t, mode)
-			f.svc.chart = embeddedChart{}
-			f.svc.cfg.Compose.ChartSemver = "2.7.x"
-			src, err := f.dyn.Resource(ociGVR).Namespace(orgNS).Get(ctx, "agent", metav1.GetOptions{})
-			require.NoError(t, err)
-			require.NoError(t, unstructured.SetNestedField(src.Object, "2.7.x", "spec", "ref", "semver"))
-			_, err = f.dyn.Resource(ociGVR).Namespace(orgNS).Update(ctx, src, metav1.UpdateOptions{})
-			require.NoError(t, err)
-			beforeGit := remote.Files(orgRepo, "main")
-			f.dyn.ClearActions()
+		for _, tc := range []struct{ name, constraint, reason string }{
+			{"outside range", excluded, excluded},
+			{"inside range", "*", "no resolved chart"},
+		} {
+			t.Run(mode+"/"+tc.name, func(t *testing.T) {
+				f, remote, ctx, _, store := preflightFixture(t, mode)
+				f.svc.chart = embeddedChart{}
+				f.svc.cfg.Compose.ChartSemver = tc.constraint
+				src, err := f.dyn.Resource(ociGVR).Namespace(orgNS).Get(ctx, "agent", metav1.GetOptions{})
+				require.NoError(t, err)
+				require.NoError(t, unstructured.SetNestedField(src.Object, tc.constraint, "spec", "ref", "semver"))
+				_, err = f.dyn.Resource(ociGVR).Namespace(orgNS).Update(ctx, src, metav1.UpdateOptions{})
+				require.NoError(t, err)
+				beforeGit := remote.Files(orgRepo, "main")
+				f.dyn.ClearActions()
 
-			spec := createSpec(mode, Skills{{Name: "private", Git: &GitSkill{URL: skillsRepo, Commit: tagHead}}})
-			for _, preview := range []bool{true, false} {
-				spec.DryRun = preview
-				_, err = f.svc.Create(ctx, spec)
-				require.ErrorIs(t, err, ErrConflict)
-				assert.ErrorContains(t, err, chart.EmbeddedSchemaVersion)
-				assert.ErrorContains(t, err, "2.7.x")
-			}
-			assert.Empty(t, store.records)
-			assert.Empty(t, remote.PullRequests())
-			assert.Equal(t, beforeGit, remote.Files(orgRepo, "main"))
-			noPersistentWrites(t, f.dyn.Actions())
-			credentialUnchanged(t, f)
-		})
+				spec := createSpec(mode, Skills{{Name: "private", Git: &GitSkill{URL: skillsRepo, Commit: tagHead}}})
+				for _, preview := range []bool{true, false} {
+					spec.DryRun = preview
+					_, err = f.svc.Create(ctx, spec)
+					require.ErrorIs(t, err, ErrConflict)
+					assert.ErrorContains(t, err, chart.EmbeddedSchemaVersion)
+					assert.ErrorContains(t, err, tc.reason)
+				}
+				assert.Empty(t, store.records)
+				assert.Empty(t, remote.PullRequests())
+				assert.Equal(t, beforeGit, remote.Files(orgRepo, "main"))
+				noPersistentWrites(t, f.dyn.Actions())
+				credentialUnchanged(t, f)
+			})
+		}
 	}
 }
 
