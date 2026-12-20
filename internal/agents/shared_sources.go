@@ -61,6 +61,7 @@ type sourcePreflight struct {
 	// agent is the name of the Agent the values render: agent.name where
 	// set, the request's name otherwise.
 	agent     string
+	release   sourceevidence.Agent
 	sources   []sourceevidence.Source
 	pendingAt []string
 	// unpublishedAt are configured sources whose runtime credential the
@@ -149,6 +150,7 @@ func (s *Service) prepareSharedSources(ctx context.Context, st *site, values map
 		extra = map[string]any{}
 	}
 	pre := &sourcePreflight{at: time.Now(), operation: operation, name: name, agent: name}
+	pre.release = sourceevidence.Agent{Namespace: st.fluxNS, Name: st.releaseName(name)}
 	if block, _ := values["agent"].(map[string]any); block != nil {
 		if rendered, _ := block["name"].(string); rendered != "" {
 			pre.agent = rendered
@@ -719,10 +721,13 @@ func (s *Service) requireValidatedRelease(ctx context.Context, st *site, hr *uns
 	if target, _, _ := unstructured.NestedString(hr.Object, "spec", "targetNamespace"); target != "" && target != hr.GetNamespace() {
 		return conflictf("HelmRelease %s/%s installs into namespace %s: skill sources are validated and recorded for the release's own namespace only, so nothing was written; remove spec.targetNamespace and call again", hr.GetNamespace(), hr.GetName(), target)
 	}
+	st.sources.release = sourceevidence.Agent{Namespace: hr.GetNamespace(), Name: hr.GetName()}
+	_, _, name := renderedAgent(hr)
 	if !st.sources.needsAdmission() {
+		st.sources.agent = name
 		return nil
 	}
-	if _, _, name := renderedAgent(hr); name != st.sources.agent {
+	if name != st.sources.agent {
 		return conflictf("HelmRelease %s/%s renders Agent %s: private skill sources are validated and recorded for Agent %s only, so nothing was written; set values.agent.name to match and call again", hr.GetNamespace(), hr.GetName(), name, st.sources.agent)
 	}
 	sourceNS, source, ok := releaseChartSource(hr)
@@ -769,6 +774,8 @@ func (s *Service) recordSourceEvidence(ctx context.Context, st *site, mode strin
 	if s.cfg.SourceEvidence != nil && !dryRun {
 		err := s.putSourceEvidence(ctx, st, mode, values)
 		switch {
+		case errors.Is(err, sourceevidence.ErrExpired):
+			return "", fmt.Errorf("%w: source validation for agent %s expired before publication; repeat the call", ErrConflict, st.describe(pre.name))
 		case errors.Is(err, sourceevidence.ErrSuperseded):
 			return "", fmt.Errorf("%w: a later proposal of agent %s was validated meanwhile; nothing was written, read the agent again and repeat the call", ErrConflict, st.describe(pre.name))
 		case err != nil:
@@ -794,7 +801,7 @@ func (s *Service) putSourceEvidence(ctx context.Context, st *site, mode string, 
 		return err
 	}
 	e := sourceevidence.New(org, sourceevidence.Agent{Namespace: st.ns(), Name: pre.agent}, pre.operation, mode, VerifiedRequestedBy(ctx), config, pre.sources, pre.at)
-	return s.cfg.SourceEvidence.Put(ctx, e)
+	return s.cfg.SourceEvidence.Put(ctx, e.ForRelease(pre.release, pre.sources))
 }
 
 // organizationOf is the Organization of the site's namespace.

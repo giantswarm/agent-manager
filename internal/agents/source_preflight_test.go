@@ -269,6 +269,12 @@ func TestPrivateSourcePreflightRefusalMatrix(t *testing.T) {
 				if c.pending {
 					require.Len(t, store.records, 1, "the validation of a pending source is recorded")
 					assert.True(t, store.records[0].Pending())
+					view, err := sourceevidence.Proposal(store.records[0])
+					require.NoError(t, err)
+					assert.Equal(t, mode, view["proposed.mode"])
+					assert.Equal(t, "new-agent", view["proposed.release"])
+					assert.Equal(t, "pending", view["proposed.skill.0.access"])
+					assert.Equal(t, tagHead, view["proposed.skill.0.commit"])
 					assert.Empty(t, sourceevidence.Projection(store.records[0]).Sources, "a pending source adds no admission scope")
 				} else {
 					assert.Empty(t, store.records)
@@ -322,6 +328,12 @@ func TestPrivateSourcePreflightStoresBoundEvidence(t *testing.T) {
 				{Kind: sourceevidence.KindSkill, Name: "public", Repository: NormalizeSkillSourceURL(publicSource), Commit: mainHead, Access: sourceevidence.AccessPublic},
 			}, e.Sources, "every effective source, in canonical order")
 			assert.Equal(t, []sourceevidence.AdmissionSource{{Repository: NormalizeSkillSourceURL(skillsRepo), CredentialRef: sharedCredentialName}}, sourceevidence.Projection(e).Sources)
+			view, err := sourceevidence.Proposal(e)
+			require.NoError(t, err)
+			assert.Equal(t, "private", view["proposed.skill.0.name"])
+			assert.Equal(t, sharedCredentialName, view["proposed.skill.0.credentialRef"])
+			assert.Equal(t, "public", view["proposed.skill.1.name"])
+			assert.Equal(t, ociSkill, view["proposed.skill.2.oci"])
 			// The rendered Agent, credential reference included, is validated
 			// by the API server's dry run, not by a local copy of its rules.
 			agent := f.dryRuns.last("Agent")
@@ -401,13 +413,19 @@ func TestPendingEvidenceCausesNoIssuance(t *testing.T) {
 	// The real store on the cluster's ConfigMaps: renewal runs with the
 	// pending record present where it is kept.
 	maps := f.typed.CoreV1().ConfigMaps("agent-manager")
-	f.svc.cfg.SourceEvidence = sourceevidence.NewConfigMapStore(maps)
+	params := f.typed.CoreV1().ConfigMaps("source-parameters")
+	f.svc.cfg.SourceEvidence = sourceevidence.NewConfigMapStore(maps).WithParameters(params)
 	_, err := f.svc.Create(ctx, createSpec(ModeApply, Skills{{Name: "proposed", Git: &GitSkill{URL: proposedSource, Commit: tagHead}}}))
 	require.ErrorIs(t, err, ErrSourcePending)
 	stored, err := maps.List(ctx, metav1.ListOptions{})
 	require.NoError(t, err)
 	require.Len(t, stored.Items, 1)
 	assert.Contains(t, stored.Items[0].Data[sourceevidence.EvidenceKey], "proposed-skills")
+	view, err := params.Get(ctx, sourceevidence.ParameterName(sourceevidence.Agent{Namespace: orgNS, Name: "new-agent"}), metav1.GetOptions{})
+	require.NoError(t, err)
+	assert.Equal(t, "pending", view.Data["proposed.skill.0.access"])
+	assert.NotContains(t, view.Data, "active.state")
+	assert.NotContains(t, view.Data, "active.publication")
 	assert.Zero(t, issuer.tokens, "persisting pending evidence requests no token")
 	require.NoError(t, f.svc.cfg.SharedSkillsSecret.Refresh(ctx))
 	assert.Positive(t, issuer.tokens, "renewal requests a token")
@@ -997,6 +1015,12 @@ func TestPrivateSourcePendingOnValidateAndUpdate(t *testing.T) {
 			assert.Equal(t, beforeGit, remote.Files(orgRepo, "main"))
 			require.Len(t, store.records, 1)
 			assert.Equal(t, "update", store.records[0].Operation)
+			view, err := sourceevidence.Proposal(store.records[0])
+			require.NoError(t, err)
+			assert.Equal(t, mode, view["proposed.mode"])
+			assert.Equal(t, "existing", view["proposed.release"])
+			assert.Equal(t, "pending", view["proposed.skill.0.access"])
+			assert.Equal(t, tagHead, view["proposed.skill.0.commit"])
 		})
 	}
 }
@@ -2015,7 +2039,7 @@ func TestPrivateSourceUpdateChecksRenderedAgentIdentity(t *testing.T) {
 	for _, explicit := range []bool{false, true} {
 		t.Run(fmt.Sprintf("explicit Agent name %t", explicit), func(t *testing.T) {
 			f, _, ctx, _, store := preflightFixture(t, ModeApply)
-			values := BuildValues(Spec{Name: "existing", ModelConfig: "own", Toolset: []string{"preset:read-only"}}, f.svc.cfg.Compose)
+			values := BuildValues(Spec{Name: "existing", Skills: Skills{{Name: "private", Git: &GitSkill{URL: skillsRepo, Commit: tagHead}}}, ModelConfig: "own", Toolset: []string{"preset:read-only"}}, f.svc.cfg.Compose)
 			if !explicit {
 				values["agent"].(map[string]any)["name"] = ""
 			}
@@ -2047,6 +2071,18 @@ func TestPrivateSourceUpdateChecksRenderedAgentIdentity(t *testing.T) {
 			noPersistentWrites(t, f.dyn.Actions())
 			assert.Empty(t, store.records)
 			credentialUnchanged(t, f)
+			// Removing the private source still produces a proposal for the rendered Agent.
+			empty := Skills{}
+			upd.Skills = &empty
+			params := f.typed.CoreV1().ConfigMaps("source-parameters")
+			f.svc.cfg.SourceEvidence = sourceevidence.NewConfigMapStore(f.typed.CoreV1().ConfigMaps("grants")).WithParameters(params)
+			_, err = f.svc.Update(ctx, upd)
+			require.NoError(t, err)
+			view, err := params.Get(ctx, sourceevidence.ParameterName(sourceevidence.Agent{Namespace: orgNS, Name: "other-agent"}), metav1.GetOptions{})
+			require.NoError(t, err)
+			assert.Equal(t, "other-agent", view.Data["agent"])
+			assert.Equal(t, "existing", view.Data["proposed.release"])
+			assert.Equal(t, "0", view.Data["proposed.skills"])
 		})
 	}
 }
@@ -2112,6 +2148,9 @@ func TestPrivateSourceUpdateReviewsTheOwningRelease(t *testing.T) {
 		assert.Equal(t, []string{"owner-release"}, slices.Compact(*reviewed))
 		require.Len(t, store.records, 1)
 		assert.Equal(t, sourceevidence.Agent{Namespace: orgNS, Name: "assistant"}, store.records[0].Agent)
+		view, err := sourceevidence.Proposal(store.records[0])
+		require.NoError(t, err)
+		assert.Equal(t, "owner-release", view["proposed.release"])
 	})
 
 	t.Run("addressed by the release", func(t *testing.T) {

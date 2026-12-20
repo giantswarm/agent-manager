@@ -7,9 +7,9 @@
 //
 // Evidence validates a proposal. It never authorizes runtime scope: the shared
 // skills issuer takes its repositories from its configuration alone, and the
-// admission projection lists only sources that already have the configured
+// legacy projection lists only sources that already have the configured
 // runtime credential. A pending source (validated, but outside that
-// configuration) appears in the evidence and in no projection. A proposal
+// configuration) appears in the evidence and in the optional proposed view. A proposal
 // expires after ProposalTTL; Cleanup removes expired records, a bounded number
 // per call, and a newer proposal of the same agent replaces the older one.
 package sourceevidence
@@ -94,6 +94,33 @@ func (s Source) key() string {
 	return strings.Join([]string{s.Kind, s.Name, s.Repository, s.Path, s.Commit, s.OCI, strings.Join(bucket, "\x01"), strings.Join(s.Skills, "\x01"), s.CredentialRef, s.Access}, "\x00")
 }
 
+// Target preserves the intended HelmRelease and the effective list order,
+// including repeated entries, as indices into the canonical Sources.
+type Target struct {
+	Release Agent `json:"release"`
+	Order   []int `json:"order"`
+}
+
+// ForRelease binds the release and the original source order before storage.
+func (e Evidence) ForRelease(release Agent, ordered []Source) Evidence {
+	index := make(map[string]int, len(e.Sources))
+	for i, src := range e.Sources {
+		index[src.key()] = i
+	}
+	target := &Target{Release: release}
+	for _, src := range ordered {
+		key := canonical([]Source{src})[0].key()
+		i, ok := index[key]
+		if !ok {
+			i = -1
+		}
+		target.Order = append(target.Order, i)
+	}
+	e.Target = target
+	e.Digest = digest(e)
+	return e
+}
+
 // Evidence is the stored document. It holds no token or secret value.
 type Evidence struct {
 	APIVersion   string       `json:"apiVersion"`
@@ -114,6 +141,7 @@ type Evidence struct {
 	// digest and every source.
 	Digest  string   `json:"digest"`
 	Sources []Source `json:"sources"`
+	Target  *Target  `json:"target,omitempty"`
 }
 
 // New is the evidence of a proposal validated at now, its sources in their
@@ -168,7 +196,8 @@ func digest(e Evidence) string {
 		ExpiresAt    time.Time    `json:"expiresAt"`
 		Config       string       `json:"config"`
 		Sources      []Source     `json:"sources"`
-	}{e.State, e.Organization, e.Agent, e.Operation, e.Mode, e.Writer, e.ValidatedAt, e.ExpiresAt, e.Config, e.Sources}
+		Target       *Target      `json:"target,omitempty"`
+	}{e.State, e.Organization, e.Agent, e.Operation, e.Mode, e.Writer, e.ValidatedAt, e.ExpiresAt, e.Config, e.Sources, e.Target}
 	// Strings, times and slices of strings: encoding cannot fail.
 	data, _ := json.Marshal(bound)
 	sum := sha256.Sum256(data)
