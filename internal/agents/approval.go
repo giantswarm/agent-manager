@@ -355,7 +355,7 @@ func (s *Service) settleGrants(ctx context.Context, save grantSave) ([]GrantView
 		rec.Grants = next
 		rec.PendingSessionSync = notify
 		// The save is settled: a migration recorded before it is done.
-		rec.MigrationFrom = 0
+		rec.MigrationFrom, rec.MigrationValues = 0, ""
 		err = s.cfg.Grants.Replace(ctx, rec)
 		if errors.Is(err, approvalgrants.ErrConflict) && attempt < 3 {
 			continue

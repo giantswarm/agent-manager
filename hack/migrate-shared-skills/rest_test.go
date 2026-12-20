@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"slices"
+	"strconv"
 	"testing"
 	"time"
 
@@ -20,6 +21,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	authorizationv1 "k8s.io/api/authorization/v1"
+	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -388,16 +390,34 @@ func TestCommandMigratesAGitOwnedAgentThroughTheRESTHandlers(t *testing.T) {
 				assert.Equal(t, "# person\n", string(forge.Files(orgsRepo, personHead)[orgsContent+"/agent-manager/live.yaml"]), "its head is not written to")
 				return
 			}
-			assert.Equal(t, forge.PullRequests()[0].URL, got.PullRequest)
-			assert.Contains(t, string(forge.Files(orgsRepo, forge.PullRequests()[0].Head)[orgsContent+"/agent-manager/live.yaml"]), secret, "the migration's pull request adds the reference")
+			migration := forge.PullRequests()[0]
+			assert.Equal(t, migration.URL, got.PullRequest)
+			assert.Contains(t, string(forge.Files(orgsRepo, migration.Head)[orgsContent+"/agent-manager/live.yaml"]), secret, "the migration's pull request adds the reference")
+
+			// Reruns while the migration's pull request is in review, a
+			// preview and an apply, report it pending-review with its link and
+			// leave its branch as it is.
+			head := forge.Files(orgsRepo, migration.Head)
+			for _, args := range [][]string{{"--url", inst.srv.URL}, {"--url", inst.srv.URL, "--apply"}} {
+				var out, errOut bytes.Buffer
+				assert.Equal(t, 0, runWith(t.Context(), inst.srv.Client().Transport, args, "person-token", &out, &errOut), errOut.String())
+				var rep Report
+				require.NoError(t, json.Unmarshal(out.Bytes(), &rep), out.String()+errOut.String())
+				require.Len(t, rep.Agents, 1)
+				assert.Equal(t, StatePendingReview, rep.Agents[0].State, "%v: %s", args, rep.Agents[0].Detail)
+				assert.Equal(t, migration.URL, rep.Agents[0].PullRequest, "%v", args)
+				require.Len(t, forge.PullRequests(), 1, "no second pull request")
+				assert.Equal(t, head, forge.Files(orgsRepo, migration.Head), "the migration's branch is not written to")
+			}
 		})
 	}
 }
 
-// interruptedSettlement is the grants store whose first settlement after a
-// migration's live write fails: the write landed, the grants did not follow.
+// interruptedSettlement is the production grants store (ConfigMaps) whose
+// first settlement after a migration's live write fails: the write landed,
+// the grants did not follow.
 type interruptedSettlement struct {
-	*approvalgrants.MemoryStore
+	approvalgrants.Store
 	failed bool
 }
 
@@ -406,7 +426,25 @@ func (s *interruptedSettlement) Replace(ctx context.Context, r approvalgrants.Re
 		s.failed = true
 		return errors.New("grants store unavailable")
 	}
-	return s.MemoryStore.Replace(ctx, r)
+	return s.Store.Replace(ctx, r)
+}
+
+// configMapGrants is a ConfigMap grants store and a reader that opens a
+// fresh store over the same ConfigMaps, as agent-manager does after a
+// restart.
+func configMapGrants() (*interruptedSettlement, func() approvalgrants.Store) {
+	client := kubefake.NewClientset()
+	// The fake keeps no resourceVersion; the API server always does.
+	version := 0
+	client.PrependReactor("*", "configmaps", func(action k8stesting.Action) (bool, runtime.Object, error) {
+		if a, ok := action.(k8stesting.CreateAction); ok && (action.GetVerb() == "create" || action.GetVerb() == "update") {
+			version++
+			a.GetObject().(*corev1.ConfigMap).ResourceVersion = strconv.Itoa(version)
+		}
+		return false, nil, nil
+	})
+	cms := client.CoreV1().ConfigMaps("agent-platform")
+	return &interruptedSettlement{Store: approvalgrants.NewConfigMapStore(cms)}, func() approvalgrants.Store { return approvalgrants.NewConfigMapStore(cms) }
 }
 
 // A live migration whose release write landed and whose grant settlement
@@ -421,9 +459,12 @@ func TestCommandSettlesGrantsOfAnInterruptedMigration(t *testing.T) {
 			values := agents.BuildValues(agents.Spec{Name: "live", ModelConfig: "own"}, sharedCompose)
 			values["tools"] = []any{"server:github", map[string]any{"tool:x_github_merge_pull_request": "Allow"}}
 			values["extraAgentSpec"] = withRef(false)["extraAgentSpec"]
-			grants := &interruptedSettlement{MemoryStore: approvalgrants.NewMemoryStore()}
+			grants, restarted := configMapGrants()
 			agent := approvalgrants.Agent{UID: "uid-live", Namespace: orgNS, Name: "live"}
-			grants.Put(agent, approvalgrants.Grant{Entry: "tool:x_github_merge_pull_request", Server: "github", ConnectorNamespace: "muster", ConnectorUID: "uid-github", GrantedBy: "dana@example.com", Generation: 1})
+			seed, err := grants.Get(t.Context(), agent)
+			require.NoError(t, err)
+			seed.Grants = []approvalgrants.Grant{{Entry: "tool:x_github_merge_pull_request", Server: "github", ConnectorNamespace: "muster", ConnectorUID: "uid-github", GrantedBy: "dana@example.com", Generation: 1}}
+			require.NoError(t, grants.Store.Replace(t.Context(), seed))
 			inst := newRESTInstallation(t, values, 1, grants)
 			run := func(args ...string) (int, string) {
 				var out, errOut bytes.Buffer
@@ -436,10 +477,11 @@ func TestCommandSettlesGrantsOfAnInterruptedMigration(t *testing.T) {
 			live, err := inst.dyn.Resource(hrGVR).Namespace(orgNS).Get(t.Context(), "live", metav1.GetOptions{})
 			require.NoError(t, err)
 			require.Equal(t, int64(2), live.GetGeneration(), "the release write landed")
-			interrupted, err := grants.Get(t.Context(), agent)
+			interrupted, err := restarted().Get(t.Context(), agent)
 			require.NoError(t, err)
 			require.Equal(t, int64(1), interrupted.Grants[0].Generation)
-			require.Equal(t, int64(1), interrupted.MigrationFrom, "the migration was recorded before its write")
+			require.Equal(t, int64(1), interrupted.MigrationFrom, "the migration was recorded before its write, in the ConfigMap")
+			require.NotEmpty(t, interrupted.MigrationValues, "with the digest of the values it writes")
 			wantGen := int64(2)
 			if unrelated {
 				live.SetAnnotations(map[string]string{"edited": "out-of-band"})
@@ -450,17 +492,21 @@ func TestCommandSettlesGrantsOfAnInterruptedMigration(t *testing.T) {
 
 			code, out = run()
 			require.Equal(t, 0, code, out)
-			after, err := grants.Get(t.Context(), agent)
+			after, err := restarted().Get(t.Context(), agent)
 			require.NoError(t, err)
 			assert.Equal(t, interrupted, after, "a preview leaves the grants alone")
 
 			inst.dyn.ClearActions()
 			inst.typed.ClearActions()
 			_, out = run("--apply")
-			after, err = grants.Get(t.Context(), agent)
+			after, err = restarted().Get(t.Context(), agent)
 			require.NoError(t, err)
 			require.Len(t, after.Grants, 1)
 			assert.Equal(t, wantGen, after.Grants[0].Generation, out)
+			if !unrelated {
+				assert.Zero(t, after.MigrationFrom, "the settlement clears the persisted marker")
+				assert.Empty(t, after.MigrationValues)
+			}
 			for _, act := range inst.dyn.Actions() {
 				if upd, ok := act.(k8stesting.UpdateAction); ok && act.GetResource().Resource == "helmreleases" {
 					assert.NotEmpty(t, upd.(interface{ GetUpdateOptions() metav1.UpdateOptions }).GetUpdateOptions().DryRun, "the release is not written")

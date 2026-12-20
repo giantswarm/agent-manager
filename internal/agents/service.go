@@ -2563,9 +2563,10 @@ func (s *Service) update(ctx context.Context, st *site, upd Update) (*UpdateResu
 		if c, file, current, err = s.releaseInGit(ctx, st, hr, upd.Name, upd.WriteOptions, read); err != nil {
 			return nil, err
 		}
-		// The checks before the write (precheck) refuse an open pull request
-		// too, before they read its head.
-		c.newPullRequest = upd.NewPullRequest
+		// The checks before a write (precheck) refuse an open pull request
+		// too, before they read its head. A preview is not refused: it names
+		// the open pull request (CommitResult.OpenPullRequest).
+		c.newPullRequest = upd.NewPullRequest && !upd.DryRun
 		if st.compose.SharedSkillsHere && st.compose.SharedSkillsSecretName != "" && c.release != nil {
 			// The live release's valuesFrom is checked below; the file in
 			// git, which the write rewrites, may carry one Flux has not
@@ -2725,7 +2726,7 @@ func (s *Service) update(ctx context.Context, st *site, upd Update) (*UpdateResu
 		return res, nil
 	}
 	if upd.OnlySharedReferences && upd.KeepGrants {
-		if err := s.recordMigration(ctx, st, upd, hr); err != nil {
+		if err := s.recordMigration(ctx, st, upd, hr, after); err != nil {
 			return nil, err
 		}
 	}
@@ -2785,6 +2786,13 @@ func (s *Service) resettleUnwrittenSave(ctx context.Context, st *site, upd Updat
 		slices.ContainsFunc(rec.Grants, func(g approvalgrants.Grant) bool { return g.Generation < rec.MigrationFrom }) {
 		return nil
 	}
+	// And only where that generation holds exactly the values the migration
+	// wrote: another writer's change that landed at it instead (the
+	// migration's write never did) leaves the grants stale.
+	live, _, _ := unstructured.NestedMap(hr.Object, "spec", "values")
+	if written, err := sourceevidence.ConfigDigest(live); err != nil || rec.MigrationValues == "" || written != rec.MigrationValues {
+		return nil
+	}
 	if _, _, dropped, err := s.nextGrants(ctx, save, rec.Grants); err != nil {
 		return err
 	} else if len(dropped) > 0 {
@@ -2815,12 +2823,17 @@ func migrationCommit(upd Update) bool {
 }
 
 // recordMigration records, before a migration's live write of hr, the
-// generation the write starts from (approvalgrants.Record.MigrationFrom),
-// where the agent has grants: the settlement after the write clears it, and
-// a rerun after an interrupted settlement recovers the grants from it alone.
-func (s *Service) recordMigration(ctx context.Context, st *site, upd Update, hr *unstructured.Unstructured) error {
+// generation the write starts from and the digest of the values it writes,
+// after (approvalgrants.Record.MigrationFrom, MigrationValues), where the
+// agent has grants: the settlement after the write clears them, and a rerun
+// after an interrupted settlement recovers the grants from them alone.
+func (s *Service) recordMigration(ctx context.Context, st *site, upd Update, hr *unstructured.Unstructured, after map[string]any) error {
 	if s.cfg.Grants == nil {
 		return nil
+	}
+	written, err := sourceevidence.ConfigDigest(after)
+	if err != nil {
+		return err
 	}
 	agent := approvalgrants.Agent{UID: string(hr.GetUID()), Namespace: st.ns(), Name: upd.Name}
 	for attempt := 0; ; attempt++ {
@@ -2831,7 +2844,7 @@ func (s *Service) recordMigration(ctx context.Context, st *site, upd Update, hr 
 		if len(rec.Grants) == 0 {
 			return nil
 		}
-		rec.MigrationFrom = hr.GetGeneration()
+		rec.MigrationFrom, rec.MigrationValues = hr.GetGeneration(), written
 		err = s.cfg.Grants.Replace(ctx, rec)
 		if errors.Is(err, approvalgrants.ErrConflict) && attempt < 3 {
 			continue

@@ -83,8 +83,13 @@ type Record struct {
 	// cleared by the settlement after it. A settlement interrupted between
 	// the two leaves it: a rerun may then settle grants of exactly that
 	// generation at the next one, and no others.
-	MigrationFrom int64  `json:"migrationFrom,omitempty"`
-	Version       string `json:"-"`
+	MigrationFrom int64 `json:"migrationFrom,omitempty"`
+	// MigrationValues is the digest of the release values that migration
+	// writes (agents' valuesDigest): a rerun settles the grants only where
+	// the release holds exactly those, not where another writer's change
+	// landed at that generation instead.
+	MigrationValues string `json:"migrationValues,omitempty"`
+	Version         string `json:"-"`
 }
 
 // Store keeps the grants.

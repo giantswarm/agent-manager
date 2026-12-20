@@ -72,6 +72,46 @@ func TestConfigMapStoreRoundTrip(t *testing.T) {
 	}
 }
 
+// A shared-skills migration's marker (MigrationFrom, MigrationValues) is
+// persisted in the ConfigMap: a fresh store, as after a restart, reads it,
+// and a settlement that clears it persists that too.
+func TestConfigMapStorePersistsTheMigrationMarker(t *testing.T) {
+	ctx := context.Background()
+	client := fake.NewClientset()
+	version := 0
+	client.PrependReactor("*", "configmaps", func(action k8stesting.Action) (bool, runtime.Object, error) {
+		if obj, ok := action.(k8stesting.CreateAction); ok {
+			version++
+			obj.GetObject().(*corev1.ConfigMap).ResourceVersion = strconv.Itoa(version)
+		}
+		return false, nil, nil
+	})
+	maps := client.CoreV1().ConfigMaps("agent-platform")
+	agent := Agent{UID: "u1", Namespace: "kagent", Name: "alert-review"}
+	rec, err := NewConfigMapStore(maps).Get(ctx, agent)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rec.Grants = []Grant{{Entry: "default", Server: "github", Generation: 6}}
+	rec.MigrationFrom, rec.MigrationValues = 6, "sha256:abc"
+	if err := NewConfigMapStore(maps).Replace(ctx, rec); err != nil {
+		t.Fatal(err)
+	}
+	got, err := NewConfigMapStore(maps).Get(ctx, agent)
+	if err != nil || got.MigrationFrom != 6 || got.MigrationValues != "sha256:abc" {
+		t.Fatalf("marker after a restart: %+v %v", got, err)
+	}
+	got.MigrationFrom, got.MigrationValues = 0, ""
+	got.Grants[0].Generation = 7
+	if err := NewConfigMapStore(maps).Replace(ctx, got); err != nil {
+		t.Fatal(err)
+	}
+	settled, err := NewConfigMapStore(maps).Get(ctx, agent)
+	if err != nil || settled.MigrationFrom != 0 || settled.MigrationValues != "" || settled.Grants[0].Generation != 7 {
+		t.Fatalf("settled marker: %+v %v", settled, err)
+	}
+}
+
 func TestMemoryStoreConflict(t *testing.T) {
 	ctx := context.Background()
 	m := NewMemoryStore()

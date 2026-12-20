@@ -1711,6 +1711,12 @@ func (c *agentCommit) land(ctx context.Context, planners []*planner, object, tit
 	if c.merge != nil {
 		out.Branch = c.merge.pr.Head
 	}
+	if dryRun && c.merge != nil {
+		// The preview was planned on the open pull request's prospective
+		// merge: name it, also where it already holds the change.
+		out.OpenPullRequest = c.merge.pr.URL
+		return out, nil
+	}
 	if !changed {
 		return out, nil
 	}
@@ -1718,10 +1724,6 @@ func (c *agentCommit) land(ctx context.Context, planners []*planner, object, tit
 		// Name the pull request the write would add its commit to, so a
 		// preview tells a change awaiting review from one not proposed yet.
 		// The write reads the same list and fails without it.
-		if c.merge != nil {
-			out.OpenPullRequest = c.merge.pr.URL
-			return out, nil
-		}
 		open, err := PullRequestsOf(ctx, c.remote, c.loc.Repository, object)
 		if err != nil {
 			return nil, commitError(c.gh, err)

@@ -467,6 +467,40 @@ func TestStaleReadyConditionIsNotCompletion(t *testing.T) {
 	assert.Equal(t, StateCompleted, got["live"].State, "a Ready of the current generation")
 }
 
+// A release that helm-controller stalled on at the generation judged is
+// failed, whether its Ready is missing, of an earlier generation or Unknown;
+// a Stalled of an earlier generation does not fail the new one.
+func TestStalledReleaseIsFailed(t *testing.T) {
+	stalled := func(gen int64) agents.Condition {
+		return agents.Condition{Type: "Stalled", Status: "True", ObservedGeneration: gen, Message: "retries exhausted"}
+	}
+	ready := func(status string, gen int64) agents.Condition {
+		return agents.Condition{Type: "Ready", Status: status, ObservedGeneration: gen}
+	}
+	cases := map[string]struct {
+		conditions []agents.Condition
+		want       string
+	}{
+		"current stall, no Ready":         {[]agents.Condition{stalled(4)}, StateFailed},
+		"current stall, stale Ready":      {[]agents.Condition{ready("True", 3), stalled(4)}, StateFailed},
+		"current stall, Ready Unknown":    {[]agents.Condition{ready("Unknown", 4), stalled(4)}, StateFailed},
+		"stale stall, no Ready":           {[]agents.Condition{stalled(3)}, StatePreparing},
+		"stale stall, Ready Unknown":      {[]agents.Condition{ready("Unknown", 4), stalled(3)}, StatePreparing},
+		"stale stall, current Ready True": {[]agents.Condition{ready("True", 4), stalled(3)}, ""},
+	}
+	for name, c := range cases {
+		t.Run(name, func(t *testing.T) {
+			st := &agents.Status{HelmRelease: &agents.HelmReleaseStatus{Exists: true, Generation: 4, Conditions: c.conditions}}
+			applied, res := releaseApplied(st, Result{}, 4, "")
+			assert.Equal(t, c.want == "", applied)
+			assert.Equal(t, c.want, res.State)
+			if c.want == StateFailed {
+				assert.Contains(t, res.Detail, "retries exhausted")
+			}
+		})
+	}
+}
+
 // A rerun repeats no completed work, recognises the open pull request
 // instead of proposing another one, and follows the change through Flux and
 // kagent's preparation of the applied generation.

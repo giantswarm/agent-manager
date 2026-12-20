@@ -15,6 +15,7 @@ import (
 	"sigs.k8s.io/yaml"
 
 	"github.com/giantswarm/agent-manager/internal/approvalgrants"
+	"github.com/giantswarm/agent-manager/internal/sourceevidence"
 )
 
 // migrationValues are an agent saved before shared credentials: a pinned git
@@ -110,6 +111,22 @@ func TestSharedMigrationUpdateAddsOnlyTheReference(t *testing.T) {
 			require.NoError(t, err)
 			assert.Equal(t, pr.URL, again.Commit.OpenPullRequest, "a preview names the pending pull request")
 			assert.Len(t, remote.PullRequests(), 1, "a preview opens nothing")
+
+			// The migration's own preview (newPullRequest) is not refused by
+			// its pending pull request: it names it, read from the base, with
+			// a forge that computes test merges as with one that does not.
+			head := remote.Files(orgRepo, pr.Head)
+			merges := &testMergeForge{Remote: remote}
+			for name, forge := range map[string]GitHubRemote{"base": remote, "test merge": merges} {
+				f.svc.cfg.GitHub = func(string) (GitHubRemote, error) { return forge, nil }
+				rerun, err := f.svc.Update(ctx, Update{Location: In(orgNS), Name: "existing", NewPullRequest: true,
+					KeepCredentials: true, KeepGrants: true, OnlySharedReferences: true, WriteOptions: WriteOptions{Mode: mode, DryRun: true}})
+				require.NoError(t, err, name)
+				assert.Equal(t, pr.URL, rerun.Commit.OpenPullRequest, "%s: the migration's preview names its pending pull request", name)
+				assert.Equal(t, values, rerun.Before, "%s: read from the base", name)
+				assert.Len(t, remote.PullRequests(), 1, name)
+				assert.Equal(t, head, remote.Files(orgRepo, pr.Head), "%s: its branch is not written to", name)
+			}
 		})
 	}
 }
@@ -473,12 +490,18 @@ func TestSharedMigrationRerunSettlesGrantsOfAnInterruptedWrite(t *testing.T) {
 		name          string
 		admin         bool
 		migrationFrom int64
-		settles       bool
+		// otherValues: the migration recorded values other than the
+		// release's: it never wrote, and another writer's change (here one
+		// that adds the reference and changes another setting) landed at
+		// the generation instead.
+		otherValues bool
+		settles     bool
 	}{
-		{"connector admin, migration recorded from generation 6", true, 6, true},
-		{"no connector admin", false, 6, false},
-		{"no migration recorded: an unrelated change made the grant stale", true, 0, false},
-		{"a migration from generation 5, then another change", true, 5, false},
+		{"connector admin, migration recorded from generation 6", true, 6, false, true},
+		{"no connector admin", false, 6, false, false},
+		{"no migration recorded: an unrelated change made the grant stale", true, 0, false, false},
+		{"a migration from generation 5, then another change", true, 5, false, false},
+		{"interrupted before its write, then another writer's change", true, 6, true, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			admin := tc.settles
@@ -486,9 +509,16 @@ func TestSharedMigrationRerunSettlesGrantsOfAnInterruptedWrite(t *testing.T) {
 			a.svc.cfg.Compose.SharedSkillsSecretName = sharedCredentialName
 			a.grants.Put(alertAgent, approvalgrants.Grant{Entry: "tool:x_github_merge_pull_request", Server: "github", ConnectorNamespace: "muster", ConnectorUID: "uid-github", GrantedBy: "dana@example.com", Generation: 6})
 			if tc.migrationFrom != 0 {
+				intended := a.values(t)
+				if tc.otherValues {
+					intended = runtime.DeepCopyJSON(intended)
+					intended["agent"].(map[string]any)["description"] = "the migration's own values"
+				}
+				written, err := sourceevidence.ConfigDigest(intended)
+				require.NoError(t, err)
 				rec, err := a.grants.Get(t.Context(), alertAgent)
 				require.NoError(t, err)
-				rec.MigrationFrom = tc.migrationFrom
+				rec.MigrationFrom, rec.MigrationValues = tc.migrationFrom, written
 				require.NoError(t, a.grants.Replace(t.Context(), rec))
 			}
 			a.admins["muster"] = tc.admin

@@ -443,11 +443,15 @@ func releaseApplied(st *agents.Status, res Result, generation int64, etag string
 		res.State, res.Detail = StateConflict, fmt.Sprintf("the release changed since this run read generation %d (now %d); run again", generation, st.HelmRelease.Generation)
 	case ready != nil && ready.ObservedGeneration > generation:
 		res.State, res.Detail = StateConflict, fmt.Sprintf("the release changed since this run read generation %d (Flux observed %d); run again", generation, ready.ObservedGeneration)
+	case stalled != nil && stalled.Status == "True" && stalled.ObservedGeneration == generation:
+		// helm-controller gave up on this generation: no retry follows,
+		// whatever Ready says yet.
+		res.State, res.Detail = StateFailed, "Flux stalled applying the release: "+redact(stalled.Message)
 	case ready == nil || ready.ObservedGeneration < generation:
 		res.State, res.Detail = StatePreparing, fmt.Sprintf("Flux has not applied generation %d of the release yet", generation)
 	case ready.Status == "True":
 		return true, res
-	case (ready.Status == "False" && st.Verdict == agents.VerdictFailed) || (stalled != nil && stalled.Status == "True"):
+	case ready.Status == "False" && st.Verdict == agents.VerdictFailed:
 		// A False Ready the status reads as waiting stays preparing.
 		res.State, res.Detail = StateFailed, "Flux failed to apply the release: "+redact(ready.Message)
 	default:
