@@ -35,7 +35,8 @@ var ErrSuperseded = errors.New("a newer proposal of the agent is already recorde
 // ConfigMapStore keeps one evidence record per intended agent in a ConfigMap
 // of the protected grants namespace.
 type ConfigMapStore struct {
-	maps typedcorev1.ConfigMapInterface
+	maps       typedcorev1.ConfigMapInterface
+	parameters typedcorev1.ConfigMapInterface
 	// mu guards next, the list continuation where the next cleanup pass
 	// resumes; empty starts from the beginning.
 	mu   sync.Mutex
@@ -68,6 +69,17 @@ func (s *ConfigMapStore) Put(ctx context.Context, e Evidence) error {
 	if len(e.Sources) > maxSources {
 		return fmt.Errorf("source evidence of %s has more than %d sources", e.Agent.Key(), maxSources)
 	}
+	var proposal map[string]string
+	if s.parameters != nil {
+		var err error
+		proposal, err = Proposal(e)
+		if err != nil {
+			return err
+		}
+		if e.Expired(time.Now()) {
+			return ErrSuperseded
+		}
+	}
 	data, err := json.Marshal(e)
 	if err != nil {
 		return fmt.Errorf("encode source evidence: %w", err)
@@ -90,26 +102,31 @@ func (s *ConfigMapStore) Put(ctx context.Context, e Evidence) error {
 	// A competing first write (AlreadyExists) is retried like a conflict: the
 	// next attempt reads it and applies the supersession rule.
 	retriable := func(err error) bool { return apierrors.IsConflict(err) || apierrors.IsAlreadyExists(err) }
-	return retry.OnError(retry.DefaultRetry, retriable, func() error {
+	var saved *corev1.ConfigMap
+	err = retry.OnError(retry.DefaultRetry, retriable, func() error {
 		current, err := s.maps.Get(ctx, cm.Name, metav1.GetOptions{})
 		switch {
 		case apierrors.IsNotFound(err):
 			cm.ResourceVersion = ""
-			_, err = s.maps.Create(ctx, cm, metav1.CreateOptions{})
+			saved, err = s.maps.Create(ctx, cm, metav1.CreateOptions{})
 		case err == nil:
 			// A proposal validated later is never replaced by an earlier one
 			// stored late; the resource version makes the check atomic.
-			if stored, decodeErr := decode(current); decodeErr == nil && stored.ValidatedAt.After(e.ValidatedAt) {
+			if stored, decodeErr := decode(current); decodeErr == nil && (stored.ValidatedAt.After(e.ValidatedAt) || (stored.ValidatedAt.Equal(e.ValidatedAt) && stored.Digest != e.Digest)) {
 				return ErrSuperseded
 			}
 			cm.ResourceVersion = current.ResourceVersion
-			_, err = s.maps.Update(ctx, cm, metav1.UpdateOptions{})
+			saved, err = s.maps.Update(ctx, cm, metav1.UpdateOptions{})
 		}
 		if err != nil {
 			return fmt.Errorf("write source evidence of %s: %w", e.Agent.Key(), err)
 		}
 		return nil
 	})
+	if err != nil || proposal == nil {
+		return err
+	}
+	return s.syncParameter(ctx, saved, proposal)
 }
 
 // Get reads an agent's evidence; ok is false when there is none, or when the
@@ -234,6 +251,14 @@ func (s *ConfigMapStore) Cleanup(ctx context.Context, now time.Time, limit int) 
 				continue
 			}
 			attempts++
+			if s.parameters != nil {
+				if err := s.syncParameter(ctx, cm, nil); err != nil {
+					if errors.Is(err, ErrSuperseded) || apierrors.IsNotFound(err) {
+						continue
+					}
+					return deleted, fmt.Errorf("expire source proposal: %w", err)
+				}
+			}
 			version := cm.ResourceVersion
 			err := s.maps.Delete(ctx, cm.Name, metav1.DeleteOptions{Preconditions: &metav1.Preconditions{ResourceVersion: &version}})
 			switch {

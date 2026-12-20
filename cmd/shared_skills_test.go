@@ -75,3 +75,9 @@ func TestSharedSkillsRepositories(t *testing.T) {
 	require.NoError(t, err)
 	assert.Empty(t, sources)
 }
+
+func TestSourceAdmissionPublicationDefaultsOff(t *testing.T) {
+	namespace, err := newServeCmd().Flags().GetString("source-admission-namespace")
+	require.NoError(t, err)
+	assert.Empty(t, namespace)
+}

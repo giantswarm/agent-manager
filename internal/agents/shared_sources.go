@@ -60,6 +60,7 @@ type sourcePreflight struct {
 	// agent is the name of the Agent the values render: agent.name where
 	// set, the request's name otherwise.
 	agent     string
+	release   sourceevidence.Agent
 	sources   []sourceevidence.Source
 	pendingAt []string
 	// unpublishedAt are configured sources whose runtime credential the
@@ -148,6 +149,7 @@ func (s *Service) prepareSharedSources(ctx context.Context, st *site, values map
 		extra = map[string]any{}
 	}
 	pre := &sourcePreflight{at: time.Now(), operation: operation, name: name, agent: name}
+	pre.release = sourceevidence.Agent{Namespace: st.fluxNS, Name: st.releaseName(name)}
 	if block, _ := values["agent"].(map[string]any); block != nil {
 		if rendered, _ := block["name"].(string); rendered != "" {
 			pre.agent = rendered
@@ -595,6 +597,7 @@ func (s *Service) requireValidatedRelease(ctx context.Context, st *site, hr *uns
 	if target, _, _ := unstructured.NestedString(hr.Object, "spec", "targetNamespace"); target != "" && target != hr.GetNamespace() {
 		return conflictf("HelmRelease %s/%s installs into namespace %s: skill sources are validated and recorded for the release's own namespace only, so nothing was written; remove spec.targetNamespace and call again", hr.GetNamespace(), hr.GetName(), target)
 	}
+	st.sources.release = sourceevidence.Agent{Namespace: hr.GetNamespace(), Name: hr.GetName()}
 	if !st.sources.needsAdmission() {
 		return nil
 	}
@@ -670,7 +673,7 @@ func (s *Service) putSourceEvidence(ctx context.Context, st *site, mode string, 
 		return err
 	}
 	e := sourceevidence.New(org, sourceevidence.Agent{Namespace: st.ns(), Name: pre.agent}, pre.operation, mode, VerifiedRequestedBy(ctx), config, pre.sources, pre.at)
-	return s.cfg.SourceEvidence.Put(ctx, e)
+	return s.cfg.SourceEvidence.Put(ctx, e.ForRelease(pre.release, pre.sources))
 }
 
 // organizationOf is the Organization of the site's namespace.
