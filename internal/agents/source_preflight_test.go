@@ -611,6 +611,10 @@ func TestPublicSourcePreflightRefusesMissingPinOrPath(t *testing.T) {
 		case repo + "/commits/" + tagHead:
 			assert.Empty(t, r.Header.Get("Authorization"), "public contents needs no grant")
 			_, _ = w.Write([]byte("{}"))
+		case repo + "/contents/README.md":
+			assert.Empty(t, r.Header.Get("Authorization"))
+			assert.Equal(t, tagHead, r.URL.Query().Get("ref"))
+			_, _ = w.Write([]byte(`{"type":"file","name":"README.md"}`))
 		default:
 			assert.Empty(t, r.Header.Get("Authorization"), "public contents needs no grant")
 			http.NotFound(w, r)
@@ -619,9 +623,14 @@ func TestPublicSourcePreflightRefusesMissingPinOrPath(t *testing.T) {
 	defer srv.Close()
 	checker := skills.PublicChecker{Resolver: skills.NewResolver(srv.URL, skills.StaticToken("installation"), srv.Client(), nil)}
 	for _, mode := range []string{ModeApply, ModeCommit} {
-		for _, tc := range []struct{ name, commit, path string }{
+		for _, tc := range []struct {
+			name, commit, path string
+			plugin             bool
+		}{
 			{name: "unknown pin", commit: featureHead},
 			{name: "unknown path", commit: tagHead, path: "missing"},
+			{name: "skill file", commit: tagHead, path: "README.md"},
+			{name: "plugin file", commit: tagHead, path: "README.md", plugin: true},
 		} {
 			t.Run(mode+"/"+tc.name, func(t *testing.T) {
 				f, remote, ctx, app, store := preflightFixture(t, mode)
@@ -629,7 +638,13 @@ func TestPublicSourcePreflightRefusesMissingPinOrPath(t *testing.T) {
 				f.svc.cfg.SharedSkillsPublic = checker
 				beforeGit := remote.Files(orgRepo, "main")
 				f.dyn.ClearActions()
-				spec := createSpec(mode, Skills{{Name: "public", Path: tc.path, Git: &GitSkill{URL: publicSource, Commit: tc.commit}}})
+				git := &GitSkill{URL: publicSource, Commit: tc.commit}
+				spec := createSpec(mode, nil)
+				if tc.plugin {
+					spec.Plugins = Plugins{{Path: tc.path, Git: git}}
+				} else {
+					spec.Skills = Skills{{Name: "public", Path: tc.path, Git: git}}
+				}
 				for _, preview := range []bool{true, false} {
 					spec.DryRun = preview
 					_, err := f.svc.Create(ctx, spec)

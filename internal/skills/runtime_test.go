@@ -19,9 +19,12 @@ func TestRuntimeAccessChecksTheAppAtThePinAndPath(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		auth = append(auth, r.Header.Get("Authorization"))
 		switch {
-		case r.URL.Path == "/repos/example/readable/commits/"+runtimeCommit,
-			r.URL.Path == "/repos/example/readable/contents/runbooks" && r.URL.Query().Get("ref") == runtimeCommit:
+		case r.URL.Path == "/repos/example/readable/commits/"+runtimeCommit:
 			_, _ = w.Write([]byte(`{}`))
+		case r.URL.Path == "/repos/example/readable/contents/runbooks" && r.URL.Query().Get("ref") == runtimeCommit:
+			_, _ = w.Write([]byte(`[{"type":"file","name":"SKILL.md"}]`))
+		case r.URL.Path == "/repos/example/readable/contents/README.md":
+			_, _ = w.Write([]byte(`{"type":"file","name":"README.md"}`))
 		case strings.HasPrefix(r.URL.Path, "/repos/example/limited/"):
 			w.Header().Set("X-RateLimit-Remaining", "0")
 			http.Error(w, "API rate limit exceeded", http.StatusForbidden)
@@ -47,6 +50,7 @@ func TestRuntimeAccessChecksTheAppAtThePinAndPath(t *testing.T) {
 	for name, c := range map[string]struct{ repo, commit, path string }{
 		"repository": {"https://github.com/example/hidden", runtimeCommit, ""},
 		"path":       {"https://github.com/example/readable", runtimeCommit, "missing"},
+		"file":       {"https://github.com/example/readable", runtimeCommit, "README.md"},
 		"commit":     {"https://github.com/example/readable", strings.Repeat("4", 40), ""},
 		"no pin":     {"https://github.com/example/readable", "main", ""},
 	} {

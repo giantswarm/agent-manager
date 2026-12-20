@@ -58,11 +58,12 @@ credentials. A failed visibility or contents lookup due to a rate limit or
 outage refuses the request as unavailable.
 Commit-mode updates read the release's values from the prospective merge
 when there is an open pull request, and from the base branch otherwise.
-Any refusal leaves the agent, Git, the
-evidence and the Secret unchanged. An unlisted private source that passes every
-check is **pending**: the request is refused with `source_pending` (a conflict)
-and writes nothing, because the runtime credential covers configured
-repositories only. A configured source is pending too while the runtime
+Failed preflight checks leave the agent, Git, evidence and Secret unchanged.
+An unlisted private source that passes every check is **pending** because
+the runtime credential covers configured repositories only. A write request
+records the pending validation and returns `source_pending` (a conflict)
+without changing the agent, Git or the Secret. Previews and `validate_agent`
+record no evidence. A configured source is pending too while the runtime
 credential is not yet published in the namespace, or its published token does
 not yet cover the configured repositories or is close to expiry, but the issuer
 serves it (it publishes within a minute): the check only reads the Secret and

@@ -1,7 +1,9 @@
 package skills
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -47,22 +49,38 @@ func checkPinnedSource(ctx context.Context, gh *github, repoURL, commit, path st
 	if err != nil || !CommitPattern.MatchString(commit) {
 		return ErrNotFound
 	}
-	targets := []string{fmt.Sprintf("%s/repos/%s/%s/commits/%s", gh.apiURL, owner, repo, commit)}
-	if p := strings.Trim(path, "/"); p != "" {
-		segments := strings.Split(p, "/")
-		for i, s := range segments {
-			segments[i] = url.PathEscape(s)
-		}
-		targets = append(targets, fmt.Sprintf("%s/repos/%s/%s/contents/%s?ref=%s", gh.apiURL, owner, repo, strings.Join(segments, "/"), commit))
+	base := fmt.Sprintf("%s/repos/%s/%s", gh.apiURL, owner, repo)
+	if _, err := pinnedSourceGet(ctx, gh, base+"/commits/"+commit); err != nil {
+		return err
 	}
-	for _, target := range targets {
-		if _, err := gh.get(ctx, target, "application/vnd.github+json"); err != nil {
-			var api *apiError
-			if errors.As(err, &api) && !api.rateLimited && (api.status == http.StatusNotFound || api.status == http.StatusForbidden) {
-				return ErrNotFound
-			}
-			return err
-		}
+	path = strings.Trim(path, "/")
+	if path == "" {
+		return nil
+	}
+	segments := strings.Split(path, "/")
+	for i, segment := range segments {
+		segments[i] = url.PathEscape(segment)
+	}
+	body, err := pinnedSourceGet(ctx, gh, base+"/contents/"+strings.Join(segments, "/")+"?ref="+commit)
+	if err != nil {
+		return err
+	}
+	// With the default GitHub JSON media type the Contents API returns an
+	// array for directories and a single object for files.
+	if !json.Valid(body) {
+		return errors.New("invalid GitHub Contents response")
+	}
+	if bytes.TrimSpace(body)[0] != '[' {
+		return ErrNotFound
 	}
 	return nil
+}
+
+func pinnedSourceGet(ctx context.Context, gh *github, target string) ([]byte, error) {
+	body, err := gh.get(ctx, target, "application/vnd.github+json")
+	var api *apiError
+	if errors.As(err, &api) && !api.rateLimited && (api.status == http.StatusNotFound || api.status == http.StatusForbidden) {
+		return nil, ErrNotFound
+	}
+	return body, err
 }
