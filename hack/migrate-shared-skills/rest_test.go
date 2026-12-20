@@ -332,6 +332,27 @@ func TestCommandMigratesThroughTheRESTHandlers(t *testing.T) {
 	want["extraAgentSpec"] = withRef(true)["extraAgentSpec"]
 	assert.Equal(t, want, written, "only the shared reference is added; pins and settings stay")
 
+	// get_agent_status judges the release: a stall of an earlier generation
+	// does not fail the applied one; a stall of the applied one does.
+	for _, tc := range []struct {
+		stalledAt int64
+		code      int
+		state     string
+	}{{1, 0, StateCompleted}, {2, 1, StateFailed}} {
+		require.NoError(t, unstructured.SetNestedSlice(live.Object, []any{
+			map[string]any{"type": "Ready", "status": "True", "reason": "UpgradeSucceeded", "observedGeneration": int64(2)},
+			map[string]any{"type": "Stalled", "status": "True", "reason": "RetriesExceeded", "message": "retries exhausted", "observedGeneration": tc.stalledAt},
+		}, "status", "conditions"))
+		require.NoError(t, dyn.Tracker().Update(hrGVR, live, orgNS))
+		out.Reset()
+		errOut.Reset()
+		assert.Equal(t, tc.code, runWith(t.Context(), srv.Client().Transport, []string{"--url", srv.URL}, "person-token", &out, &errOut), errOut.String())
+		rep = Report{}
+		require.NoError(t, json.Unmarshal(out.Bytes(), &rep), out.String())
+		require.Len(t, rep.Agents, 1)
+		assert.Equal(t, tc.state, rep.Agents[0].State, "stalled at generation %d: %s", tc.stalledAt, rep.Agents[0].Detail)
+	}
+
 	errOut.Reset()
 	assert.Equal(t, 1, runWith(t.Context(), srv.Client().Transport, []string{"--url", srv.URL}, "other-token", &out, &errOut))
 	assert.Contains(t, errOut.String(), "unauthenticated")

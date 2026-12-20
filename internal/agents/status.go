@@ -301,7 +301,9 @@ func verdict(st *Status) (string, string) {
 		return VerdictProgressing, "HelmRelease is being uninstalled by helm-controller; the Agent disappears with it"
 	}
 	if hr != nil && hr.Exists {
-		if c := findCondition(hr.Conditions, conditionStalled); c != nil && c.Status == statusTrue {
+		// A stall observed at an earlier generation says nothing of the
+		// current spec, which helm-controller tries afresh.
+		if c := findCondition(hr.Conditions, conditionStalled); c != nil && c.Status == statusTrue && (c.ObservedGeneration == 0 || c.ObservedGeneration >= hr.Generation) {
 			return VerdictFailed, "HelmRelease is stalled: " + conditionText(c)
 		}
 	}
