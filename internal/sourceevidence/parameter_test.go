@@ -107,6 +107,12 @@ func TestParameterIsolationReplacementAndExpiry(t *testing.T) {
 	require.NoError(t, err)
 	maps.Copy(merged, proposal)
 	require.Equal(t, merged, read().Data)
+	_, err = NewConfigMapStore(private).Cleanup(ctx, newer.ExpiresAt, 2)
+	require.NoError(t, err)
+	_, ok, err := restart().Get(ctx, newer.Agent)
+	require.NoError(t, err)
+	require.False(t, ok)
+	require.Equal(t, merged, read().Data)
 	n, err := restart().Cleanup(ctx, newer.ExpiresAt, 1)
 	require.NoError(t, err)
 	require.Equal(t, 1, n)
@@ -136,4 +142,38 @@ func TestDelayedProposalCannotPublishAfterSupersession(t *testing.T) {
 	list, err := params.List(ctx, metav1.ListOptions{})
 	require.NoError(t, err)
 	require.Empty(t, list.Items)
+}
+
+func TestCleanupContinuesPastUnknownParameter(t *testing.T) {
+	ctx := t.Context()
+	client := kubefake.NewClientset()
+	pagingLists(client, &[]int{}, nil)
+	private := client.CoreV1().ConfigMaps(grants)
+	params := client.CoreV1().ConfigMaps("source-parameters")
+	store := NewConfigMapStore(private).WithParameters(params)
+	e := parameterEvidence(time.Now().Add(-time.Minute))
+	other := New(e.Organization, Agent{Namespace: e.Agent.Namespace, Name: "another"}, "create", "apply", e.Writer, e.Config, nil, e.ValidatedAt).ForRelease(e.Target.Release, nil)
+	require.NoError(t, store.Put(ctx, e))
+	require.NoError(t, store.Put(ctx, other))
+	if Name(e.Agent) > Name(other.Agent) {
+		e, other = other, e
+	}
+	bad, err := params.Get(ctx, ParameterName(e.Agent), metav1.GetOptions{})
+	require.NoError(t, err)
+	bad.Data["version"] = "unknown"
+	_, err = params.Update(ctx, bad, metav1.UpdateOptions{})
+	require.NoError(t, err)
+	n, err := store.Cleanup(ctx, e.ExpiresAt, 2)
+	require.ErrorContains(t, err, "unknown admission parameter version")
+	require.Equal(t, 1, n)
+	_, ok, err := store.Get(ctx, other.Agent)
+	require.NoError(t, err)
+	require.False(t, ok)
+}
+
+func TestExpiredProposalNeverPublished(t *testing.T) {
+	client := kubefake.NewClientset().CoreV1()
+	store := NewConfigMapStore(client.ConfigMaps(grants)).WithParameters(client.ConfigMaps("source-parameters"))
+	err := store.Put(t.Context(), parameterEvidence(time.Now().Add(-2*ProposalTTL)))
+	require.ErrorIs(t, err, ErrExpired)
 }

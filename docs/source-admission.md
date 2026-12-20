@@ -89,7 +89,9 @@ UTC validatedAt <= trusted time < expiresAt (one hour). Missing, stale or
 unknown claims fail closed. Cleanup is asynchronous and cannot prove
 freshness. The bounded evidence sweep clears proposed.* before deleting
 expired evidence, deleting a parameter only when no active fields remain.
-The local envtest CEL probe uses a fixed trusted evaluation instant. #1700
+If publication is disabled, cleanup strips expired private data and retains
+an empty, labeled ConfigMap so the next enabled sweep in the same parameter
+namespace can finish cleanup. The local envtest CEL probe uses a fixed trusted evaluation instant. #1700
 must supply trustworthy freshness enforcement or deny proposal use.
 Admission CEL has no wall clock. Never accept caller-supplied time.
 

@@ -2039,7 +2039,7 @@ func TestPrivateSourceUpdateChecksRenderedAgentIdentity(t *testing.T) {
 	for _, explicit := range []bool{false, true} {
 		t.Run(fmt.Sprintf("explicit Agent name %t", explicit), func(t *testing.T) {
 			f, _, ctx, _, store := preflightFixture(t, ModeApply)
-			values := BuildValues(Spec{Name: "existing", ModelConfig: "own", Toolset: []string{"preset:read-only"}}, f.svc.cfg.Compose)
+			values := BuildValues(Spec{Name: "existing", Skills: Skills{{Name: "private", Git: &GitSkill{URL: skillsRepo, Commit: tagHead}}}, ModelConfig: "own", Toolset: []string{"preset:read-only"}}, f.svc.cfg.Compose)
 			if !explicit {
 				values["agent"].(map[string]any)["name"] = ""
 			}
@@ -2071,6 +2071,18 @@ func TestPrivateSourceUpdateChecksRenderedAgentIdentity(t *testing.T) {
 			noPersistentWrites(t, f.dyn.Actions())
 			assert.Empty(t, store.records)
 			credentialUnchanged(t, f)
+			// Removing the private source still produces a proposal for the rendered Agent.
+			empty := Skills{}
+			upd.Skills = &empty
+			params := f.typed.CoreV1().ConfigMaps("source-parameters")
+			f.svc.cfg.SourceEvidence = sourceevidence.NewConfigMapStore(f.typed.CoreV1().ConfigMaps("grants")).WithParameters(params)
+			_, err = f.svc.Update(ctx, upd)
+			require.NoError(t, err)
+			view, err := params.Get(ctx, sourceevidence.ParameterName(sourceevidence.Agent{Namespace: orgNS, Name: "other-agent"}), metav1.GetOptions{})
+			require.NoError(t, err)
+			assert.Equal(t, "other-agent", view.Data["agent"])
+			assert.Equal(t, "existing", view.Data["proposed.release"])
+			assert.Equal(t, "0", view.Data["proposed.skills"])
 		})
 	}
 }

@@ -22,12 +22,16 @@ import (
 // Labels and data keys of an evidence ConfigMap.
 const (
 	LabelManagedBy      = "app.kubernetes.io/managed-by"
+	labelParameter      = "evidence.agent-manager.giantswarm.io/parameter"
 	LabelEvidence       = "evidence.agent-manager.giantswarm.io/sources"
 	LabelAgentNamespace = "evidence.agent-manager.giantswarm.io/agent-namespace"
 	EvidenceKey         = "evidence.json"
 	AdmissionKey        = "admission.json"
 	namePrefix          = "source-evidence-"
 )
+
+// ErrExpired means validation must be repeated before publication.
+var ErrExpired = errors.New("source proposal expired before publication")
 
 // ErrSuperseded is a Put of a proposal older than the stored one.
 var ErrSuperseded = errors.New("a newer proposal of the agent is already recorded")
@@ -77,7 +81,7 @@ func (s *ConfigMapStore) Put(ctx context.Context, e Evidence) error {
 			return err
 		}
 		if e.Expired(time.Now()) {
-			return ErrSuperseded
+			return ErrExpired
 		}
 	}
 	data, err := json.Marshal(e)
@@ -99,6 +103,10 @@ func (s *ConfigMapStore) Put(ctx context.Context, e Evidence) error {
 		}},
 		Data: map[string]string{EvidenceKey: string(data), AdmissionKey: string(projection)},
 	}
+	// Keep a durable cleanup marker even if publication is disabled later.
+	if proposal != nil {
+		cm.Labels[labelParameter] = "v2"
+	}
 	// A competing first write (AlreadyExists) is retried like a conflict: the
 	// next attempt reads it and applies the supersession rule.
 	retriable := func(err error) bool { return apierrors.IsConflict(err) || apierrors.IsAlreadyExists(err) }
@@ -114,6 +122,9 @@ func (s *ConfigMapStore) Put(ctx context.Context, e Evidence) error {
 			// stored late; the resource version makes the check atomic.
 			if stored, decodeErr := decode(current); decodeErr == nil && (stored.ValidatedAt.After(e.ValidatedAt) || (stored.ValidatedAt.Equal(e.ValidatedAt) && stored.Digest != e.Digest)) {
 				return ErrSuperseded
+			}
+			if current.Labels[labelParameter] == "v2" {
+				cm.Labels[labelParameter] = "v2"
 			}
 			cm.ResourceVersion = current.ResourceVersion
 			saved, err = s.maps.Update(ctx, cm, metav1.UpdateOptions{})
@@ -218,6 +229,7 @@ func (s *ConfigMapStore) Cleanup(ctx context.Context, now time.Time, limit int) 
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	sel := labels.Set{LabelEvidence: "v1"}.AsSelector().String()
+	var failures error
 	deleted, attempts := 0, 0
 	for page := 0; page < CleanupPages && attempts < limit; page++ {
 		at := s.next
@@ -250,13 +262,26 @@ func (s *ConfigMapStore) Cleanup(ctx context.Context, now time.Time, limit int) 
 			if e, err := decode(cm); err == nil && !e.Expired(now) {
 				continue
 			}
+			if s.parameters == nil && cm.Labels[labelParameter] == "v2" {
+				// Discard expired evidence but retain the name for a later enabled
+				// sweep. An already empty marker must not consume the mutation budget.
+				if len(cm.Data) > 0 {
+					attempts++
+					cm.Data = nil
+					if _, err := s.maps.Update(ctx, cm, metav1.UpdateOptions{}); err != nil && !apierrors.IsConflict(err) && !apierrors.IsNotFound(err) {
+						failures = errors.Join(failures, fmt.Errorf("retain source cleanup marker: %w", err))
+					}
+				}
+				continue
+			}
 			attempts++
 			if s.parameters != nil {
 				if err := s.syncParameter(ctx, cm, nil); err != nil {
 					if errors.Is(err, ErrSuperseded) || apierrors.IsNotFound(err) {
 						continue
 					}
-					return deleted, fmt.Errorf("expire source proposal: %w", err)
+					failures = errors.Join(failures, fmt.Errorf("expire source proposal: %w", err))
+					continue
 				}
 			}
 			version := cm.ResourceVersion
@@ -274,7 +299,7 @@ func (s *ConfigMapStore) Cleanup(ctx context.Context, now time.Time, limit int) 
 			break
 		}
 	}
-	return deleted, nil
+	return deleted, failures
 }
 
 // replacementContinue is the continuation an expired list answer offers for

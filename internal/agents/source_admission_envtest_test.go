@@ -92,6 +92,21 @@ func TestEnvtestSourceAdmissionParameter(t *testing.T) {
 	wrong := release.DeepCopy()
 	wrong.SetName("other")
 	require.ErrorContains(t, admit(wrong), "source mismatch")
+	checkIDs := func(candidate *unstructured.Unstructured, cm *corev1.ConfigMap, key string) {
+		for _, id := range []string{"", "sha256:" + strings.Repeat("c", 64)} {
+			bad := cm.DeepCopy()
+			if id == "" {
+				delete(bad.Data, key)
+			} else {
+				bad.Data[key] = id
+			}
+			replace(bad)
+			wait(candidate, policy.Name)
+			replace(cm.DeepCopy())
+			wait(candidate, "")
+		}
+	}
+	checkIDs(release, proposal, "proposed.id")
 	expired := proposal.DeepCopy()
 	expired.Data["proposed.expiresAt"] = "2026-12-01T10:30:00Z"
 	replace(expired)
@@ -99,6 +114,7 @@ func TestEnvtestSourceAdmissionParameter(t *testing.T) {
 	active := fixture("active")
 	replace(active.DeepCopy())
 	wait(agent, "")
+	checkIDs(agent, active, "active.id")
 	require.ErrorContains(t, admit(release), policy.Name)
 	wrong = agent.DeepCopy()
 	spec := wrong.Object["spec"].(map[string]any)["template"].(map[string]any)
@@ -191,6 +207,7 @@ func sourceContractPolicy() *admission.ValidatingAdmissionPolicy {
  (variables.hr ?
    (object.metadata.name == variables.p['proposed.release'] &&
     object.spec.values.agent.name == variables.p.agent &&
+    variables.p['proposed.id'] == 'sha256:bd0e23129486111dfecc24f6baa4426afeb574b474ca33b48953d290fb880e6d' &&
     variables.p['proposed.state'] == 'validated' &&
     timestamp(variables.p['proposed.validatedAt']) <= timestamp('2026-12-01T10:30:00Z') &&
     timestamp('2026-12-01T10:30:00Z') < timestamp(variables.p['proposed.expiresAt']) &&
@@ -199,6 +216,7 @@ func sourceContractPolicy() *admission.ValidatingAdmissionPolicy {
     !has(variables.skills[2].source.git.credentialRef)) :
    (object.metadata.name == variables.p.agent &&
     object.metadata.labels['helm.toolkit.fluxcd.io/name'] == variables.p['active.release'] &&
+    variables.p['active.id'] == 'sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa' &&
     variables.p['active.state'] == 'active' && variables.p['active.publication'] == 'published' &&
     variables.p['active.releaseUID'] == 'release-uid' &&
     variables.p['active.releaseGeneration'] == '4' &&
