@@ -390,11 +390,8 @@ func (s *Service) offeredToolchains(ctx context.Context, token, what string, ref
 		names = append(names, ref.name)
 	}
 	offers, err := catalog.Offered(ctx, token, names...)
-	var grant *toolchainmanager.GrantRequiredError
 	var challenge *toolchainmanager.AuthRequiredError
 	switch {
-	case errors.As(err, &grant):
-		return nil, authRequiredf("%s: the toolchain-manager reads the offered toolchains as you: %s", what, grant.Message)
 	case errors.As(err, &challenge):
 		return nil, authRequiredf("%s: sign in to muster server %s first%s (the toolchain-manager's sign-in, not agent-manager's)", what, challenge.Server, linkSuffix(challenge.LoginURL))
 	case err != nil:

@@ -110,15 +110,6 @@ func TestOfferedAnswers(t *testing.T) {
 		answer *mcp.CallToolResult
 		check  func(t *testing.T, err error)
 	}{
-		"grant required": {
-			answer: mcp.NewToolResultStructured(map[string]any{"toolchains": nil, "status": "grant_required", "apps": []string{"github"}, "message": "grant the App"}, "grant the App"),
-			check: func(t *testing.T, err error) {
-				var grant *GrantRequiredError
-				require.ErrorAs(t, err, &grant)
-				assert.Equal(t, []string{"github"}, grant.Apps)
-				assert.Equal(t, "grant the App", grant.Error())
-			},
-		},
 		"not behind muster": {
 			check: func(t *testing.T, err error) {
 				var toolErr *ToolError

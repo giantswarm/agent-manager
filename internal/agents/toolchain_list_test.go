@@ -100,10 +100,6 @@ func TestTheListsAnswersReachTheCaller(t *testing.T) {
 		sentinel error
 		want     string
 	}{
-		"grant required": {
-			err:      &toolchainmanager.GrantRequiredError{Apps: []string{"github"}, Message: "grant the toolchain-manager's GitHub App once in muster (core_auth_login app=github)"},
-			sentinel: ErrAuthRequired, want: "core_auth_login app=github",
-		},
 		"muster sign-in": {
 			err:      &toolchainmanager.AuthRequiredError{Server: "toolchain-manager", LoginURL: "https://muster.example/auth/toolchain-manager"},
 			sentinel: ErrAuthRequired, want: "sign in to muster server toolchain-manager first",
