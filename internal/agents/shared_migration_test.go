@@ -314,9 +314,10 @@ func TestSharedMigrationKeepsTheServiceAccountUnset(t *testing.T) {
 	assert.False(t, has, "no service account is added")
 }
 
-// A release file that selects its chart with spec.chart keeps it, and gets
-// no spec.chartRef: Flux takes exactly one of them.
-func TestSharedMigrationKeepsAChartSelector(t *testing.T) {
+// A release file that selects its chart with spec.chart is not migrated:
+// private skill sources are validated against the configured chart source
+// only, so the save is refused, writes nothing, and adds no spec.chartRef.
+func TestSharedMigrationRefusesAChartSelector(t *testing.T) {
 	f, remote, ctx := organizationFixture(t)
 	sharedSourcesFixture(t, f)
 	mustCreate(t, f, ociGVR, ociRepository(orgNS, "2.x"))
@@ -329,15 +330,14 @@ func TestSharedMigrationKeepsAChartSelector(t *testing.T) {
 	require.NoError(t, unstructured.SetNestedMap(obj.Object, chart, "spec", "chart"))
 	require.NoError(t, remote.Commit(ctx, orgRepo, "main", "a chart selector", map[string][]byte{file: []byte(ToYAML(obj))}))
 
-	_, err := f.svc.Update(ctx, Update{Location: In(orgNS), Name: "existing", NewPullRequest: true, WriteOptions: WriteOptions{Mode: ModeCommit}})
-	require.NoError(t, err)
-	require.Len(t, remote.PullRequests(), 1)
-	written := &unstructured.Unstructured{}
-	require.NoError(t, yaml.Unmarshal(remote.Files(orgRepo, remote.PullRequests()[0].Head)[file], &written.Object))
-	got, _, _ := unstructured.NestedMap(written.Object, "spec", "chart")
-	assert.Equal(t, chart, got)
-	_, has, _ := unstructured.NestedFieldNoCopy(written.Object, "spec", "chartRef")
-	assert.False(t, has, "no second chart selector")
+	before := remote.Files(orgRepo, "main")
+	for _, dryRun := range []bool{true, false} {
+		_, err := f.svc.Update(ctx, Update{Location: In(orgNS), Name: "existing", NewPullRequest: true, WriteOptions: WriteOptions{Mode: ModeCommit, DryRun: dryRun}})
+		require.ErrorIs(t, err, ErrConflict)
+		assert.Contains(t, err.Error(), "names no OCIRepository chart source")
+		assert.Empty(t, remote.PullRequests())
+		assert.Equal(t, before, remote.Files(orgRepo, "main"))
+	}
 }
 
 // With keepCredentials, a save that would take a read credential of the
@@ -667,9 +667,10 @@ func (r *readMovingForge) ReadFile(ctx context.Context, repo forge.Repository, r
 	return content, err
 }
 
-// A preview reports, as its base revision, the commit whose release file it
-// read: one that holds the references it previews, even where the base moved
-// to a commit without them before the preview planned its change.
+// A preview never reports values of one commit as those of another: where the
+// base moves while the preview reads the release file, it is refused as a
+// conflict; called again, it reports, as its base revision, the commit whose
+// release file it read.
 func TestSharedMigrationPreviewNamesTheRevisionItRead(t *testing.T) {
 	f, remote, ctx := organizationFixture(t)
 	sharedSourcesFixture(t, f)
@@ -687,14 +688,20 @@ func TestSharedMigrationPreviewNamesTheRevisionItRead(t *testing.T) {
 	}}
 	f.svc.cfg.GitHub = func(string) (GitHubRemote, error) { return moving, nil }
 
-	preview, err := f.svc.Update(ctx, Update{Location: In(orgNS), Name: "existing", WriteOptions: WriteOptions{Mode: ModeCommit, DryRun: true}})
-	require.NoError(t, err)
+	preview := Update{Location: In(orgNS), Name: "existing", WriteOptions: WriteOptions{Mode: ModeCommit, DryRun: true}}
+	_, err = f.svc.Update(ctx, preview)
+	require.ErrorIs(t, err, ErrConflict)
+	assert.Contains(t, err.Error(), "changed on main while this write read it")
 	require.True(t, moving.moved)
 	moved, err := remote.Head(ctx, orgRepo, "main")
 	require.NoError(t, err)
 	require.NotEqual(t, read, moved)
-	assert.Equal(t, read, preview.Commit.BaseRevision, "the commit the previewed values come from")
-	assert.Equal(t, values, preview.Before)
+	assert.Empty(t, remote.PullRequests())
+
+	again, err := f.svc.Update(ctx, preview)
+	require.NoError(t, err)
+	assert.Equal(t, moved, again.Commit.BaseRevision, "the commit the previewed values come from")
+	assert.Equal(t, "changed meanwhile", again.Before["agent"].(map[string]any)["description"])
 }
 
 // A preview with fileRevision reads the release's file at that commit of the

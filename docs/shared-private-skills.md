@@ -215,12 +215,19 @@ connector the caller is no connector admin of) is `refused` at the preview
 and at the write, naming the grants, and the grants, the running sessions'
 marks and the release stay. An agent that already holds every shared
 reference is never refused for its grants: its save writes nothing. In mode
-`commit` every grant of the agent goes with the save, whoever saves: such an
-agent is refused, and an administrator saves it without the script, then
-grants its tools again once Flux applied the merge. Should the caller's connector access change
-between that check and the grants' settlement after a live write, the grants
-are kept at the written generation rather than dropped. For a live release, a connector admin of those
-connectors runs the script for such agents. A release that Flux applies from git, or may apply
+`commit` the migration's pull request leaves the agent's grants as they are
+while it is in review: they hold for the live release's generation only, and
+once Flux applies the merge the release's new generation makes them stale, as
+any change of the release past agent-manager does. A person grants the tools
+again (`set_agent_approval`) for the applied generation. Should the caller's
+connector access change between that check and the grants' settlement after a
+live write, the grants are kept at the written generation rather than dropped.
+A live write records, before it writes, the generation it starts from: where
+the settlement after the write is interrupted, a rerun, which then writes
+nothing, settles the grants of that generation, only where the release moved
+by that one write and the caller can keep each grant; grants made stale by any
+other change stay stale. For a live release, a connector admin of those
+connectors runs the script for agents whose grants they would drop. A release that Flux applies from git, or may apply
 (`managed: unconfirmed`), gets a pull request opened as the caller (mode
 `commit`, with the caller's GitHub App grant). Every other release is written
 live with the caller's Kubernetes access (mode `apply`). A release the caller
@@ -236,9 +243,11 @@ to a pull request of the agent opened after the preview; that write answers
 `conflict` instead. Like every `update_agent` in mode `commit`, it keeps
 what the release's file sets besides `spec.values` (other spec fields,
 labels, annotations) and adds no spec field the file omits (no
-`spec.serviceAccountName`, no `spec.chartRef` beside a `spec.chart`), and it
+`spec.serviceAccountName`, no `spec.chartRef`). A release that selects its
+chart with `spec.chart` is refused with `conflict`: private sources are
+validated against the configured OCIRepository chart source only. The write
 is refused with `conflict` when the file changes on the base between its
-read and its commit. A `valuesFrom` in the file refuses the write, as one on
+read and its commit, and a preview when it changes while the preview reads it. A `valuesFrom` in the file refuses the write, as one on
 the live release does. When git holds the change by the time of the write
 (a merge since the preview), the write commits nothing: it passes
 `onlySharedReferences: true`, so a save that adds no shared reference to the
@@ -263,11 +272,11 @@ The script prints a JSON report with one entry per agent:
 |---|---|
 | `proposed` | A preview found the change; nothing was written. |
 | `pending-review` | A pull request of the agent is open (`pullRequest`). The script never adds a commit to an open pull request, which may hold a person's change. Merge it, or close it, then run again. |
-| `pending-flux` | Git holds the references; Flux has not applied all of them, with their pins, to the release yet. Where `get_agent_status` reports the release's Flux Kustomization not Ready, the `detail` gives its reason and attempted revision. The agent is `failed` only where the attempted commit holds the references and the reason is no wait (such as `DependencyNotReady`): the commit the preview read them at (`commit.baseRevision`), or, after unrelated commits moved the branch, the attempted commit itself, which the script reads with a preview at it (`fileRevision`). A failure of a commit without them, such as one before the merge, stays `pending-flux`. |
+| `pending-flux` | Git holds the references; Flux has not applied all of them, with their pins, to the release yet. Where `get_agent_status` reports the release's Flux Kustomization not Ready, the `detail` gives its reason and attempted revision. The agent is `failed` only where the attempted commit holds the references and the reason is a failure, such as `BuildFailed` or `HealthCheckFailed`, not a wait (`DependencyNotReady`, `Progressing`, `ProgressingWithRetry`, `ArtifactFailed`, `SourceNotReady`), or where the Kustomization is Ready with the references in its applied revision and the live release still lacks them: the commit the preview read them at (`commit.baseRevision`), or, after unrelated commits moved the branch, the attempted commit itself, which the script reads with a preview at it (`fileRevision`). A failure of a commit without them, such as one before the merge, stays `pending-flux`. |
 | `preparing` | The release holds the reference, and Flux or kagent has not settled its current generation yet. A release whose Ready is Unknown is still being applied, whatever the earlier Agent reports. |
 | `completed` | The release holds the reference, its HelmRelease is Ready at its current generation, and kagent observed the Agent's current generation and reports it Ready, and the rendered Agent (status `agent.gitSources`) reads every shared source with the credential; a rendered Agent without it is `failed` (a chart version that does not pass `credentialRef` on). A Ready from an earlier generation does not count: the script reads the status a second time, so the Agent it judges was read after Flux was seen to apply the release. |
 | `failed` | Flux failed to apply the release, preparation of the applied generation failed, a call failed, or the caller lacks access (`forbidden`). |
-| `refused` | agent-manager refused the save before any write, for example for a private source outside the shared repositories, or the save would remove the agent's own credentials or drop its approval grants. The `detail` names the cause. |
+| `refused` | agent-manager refused the save before any write, for example for a private source outside the shared repositories, a release whose chart is not the configured OCIRepository chart source, a save that would remove the agent's own credentials or drop its approval grants, or a save that would change values besides the shared references (a check of the current configuration rewrites them): save the agent with `update_agent` first, then run the script again. The `detail` names the cause. |
 | `conflict` | agent-manager answered `conflict`: usually the agent or its file changed since the run read it, or a pull request opened meanwhile, and a rerun picks it up. The script also reports `conflict` where the release's etag (`get_agent_status` `helmRelease.etag`, its UID and generation) is not the one the run read or wrote, as for a release replaced under the same name, or where the release (`helmRelease.generation`), or what Flux observed of it, is at a later generation than the one it judges: another save changed the release meanwhile, and a Ready of the earlier generation says nothing of it. Some conflicts last (a suspended release, a release file outside agent-manager's directory); the `detail` names the cause. |
 | `not-needed`, `skipped` | No git source of the shared repositories, or no release that agent-manager writes. |
 
