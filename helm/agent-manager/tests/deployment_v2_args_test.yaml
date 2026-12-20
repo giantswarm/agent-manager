@@ -1,4 +1,4 @@
-# The kagent API arguments the Deployment renders: the Generic chart 2.x
+# The kagent API arguments the Deployment renders: the Generic chart range
 # range, the platform Harness, and the muster URL only when set.
 #
 # Run with: make helm-test (helm unittest helm/agent-manager)
@@ -6,11 +6,11 @@ suite: deployment kagent v2 arguments
 templates:
   - templates/deployment.yaml
 tests:
-  - it: tracks the Generic chart at 2.x and names the platform Harness by default
+  - it: tracks the Generic chart from 2.8.0 below 3.0.0 and names the platform Harness by default
     asserts:
       - contains:
           path: spec.template.spec.containers[0].args
-          content: --agent-chart-semver=2.x
+          content: --agent-chart-semver=>=2.8.0 <3.0.0
       - contains:
           path: spec.template.spec.containers[0].args
           content: --harness-name=kagent
