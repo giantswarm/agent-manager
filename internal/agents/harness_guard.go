@@ -250,7 +250,7 @@ func (s *Service) checkPlugins(ctx context.Context, harness string, h *unstructu
 		return nil
 	}
 	var errs []error
-	for i, p := range effectivePluginsFromValues(values) {
+	for i, p := range effectivePlugins(values) {
 		if p.Git == nil || slices.ContainsFunc(accepted, p.samePin) {
 			continue
 		}
@@ -311,6 +311,17 @@ func imageRepositoryName(image string) string {
 	name := image[strings.LastIndex(image, "/")+1:]
 	name, _, _ = strings.Cut(name, ":")
 	return name
+}
+
+// effectivePlugins are the plugins the rendered Agent carries: an
+// extraAgentSpec plugins override when there is one, else the values' list.
+func effectivePlugins(values map[string]any) Plugins {
+	extra, _ := values["extraAgentSpec"].(map[string]any)
+	if list, ok := extra[pluginsValuesKey].([]any); ok {
+		obj := &unstructured.Unstructured{Object: map[string]any{"spec": map[string]any{"template": map[string]any{pluginsValuesKey: list}}}}
+		return pluginsFromObject(obj)
+	}
+	return pluginsFromValues(values)
 }
 
 // samePin reports whether o is p's git source at the same commit and path.

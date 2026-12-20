@@ -122,6 +122,29 @@ func TestUpdateHarnessToKagentChecksThePlugins(t *testing.T) {
 	assert.Contains(t, err.Error(), "is a Claude-format plugin")
 }
 
+// The guard reads the plugins the Agent gets: an extraAgentSpec override
+// replaces the curated list, so its Claude-format plugin is refused too.
+func TestUpdateHarnessToKagentChecksOverridePlugins(t *testing.T) {
+	f, ctx := codingFixture(t)
+	_, err := f.svc.Create(ctx, coderSpec("preset:read-only"))
+	require.NoError(t, err)
+	hr := mustGet(t, f, "coder")
+	values := mustValues(hr)
+	values["extraAgentSpec"] = map[string]any{"plugins": []any{map[string]any{
+		"source": map[string]any{"path": "claude-format", "git": map[string]any{"url": skillsRepo, "commit": tagHead}},
+	}}}
+	require.NoError(t, unstructured.SetNestedMap(hr.Object, values, "spec", "values"))
+	_, err = f.dyn.Resource(hrGVR).Namespace(hr.GetNamespace()).Update(ctx, hr, metav1.UpdateOptions{})
+	require.NoError(t, err)
+	before := mustValues(mustGet(t, f, "coder"))
+
+	toKagent := Update{Name: "coder", Harness: new("kagent")}
+	_, err = f.svc.Update(ctx, toKagent)
+	require.ErrorIs(t, err, ErrInvalid)
+	assert.Contains(t, err.Error(), "is a Claude-format plugin")
+	assert.Equal(t, before, mustValues(mustGet(t, f, "coder")), "a refused change writes nothing")
+}
+
 // A Harness change looks up a kept plugin's format as the person; when
 // skill-manager asks them to connect GitHub first, the refusal is that typed
 // requirement, link included, and nothing is written. Another person's

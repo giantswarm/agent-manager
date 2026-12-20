@@ -899,6 +899,9 @@ type WriteOutcome struct {
 	Mode   string        `json:"mode"`
 	DryRun bool          `json:"dryRun"`
 	Commit *CommitResult `json:"commit,omitempty"`
+	// SourceEvidence is "recorded" when the private source preflight's
+	// evidence was stored before the write; empty when none applies.
+	SourceEvidence string `json:"sourceEvidence,omitempty"`
 }
 
 // UpdateResult reports before/after values of an update.

@@ -1,0 +1,75 @@
+{
+  "apiVersion": "evidence.agent-manager.giantswarm.io/v1",
+  "kind": "SourceEvidence",
+  "state": "proposed",
+  "organization": {
+    "name": "pay",
+    "uid": "6f0c1d2e-0000-4000-8000-000000000001",
+    "namespace": "org-pay"
+  },
+  "agent": {
+    "namespace": "org-pay",
+    "name": "sre"
+  },
+  "operation": "create",
+  "mode": "apply",
+  "writer": "jane@example.com",
+  "validatedAt": "2026-12-01T10:00:00Z",
+  "expiresAt": "2026-12-01T11:00:00Z",
+  "config": "sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+  "digest": "sha256:acc07df819c045a1e71fe71cebbe0e0631b3c63c0a8d9587913aa942c1edc641",
+  "sources": [
+    {
+      "kind": "plugin",
+      "bucket": {
+        "endpoint": "https://s3.example.com",
+        "bucket": "plugins",
+        "key": "sre.tar.gz",
+        "versionId": "v1"
+      },
+      "skills": [
+        "oncall"
+      ],
+      "access": "bucket"
+    },
+    {
+      "kind": "plugin",
+      "repository": "https://github.com/example/shared-skills",
+      "path": "bundles/sre",
+      "commit": "2222222222222222222222222222222222222222",
+      "skills": [
+        "triage"
+      ],
+      "credentialRef": "agent-platform-shared-skills-token",
+      "access": "shared"
+    },
+    {
+      "kind": "skill",
+      "repository": "https://github.com/example/proposed-skills",
+      "commit": "1111111111111111111111111111111111111111",
+      "access": "pending"
+    },
+    {
+      "kind": "skill",
+      "repository": "https://github.com/example/public-skills",
+      "commit": "1111111111111111111111111111111111111111",
+      "access": "public"
+    },
+    {
+      "kind": "skill",
+      "name": "kubectl",
+      "path": "skills/kubectl",
+      "oci": "ghcr.io/example/kubectl@sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "access": "oci"
+    },
+    {
+      "kind": "skill",
+      "name": "runbooks",
+      "repository": "https://github.com/example/shared-skills",
+      "path": "runbooks",
+      "commit": "1111111111111111111111111111111111111111",
+      "credentialRef": "agent-platform-shared-skills-token",
+      "access": "shared"
+    }
+  ]
+}

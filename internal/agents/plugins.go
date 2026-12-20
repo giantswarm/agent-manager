@@ -103,16 +103,6 @@ func pluginsFromValues(values map[string]any) Plugins {
 
 // pluginsFromObject reads the Agent object's spec.template.plugins[]
 // ({source: {git: {url, commit}, oci, path}, skills}).
-// effectivePluginsFromValues are the plugins the chart renders from values:
-// the extraAgentSpec override when it sets plugins, which replaces the
-// curated list, otherwise the curated list.
-func effectivePluginsFromValues(values map[string]any) Plugins {
-	extra, _ := values["extraAgentSpec"].(map[string]any)
-	if list, ok := extra["plugins"].([]any); ok {
-		return pluginsFromObject(&unstructured.Unstructured{Object: map[string]any{"spec": map[string]any{"template": map[string]any{"plugins": list}}}})
-	}
-	return pluginsFromValues(values)
-}
 
 func pluginsFromObject(obj *unstructured.Unstructured) Plugins {
 	raw, _, _ := unstructured.NestedSlice(obj.Object, "spec", "template", "plugins")

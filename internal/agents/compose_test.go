@@ -74,6 +74,11 @@ func (p *fakePinner) RequireReadable(_ context.Context, repoURL string) error {
 	return fmt.Errorf("%w: %s is private", skills.ErrNotReadable, repoURL)
 }
 
+// RequireReadableFresh is RequireReadable: the fake keeps no cache.
+func (p *fakePinner) RequireReadableFresh(ctx context.Context, repoURL string) error {
+	return p.RequireReadable(ctx, repoURL)
+}
+
 // ClaudeFormatPlugin answers the plugin at path "claude-format" as
 // Claude-format, every other one as Agent Plugins, unless formatErr is set.
 func (p *fakePinner) ClaudeFormatPlugin(_ context.Context, repoURL, commit, path string) (bool, error) {
@@ -455,4 +460,27 @@ func nestedString(obj map[string]any, fields ...string) (string, bool, error) {
 	}
 	s, ok := cur.(string)
 	return s, ok, nil
+}
+
+func TestBuildValuesMusterActorJWT(t *testing.T) {
+	spec := Spec{Name: "sre", ModelConfig: "mc", Toolset: []string{"preset:read-only"}}
+
+	t.Run("Given a muster audience, when an agent is composed, assert that its muster block carries the audience beside the URL", func(t *testing.T) {
+		values := BuildValues(spec, ComposeConfig{
+			MusterURL:                "http://muster.agent-platform.svc.cluster.local:8090/mcp",
+			MusterResourceIdentifier: "https://muster.example",
+			HarnessName:              "kagent",
+		})
+
+		require.Equal(t, map[string]any{
+			"url":      "http://muster.agent-platform.svc.cluster.local:8090/mcp",
+			"actorJwt": map[string]any{"audiences": []any{"https://muster.example"}},
+		}, values["muster"])
+	})
+
+	t.Run("Given no muster audience, when an agent is composed, assert that its muster block carries the URL only", func(t *testing.T) {
+		values := BuildValues(spec, ComposeConfig{MusterURL: "http://muster.agent-platform.svc.cluster.local:8090/mcp", HarnessName: "kagent"})
+
+		require.Equal(t, map[string]any{"url": "http://muster.agent-platform.svc.cluster.local:8090/mcp"}, values["muster"])
+	})
 }

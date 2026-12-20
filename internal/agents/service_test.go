@@ -58,6 +58,9 @@ type fixture struct {
 	typed   *kubefake.Clientset
 	pinner  *fakePinner
 	svc     *Service
+	// publishedCredential is the shared credential Secret's data as
+	// sharedSourcesFixture published it.
+	publishedCredential map[string][]byte
 }
 
 func newFixture(t *testing.T, dynObjs []runtime.Object, typedObjs ...runtime.Object) *fixture {

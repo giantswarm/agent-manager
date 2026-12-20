@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"encoding/pem"
 	"fmt"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -162,6 +163,7 @@ func TestListRejectsNonGitHubRepositoriesAndReportsUnreadableOnes(t *testing.T) 
 
 func TestResolverPinsGitRefs(t *testing.T) {
 	ts, _ := fakeGitHub(t)
+	calls := 0
 	ctx := context.Background()
 	r := NewResolver(ts.URL, StaticToken("secret"), nil, nil)
 	repo := "https://github.com/giantswarm/agent-skills"
@@ -184,9 +186,70 @@ func TestResolverPinsGitRefs(t *testing.T) {
 	require.ErrorIs(t, err, ErrUnresolvable)
 	assert.Contains(t, err.Error(), "https://github.com/giantswarm/private-skills")
 	assert.Contains(t, err.Error(), "skills GitHub App")
+	// The anonymous visibility check tells "private or missing" (a 404)
+	// from a failed lookup.
+	assert.ErrorIs(t, anonymous.RequireReadable(ctx, "https://github.com/giantswarm/private-skills"), ErrNotFound)
+	// A missing repository is not cached: the in-process pinner sees one
+	// created or made public at once, as before.
+	notFound := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		calls++
+		http.Error(w, `{"message":"Not Found"}`, http.StatusNotFound)
+	}))
+	defer notFound.Close()
+	uncached := NewResolver(notFound.URL, nil, nil, nil)
+	for range 2 {
+		assert.ErrorIs(t, uncached.RequireReadable(ctx, "https://github.com/giantswarm/private-skills"), ErrNotFound)
+	}
+	assert.Equal(t, 2, calls, "a not-found answer is asked again")
 	got, err := r.GitHead(ctx, "https://github.com/giantswarm/private-skills", "")
 	require.NoError(t, err)
 	assert.Equal(t, tagCommit, got)
+}
+
+// The check that decides whether a source skips the private checks caches
+// no verdict: a repository made private, or public again, is seen at once.
+func TestPublicCheckerSeesARepositoryMadePrivate(t *testing.T) {
+	private, calls := false, 0
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		calls++
+		if private {
+			http.Error(w, `{"message":"Not Found"}`, http.StatusNotFound)
+			return
+		}
+		_, _ = w.Write([]byte(`{"private":false}`))
+	}))
+	defer ts.Close()
+	checker := PublicChecker{Resolver: NewResolver(ts.URL, nil, nil, nil)}
+	repo := "https://github.com/giantswarm/agent-skills"
+	require.NoError(t, checker.RequireReadable(t.Context(), repo))
+	private = true
+	require.ErrorIs(t, checker.RequireReadable(t.Context(), repo), ErrNotFound, "no cached public verdict")
+	// Made public again: seen at once too, never refused from a cache.
+	private = false
+	require.NoError(t, checker.RequireReadable(t.Context(), repo), "no cached private verdict")
+	assert.Equal(t, 3, calls, "every write asks afresh")
+}
+
+// The in-process pinner's read check for the private source preflight never
+// reuses a cached public verdict: a repository made private after the cached
+// answer is refused at once, and the fresh answer replaces the cached one.
+func TestResolverFreshReadSeesARepositoryMadePrivate(t *testing.T) {
+	private := false
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		if private {
+			_, _ = w.Write([]byte(`{"private":true}`))
+			return
+		}
+		_, _ = w.Write([]byte(`{"private":false}`))
+	}))
+	defer ts.Close()
+	r := NewResolver(ts.URL, StaticToken("secret"), nil, nil)
+	repo := "https://github.com/giantswarm/agent-skills"
+	require.NoError(t, r.RequireReadable(t.Context(), repo), "public, and cached")
+	private = true
+	require.NoError(t, r.RequireReadable(t.Context(), repo), "the cached verdict")
+	require.ErrorIs(t, r.RequireReadableFresh(t.Context(), repo), ErrNotReadable, "no cached public verdict")
+	require.ErrorIs(t, r.RequireReadable(t.Context(), repo), ErrNotReadable, "the fresh answer replaced the cached one")
 }
 
 // A plugin is Claude-format by kagent's rule: a .claude-plugin/plugin.json
@@ -231,6 +294,40 @@ func TestResolverPinsOCITags(t *testing.T) {
 	assert.Equal(t, "ghcr.io/giantswarm/skills/kubectl@"+digest, pinned, "a digest needs no registry call")
 	_, err = r.OCIDigest(ctx, "kubectl:1.4.0")
 	assert.ErrorIs(t, err, ErrUnresolvable, "the registry host is required")
+}
+
+// The default resolver asks a registry a user names as a public one: never
+// by IP address.
+func TestResolverRefusesAnOCIRegistryByIPAddress(t *testing.T) {
+	_, err := NewResolver("", nil, nil, nil).OCIDigest(t.Context(), "127.0.0.1:5000/skills/kubectl:1.4.0")
+	require.ErrorIs(t, err, ErrUnresolvable)
+	assert.ErrorContains(t, err, "is an IP address")
+}
+
+// The default resolver dials public addresses only, also when the caller
+// passes its own HTTP client for GitHub: a registry name that resolves to
+// loopback is refused before any connection.
+func TestResolverDialsOCIRegistriesOnPublicAddressesWhateverTheClient(t *testing.T) {
+	var mu sync.Mutex
+	conns := 0
+	srv := httptest.NewUnstartedServer(http.NotFoundHandler())
+	srv.Config.ConnState = func(_ net.Conn, s http.ConnState) {
+		if s == http.StateNew {
+			mu.Lock()
+			conns++
+			mu.Unlock()
+		}
+	}
+	srv.Start()
+	t.Cleanup(srv.Close)
+	host := strings.Replace(srv.Listener.Addr().String(), "127.0.0.1", "localhost", 1)
+
+	_, err := NewResolver("", nil, &http.Client{}, nil).OCIDigest(t.Context(), host+"/skills/kubectl:1.4.0")
+	require.ErrorIs(t, err, ErrUnresolvable)
+	assert.ErrorContains(t, err, "resolves to not a public address")
+	mu.Lock()
+	defer mu.Unlock()
+	assert.Zero(t, conns, "the loopback registry gets no connection")
 }
 
 // resolveInsecure is OCIDigest against a plain-HTTP registry (tests only).

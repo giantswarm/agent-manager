@@ -74,6 +74,16 @@ type resolver struct{}
 
 func (resolver) GitHead(context.Context, string, string) (string, error) { return headCommit, nil }
 func (resolver) RequireReadable(context.Context, string) error           { return nil }
+func (resolver) RequireReadableFresh(context.Context, string) error      { return nil }
+
+// privateRepos is the anonymous reader: every repository is private, which
+// the shared credential is for (a public one gets no credential).
+type privateRepos struct{ resolver }
+
+func (privateRepos) RequireReadable(context.Context, string) error { return skills.ErrNotReadable }
+func (privateRepos) RequirePublicSource(context.Context, string, string, string) error {
+	return skills.ErrNotReadable
+}
 func (resolver) OCIDigest(_ context.Context, ref string) (string, error) {
 	return "", errors.New("unresolvable " + ref)
 }
@@ -212,10 +222,14 @@ func newRESTInstallationIn(t *testing.T, values map[string]any, generation int64
 		"metadata": map[string]any{"name": "own", "namespace": orgNS},
 		"spec":     map[string]any{"provider": "Anthropic", "model": "claude-sonnet-4-6"},
 	}}
+	// The release's chart source, the configured chart as Flux resolved it:
+	// private skill sources are validated against that chart only.
+	chartSource := agents.BuildOCIRepository(orgNS, compose)
+	require.NoError(t, unstructured.SetNestedField(chartSource.Object, chart.EmbeddedSchemaVersion+"@sha256:0000", "status", "artifact", "revision"))
 	dyn := dynamicfake.NewSimpleDynamicClientWithCustomListKinds(runtime.NewScheme(), map[schema.GroupVersionResource]string{
 		hrGVR: "HelmReleaseList", ociGVR: "OCIRepositoryList", agentGVR: "AgentList", serverGVR: "RemoteMCPServerList", mcGVR: "ModelConfigList",
 		egressGVR: "EgressPolicyList", ksGVR: "KustomizationList",
-	}, hr, mc, renderedAgent(values, 1))
+	}, hr, mc, chartSource, renderedAgent(values, 1))
 	kubetest.AnswerDryRuns(dyn)
 	renderOnUpgrade(t, dyn)
 	typed := kubefake.NewClientset()
@@ -229,7 +243,7 @@ func newRESTInstallationIn(t *testing.T, values map[string]any, generation int64
 	require.NoError(t, shared.Refresh(t.Context()))
 	cfg := agents.Config{
 		DefaultNamespace: "kagent", Version: "test", Tenants: orgTenants{}, Compose: compose,
-		SharedSkillsSecret: shared, SharedSkillsPublic: resolver{},
+		SharedSkillsSecret: shared, SharedSkillsPublic: privateRepos{},
 	}
 	if grants != nil {
 		cfg.Grants = grants

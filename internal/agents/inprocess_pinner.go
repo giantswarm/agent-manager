@@ -95,6 +95,17 @@ func (p inProcessPinner) RequireReadable(ctx context.Context, repoURL string) er
 	return p.r.RequireReadable(ctx, repoURL)
 }
 
+// RequireReadableFresh asks r without a cached verdict (FreshReadChecker).
+// A resolver that cannot answer so refuses: the private source preflight
+// never rests on a cached answer.
+func (p inProcessPinner) RequireReadableFresh(ctx context.Context, repoURL string) error {
+	fresh, ok := p.r.(FreshReadChecker)
+	if !ok {
+		return fmt.Errorf("%w: no resolver to check afresh that %s can be read", skills.ErrNotReadable, repoURL)
+	}
+	return fresh.RequireReadableFresh(ctx, repoURL)
+}
+
 // ClaudeFormatPlugin answers through r; a resolver that cannot tell
 // reports none Claude-format.
 func (p inProcessPinner) ClaudeFormatPlugin(ctx context.Context, repoURL, commit, at string) (bool, error) {

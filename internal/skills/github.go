@@ -116,6 +116,8 @@ type apiError struct {
 	status int
 	target string
 	body   string
+	// rateLimited: GitHub refused for its rate limit, not for access.
+	rateLimited bool
 }
 
 func (e *apiError) Error() string {
@@ -146,7 +148,11 @@ func (g *github) get(ctx context.Context, target, accept string) ([]byte, error)
 		return nil, fmt.Errorf("GET %s: %w", target, err)
 	}
 	if resp.StatusCode != http.StatusOK {
-		return nil, &apiError{status: resp.StatusCode, target: target, body: strings.TrimSpace(firstLine(string(body)))}
+		// Primary limits carry the headers; a secondary limit may say so in
+		// its message only.
+		limited := resp.Header.Get("X-RateLimit-Remaining") == "0" || resp.Header.Get("Retry-After") != "" ||
+			strings.Contains(strings.ToLower(string(body)), "rate limit")
+		return nil, &apiError{status: resp.StatusCode, target: target, body: strings.TrimSpace(firstLine(string(body))), rateLimited: limited}
 	}
 	return body, nil
 }
