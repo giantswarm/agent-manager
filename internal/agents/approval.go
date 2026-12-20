@@ -313,6 +313,12 @@ type grantSave struct {
 	// granted are the grants this save writes (set_agent_approval's named
 	// entries), per entry, after their check.
 	granted map[string][]Connector
+	// keep (Update.KeepGrants, set for the settlement after a live write):
+	// the save was checked to drop no grant, so a grant the settlement would
+	// drop now (the saver's connector access changed since the check) is
+	// kept at the save's generation, as it was granted, rather than dropped
+	// after the release was written. A save to git drops grants anyway.
+	keep bool
 }
 
 // settleGrants applies a save to the agent's grants: a grant whose entry is
@@ -348,6 +354,8 @@ func (s *Service) settleGrants(ctx context.Context, save grantSave) ([]GrantView
 		notify = rec.Version != "" || len(d) > 0
 		rec.Grants = next
 		rec.PendingSessionSync = notify
+		// The save is settled: a migration recorded before it is done.
+		rec.MigrationFrom, rec.MigrationValues = 0, ""
 		err = s.cfg.Grants.Replace(ctx, rec)
 		if errors.Is(err, approvalgrants.ErrConflict) && attempt < 3 {
 			continue
@@ -411,6 +419,13 @@ func (s *Service) nextGrants(ctx context.Context, save grantSave, current []appr
 			if !admin {
 				reason = fmt.Sprintf("saved by %s, not a connector admin of %s", orDefault(RequestedBy(ctx), "an unknown caller"), g.Server)
 			}
+		}
+		if reason != "" && save.keep && !save.commit {
+			s.log.WarnContext(ctx, "approval grant kept for a save checked to keep it", append(s.approvalLogAttrs(ctx, save.tool, save.agent.Key()),
+				"entry", g.Entry, "server", g.Server, "connectorUid", g.ConnectorUID, "reason", reason)...)
+			g.Generation = save.generation
+			next = append(next, g)
+			continue
 		}
 		if reason != "" {
 			dropped = append(dropped, DroppedGrant{Entry: g.Entry, Server: g.Server, Reason: reason, connectorUID: g.ConnectorUID})
@@ -560,7 +575,9 @@ func (s *Service) attachGrants(ctx context.Context, namespace string, list []Age
 // follow the values the save wrote (after) and who saved them; a save to git
 // keeps none. The result carries the grants left and the ones dropped.
 func (s *Service) settleSave(ctx context.Context, st *site, upd Update, hr *unstructured.Unstructured, after map[string]any, res *UpdateResult, commit bool) error {
-	kept, dropped, sync, err := s.settleGrants(ctx, grantSaveForUpdate(st, upd, hr, after, commit))
+	save := grantSaveForUpdate(st, upd, hr, after, commit)
+	save.keep = upd.KeepGrants
+	kept, dropped, sync, err := s.settleGrants(ctx, save)
 	if err != nil {
 		return fmt.Errorf("the agent was saved, but its approval grants could not be settled: %w", err)
 	}

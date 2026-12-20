@@ -7,6 +7,7 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/giantswarm/gitops-commit/target/flux"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -87,6 +88,7 @@ func (s *Service) status(ctx context.Context, site *site, name string) (*Status,
 	st := &Status{Name: name, Namespace: ns, Target: site.loc.Target, Agent: objectStatusOf(obj), ReleaseWithheld: withheld}
 	if withheld == "" {
 		st.HelmRelease = helmReleaseStatus(hr, s.ownership(ctx, site, hr))
+		st.HelmRelease.Kustomization = s.kustomizationStatus(ctx, site, hr)
 	}
 	st.Events = s.warningEvents(ctx, site.agentClient, ns, name)
 	if site.loc.IsSet() {
@@ -129,6 +131,43 @@ func (s *Service) sourceFailure(ctx context.Context, site *site, hr *unstructure
 	return nil
 }
 
+// kustomizationStatus is the state of the Flux Kustomization that hr's Flux
+// labels name, read as the caller; an organization's own Kustomization, which
+// its members may not read, is read with agent-manager's ServiceAccount, and
+// then gives no message, which may concern every object it applies; its
+// revisions are commits of the repository the caller's commit mode writes to.
+// nil without labels, or where it cannot be read.
+func (s *Service) kustomizationStatus(ctx context.Context, site *site, hr *unstructured.Unstructured) *KustomizationStatus {
+	if hr == nil || site.flux == nil {
+		return nil
+	}
+	labels := hr.GetLabels()
+	ns, name := labels[KustomizationNamespaceLabel], labels[KustomizationNameLabel]
+	if ns == "" || name == "" {
+		return nil
+	}
+	ks, err := site.flux.Resource(flux.KustomizationGVR).Namespace(ns).Get(ctx, name, metav1.GetOptions{})
+	full := true
+	if refusedRead(err, flux.KustomizationGVR) && site.kustomizationReader != nil && (OwnKustomization{Name: site.fluxNS, Namespace: s.cfg.OrganizationsFluxNamespace}).names(hr) {
+		ks, err = site.kustomizationReader.Resource(flux.KustomizationGVR).Namespace(ns).Get(ctx, name, metav1.GetOptions{})
+		full = false
+	}
+	if err != nil || ks == nil {
+		return nil
+	}
+	conds := conditionsOfObject(ks)
+	out := &KustomizationStatus{Name: name, Namespace: ns, Ready: conditionStatus(conds, conditionReady)}
+	if c := findCondition(conds, conditionReady); c != nil {
+		out.Reason = c.Reason
+		if full {
+			out.Message = c.Message
+		}
+	}
+	out.LastAppliedRevision, _, _ = unstructured.NestedString(ks.Object, "status", "lastAppliedRevision")
+	out.LastAttemptedRevision, _, _ = unstructured.NestedString(ks.Object, "status", "lastAttemptedRevision")
+	return out
+}
+
 // objectStatusOf reads the Agent object's status.conditions, revisions,
 // warnings and generations; Exists is false when the object is absent.
 func objectStatusOf(obj *unstructured.Unstructured) *ObjectStatus {
@@ -146,7 +185,33 @@ func objectStatusOf(obj *unstructured.Unstructured) *ObjectStatus {
 	os.ResolvedRefs = conditionStatus(os.Conditions, conditionResolvedRefs)
 	os.Compatible = conditionStatus(os.Conditions, conditionCompatible)
 	os.Warnings, _, _ = unstructured.NestedStringSlice(obj.Object, "status", "warnings")
+	os.GitSources = renderedGitSources(obj)
 	return os
+}
+
+// renderedGitSources are the git sources of the Agent's rendered skills and
+// plugins.
+func renderedGitSources(obj *unstructured.Unstructured) []RenderedGitSource {
+	var out []RenderedGitSource
+	for _, kind := range []string{"skill", "plugin"} {
+		list, _, _ := unstructured.NestedSlice(obj.Object, "spec", "template", kind+"s")
+		for _, entry := range list {
+			item, _ := entry.(map[string]any)
+			git, found, _ := unstructured.NestedMap(item, "source", "git")
+			if !found {
+				continue
+			}
+			src := RenderedGitSource{Kind: kind}
+			src.Name, _, _ = unstructured.NestedString(item, "name")
+			src.URL, _, _ = unstructured.NestedString(git, "url")
+			src.Commit, _, _ = unstructured.NestedString(git, "commit")
+			src.Path, _, _ = unstructured.NestedString(item, "source", "path")
+			src.CredentialRef, _, _ = unstructured.NestedString(git, "credentialRef", "name")
+			src.CredentialKey, _, _ = unstructured.NestedString(git, "credentialRef", "key")
+			out = append(out, src)
+		}
+	}
+	return out
 }
 
 // objectReady is the Agent object's verdict: Ready and the desired revision
@@ -164,7 +229,7 @@ func helmReleaseStatus(hr *unstructured.Unstructured, own releaseOwnership) *Hel
 		return &HelmReleaseStatus{Exists: false}
 	}
 	conds := conditionsOfObject(hr)
-	out := &HelmReleaseStatus{Exists: true, Conditions: conds, Ready: conditionStatus(conds, conditionReady), GitOpsOwned: own.gitOps, GitOpsUnconfirmed: own.unconfirmed, Deleting: hr.GetDeletionTimestamp() != nil}
+	out := &HelmReleaseStatus{Exists: true, Generation: hr.GetGeneration(), ETag: releaseETag(hr), Conditions: conds, Ready: conditionStatus(conds, conditionReady), GitOpsOwned: own.gitOps, GitOpsUnconfirmed: own.unconfirmed, Deleting: hr.GetDeletionTimestamp() != nil}
 	out.Suspended, _, _ = unstructured.NestedBool(hr.Object, "spec", "suspend")
 	out.LastAttemptedRevision, _, _ = unstructured.NestedString(hr.Object, "status", "lastAttemptedRevision")
 	if history, found, _ := unstructured.NestedSlice(hr.Object, "status", "history"); found {
@@ -236,7 +301,9 @@ func verdict(st *Status) (string, string) {
 		return VerdictProgressing, "HelmRelease is being uninstalled by helm-controller; the Agent disappears with it"
 	}
 	if hr != nil && hr.Exists {
-		if c := findCondition(hr.Conditions, conditionStalled); c != nil && c.Status == statusTrue {
+		// A stall observed at an earlier generation says nothing of the
+		// current spec, which helm-controller tries afresh.
+		if c := findCondition(hr.Conditions, conditionStalled); c != nil && c.Status == statusTrue && (c.ObservedGeneration == 0 || c.ObservedGeneration >= hr.Generation) {
 			return VerdictFailed, "HelmRelease is stalled: " + conditionText(c)
 		}
 	}

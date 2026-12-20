@@ -179,16 +179,38 @@ func (h *REST) listAgents(w http.ResponseWriter, r *http.Request) {
 		h.writeError(w, err)
 		return
 	}
-	list, err := h.svc.List(r.Context(), loc, tagsQuery(q))
+	readOnly, err := boolQuery(q, "readOnly")
+	if err != nil {
+		h.writeError(w, err)
+		return
+	}
+	list := h.svc.List
+	if readOnly {
+		list = h.svc.ListReadOnly
+	}
+	agentList, err := list(r.Context(), loc, tagsQuery(q))
 	if err != nil {
 		h.writeError(w, err)
 		return
 	}
 	if strings.EqualFold(q.Get("details"), "true") {
-		writeJSON(w, http.StatusOK, map[string]any{fieldAgents: list})
+		writeJSON(w, http.StatusOK, map[string]any{fieldAgents: agentList})
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{fieldAgents: agents.Summaries(list)})
+	writeJSON(w, http.StatusOK, map[string]any{fieldAgents: agents.Summaries(agentList)})
+}
+
+// boolQuery reads a boolean query parameter: true, false or absent (false).
+// Any other value is refused, never read as false.
+func boolQuery(q url.Values, name string) (bool, error) {
+	switch v := q.Get(name); v {
+	case "", "false":
+		return false, nil
+	case "true":
+		return true, nil
+	default:
+		return false, fmt.Errorf("%w: %s must be true or false, not %q", agents.ErrInvalid, name, v)
+	}
 }
 
 func (h *REST) getAgent(w http.ResponseWriter, r *http.Request) {

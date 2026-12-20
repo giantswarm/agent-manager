@@ -2,6 +2,7 @@ package agents
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/url"
@@ -251,6 +252,58 @@ func (s *Service) prepareSharedSources(ctx context.Context, st *site, values map
 	return nil
 }
 
+// moveCopiedCuratedSources removes the curated skills or plugins list of each
+// kind whose entries prepareSharedSources copied, pins and all, into a new
+// extraAgentSpec override (the migration's save in mode commit). The override
+// shadows the curated list, so the chart renders the same sources; and the
+// pull request changes the curated lines too, so a person's repin of one of
+// them merged while the pull request is in review conflicts in git rather
+// than being shadowed by the override's older pin.
+func moveCopiedCuratedSources(values map[string]any, kinds []string) {
+	extra, _ := values["extraAgentSpec"].(map[string]any)
+	for _, kind := range kinds {
+		if _, overridden := extra[kind].([]any); overridden {
+			delete(values, kind)
+		}
+	}
+}
+
+// keepOmittedAgentName removes agent.name from after where before omitted
+// it (the chart then names the agent after the release, as before).
+func keepOmittedAgentName(before, after map[string]any) {
+	if _, had, _ := unstructured.NestedFieldNoCopy(before, "agent", "name"); had {
+		return
+	}
+	agentBlock, _ := after["agent"].(map[string]any)
+	if agentBlock == nil {
+		return
+	}
+	delete(agentBlock, "name")
+	if _, hadBlock := before["agent"]; !hadBlock && len(agentBlock) == 0 {
+		delete(after, "agent")
+	}
+}
+
+// beyondSharedReferences are the changed values paths that a save adding the
+// shared references does not need (Update.OnlySharedReferences): anything but
+// the skills and plugins overrides, the curated lists they replace, and the
+// legacy skillsGitAuthSecretRef the shared reference supersedes.
+func beyondSharedReferences(changed []string) []string {
+	var out []string
+	for _, p := range changed {
+		switch {
+		case p == skillsValuesKey || p == pluginsValuesKey,
+			p == "extraAgentSpec",
+			strings.HasPrefix(p, "extraAgentSpec."+skillsValuesKey),
+			strings.HasPrefix(p, "extraAgentSpec."+pluginsValuesKey),
+			p == SkillsGitAuthValuesKey || strings.HasPrefix(p, SkillsGitAuthValuesKey+"."):
+		default:
+			out = append(out, p)
+		}
+	}
+	return out
+}
+
 // checkSharedPublication marks the configured sources of pre pending when
 // the runtime credential they reference is provisionable but not published
 // in the namespace yet. It only reads (previews too): publication stays with
@@ -331,6 +384,77 @@ func anyStrings(list []any) []string {
 		}
 	}
 	return out
+}
+
+// refuseDroppedCredentials refuses a save that would take away a read
+// credential the agent's own values give a source (Update.KeepCredentials).
+// A source's own credentialRef must stay as it was; the legacy
+// skillsGitAuthSecretRef may only go when every git source it reached now
+// carries the shared reference.
+func refuseDroppedCredentials(st *site, name string, before, after map[string]any) error {
+	shared := st.compose.SharedSkillsSecretName
+	beforeExtra, _ := before["extraAgentSpec"].(map[string]any)
+	afterExtra, _ := after["extraAgentSpec"].(map[string]any)
+	allShared := true
+	for _, kind := range []string{skillsValuesKey, pluginsValuesKey} {
+		was := effectiveArtifactSources(before, beforeExtra, kind)
+		now := effectiveArtifactSources(after, afterExtra, kind)
+		for i, entry := range now {
+			item, _ := entry.(map[string]any)
+			if _, ok, _ := unstructured.NestedMap(item, "source", "git"); !ok {
+				continue
+			}
+			ref, _, _ := unstructured.NestedString(item, "source", "git", "credentialRef", "name")
+			if ref != shared {
+				allShared = false
+			}
+			if i >= len(was) {
+				continue
+			}
+			old, _ := was[i].(map[string]any)
+			own, _, _ := unstructured.NestedString(old, "source", "git", "credentialRef", "name")
+			if own != "" && own != shared && own != ref {
+				raw, _, _ := unstructured.NestedString(old, "source", "git", "url")
+				return invalidf("agent %s's %s source %q reads with its own credential %s, which this save would replace; no agent or credential was written", st.describe(name), kind, redactUserinfo(raw), own)
+			}
+		}
+	}
+	legacy, _, _ := unstructured.NestedString(before, SkillsGitAuthValuesKey, "name")
+	if legacy == "" || legacy == shared {
+		return nil
+	}
+	if kept, _, _ := unstructured.NestedString(after, SkillsGitAuthValuesKey, "name"); kept == legacy || allShared {
+		return nil
+	}
+	return invalidf("agent %s reads its git sources with its own credential %s, which this save would remove from sources outside the shared repositories; no agent or credential was written", st.describe(name), legacy)
+}
+
+// addsSharedReference reports whether after has a git source, as its whole
+// entry (source, pin and all), that reads with the shared credential and
+// that before lacks (Update.OnlySharedReferences).
+func addsSharedReference(st *site, before, after map[string]any) bool {
+	shared := st.compose.SharedSkillsSecretName
+	refs := func(values map[string]any) map[string]bool {
+		out := map[string]bool{}
+		extra, _ := values["extraAgentSpec"].(map[string]any)
+		for _, kind := range []string{skillsValuesKey, pluginsValuesKey} {
+			for _, entry := range effectiveArtifactSources(values, extra, kind) {
+				item, _ := entry.(map[string]any)
+				if name, _, _ := unstructured.NestedString(item, "source", "git", "credentialRef", "name"); name == shared && shared != "" {
+					key, _ := json.Marshal(item)
+					out[kind+":"+string(key)] = true
+				}
+			}
+		}
+		return out
+	}
+	had := refs(before)
+	for k := range refs(after) {
+		if !had[k] {
+			return true
+		}
+	}
+	return false
 }
 
 // requirePrivateSources runs the checks of every private source: the caller's

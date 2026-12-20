@@ -32,6 +32,8 @@ type document struct {
 	Agent              Agent   `json:"agent"`
 	Grants             []Grant `json:"grants"`
 	PendingSessionSync bool    `json:"pendingSessionSync,omitempty"`
+	MigrationFrom      int64   `json:"migrationFrom,omitempty"`
+	MigrationValues    string  `json:"migrationValues,omitempty"`
 }
 
 // ConfigMapStore keeps each agent's grants in a ConfigMap of the grants
@@ -106,7 +108,7 @@ func decode(cm *corev1.ConfigMap) (Record, error) {
 	case cm.Labels[LabelGrants] != "v1" || cm.Labels[LabelAgentNamespace] != labelValue(doc.Agent.Namespace) || cm.Labels[LabelAgentName] != labelValue(doc.Agent.Name):
 		return Record{}, fmt.Errorf("approval grants %s carry labels that do not name agent %s", cm.Name, doc.Agent.Key())
 	}
-	return Record{Agent: doc.Agent, Grants: doc.Grants, PendingSessionSync: doc.PendingSessionSync, Version: cm.ResourceVersion}, nil
+	return Record{Agent: doc.Agent, Grants: doc.Grants, PendingSessionSync: doc.PendingSessionSync, MigrationFrom: doc.MigrationFrom, MigrationValues: doc.MigrationValues, Version: cm.ResourceVersion}, nil
 }
 
 // ListByNamespace implements Store.
@@ -148,7 +150,7 @@ func (s *ConfigMapStore) Replace(ctx context.Context, r Record) error {
 		}
 		return nil
 	}
-	data, err := json.Marshal(document{APIVersion: APIVersion, Kind: Kind, Agent: r.Agent, Grants: r.Grants, PendingSessionSync: r.PendingSessionSync})
+	data, err := json.Marshal(document{APIVersion: APIVersion, Kind: Kind, Agent: r.Agent, Grants: r.Grants, PendingSessionSync: r.PendingSessionSync, MigrationFrom: r.MigrationFrom, MigrationValues: r.MigrationValues})
 	if err != nil {
 		return fmt.Errorf("encode approval grants: %w", err)
 	}

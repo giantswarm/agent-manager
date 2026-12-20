@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"path"
 	"slices"
 	"sort"
 	"strings"
@@ -617,6 +618,17 @@ func wrapKube(err error, what string) error {
 // read the Flux objects gets the Agent objects alone, each with
 // ReleaseWithheld set.
 func (s *Service) List(ctx context.Context, loc Location, filter tags.Filter) ([]Agent, error) {
+	return s.list(ctx, loc, filter, true)
+}
+
+// ListReadOnly is List without sending a pending session sync of the
+// agents' grants again: it only reads, for a preview that must write
+// nothing.
+func (s *Service) ListReadOnly(ctx context.Context, loc Location, filter tags.Filter) ([]Agent, error) {
+	return s.list(ctx, loc, filter, false)
+}
+
+func (s *Service) list(ctx context.Context, loc Location, filter tags.Filter, resendPendingSessionSync bool) ([]Agent, error) {
 	st, err := s.site(ctx, loc)
 	if err != nil {
 		return nil, err
@@ -700,7 +712,7 @@ func (s *Service) List(ctx context.Context, loc Location, filter tags.Filter) ([
 		}
 	}
 	def := s.defaultAgentAt(ctx, st)
-	s.attachGrants(ctx, st.ns(), out, true)
+	s.attachGrants(ctx, st.ns(), out, resendPendingSessionSync)
 	for i := range out {
 		s.markToolsetBound(&out[i])
 		s.effectiveDefaultToolchains(&out[i])
@@ -787,10 +799,47 @@ func (s *Service) agentObjects(ctx context.Context, st *site, name string) (obj,
 		}
 		return nil, nil, err
 	}
+	labelled := false
+	if obj != nil {
+		n, _ := ownerOf(obj)
+		labelled = n != ""
+	}
+	if hr == nil && !labelled {
+		// An agent listed from its release alone, before the Agent is
+		// rendered, or by an Agent without provenance labels (an older
+		// helm-controller), is named by the release's agent.name, which may
+		// differ from the release's own name: the listing attaches it so.
+		if hr, err = s.releaseOfAgentName(ctx, st, name); err != nil {
+			return nil, nil, err
+		}
+	}
 	if obj == nil && hr == nil {
 		return nil, nil, notFoundf("agent %s: no Agent and no HelmRelease of that name", st.describe(name))
 	}
 	return obj, hr, nil
+}
+
+// releaseOfAgentName is the one agent release of the site whose
+// spec.values.agent.name is name (the listing's name for a release whose
+// Agent is not rendered yet); nil when none, or more than one, is.
+func (s *Service) releaseOfAgentName(ctx context.Context, st *site, name string) (*unstructured.Unstructured, error) {
+	hrs, err := s.agentHelmReleases(ctx, st)
+	if errorsIs(err, ErrForbidden) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	var found *unstructured.Unstructured
+	for _, hr := range hrs {
+		if n, _, _ := unstructured.NestedString(hr.Object, "spec", "values", "agent", "name"); n == name {
+			if found != nil {
+				return nil, nil
+			}
+			found = hr
+		}
+	}
+	return found, nil
 }
 
 // readAgentObjects is agentObjects for a read: when the caller may not read
@@ -898,11 +947,14 @@ func (s *Service) agentHelmReleases(ctx context.Context, st *site) (map[string]*
 	out := map[string]*unstructured.Unstructured{}
 	for i := range list.Items {
 		hr := &list.Items[i]
-		ref := chartRefOf(hr)
-		if ref == nil || ref.Kind != kindOCIRepository || !sources[ref.Name] {
-			continue
-		}
-		if ref.Namespace != "" && ref.Namespace != ns {
+		if ref := chartRefOf(hr); ref != nil {
+			if ref.Kind != kindOCIRepository || !sources[ref.Name] {
+				continue
+			}
+			if ref.Namespace != "" && ref.Namespace != ns {
+				continue
+			}
+		} else if !s.selectsAgentChart(hr) {
 			continue
 		}
 		if !st.ownsRelease(hr) {
@@ -911,6 +963,19 @@ func (s *Service) agentHelmReleases(ctx context.Context, st *site) (map[string]*
 		out[hr.GetName()] = hr
 	}
 	return out, nil
+}
+
+// selectsAgentChart reports whether a release without spec.chartRef selects
+// the agent chart by name with spec.chart (a chart template of a
+// HelmRepository, GitRepository or Bucket): such a release renders an agent
+// too, and is listed before helm-controller rendered its Agent.
+func (s *Service) selectsAgentChart(hr *unstructured.Unstructured) bool {
+	chart, _, _ := unstructured.NestedString(hr.Object, "spec", "chart", "spec", "chart")
+	chart = strings.TrimSuffix(strings.TrimSpace(chart), "/")
+	if chart == "" || s.cfg.Compose.ChartName == "" {
+		return false
+	}
+	return chart == s.cfg.Compose.ChartName || path.Base(chart) == s.cfg.Compose.ChartName
 }
 
 // ---- model configs ----------------------------------------------------------
@@ -2299,8 +2364,12 @@ func (s *Service) mergedValues(ctx context.Context, st *site, upd Update, hr *un
 		if err != nil {
 			return after, before, err
 		}
+		// An explicit list replaces the override of its kind whether or not
+		// shared mode is on: the override is what the chart renders, and a
+		// migration in mode commit leaves the sources there alone.
+		sharedOn := st.compose.SharedSkillsHere && st.compose.SharedSkillsSecretName != ""
 		if repinSkills {
-			if extra, ok := after["extraAgentSpec"].(map[string]any); ok && st.compose.SharedSkillsHere && st.compose.SharedSkillsSecretName != "" {
+			if extra, ok := after["extraAgentSpec"].(map[string]any); ok && (sharedOn || upd.Skills != nil) {
 				delete(extra, skillsValuesKey)
 			}
 			if sk := skillsValues(pinnedSkills); sk != nil {
@@ -2310,7 +2379,7 @@ func (s *Service) mergedValues(ctx context.Context, st *site, upd Update, hr *un
 			}
 		}
 		if repinPlugins {
-			if extra, ok := after["extraAgentSpec"].(map[string]any); ok && st.compose.SharedSkillsHere && st.compose.SharedSkillsSecretName != "" {
+			if extra, ok := after["extraAgentSpec"].(map[string]any); ok && (sharedOn || upd.Plugins != nil) {
 				delete(extra, "plugins")
 			}
 			if pl := pluginsValues(pinnedPlugins); pl != nil {
@@ -2325,8 +2394,23 @@ func (s *Service) mergedValues(ctx context.Context, st *site, upd Update, hr *un
 		if refs, _, _ := unstructured.NestedSlice(hr.Object, "spec", "valuesFrom"); len(refs) > 0 {
 			return after, before, invalidf("shared skill sources cannot be checked under valuesFrom; put the effective sources in the agent values")
 		}
+		var copied []string
+		if upd.OnlySharedReferences && upd.Mode == ModeCommit {
+			extra, _ := after["extraAgentSpec"].(map[string]any)
+			for _, kind := range []string{skillsValuesKey, pluginsValuesKey} {
+				if _, overridden := extra[kind].([]any); !overridden {
+					copied = append(copied, kind)
+				}
+			}
+		}
 		if err := s.prepareSharedSources(ctx, st, after, "update", upd.Name, hr); err != nil {
 			return after, before, err
+		}
+		moveCopiedCuratedSources(after, copied)
+		if upd.KeepCredentials {
+			if err := refuseDroppedCredentials(st, upd.Name, before, after); err != nil {
+				return after, before, err
+			}
 		}
 	}
 	if upd.Tools != nil || upd.Default != nil {
@@ -2453,6 +2537,9 @@ func (s *Service) Update(ctx context.Context, upd Update) (*UpdateResult, error)
 // update is one attempt of Update: read the release, merge, validate, write.
 func (s *Service) update(ctx context.Context, st *site, upd Update) (*UpdateResult, error) {
 	ns := st.ns()
+	if upd.FileRevision != "" && (upd.Mode != ModeCommit || !upd.DryRun || !isCommitSHA(upd.FileRevision)) {
+		return nil, invalidf("fileRevision takes a full commit SHA, in a dry run of mode commit only")
+	}
 	hr, _, err := s.writableHelmRelease(ctx, st, upd.Name, upd.Force, upd.Mode == ModeCommit)
 	if err != nil {
 		return nil, err
@@ -2472,8 +2559,21 @@ func (s *Service) update(ctx context.Context, st *site, upd Update) (*UpdateResu
 	var c *agentCommit
 	var file string
 	if upd.Mode == ModeCommit {
-		if c, file, current, err = s.releaseInGit(ctx, st, hr, upd.Name, upd.WriteOptions); err != nil {
+		read := releaseRead{at: upd.FileRevision, onBase: upd.NewPullRequest}
+		if c, file, current, err = s.releaseInGit(ctx, st, hr, upd.Name, upd.WriteOptions, read); err != nil {
 			return nil, err
+		}
+		// The checks before a write (precheck) refuse an open pull request
+		// too, before they read its head. A preview is not refused: it names
+		// the open pull request (CommitResult.OpenPullRequest).
+		c.newPullRequest = upd.NewPullRequest && !upd.DryRun
+		if st.compose.SharedSkillsHere && st.compose.SharedSkillsSecretName != "" && c.release != nil {
+			// The live release's valuesFrom is checked below; the file in
+			// git, which the write rewrites, may carry one Flux has not
+			// applied yet.
+			if refs, _, _ := unstructured.NestedSlice(c.release.Object, "spec", "valuesFrom"); len(refs) > 0 {
+				return nil, invalidf("shared skill sources cannot be checked under valuesFrom (%s in git sets it); put the effective sources in the agent values", file)
+			}
 		}
 	}
 	after, before, err := s.mergedValues(ctx, st, upd, hr, current)
@@ -2497,18 +2597,42 @@ func (s *Service) update(ctx context.Context, st *site, upd Update) (*UpdateResu
 	if err := s.requireValidValues(ctx, st, upd.Name, after); err != nil {
 		return nil, err
 	}
+	if upd.OnlySharedReferences {
+		// The chart defaults agent.name to the release name: a save of the
+		// references alone keeps it omitted where it was, once the values
+		// with it were validated.
+		keepOmittedAgentName(before, after)
+	}
 	changed := changedPaths("", before, after)
 	if changed == nil {
 		changed = []string{}
 	}
 	res := &UpdateResult{Before: before, After: after, Changed: changed, RequestedBy: RequestedBy(ctx), WriteOutcome: WriteOutcome{Mode: upd.Mode, DryRun: upd.DryRun}}
+	// nothingToWrite: with onlySharedReferences, the values the save starts
+	// from already hold every shared reference, so the write writes nothing
+	// and drops no grant: the preview reports none, and keepGrants refuses
+	// nothing.
+	nothingToWrite := upd.OnlySharedReferences && !addsSharedReference(st, before, after)
 	res.Manifests = st.manifests(upd.Name, after)
+	if c != nil && c.release != nil {
+		// Mode apply changes the live release's spec.values alone: keep the
+		// file's other spec fields, labels and annotations in git too. The
+		// checks below run on the manifest the commit writes.
+		res.Manifests.HelmRelease = ToYAML(keepReleaseFile(st.helmRelease(upd.Name, after), c.release))
+	}
+	if upd.OnlySharedReferences && !nothingToWrite {
+		if other := beyondSharedReferences(changed); len(other) > 0 {
+			return nil, invalidf("this save of agent %s would change %s besides the shared skills references (a check of the current configuration rewrites them); nothing was written. Save the agent with update_agent first, then migrate it", st.describe(upd.Name), strings.Join(other, ", "))
+		}
+	}
 	// The evidence (and a pending refusal) and the shared credential are the
 	// last steps before the write: in mode commit, after the pull request's
 	// planning, its dry-run of the release and the checks on the head of its
 	// open one passed (precheck); in mode apply, after the API server
 	// accepted the release's dry run. A dry run runs the same checks first.
-	if st.sources != nil {
+	// A save that writes nothing (nothingToWrite) records nothing and
+	// republishes no credential.
+	if st.sources != nil && !nothingToWrite {
 		// The release installs the chart its chartRef names: in mode apply
 		// the live release's, which the update keeps, in mode commit the one
 		// of the manifest committed. It must be the one the values were
@@ -2537,17 +2661,41 @@ func (s *Service) update(ctx context.Context, st *site, upd Update) (*UpdateResu
 			}
 		}
 	}
-	if res.SourceEvidence, err = s.recordSourceEvidence(ctx, st, upd.Mode, after, upd.DryRun); err != nil {
-		return nil, err
+	if !nothingToWrite {
+		if res.SourceEvidence, err = s.recordSourceEvidence(ctx, st, upd.Mode, after, upd.DryRun); err != nil {
+			return nil, err
+		}
+		if err := s.requireSharedCredential(ctx, st, after, upd.DryRun); err != nil {
+			return nil, err
+		}
 	}
-	if err := s.requireSharedCredential(ctx, st, after, upd.DryRun); err != nil {
-		return nil, err
-	}
-	if upd.DryRun {
-		res.Grants, res.Dropped, err = s.previewGrants(ctx, grantSaveForUpdate(st, upd, hr, after, upd.Mode == ModeCommit), nil)
+	if (upd.DryRun || upd.KeepGrants) && !nothingToWrite {
+		grants, dropped, err := s.previewGrants(ctx, grantSaveForUpdate(st, upd, hr, after, upd.Mode == ModeCommit), nil)
 		if err != nil {
 			return nil, err
 		}
+		if upd.KeepGrants && len(dropped) > 0 && !migrationCommit(upd) {
+			return nil, keptGrantsRefusal(st, upd.Name, upd.Mode == ModeCommit, dropped)
+		}
+		if upd.DryRun {
+			res.Grants, res.Dropped = grants, dropped
+		}
+	}
+	if nothingToWrite && !upd.DryRun {
+		// The values the write starts from (the file in git in mode commit)
+		// already hold every shared reference: whatever else the save would
+		// normalize, or reformat in the file, is not written.
+		if upd.Mode != ModeCommit {
+			if err := s.resettleUnwrittenSave(ctx, st, upd, hr, after, res); err != nil {
+				return nil, err
+			}
+		}
+		agent, err := s.agentOfRelease(ctx, st, upd.Name, hr, true)
+		if err != nil {
+			return nil, err
+		}
+		res.Changed, res.Agent = []string{}, *agent
+		return res, nil
 	}
 	if upd.Mode == ModeCommit {
 		return s.updateCommit(ctx, st, upd, hr, c, file, res)
@@ -2577,6 +2725,11 @@ func (s *Service) update(ctx context.Context, st *site, upd Update) (*UpdateResu
 		res.Agent = *agent
 		return res, nil
 	}
+	if upd.OnlySharedReferences && upd.KeepGrants {
+		if err := s.recordMigration(ctx, st, upd, hr, after); err != nil {
+			return nil, err
+		}
+	}
 	if err := unstructured.SetNestedMap(hr.Object, after, "spec", "values"); err != nil {
 		return nil, fmt.Errorf("set values: %w", err)
 	}
@@ -2605,6 +2758,114 @@ func (s *Service) update(ctx context.Context, st *site, upd Update) (*UpdateResu
 	return res, nil
 }
 
+// resettleUnwrittenSave settles the grants of a live save that writes
+// nothing (onlySharedReferences on values already migrated) when the agent
+// has grants recorded at a generation below the release's: an earlier save
+// wrote the release and was interrupted before its settlement, so the grants
+// it was checked to keep would stay unusable on every rerun. They are settled
+// as a save without changes settles them (the saver must be able to update
+// the release and keep each grant, with no keepGrants exception), and only
+// when the settlement drops none: otherwise they are left as they are.
+func (s *Service) resettleUnwrittenSave(ctx context.Context, st *site, upd Update, hr *unstructured.Unstructured, after map[string]any, res *UpdateResult) error {
+	if s.cfg.Grants == nil {
+		return nil
+	}
+	save := grantSaveForUpdate(st, upd, hr, after, false)
+	rec, err := s.cfg.Grants.Get(ctx, save.agent)
+	if err != nil {
+		return err
+	}
+	if !slices.ContainsFunc(rec.Grants, func(g approvalgrants.Grant) bool { return g.Generation < save.generation }) {
+		return nil
+	}
+	// Only a migration recorded before its write (recordMigration), whose
+	// write is the release's one generation since, and only grants of the
+	// generation it started from: a grant made stale by any other change of
+	// the release stays stale.
+	if rec.MigrationFrom == 0 || rec.MigrationFrom+1 != save.generation ||
+		slices.ContainsFunc(rec.Grants, func(g approvalgrants.Grant) bool { return g.Generation < rec.MigrationFrom }) {
+		return nil
+	}
+	// And only where that generation holds exactly the values the migration
+	// wrote: another writer's change that landed at it instead (the
+	// migration's write never did) leaves the grants stale.
+	live, _, _ := unstructured.NestedMap(hr.Object, "spec", "values")
+	if written, err := sourceevidence.ConfigDigest(live); err != nil || rec.MigrationValues == "" || written != rec.MigrationValues {
+		return nil
+	}
+	if _, _, dropped, err := s.nextGrants(ctx, save, rec.Grants); err != nil {
+		return err
+	} else if len(dropped) > 0 {
+		reasons := make([]string, 0, len(dropped))
+		for _, d := range dropped {
+			reasons = append(reasons, d.Entry+" on "+d.Server+": "+d.Reason)
+		}
+		s.log.WarnContext(ctx, "approval grants of an earlier generation left unsettled: the saver cannot keep them", append(s.approvalLogAttrs(ctx, upd.tool, save.agent.Key()), "generation", save.generation, "dropped", reasons)...)
+		return nil
+	}
+	if err := s.requireHelmReleaseUpdate(ctx, st, hr); err != nil {
+		return err
+	}
+	settle := upd
+	settle.KeepGrants = false
+	return s.settleSave(ctx, st, settle, hr, after, res, false)
+}
+
+// migrationCommit reports whether upd is a shared-skills migration's save to
+// git (mode commit, onlySharedReferences and keepGrants). It changes no tool
+// setting and nothing live, so it leaves the agent's grants as they are while
+// its pull request is in review: they hold for the live release's generation
+// only, and once Flux applies the merge the release's new generation makes
+// them stale, dropped as any change of the release past agent-manager is.
+// A person grants them again for the applied generation (set_agent_approval).
+func migrationCommit(upd Update) bool {
+	return upd.Mode == ModeCommit && upd.OnlySharedReferences && upd.KeepGrants
+}
+
+// recordMigration records, before a migration's live write of hr, the
+// generation the write starts from and the digest of the values it writes,
+// after (approvalgrants.Record.MigrationFrom, MigrationValues), where the
+// agent has grants: the settlement after the write clears them, and a rerun
+// after an interrupted settlement recovers the grants from them alone.
+func (s *Service) recordMigration(ctx context.Context, st *site, upd Update, hr *unstructured.Unstructured, after map[string]any) error {
+	if s.cfg.Grants == nil {
+		return nil
+	}
+	written, err := sourceevidence.ConfigDigest(after)
+	if err != nil {
+		return err
+	}
+	agent := approvalgrants.Agent{UID: string(hr.GetUID()), Namespace: st.ns(), Name: upd.Name}
+	for attempt := 0; ; attempt++ {
+		rec, err := s.cfg.Grants.Get(ctx, agent)
+		if err != nil {
+			return err
+		}
+		if len(rec.Grants) == 0 {
+			return nil
+		}
+		rec.MigrationFrom, rec.MigrationValues = hr.GetGeneration(), written
+		err = s.cfg.Grants.Replace(ctx, rec)
+		if errors.Is(err, approvalgrants.ErrConflict) && attempt < 3 {
+			continue
+		}
+		return err
+	}
+}
+
+// keptGrantsRefusal refuses a save with Update.KeepGrants that would drop
+// approval grants of the agent, naming them.
+func keptGrantsRefusal(st *site, name string, commit bool, dropped []DroppedGrant) error {
+	names := make([]string, 0, len(dropped))
+	for _, d := range dropped {
+		names = append(names, fmt.Sprintf("%s on %s (%s)", d.Entry, d.Server, d.Reason))
+	}
+	if commit {
+		return invalidf("this save would drop approval grants of agent %s: %s; nothing was written. A save to git drops every grant of the agent, whoever saves it: save it without keepGrants, then grant them again (set_agent_approval) once Flux applied the merge", st.describe(name), strings.Join(names, "; "))
+	}
+	return invalidf("this save would drop approval grants of agent %s: %s; nothing was written. A connector admin of their connectors can save the agent, or grant them again afterwards", st.describe(name), strings.Join(names, "; "))
+}
+
 // dryRunReleaseUpdate asks the API server, as the caller, whether it takes
 // hr with values: the release's own admission answer, before anything the
 // write depends on is written.
@@ -2626,14 +2887,17 @@ func (s *Service) updateCommit(ctx context.Context, st *site, upd Update, hr *un
 	ns := st.ns()
 	title := fmt.Sprintf("chore(agents): update agent %s in %s", upd.Name, ns)
 	body := fmt.Sprintf("Updates the agent `%s` in namespace `%s`: %s.", upd.Name, ns, strings.Join(res.Changed, ", "))
+	c.newPullRequest = upd.NewPullRequest
 	var err error
 	if res.Commit, err = c.open(ctx, st, map[string][]byte{p: []byte(res.Manifests.HelmRelease)}, nil, commitBranch("update", ns, upd.Name), title, body, upd.DryRun); err != nil {
 		return nil, err
 	}
 	if !upd.DryRun {
 		s.logAccessChanges(ctx, upd.tool, ns+"/"+upd.Name, res.Before, res.After)
-		if err := s.settleSave(ctx, st, upd, hr, res.After, res, true); err != nil {
-			return nil, err
+		if !migrationCommit(upd) {
+			if err := s.settleSave(ctx, st, upd, hr, res.After, res, true); err != nil {
+				return nil, err
+			}
 		}
 	}
 	// Nothing is written live: the answer is the release this save checked,
