@@ -140,6 +140,10 @@ a pass that stops mid-list is followed by the next after 30 seconds, which
 continues where it stopped (when the API server has expired that position,
 with the replacement it offers). Dry runs store nothing.
 
+The [v2 Organization admission contract](source-admission.md) uses a separate
+opt-in ConfigMap. Keep both legacy keys private. The proposed view includes
+pending sources and cannot grant runtime access.
+
 Evidence never changes what the issuer mints: its scope is the configured
 repository list alone. Activation of a proposal (binding the live UID,
 generation and applied revision) is separate work, and self-service stays
