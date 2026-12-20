@@ -41,6 +41,11 @@ type Resolver struct {
 // read: no agent of theirs may reference it.
 var ErrNotReadable = errors.New("skill repository not readable")
 
+// ErrNotFound marks a GitHub 404: a missing repository or ref, or, without a
+// token, a private one. Other lookup failures (rate limits, outages) do not
+// carry it.
+var ErrNotFound = errors.New("not found on GitHub")
+
 // NewResolver builds a resolver for the GitHub API at apiURL (tokens nil for
 // anonymous) and the OCI registries skill references name. client is the
 // GitHub API's only. registry may be nil: then a public registry client that
@@ -77,14 +82,64 @@ func (r *Resolver) RequireReadable(ctx context.Context, repoURL string) error {
 	if ok && time.Now().Before(e.until) {
 		return e.err
 	}
-	err = r.readable(ctx, repoURL, owner, repo)
+	return r.ask(ctx, repoURL, owner, repo)
+}
+
+// RequireReadableFresh is RequireReadable asking GitHub every time: a
+// cached verdict is never reused, and the answer replaces it. The private
+// source preflight asks it so, since a repository public when cached may be
+// private by now.
+func (r *Resolver) RequireReadableFresh(ctx context.Context, repoURL string) error {
+	owner, repo, err := parseRepoURL(repoURL)
+	if err != nil {
+		return fmt.Errorf("%w: %v", ErrUnresolvable, err)
+	}
+	return r.ask(ctx, repoURL, owner, repo)
+}
+
+// ask asks GitHub and caches a readable or not-readable verdict.
+func (r *Resolver) ask(ctx context.Context, repoURL, owner, repo string) error {
+	key := strings.ToLower(owner + "/" + repo)
+	err := r.readable(ctx, repoURL, owner, repo)
 	if err != nil && !errors.Is(err, ErrNotReadable) {
-		return err // a failed lookup is not cached
+		return err // a failed lookup, a missing repository included, is not cached
 	}
 	r.mu.Lock()
 	r.access[key] = accessEntry{err: err, until: time.Now().Add(accessTTL)}
 	r.mu.Unlock()
 	return err
+}
+
+// RequirePublic asks GitHub, every time and without a cache, whether
+// repoURL is public: nil for a public repository, ErrNotReadable for a
+// private one, ErrNotFound for one the token cannot see. A write's decision
+// to exempt a source from the private checks, or to require them, thus
+// follows a visibility change at once in either direction. Asked with the
+// runtime App's token it spends the App's rate limit, not the anonymous one.
+func (r *Resolver) RequirePublic(ctx context.Context, repoURL string) error {
+	owner, repo, err := parseRepoURL(repoURL)
+	if err != nil {
+		return fmt.Errorf("%w: %v", ErrUnresolvable, err)
+	}
+	return r.readable(ctx, repoURL, owner, repo)
+}
+
+// PublicChecker is a Resolver whose RequireReadable is RequirePublic: the
+// check of whether a source may skip the private checks.
+type PublicChecker struct{ *Resolver }
+
+// RequireReadable is RequirePublic.
+func (p PublicChecker) RequireReadable(ctx context.Context, repoURL string) error {
+	return p.RequirePublic(ctx, repoURL)
+}
+
+// RequirePublicSource checks the pin and path without credentials. A
+// repository whose visibility changed after RequirePublic cannot pass using
+// the credentials that were used to read its metadata.
+func (p PublicChecker) RequirePublicSource(ctx context.Context, repoURL, commit, path string) error {
+	anonymous := *p.gh
+	anonymous.tokens = StaticToken("")
+	return checkPinnedSource(ctx, &anonymous, repoURL, commit, path)
 }
 
 func (r *Resolver) readable(ctx context.Context, repoURL, owner, repo string) error {
@@ -160,9 +215,9 @@ func (r *Resolver) unresolvable(ctx context.Context, repoURL, what string, err e
 	var api *apiError
 	if errors.As(err, &api) && api.status == http.StatusNotFound {
 		if token, _ := r.gh.tokens.Token(ctx); token == "" {
-			return fmt.Errorf("%w: %s of %s could not be resolved: GitHub answered 404 without a token — the repository is private or does not exist; a private skill repository needs the skills GitHub App installed on it (or a GITHUB_TOKEN that can read it)", ErrUnresolvable, what, repoURL)
+			return fmt.Errorf("%w: %w: %s of %s could not be resolved: GitHub answered 404 without a token — the repository is private or does not exist; a private skill repository needs the skills GitHub App installed on it (or a GITHUB_TOKEN that can read it)", ErrUnresolvable, ErrNotFound, what, repoURL)
 		}
-		return fmt.Errorf("%w: %s of %s could not be resolved: GitHub answered 404 — the repository does not exist, the ref is unknown, or the skills GitHub App is not installed on it", ErrUnresolvable, what, repoURL)
+		return fmt.Errorf("%w: %w: %s of %s could not be resolved: GitHub answered 404 — the repository does not exist, the ref is unknown, or the skills GitHub App is not installed on it", ErrUnresolvable, ErrNotFound, what, repoURL)
 	}
 	return fmt.Errorf("%w: %s of %s could not be resolved: %v", ErrUnresolvable, what, repoURL, err)
 }

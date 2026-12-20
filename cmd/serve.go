@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -24,6 +25,7 @@ import (
 	"github.com/giantswarm/mcp-toolkit/telemetry/metrics"
 	"github.com/giantswarm/mcp-toolkit/telemetry/tracing"
 	urlelicitationmcpgo "github.com/giantswarm/mcp-toolkit/urlelicitation/mcpgo"
+	orgv1alpha1 "github.com/giantswarm/organization-operator/api/v1alpha1"
 	"github.com/spf13/cobra"
 	"go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp"
 	"go.opentelemetry.io/otel/propagation"
@@ -43,6 +45,7 @@ import (
 	"github.com/giantswarm/agent-manager/internal/server"
 	"github.com/giantswarm/agent-manager/internal/skillmanager"
 	"github.com/giantswarm/agent-manager/internal/skills"
+	"github.com/giantswarm/agent-manager/internal/sourceevidence"
 	"github.com/giantswarm/agent-manager/internal/toolchainmanager"
 	"github.com/giantswarm/agent-manager/internal/workspaces"
 )
@@ -76,6 +79,9 @@ type serveOptions struct {
 	// approvalGrantsNamespace keeps the approval grants (agent-manager's
 	// own namespace).
 	approvalGrantsNamespace string
+	// sourceEvidenceNamespace keeps private source evidence; empty:
+	// approvalGrantsNamespace.
+	sourceEvidenceNamespace string
 	// approvalPlatformAgents are the agents rendered by a release on
 	// another cluster, with that release's approval values (JSON,
 	// agents.PlatformAgent).
@@ -194,6 +200,7 @@ environment variable named next to it; flags win over the environment.`,
 	f.StringVar(&o.approvalPlatformReleases, "approval-platform-releases", envOr("AGENT_MANAGER_APPROVAL_PLATFORM_RELEASES", ""), "JSON list of the HelmReleases the platform renders agents with on this cluster, each {namespace, name, agent: {namespace, name}}: the only release other than the one agent-manager creates for an agent (in its namespace, named after it) whose settings a session binds, and an agent listed here is refused unless its Flux labels name that release (AGENT_MANAGER_APPROVAL_PLATFORM_RELEASES)")
 	f.StringVar(&o.approvalReleaseNamespaces, "approval-release-namespaces", envOr("AGENT_MANAGER_APPROVAL_RELEASE_NAMESPACES", ""), "Comma-separated namespaces whose HelmReleases may carry the tool approval settings of any agent they render, named by the Agent's Flux labels (an installation's own GitOps namespace): whoever may write a release there is trusted like a release listed in --approval-platform-releases; the release must render that very Agent (AGENT_MANAGER_APPROVAL_RELEASE_NAMESPACES)")
 	f.StringVar(&o.approvalGrantsNamespace, "approval-grants-namespace", envOr("AGENT_MANAGER_APPROVAL_GRANTS_NAMESPACE", ""), "agent-manager's own namespace, where it keeps the agents' approval grants (ConfigMaps approval-grants-<agent uid>, written with its ServiceAccount). Empty: no grant is recorded and set_agent_approval refuses one (AGENT_MANAGER_APPROVAL_GRANTS_NAMESPACE)")
+	f.StringVar(&o.sourceEvidenceNamespace, "source-evidence-namespace", envOr("AGENT_MANAGER_SOURCE_EVIDENCE_NAMESPACE", ""), "agent-manager's protected namespace where it keeps private skill source evidence (ConfigMaps source-evidence-<hash>, written with its ServiceAccount); needed with --skills-shared-secret-name. Empty: --approval-grants-namespace (AGENT_MANAGER_SOURCE_EVIDENCE_NAMESPACE)")
 	f.StringVar(&o.workspacesPrefix, "workspaces-tools-prefix", envOr("AGENT_MANAGER_WORKSPACES_TOOLS_PREFIX", ""), "The workspace-manager's tool prefix in muster (x_workspace-manager_). Empty: a start_session on an agent with a default workspace that names no workspace is refused. Needs --muster-mcp-url and --muster-bindings-url (AGENT_MANAGER_WORKSPACES_TOOLS_PREFIX)")
 	f.StringVar(&o.toolchainsPrefix, "toolchains-tools-prefix", envOr("AGENT_MANAGER_TOOLCHAINS_TOOLS_PREFIX", ""), "The toolchain-manager's tool prefix in muster (x_toolchain-manager_): start_session asks its list_toolchains, as the caller, and starts a toolchain only at a version it lists, the newest listed when none is named. Empty: any version the registry carries starts. Needs --muster-mcp-url and --toolchain-repository (AGENT_MANAGER_TOOLCHAINS_TOOLS_PREFIX)")
 	f.StringVar(&o.targetMusterURL, "target-muster-url", envOr("AGENT_TARGET_MUSTER_URL", ""), "The muster MCP URL composed into an agent on a workload cluster: one those clusters reach (the installation's public muster endpoint); empty refuses target clusters (AGENT_TARGET_MUSTER_URL)")
@@ -432,6 +439,9 @@ func runServe(ctx context.Context, o *serveOptions) error {
 		if !o.multiTenant {
 			return fmt.Errorf("--skills-shared-secret-name needs --multi-tenant: the shared skills credential is kept in the organization namespaces")
 		}
+		if o.evidenceNamespace() == "" {
+			return fmt.Errorf("--skills-shared-secret-name needs --source-evidence-namespace (or --approval-grants-namespace): private source evidence is kept in a protected namespace")
+		}
 		if o.sharedSkillsSecret == o.skillsGitAuth || slices.Contains(splitList(o.skillsGitAuthPrev), o.sharedSkillsSecret) || strings.HasPrefix(o.sharedSkillsSecret, agents.TenantCredentialPrefix) {
 			return fmt.Errorf("--skills-shared-secret-name %q must differ from the installation's skills credential and carry no %s prefix", o.sharedSkillsSecret, agents.TenantCredentialPrefix)
 		}
@@ -586,8 +596,19 @@ func runServe(ctx context.Context, o *serveOptions) error {
 	}
 
 	var sharedSecret *skills.SharedSecret
+	// With the shared credential, every private source is checked with the
+	// runtime App too, and a successful preflight's evidence is kept beside
+	// the approval grants. Neither widens the credential's scope.
+	var (
+		sourceRuntime  agents.RuntimeSourceChecker
+		sourceEvidence *sourceevidence.ConfigMapStore
+		orgIdentity    func(context.Context, string) (sourceevidence.Organization, error)
+	)
 	if sharedTokens != nil {
 		sharedSecret = skills.NewSharedSecret(sharedTokens, clients.Typed(), o.sharedSkillsSecret, o.sharedSkillsRevision, orgNamespaces.Names, log)
+		sourceRuntime = skills.NewRuntimeAccess(o.skillsGitHubAPI, app, nil)
+		orgIdentity = organizationIdentity(orgNamespaces)
+		sourceEvidence = sourceevidence.NewConfigMapStore(clients.Typed().CoreV1().ConfigMaps(o.evidenceNamespace()))
 	}
 	svc := agents.New(provider, resolver, discoverer, pinner, agents.Config{
 		Tags:              tagRule,
@@ -612,29 +633,32 @@ func runServe(ctx context.Context, o *serveOptions) error {
 			SharedSkillsSecretName:           o.sharedSkillsSecret,
 			SharedSkillsSources:              sharedSources,
 		},
-		SkillsBootSecret:   bootSecret,
-		SharedSkillsSecret: sharedSecret,
-		SharedSkillsPublic: skills.NewResolver(o.skillsGitHubAPI, skills.StaticToken(""), nil, nil),
-		KagentAPIVersion:   kagentVersion,
-		Version:            build.Version,
-		GitHub:             gitHubRemote(resolveGitHub != nil, o.githubAPIURL),
-		GitHubUser:         resolveGitHub,
-		Sessions:           sessions,
-		Bindings:           bindings,
-		Workspaces:         workspaceManager,
-		ToolchainCatalog:   toolchainCatalog,
-		ToolsetBound:       o.musterActorBearer,
-		HarnessEgress:      harnessEgress,
-		Toolchains:         toolchains,
-		Tenants:            tenantSetOrNil(orgNamespaces),
-		SkillManager:       skillManager,
-		Installation:       o.installation,
-		Approvals:          approvals,
-		Grants:             grants,
-		ApprovalReader:     approvalReader,
-		PlatformAgents:     platformAgents,
-		PlatformReleases:   platformReleases,
-		ReleaseNamespaces:  splitList(o.approvalReleaseNamespaces),
+		SkillsBootSecret:     bootSecret,
+		SharedSkillsSecret:   sharedSecret,
+		SharedSkillsPublic:   sharedSkillsPublic(o.skillsGitHubAPI, sharedTokens != nil, app),
+		SourceRuntime:        sourceRuntime,
+		SourceEvidence:       sourceEvidenceOrNil(sourceEvidence),
+		OrganizationIdentity: orgIdentity,
+		KagentAPIVersion:     kagentVersion,
+		Version:              build.Version,
+		GitHub:               gitHubRemote(resolveGitHub != nil, o.githubAPIURL),
+		GitHubUser:           resolveGitHub,
+		Sessions:             sessions,
+		Bindings:             bindings,
+		Workspaces:           workspaceManager,
+		ToolchainCatalog:     toolchainCatalog,
+		ToolsetBound:         o.musterActorBearer,
+		HarnessEgress:        harnessEgress,
+		Toolchains:           toolchains,
+		Tenants:              tenantSetOrNil(orgNamespaces),
+		SkillManager:         skillManager,
+		Installation:         o.installation,
+		Approvals:            approvals,
+		Grants:               grants,
+		ApprovalReader:       approvalReader,
+		PlatformAgents:       platformAgents,
+		PlatformReleases:     platformReleases,
+		ReleaseNamespaces:    splitList(o.approvalReleaseNamespaces),
 		// Every listing reports the default agent: read it once per
 		// caller and quarter minute, not per call.
 		DefaultAgentTTL: 15 * time.Second,
@@ -694,6 +718,9 @@ func runServe(ctx context.Context, o *serveOptions) error {
 	}
 	if sharedSecret != nil {
 		go sharedSecret.Run(ctx)
+	}
+	if sourceEvidence != nil {
+		go sourceEvidence.Run(ctx, log)
 	}
 	if o.defaultModelAgent != "" {
 		go agents.NewDefaultModelFollower(clients.Dynamic(), kagentVersion, o.kagentNamespace, o.defaultModelAgent, log).Run(ctx)
@@ -783,6 +810,69 @@ func tenantSetOrNil(r *organizations.Namespaces) agents.TenantSet {
 	return r
 }
 
+// sharedSkillsPublic checks whether a skill source is public, fresh on every
+// write: with the runtime skills App's token where the shared credential is
+// on (the App's rate limit, not the anonymous one), anonymously otherwise.
+func sharedSkillsPublic(apiURL string, shared bool, app *skills.App) agents.PublicSourceChecker {
+	if shared && app != nil {
+		return skills.PublicChecker{Resolver: skills.NewResolver(apiURL, app, nil, nil)}
+	}
+	return skills.PublicChecker{Resolver: skills.NewResolver(apiURL, skills.StaticToken(""), nil, nil)}
+}
+
+// evidenceNamespace is where private source evidence is kept.
+func (o *serveOptions) evidenceNamespace() string {
+	return cmp.Or(o.sourceEvidenceNamespace, o.approvalGrantsNamespace)
+}
+
+// sourceEvidenceOrNil keeps a nil store a nil interface.
+func sourceEvidenceOrNil(s *sourceevidence.ConfigMapStore) agents.SourceEvidenceStore {
+	if s == nil {
+		return nil
+	}
+	return s
+}
+
+// organizationIdentity names the Organization of an organization namespace
+// and its UID, from the live namespace and the live Organization, read with
+// the ServiceAccount. A namespace whose UID label names another incarnation
+// of the Organization is refused.
+func organizationIdentity(r *organizations.Namespaces) func(context.Context, string) (sourceevidence.Organization, error) {
+	if r == nil {
+		return nil
+	}
+	return func(ctx context.Context, ns string) (sourceevidence.Organization, error) {
+		return liveOrganization(ctx, r, ns)
+	}
+}
+
+// organizationReader is what liveOrganization reads.
+type organizationReader interface {
+	Get(ctx context.Context, name string) (organizations.Namespace, bool, error)
+	Organization(ctx context.Context, name string) (*orgv1alpha1.Organization, bool, error)
+}
+
+func liveOrganization(ctx context.Context, r organizationReader, ns string) (sourceevidence.Organization, error) {
+	live, ok, err := r.Get(ctx, ns)
+	if err != nil {
+		return sourceevidence.Organization{}, err
+	}
+	if !ok || live.Organization == "" {
+		return sourceevidence.Organization{}, fmt.Errorf("namespace %s names no organization", ns)
+	}
+	org, ok, err := r.Organization(ctx, live.Organization)
+	if err != nil {
+		return sourceevidence.Organization{}, err
+	}
+	if !ok {
+		return sourceevidence.Organization{}, fmt.Errorf("organization %s does not exist", live.Organization)
+	}
+	if live.OrganizationUID != "" && live.OrganizationUID != string(org.UID) {
+		return sourceevidence.Organization{}, fmt.Errorf("namespace %s belongs to an earlier organization %s", ns, live.Organization)
+	}
+	return sourceevidence.Organization{Name: live.Organization, UID: string(org.UID), Namespace: ns}, nil
+}
+
 // organizationContentOrNil is the content path finder of the organization
 // tools, nil without them.
 func organizationContentOrNil(orgs *organizations.Service) func(context.Context, string) (agents.OrganizationNamespace, bool, error) {
@@ -838,10 +928,15 @@ func gitHubRemote(enabled bool, apiURL string) agents.RemoteFor {
 		return nil
 	}
 	return func(token string) (agents.GitHubRemote, error) {
-		if apiURL == server.DefaultGitHubAPIURL {
-			return forgegithub.New(token)
+		var opts []forgegithub.Option
+		if apiURL != server.DefaultGitHubAPIURL {
+			opts = append(opts, forgegithub.WithBaseURL(apiURL))
 		}
-		return forgegithub.New(token, forgegithub.WithBaseURL(apiURL))
+		remote, err := forgegithub.New(token, opts...)
+		if err != nil {
+			return nil, err
+		}
+		return withTestMerge(remote, apiURL, token), nil
 	}
 }
 

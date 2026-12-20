@@ -74,6 +74,11 @@ func (p *fakePinner) RequireReadable(_ context.Context, repoURL string) error {
 	return fmt.Errorf("%w: %s is private", skills.ErrNotReadable, repoURL)
 }
 
+// RequireReadableFresh is RequireReadable: the fake keeps no cache.
+func (p *fakePinner) RequireReadableFresh(ctx context.Context, repoURL string) error {
+	return p.RequireReadable(ctx, repoURL)
+}
+
 // ClaudeFormatPlugin answers the plugin at path "claude-format" as
 // Claude-format, every other one as Agent Plugins, unless formatErr is set.
 func (p *fakePinner) ClaudeFormatPlugin(_ context.Context, repoURL, commit, path string) (bool, error) {

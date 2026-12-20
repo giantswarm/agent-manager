@@ -167,6 +167,9 @@ type site struct {
 	fluxClient  kube.Client
 	// compose is the composition for this site.
 	compose ComposeConfig
+	// sources is the request's last private source preflight
+	// (prepareSharedSources), recorded once every other check passed.
+	sources *sourcePreflight
 }
 
 // ns is the agent's namespace.

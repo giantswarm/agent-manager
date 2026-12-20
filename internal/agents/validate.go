@@ -123,6 +123,10 @@ func (c valuesCheck) err() error {
 func (s *Service) checkValues(ctx context.Context, st *site, name string, values map[string]any) (valuesCheck, error) {
 	sch, violations := ValidateValues(ctx, s.chart, values)
 	c := valuesCheck{schema: sch, violations: violations}
+	if st.sources != nil {
+		st.sources.chartVersion = sch.Version
+		st.sources.chartSource = sch.Source
+	}
 	if len(violations) > 0 {
 		return c, nil
 	}
@@ -141,6 +145,13 @@ func (s *Service) checkValues(ctx context.Context, st *site, name string, values
 			c.violations = append(c.violations, violation)
 		}
 		if note != "" {
+			if st.sources.needsAdmission() {
+				// A proposal with a private source is admitted only on the
+				// API server's answer for every object it renders; none is
+				// no answer.
+				c.violations = append(c.violations, note+"; private skill sources need the API server's admission answer for every rendered object, so this write is refused")
+				continue
+			}
 			c.notes = append(c.notes, note)
 		}
 	}

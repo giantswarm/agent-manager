@@ -39,6 +39,30 @@ type ReadChecker interface {
 	RequireReadable(ctx context.Context, repoURL string) error
 }
 
+// FreshReadChecker is a ReadChecker that can also answer without reusing an
+// earlier verdict (skills.Resolver): the private source preflight asks it so,
+// since a repository that was public when cached may be private by now.
+type FreshReadChecker interface {
+	RequireReadableFresh(ctx context.Context, repoURL string) error
+}
+
+// requireFreshReadableRepo is requireReadableRepo without a cached verdict
+// where the pinner offers that.
+func requireFreshReadableRepo(ctx context.Context, pinner SkillPinner, seen map[string]bool, repoURL, what string) error {
+	fc, ok := pinner.(FreshReadChecker)
+	if !ok {
+		return requireReadableRepo(ctx, pinner, seen, repoURL, what)
+	}
+	if seen[repoURL] {
+		return nil
+	}
+	seen[repoURL] = true
+	if err := fc.RequireReadableFresh(ctx, repoURL); err != nil {
+		return sourceError(what, err)
+	}
+	return nil
+}
+
 // batchItem is a skill's or plugin's source as skill-manager takes it: a
 // git source with its ref to resolve (with refresh, or without a commit),
 // else its commit to keep.
@@ -159,6 +183,31 @@ func requireReadablePlugins(ctx context.Context, pinner SkillPinner, list Plugin
 		}
 	}
 	return nil
+}
+
+// freshReads is a pinner whose read check asks afresh (FreshReadChecker),
+// never from its cache: where the shared skills preflight runs, a verdict
+// cached before a repository changed visibility, either way, must not decide.
+type freshReads struct {
+	SkillPinner
+	fresh FreshReadChecker
+}
+
+// RequireReadable implements ReadChecker.
+func (f freshReads) RequireReadable(ctx context.Context, repoURL string) error {
+	return f.fresh.RequireReadableFresh(ctx, repoURL)
+}
+
+// readPinner is s's pinner for the read checks of a write of st: one that
+// asks afresh where the shared skills preflight runs and the pinner can.
+func (s *Service) readPinner(st *site) SkillPinner {
+	if st == nil || !st.compose.SharedSkillsHere || st.compose.SharedSkillsSecretName == "" {
+		return s.pinner
+	}
+	if fresh, ok := s.pinner.(FreshReadChecker); ok {
+		return freshReads{SkillPinner: s.pinner, fresh: fresh}
+	}
+	return s.pinner
 }
 
 // requireReadableRepo checks repoURL once per seen set; what names the

@@ -175,7 +175,60 @@ func (s *Service) noNamedTarget(ctx context.Context, st *site, org OrganizationN
 // ConfigMaps or Secrets (substitutesFrom).
 func targetLocation(t target.Target) commitLocation {
 	ks := t.Controller.Object
-	return commitLocation{Location: t.Location, kustomization: ks.GetNamespace() + "/" + ks.GetName(), prune: t.Controller.Prunes, substitutesFrom: substitutesFrom(ks)}
+	return commitLocation{Location: t.Location, kustomization: ks.GetNamespace() + "/" + ks.GetName(), prune: t.Controller.Prunes, substitutesFrom: substitutesFrom(ks), transforms: kustomizationTransforms(ks), images: kustomizationImages(ks)}
+}
+
+func kustomizationImages(ks *unstructured.Unstructured) bool {
+	if ks == nil {
+		return false
+	}
+	images, _, err := unstructured.NestedSlice(ks.Object, "spec", "images")
+	return err != nil || len(images) > 0
+}
+
+// kustomizationTransforms reports whether the Flux Kustomization ks changes
+// the objects it builds after their files: spec.patches, spec.components or
+// spec.images set to anything but nothing, null or an empty list. A spec
+// that is no map counts.
+func kustomizationTransforms(ks *unstructured.Unstructured) bool {
+	if ks == nil {
+		return false
+	}
+	spec, found, err := unstructured.NestedFieldNoCopy(ks.Object, "spec")
+	if err != nil || !found {
+		return err != nil
+	}
+	fields, ok := spec.(map[string]any)
+	if !ok {
+		return true
+	}
+	for _, field := range []string{"patches", "components"} {
+		value := fields[field]
+		if value == nil {
+			continue
+		}
+		if list, ok := value.([]any); !ok || len(list) > 0 {
+			return true
+		}
+	}
+	// Inline substitutions fill ${...} in the files after the checks, as
+	// substituteFrom does (substitutesFrom, refused for every write).
+	switch postBuild := fields["postBuild"].(type) {
+	case nil:
+	case map[string]any:
+		switch substitute := postBuild["substitute"].(type) {
+		case nil:
+		case map[string]any:
+			if len(substitute) > 0 {
+				return true
+			}
+		default:
+			return true
+		}
+	default:
+		return true
+	}
+	return false
 }
 
 // substitutesFrom reports whether the Flux Kustomization ks fills ${...} in
@@ -367,6 +420,8 @@ func (s *Service) withKustomization(ctx context.Context, st *site, loc commitLoc
 		return loc, targetError(fmt.Errorf("get Kustomization %s: %w", loc.kustomization, err), anyTarget)
 	}
 	loc.targetNamespace, _, _ = unstructured.NestedString(ks.Object, "spec", "targetNamespace")
+	loc.transforms = loc.transforms || kustomizationTransforms(ks)
+	loc.images = loc.images || kustomizationImages(ks)
 	entries, _, _ := unstructured.NestedSlice(ks.Object, "status", "inventory", "entries")
 	for _, e := range entries {
 		entry, _ := e.(map[string]any)
