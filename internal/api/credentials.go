@@ -5,10 +5,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"log/slog"
 	"maps"
 
-	"github.com/giantswarm/mcp-toolkit/urlelicitation"
+	"github.com/giantswarm/mcp-oauth/providers"
 	urlelicitationmcpgo "github.com/giantswarm/mcp-toolkit/urlelicitation/mcpgo"
 	"github.com/mark3labs/mcp-go/mcp"
 	mcpserver "github.com/mark3labs/mcp-go/server"
@@ -17,14 +16,10 @@ import (
 	"github.com/giantswarm/agent-manager/internal/organizations"
 )
 
-const credentialInputPrefix = "credential_" // #nosec G101 -- an input request key prefix, not a credential
-
-// credentialInputOutcome words each elicitation answer that ends a credential
-// write without writing; both answer isError.
-var credentialInputOutcome = map[mcp.ElicitationResponseAction]string{
-	mcp.ElicitationResponseActionDecline: "declined",
-	mcp.ElicitationResponseActionCancel:  "cancelled",
-}
+// credentialInput names credential-api's page in inputRequests. The
+// requestState is sealed for the person, the tool and its arguments, which
+// carry requestId, so one key serves every operation.
+const credentialInput = "credential" // #nosec G101 -- an input request key, not a credential
 
 // runWrite answers a write that may need a person to enter a credential: fn
 // opens, or finds again, the credential-api operation of the call, bound to
@@ -33,13 +28,14 @@ var credentialInputOutcome = map[mcp.ElicitationResponseAction]string{
 // protocol revision: an input request with a sealed requestState from
 // 2026-07-28, -32042 URLElicitationRequiredError before, and for a client
 // without URL mode elicitation a tool error without the page's URL, which
-// would reach the model. The client repeats the call once the value is
-// saved, the operation is found again from the server's own records, and the
-// write lands; no notifications/elicitation/complete is sent. A 2026-07-28
-// retry that answers decline or cancel ends the call before fn runs: nothing
-// is written, also when the value is saved.
+// would reach the model (mcp-toolkit's URLElicitationRequiredMiddleware).
+// The client repeats the call once the value is saved, the operation is
+// found again from the server's own records, and the write lands; no
+// notifications/elicitation/complete is sent. A 2026-07-28 retry that
+// answers decline or cancel ends the call before fn runs: nothing is
+// written, also when the value is saved.
 func (t *orgTools) runWrite(fn func(context.Context, mcp.CallToolRequest) (*organizations.ResourceResult, error)) mcpserver.ToolHandlerFunc {
-	return func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+	write := func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 		if t.svc == nil {
 			return errResult(errOrganizationsUnsupported), nil
 		}
@@ -54,20 +50,6 @@ func (t *orgTools) runWrite(fn func(context.Context, mcp.CallToolRequest) (*orga
 			resourceRequest.Params.Arguments = resourceArguments
 		}
 		user := agents.User(ctx)
-		var answer *urlelicitationmcpgo.Result
-		if t.elicitor != nil {
-			var err error
-			// A retry's requestState must be sealed for this person and this
-			// call before anything runs.
-			if answer, err = t.elicitor.Result(ctx, req, user); err != nil {
-				return nil, err
-			}
-		}
-		// The requestState is sealed for this person, tool, arguments and
-		// input request key, so the answer is to this call's own elicitation.
-		if answer != nil && answer.Action != mcp.ElicitationResponseActionAccept {
-			return mcp.NewToolResultError(fmt.Sprintf("Credential input was %s; no resource was written (a value already saved on credential-api's page stays saved). Do not retry unless the person asks to.", credentialInputOutcome[answer.Action])), nil
-		}
 		arguments, err := json.Marshal(req.Params.Arguments)
 		if err != nil {
 			return errResult(errInvalidCredentialRequest), nil
@@ -88,22 +70,36 @@ func (t *orgTools) runWrite(fn func(context.Context, mcp.CallToolRequest) (*orga
 		if t.elicitor == nil {
 			return errResult(errNoURLElicitor), nil
 		}
-		// An accepted elicitation whose value is still pending is asked again:
-		// accept means the person agreed to open the page, not that they saved.
-		answered, err := t.elicitor.Elicit(ctx, req, user, urlelicitation.URLParams{Key: credentialInputPrefix + pending.OperationID, Message: pending.Message, URL: pending.URL}, nil)
-		if err != nil {
-			if _, required := errors.AsType[mcp.URLElicitationRequiredError](err); required {
-				return nil, err
-			}
-			// Any other error is the server's (a page URL the library
-			// refuses, a state it cannot seal), and its text can carry the
-			// page's URL: the caller gets a generic failure, the log the
-			// error.
-			t.log.ErrorContext(ctx, "credential URL elicitation failed", agents.UserAttr(ctx), slog.Any("error", err))
+		if user == nil {
 			return errResult(errCredentialElicitation), nil
 		}
-		return answered, nil
+		return nil, &errCredentialInputRequired{page: pending}
 	}
+	return urlelicitationmcpgo.URLElicitationRequiredMiddleware(t.elicitor, credentialInput, credentialCaller,
+		func(err error) (string, string, bool) {
+			required, ok := errors.AsType[*errCredentialInputRequired](err)
+			if !ok {
+				return "", "", false
+			}
+			return required.page.Message, required.page.URL, true
+		})(write)
+}
+
+// errCredentialInputRequired is a write whose credential waits on
+// credential-api's page. Its text leaves the page's URL out.
+type errCredentialInputRequired struct {
+	page *organizations.CredentialInputPage
+}
+
+func (e *errCredentialInputRequired) Error() string {
+	return "the credential waits on credential-api's page"
+}
+
+// credentialCaller is the person a credential page's requestState is sealed
+// for.
+func credentialCaller(ctx context.Context) (*providers.UserInfo, bool) {
+	user := agents.User(ctx)
+	return user, user != nil
 }
 
 func pendingCredentialInputPage(res *organizations.ResourceResult) *organizations.CredentialInputPage {

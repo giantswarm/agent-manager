@@ -6,7 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"maps"
-	"strings"
+	"path"
 	"sync"
 	"testing"
 
@@ -205,7 +205,7 @@ func TestAMissingCredentialIsAURLElicitation(t *testing.T) {
 			operation := fixture.credentials.pending(t)
 			require.Equal(t, operation.status.URL, elicitation["url"])
 			if modern {
-				require.Contains(t, response["result"].(map[string]any)["inputRequests"], credentialInputPrefix+operation.status.ID)
+				require.Contains(t, response["result"].(map[string]any)["inputRequests"], credentialInput)
 				require.NotContains(t, elicitation, "elicitationId", "2026-07-28 removed elicitationId from URL mode params")
 			} else {
 				require.NotEmpty(t, elicitation["elicitationId"])
@@ -214,7 +214,7 @@ func TestAMissingCredentialIsAURLElicitation(t *testing.T) {
 			retryParams := extra
 			if modern {
 				accepted := modernMeta(true)
-				accepted["inputResponses"] = map[string]any{credentialInputPrefix + operation.status.ID: map[string]any{"action": "accept"}}
+				accepted["inputResponses"] = map[string]any{credentialInput: map[string]any{"action": "accept"}}
 				accepted["requestState"] = response["result"].(map[string]any)["requestState"]
 				changed := modelArguments(map[string]any{argRequestID: "another-rotation"})
 				refused := rawCall(t, ctx, fixture.srv, toolCall(ToolSetOrganizationModel, changed, accepted))
@@ -251,7 +251,8 @@ func TestCredentialInputCanBeCancelledWithoutWriting(t *testing.T) {
 			extra["requestState"] = result["requestState"]
 			response = rawCall(t, fixture.ctx, fixture.srv, toolCall(ToolSetOrganizationModel, arguments, extra))
 			require.Equal(t, true, response["result"].(map[string]any)["isError"], response)
-			require.Contains(t, resultText(t, response), "Credential input was "+outcome)
+			require.Contains(t, resultText(t, response), "You "+outcome)
+			require.Contains(t, resultText(t, response), "nothing was done")
 			require.Nil(t, fixture.get(t, mcGVR, orgNS, "claude"))
 			require.Nil(t, fixture.get(t, secretGVR, orgNS, "tenant-credential-claude"))
 		})
@@ -273,7 +274,7 @@ func TestDeclinedCredentialInputWritesNothingAfterASave(t *testing.T) {
 	extra["requestState"] = result["requestState"]
 	response = rawCall(t, fixture.ctx, fixture.srv, toolCall(ToolSetOrganizationModel, arguments, extra))
 	require.Equal(t, true, response["result"].(map[string]any)["isError"], response)
-	require.Contains(t, resultText(t, response), "Credential input was declined")
+	require.Contains(t, resultText(t, response), "You declined")
 	require.Nil(t, fixture.get(t, mcGVR, orgNS, "claude"))
 }
 
@@ -460,8 +461,8 @@ func pendingOf(t *testing.T, text string) pendingInput {
 	require.Len(t, result.InputRequests, 1, text)
 	for key, request := range result.InputRequests {
 		require.Equal(t, "url", request.Params.Mode, text)
-		require.True(t, strings.HasPrefix(key, credentialInputPrefix), key)
-		return pendingInput{Key: key, OperationID: strings.TrimPrefix(key, credentialInputPrefix), URL: request.Params.URL, Message: request.Params.Message}
+		require.Equal(t, credentialInput, key, text)
+		return pendingInput{Key: key, OperationID: path.Base(request.Params.URL), URL: request.Params.URL, Message: request.Params.Message}
 	}
 	return pendingInput{}
 }
