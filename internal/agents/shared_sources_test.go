@@ -189,7 +189,7 @@ func TestSharedUpdateChecksRetainedAndOverriddenSources(t *testing.T) {
 					refuse(f, "get", ksGVR)
 				}
 				mustCreate(t, f, hrGVR, hr)
-				mustCreate(t, f, ociGVR, ociRepository(orgNS, "2.x"))
+				mustCreate(t, f, ociGVR, ociRepository(orgNS, DefaultChartSemver))
 				// Commit mode reads its effective values from the Git file.
 				if mode == ModeCommit {
 					remote.AddBranch(orgRepo, "main", map[string][]byte{

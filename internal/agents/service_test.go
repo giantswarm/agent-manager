@@ -242,7 +242,7 @@ func seeded(t *testing.T, typedObjs ...runtime.Object) *fixture {
 		modelConfig("kagent", "default-model-config", "Anthropic", "claude-sonnet-4-6"),
 		modelConfig("kagent", "qwen3-8-27b", "OpenAI", "qwen3-8-27b"),
 		harness("kagent", "kagent", "kagent"),
-		ociRepository("kagent", "2.x"),
+		ociRepository("kagent", DefaultChartSemver),
 		helmRelease("kagent", "verifier", verifierValues, true, nil),
 		agentObject("kagent", "verifier", "verifier", "kagent", true, true),
 		remoteMCPServer("kagent", "verifier"),
@@ -1638,7 +1638,7 @@ func TestCreateRefusesANameAnotherReleaseRenders(t *testing.T) {
 	_ = unstructured.SetNestedField(platform.Object, "kagent", "spec", "targetNamespace")
 
 	// The release has not rendered its Agent yet (no default model, say).
-	f := newFixture(t, []runtime.Object{modelConfig("kagent", "default-model-config", "Anthropic", "claude-sonnet-4-6"), harness("kagent", "kagent", "kagent"), ociRepository("kagent", "2.x"), platform})
+	f := newFixture(t, []runtime.Object{modelConfig("kagent", "default-model-config", "Anthropic", "claude-sonnet-4-6"), harness("kagent", "kagent", "kagent"), ociRepository("kagent", DefaultChartSemver), platform})
 	_, err := f.svc.Create(ctx, Spec{Name: "default-agent", ModelConfig: "default-model-config", Toolset: readOnly})
 	require.ErrorIs(t, err, ErrConflict)
 	assert.Contains(t, err.Error(), "Agent kagent/default-agent is rendered by HelmRelease agent-platform/agent-platform-default-agent; pick another name")

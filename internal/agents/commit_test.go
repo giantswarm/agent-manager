@@ -272,7 +272,7 @@ func TestCommitCreatePutsAnOrganizationsFirstAgentInItsContentPath(t *testing.T)
 	_, err := f.svc.Create(ctx, spec)
 	require.ErrorIs(t, err, ErrConflict, "no chart source of agent-platform-operator yet")
 	assert.Contains(t, err.Error(), "agent-platform-operator")
-	mustCreate(t, f, ociGVR, ociRepository(orgNS, "2.x"))
+	mustCreate(t, f, ociGVR, ociRepository(orgNS, DefaultChartSemver))
 
 	dry, err := f.svc.Create(ctx, spec)
 	require.NoError(t, err)
@@ -341,7 +341,7 @@ func TestCommitInAnOrganizationGoesToItsContentPathWhenItsKustomizationCannotBeR
 		dir + "/kustomization.yaml":        []byte("resources:\n  - first.yaml\n"),
 		dir + "/first.yaml":                []byte(ToYAML(BuildHelmRelease("first", orgNS, values("first"), f.svc.cfg.Compose))),
 	})
-	mustCreate(t, f, ociGVR, ociRepository(orgNS, "2.x"))
+	mustCreate(t, f, ociGVR, ociRepository(orgNS, DefaultChartSemver))
 	mustCreate(t, f, hrGVR, helmRelease(orgNS, "first", values("first"), true, map[string]any{KustomizationNameLabel: orgNS, KustomizationNamespaceLabel: "flux-giantswarm"}))
 	mustCreate(t, f, ksGVR, &unstructured.Unstructured{Object: map[string]any{
 		"apiVersion": "kustomize.toolkit.fluxcd.io/v1", "kind": "Kustomization",
@@ -423,7 +423,7 @@ func publicFixture(t *testing.T) (*fixture, *forgetest.Remote, context.Context) 
 		return OrganizationNamespace{}, false, nil
 	}
 	mustCreate(t, f, mcGVR, modelConfig(pubNS, "own", "Anthropic", "claude-sonnet-4-6"))
-	mustCreate(t, f, ociGVR, ociRepository(pubNS, "2.x"))
+	mustCreate(t, f, ociGVR, ociRepository(pubNS, DefaultChartSemver))
 	fake.AddBranch(orgRepo, "main", map[string][]byte{
 		orgContent + "/kustomization.yaml": []byte("resources: []\n"),
 		pubPath + "/kustomization.yaml":    []byte("resources: []\n"),
@@ -479,7 +479,7 @@ func testCommitInAPublicNamespace(t *testing.T, configured bool) {
 	_, err = f.svc.Create(ctx, named)
 	require.ErrorIs(t, err, ErrConflict, "no chart source of agent-platform-operator yet")
 	assert.Contains(t, err.Error(), "agent-platform-operator")
-	mustCreate(t, f, ociGVR, ociRepository(pubNS, "2.x"))
+	mustCreate(t, f, ociGVR, ociRepository(pubNS, DefaultChartSemver))
 	for _, elsewhere := range []WriteOptions{
 		{Repository: orgRepo.String(), Branch: "main", Path: orgContent},
 		{Repository: orgRepo.String(), Branch: "staging", Path: pubPath},
@@ -616,7 +616,7 @@ func TestCommitDeleteOfTheLastAgentKeepsItsTargetPath(t *testing.T) {
 			}
 			maps.Copy(base, tc.more)
 			fake.AddBranch(orgRepo, "main", base)
-			mustCreate(t, f, ociGVR, ociRepository(orgNS, "2.x"))
+			mustCreate(t, f, ociGVR, ociRepository(orgNS, DefaultChartSemver))
 			labels := map[string]any{KustomizationNameLabel: ks, KustomizationNamespaceLabel: "flux-giantswarm"}
 			if tc.target == "named" {
 				// agent-manager takes the caller's target where it finds

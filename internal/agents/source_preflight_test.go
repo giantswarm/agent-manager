@@ -214,7 +214,7 @@ func preflightFixture(t *testing.T, mode string) (*fixture, *forgetest.Remote, c
 	f.svc.cfg.OrganizationIdentity = func(_ context.Context, ns string) (sourceevidence.Organization, error) {
 		return sourceevidence.Organization{Name: "pay", UID: "org-uid", Namespace: ns}, nil
 	}
-	mustCreate(t, f, ociGVR, ociRepository(orgNS, "2.x"))
+	mustCreate(t, f, ociGVR, ociRepository(orgNS, DefaultChartSemver))
 	if mode == ModeCommit {
 		remote.AddBranch(orgRepo, "main", map[string][]byte{orgContent + "/kustomization.yaml": []byte("resources: []\n")})
 	}
@@ -1930,7 +1930,7 @@ func TestPrivateSourceCommitChecksTheWrittenChartSource(t *testing.T) {
 	f, remote, ctx, _, store := preflightFixture(t, ModeCommit)
 	values := BuildValues(Spec{Name: "existing", ModelConfig: "own", Toolset: []string{"preset:read-only"}}, f.svc.cfg.Compose)
 	seedSharedAgent(t, f, remote, ModeCommit, values)
-	alt := ociRepository(orgNS, "2.x")
+	alt := ociRepository(orgNS, DefaultChartSemver)
 	alt.SetName("agent-alt")
 	mustCreate(t, f, ociGVR, alt)
 	live, err := f.dyn.Resource(hrGVR).Namespace(orgNS).Get(ctx, "existing", metav1.GetOptions{})
