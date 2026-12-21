@@ -233,6 +233,7 @@ func NewMCPServer(svc *agents.Service, version string, opts ...Option) *mcpserve
 		mcpserver.WithToolHandlerMiddleware(genAIToolName),
 		mcpserver.WithToolHandlerMiddleware(toolDuration(otel.Meter(tracerName))),
 		mcpserver.WithToolHandlerMiddleware(principalGate(o.principalTools, log)),
+		mcpserver.WithToolHandlerMiddleware(refuseOrganizationConnectorWrites(o.connectorsReadOnly)),
 		mcpserver.WithToolHandlerMiddleware(reportProgress),
 	}
 	middleware = append(middleware, mcpserver.WithToolHandlerMiddleware(relayURLElicitations(o.urlElicitor)))

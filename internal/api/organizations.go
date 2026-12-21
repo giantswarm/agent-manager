@@ -110,7 +110,10 @@ type serverOptions struct {
 	lifecycle      context.Context
 	urlElicitor    *URLElicitor
 	principalTools []string
-	log            *slog.Logger
+	// connectorsReadOnly, when set, refuses the organization connector
+	// writes with it (WithConnectorsReadOnly).
+	connectorsReadOnly string
+	log                *slog.Logger
 }
 
 func WithLifecycle(ctx context.Context) Option {
