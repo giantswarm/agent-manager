@@ -1585,13 +1585,22 @@ func TestConnectorsReadOnly(t *testing.T) {
 			listing := rawCall(t, fixture.ctx, fixture.srv, map[string]any{"jsonrpc": "2.0", "id": 1, "method": "tools/list"})
 			result, ok := listing["result"].(map[string]any)
 			require.True(t, ok, listing)
-			var names []string
+			listed := map[string]map[string]any{}
 			for _, entry := range result["tools"].([]any) {
-				names = append(names, entry.(map[string]any)["name"].(string))
+				tool := entry.(map[string]any)
+				listed[tool["name"].(string)] = tool
 			}
-			require.Contains(t, names, ToolListOrganizationConnector)
-			require.Contains(t, names, ToolDeleteOrganizationObject)
-			require.Contains(t, names, ToolSetOrganizationConnector)
+			require.Contains(t, listed, ToolListOrganizationConnector)
+			require.Contains(t, listed, ToolSetOrganizationConnector)
+			description := listed[ToolSetOrganizationConnector]["description"].(string)
+			kinds := listed[ToolDeleteOrganizationObject]["inputSchema"].(map[string]any)["properties"].(map[string]any)["kind"].(map[string]any)["enum"]
+			if readOnly {
+				require.True(t, strings.HasPrefix(description, "Turned off on this installation: "+guidance), description)
+				require.ElementsMatch(t, []any{"model", "egressPolicy"}, kinds)
+			} else {
+				require.NotContains(t, description, guidance)
+				require.Contains(t, kinds, "connector")
+			}
 
 			for _, mode := range []string{"apply", "commit"} {
 				for _, dryRun := range []bool{false, true} {
