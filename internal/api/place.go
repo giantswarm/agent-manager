@@ -5,10 +5,10 @@ import (
 	"encoding/json"
 	"fmt"
 
+	"github.com/giantswarm/mcp-toolkit/k8s/organization"
 	"github.com/mark3labs/mcp-go/mcp"
 
 	"github.com/giantswarm/agent-manager/internal/agents"
-	"github.com/giantswarm/agent-manager/internal/organizations"
 )
 
 // addressed is the organization a call addressed, for its answer to carry:
@@ -58,7 +58,7 @@ var errPublicNeedsOrganization = fmt.Errorf("%w: public needs organization: publ
 // to carry.
 func (t *tools) place(ctx context.Context, req mcp.CallToolRequest, withCluster bool) (agents.Location, addressed, error) {
 	ns := req.GetString(argNamespace, "")
-	organization := req.GetString(argOrganization, "")
+	orgName := req.GetString(argOrganization, "")
 	public, err := publicArg(req)
 	if err != nil {
 		return agents.Location{}, addressed{}, err
@@ -72,24 +72,24 @@ func (t *tools) place(ctx context.Context, req mcp.CallToolRequest, withCluster 
 		return agents.Location{}, addressed{}, fmt.Errorf("%w: public with namespace %s: public: true names the organization's public namespace, which the organization decides; pass organization and public alone", agents.ErrInvalid, ns)
 	case public && cluster != "":
 		return agents.Location{}, addressed{}, fmt.Errorf("%w: public with cluster %s: a public namespace has no workload clusters; pass organization and public alone", agents.ErrInvalid, cluster)
-	case public && organization == "":
+	case public && orgName == "":
 		return agents.Location{}, addressed{}, errPublicNeedsOrganization
-	case cluster != "" && organization == "":
+	case cluster != "" && orgName == "":
 		return agents.Location{}, addressed{}, fmt.Errorf("%w: cluster needs organization, the name of the organization whose workload cluster it is", agents.ErrInvalid)
 	case cluster != "":
-		return agents.Location{Namespace: ns, Target: agents.Target{Organization: organization, Cluster: cluster}}, addressed{organization: organization}, nil
-	case organization != "":
+		return agents.Location{Namespace: ns, Target: agents.Target{Organization: orgName, Cluster: cluster}}, addressed{organization: orgName}, nil
+	case orgName != "":
 		if ns != "" {
-			return agents.Location{}, addressed{}, fmt.Errorf("%w: namespace %s with organization %s: the organization decides the namespace; pass organization alone (namespace is only for the namespace on a workload cluster, with cluster)", agents.ErrInvalid, ns, organization)
+			return agents.Location{}, addressed{}, fmt.Errorf("%w: namespace %s with organization %s: the organization decides the namespace; pass organization alone (namespace is only for the namespace on a workload cluster, with cluster)", agents.ErrInvalid, ns, orgName)
 		}
 		if t.orgs == nil || !t.orgs.OrganizationToolsEnabled() {
-			return agents.Location{}, addressed{}, fmt.Errorf("%w: organization %s: this installation serves no organizations (tenants.enabled)", agents.ErrUnsupported, organization)
+			return agents.Location{}, addressed{}, fmt.Errorf("%w: organization %s: this installation serves no organizations (tenants.enabled)", agents.ErrUnsupported, orgName)
 		}
-		found, err := t.orgs.Resolve(ctx, organization, organizations.SpaceOf(public))
+		found, err := t.orgs.Resolve(ctx, organization.Owner{Organization: orgName, Public: public})
 		if err != nil {
 			return agents.Location{}, addressed{}, err
 		}
-		return agents.Location{Namespace: found.Name}, addressed{organization: organization, public: public}, nil
+		return agents.Location{Namespace: found.Name}, addressed{organization: orgName, public: public}, nil
 	}
 	owner, ownerPublic, ok, err := t.orgs.OrganizationOfNamespace(ctx, ns)
 	if err != nil {

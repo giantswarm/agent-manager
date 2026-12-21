@@ -45,7 +45,7 @@ func seedSecret(t *testing.T, f *orgFixture, name, key string) {
 // none of them carries a credential Secret's value, whether the Secret is
 // present or replaced.
 func TestNoOrganizationToolAnswerCarriesASecretValue(t *testing.T) {
-	f := newOrgFixture(t, organization("payments", nil), model("claude", true))
+	f := newOrgFixture(t, organizationObject("payments", nil), model("claude", true))
 	seedSecret(t, f, "tenant-credential-claude", "apiKey")
 	seedSecret(t, f, "tenant-credential-gh", "token")
 	args := map[string]map[string]any{

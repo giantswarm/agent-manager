@@ -17,27 +17,6 @@ import (
 // mcp-toolkit's organization.Resolver, from the Organization's status and
 // the labels agent-platform-operator puts on the namespace.
 
-// Space is which of an organization's two namespaces a call goes to: its
-// organization namespace (Private), which its members reach, or its public
-// namespace (Public), where it shares agents and MCP servers with every
-// person on the installation. Resolve takes it as a required argument and
-// refuses the zero value, so no call reaches the organization namespace by
-// leaving the choice out.
-type Space string
-
-const (
-	Private Space = "private"
-	Public  Space = "public"
-)
-
-// SpaceOf is the Space of a tool's public argument.
-func SpaceOf(public bool) Space {
-	if public {
-		return Public
-	}
-	return Private
-}
-
 // errOrganizationNotFound answers an organization that does not exist and
 // one the caller has no right in alike, as get_organization does: the
 // answer never tells the caller that an organization it may not see exists.
@@ -45,29 +24,20 @@ func errOrganizationNotFound(name string) error {
 	return fmt.Errorf("%w: organization %s not found; list_organizations lists yours", agents.ErrNotFound, name)
 }
 
-// errNoSpace refuses a call that did not choose a namespace of the
-// organization: a programming error, never a fallback to either.
-func errNoSpace(name string) error {
-	return fmt.Errorf("%w: organization %s: no namespace was chosen (private or public); nothing was read", agents.ErrInvalid, name)
-}
-
-// Resolve finds the namespace of space of the organization name with
-// organization.Resolver: the one its Organization's status reports, carrying
-// that Organization's name and UID labels, and SpaceLabel exactly on the
-// public one. The caller is authorized when it may list the Agents there or
+// Resolve finds the namespace of owner, an organization or its public
+// namespace, with organization.Resolver, which refuses the platform owner:
+// the one its Organization's status reports, carrying that Organization's
+// name and UID labels, and SpaceLabel exactly on the public one. The caller is authorized when it may list the Agents there or
 // update the Organization. It answers not found for an Organization that
 // does not exist and for one the caller is not authorized for, and a
 // conflict for one with the Agent Platform off or a namespace not ready.
-func (s *Service) Resolve(ctx context.Context, name string, space Space) (Namespace, error) {
+func (s *Service) Resolve(ctx context.Context, owner organization.Owner) (Namespace, error) {
 	if s.cfg.Namespaces == nil {
 		return Namespace{}, fmt.Errorf("%w: organization management is disabled", agents.ErrUnsupported)
 	}
-	if space != Private && space != Public {
-		return Namespace{}, errNoSpace(name)
-	}
-	found, err := s.resolve(ctx, name, space)
+	found, err := s.resolve(ctx, owner)
 	if err != nil {
-		return Namespace{}, resolveError(name, err)
+		return Namespace{}, resolveError(owner.Organization, err)
 	}
 	ns, _ := s.cfg.Namespaces.of(found)
 	return ns, nil
@@ -75,7 +45,7 @@ func (s *Service) Resolve(ctx context.Context, name string, space Space) (Namesp
 
 // resolve asks organization.Resolver as the caller, with agent-manager's own
 // clients reading the Organization and the namespace.
-func (s *Service) resolve(ctx context.Context, name string, space Space) (*corev1.Namespace, error) {
+func (s *Service) resolve(ctx context.Context, owner organization.Owner) (*corev1.Namespace, error) {
 	c, err := s.caller(ctx)
 	if err != nil {
 		return nil, err
@@ -87,7 +57,7 @@ func (s *Service) resolve(ctx context.Context, name string, space Space) (*corev
 		MemberResource:     s.kagentGVR("agents").GroupResource(),
 		ReservedNamespaces: []string{n.platform},
 	}
-	return resolver.Resolve(ctx, callerAuthorizer(c), name, space == Public)
+	return resolver.Resolve(ctx, callerAuthorizer(c), owner)
 }
 
 // resolveError is agent-manager's answer to an error of resolve.
@@ -113,7 +83,7 @@ func resolveError(name string, err error) error {
 // authorization first and answers ErrNotFound to any caller it does not
 // authorize, so every other answer, a conflict included, means it does.
 func (s *Service) member(ctx context.Context, name string) (bool, error) {
-	_, err := s.resolve(ctx, name, Private)
+	_, err := s.resolve(ctx, organization.Owner{Organization: name})
 	switch {
 	case err == nil, errors.Is(err, organization.ErrConflict):
 		return true, nil
@@ -157,9 +127,4 @@ func (s *Service) OrganizationOfNamespace(ctx context.Context, ns string) (name 
 		return "", false, true, nil
 	}
 	return found.Organization, false, true, nil
-}
-
-// organization resolves an organization argument of a call to space: Resolve.
-func (s *Service) organization(ctx context.Context, name string, space Space) (Namespace, error) {
-	return s.Resolve(ctx, name, space)
 }
