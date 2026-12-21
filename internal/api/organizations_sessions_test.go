@@ -80,7 +80,7 @@ func TestTheErasePreviewCountsTheSessions(t *testing.T) {
 			ctrl, conn := kagenttest.New(t)
 			tc.seed(ctrl)
 			f := newOrgFixtureWith(t, func(cfg *organizations.Config) { cfg.Sessions = kagent.NewClient(conn) },
-				organization("payments", nil), orgAgent("review"), orgAgent("triage"))
+				organizationObject("payments", nil), orgAgent("review"), orgAgent("triage"))
 			f.ctx = idtoken.ContextWith(f.ctx, "id-token-of-alice")
 
 			text, isErr := f.call(t, ToolGetOrganization, map[string]any{"name": "payments"})
@@ -110,7 +110,7 @@ func TestTheErasePreviewCountsTheSessions(t *testing.T) {
 	}
 
 	t.Run("without an agent runtime target", func(t *testing.T) {
-		f := newOrgFixture(t, organization("payments", nil), orgAgent("review"))
+		f := newOrgFixture(t, organizationObject("payments", nil), orgAgent("review"))
 		text, isErr := f.call(t, ToolGetOrganization, map[string]any{"name": "payments"})
 		require.False(t, isErr, text)
 		erases := decode(t, text)["erases"].(map[string]any)
@@ -122,7 +122,7 @@ func TestTheErasePreviewCountsTheSessions(t *testing.T) {
 		ctrl, conn := kagenttest.New(t)
 		ctrl.AddSession(orgNS, "review")
 		f := newOrgFixtureWith(t, func(cfg *organizations.Config) { cfg.Sessions = kagent.NewClient(conn) },
-			organization("payments", nil), orgAgent("review"))
+			organizationObject("payments", nil), orgAgent("review"))
 		f.ctx = idtoken.ContextWith(f.ctx, "id-token-of-alice")
 
 		text, isErr := f.call(t, ToolDeleteOrganization, map[string]any{"name": "payments"})
@@ -141,7 +141,7 @@ func TestTheErasePreviewCountsThePublicNamespacesSessions(t *testing.T) {
 	ctrl.AddSession(pubNS, "triage").State = apiv1alpha1.RuntimeState_RUNTIME_STATE_SUSPENDED
 	ctrl.AddSession(orgNS, "review")
 	f := newOrgFixtureWith(t, func(cfg *organizations.Config) { cfg.Sessions = kagent.NewClient(conn) },
-		organization("payments", nil), orgAgent("review"), in(orgAgent("triage"), pubNS))
+		organizationObject("payments", nil), orgAgent("review"), in(orgAgent("triage"), pubNS))
 	reportPublic(t, f, "payments", pubNS)
 	f.ctx = idtoken.ContextWith(f.ctx, "id-token-of-alice")
 

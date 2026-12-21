@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/giantswarm/gitops-commit/layout"
+	"github.com/giantswarm/mcp-toolkit/k8s/organization"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/util/validation"
 
@@ -22,11 +23,11 @@ import (
 // asks requireInstallationModel for the verb of its write before it reads
 // more than the namespace's ModelConfigs, writes or opens a credential
 // operation there.
-func (s *Service) modelNamespace(ctx context.Context, organization string, space Space) (Namespace, error) {
-	if organization != "" {
-		return s.organization(ctx, organization, space)
+func (s *Service) modelNamespace(ctx context.Context, owner organization.Owner) (Namespace, error) {
+	if !owner.IsPlatform() {
+		return s.Resolve(ctx, owner)
 	}
-	if space == Public {
+	if owner.Public {
 		return Namespace{}, errPublicNeedsOrganization()
 	}
 	return s.platformTarget()

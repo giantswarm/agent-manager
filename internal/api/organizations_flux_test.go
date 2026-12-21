@@ -186,7 +186,7 @@ func TestAnOrganizationObjectsFluxLabelsCountOnlyWhenItsKustomizationListsIt(t *
 // and list_organizations report the same answer (gitops, gitOpsUnconfirmed),
 // never the labels alone.
 func TestAnOrganizationsFluxLabelsCountOnlyWhenItsKustomizationListsIt(t *testing.T) {
-	file := organization("payments", nil)
+	file := organizationObject("payments", nil)
 	delete(file.Object, "status")
 	file.SetAnnotations(map[string]string{organizations.PruneAnnotation: organizations.PruneDisabled})
 	fileYAML, err := yaml.Marshal(file.Object)
@@ -223,7 +223,7 @@ func TestAnOrganizationsFluxLabelsCountOnlyWhenItsKustomizationListsIt(t *testin
 			},
 			apply: fluxOutcome{"gitops_owned:", "which does not exist"}, commit: fluxOutcome{"conflict:", "which does not exist"}},
 		{name: "the caller may not read it, the ServiceAccount finds it listed", gitops: "flux",
-			setup: serviceAccount(fluxNS, kubetest.Kustomization(fluxNS, "flux", organization("payments", nil))),
+			setup: serviceAccount(fluxNS, kubetest.Kustomization(fluxNS, "flux", organizationObject("payments", nil))),
 			apply: fluxOutcome{"gitops_owned:", "Organization payments is applied from git by the Flux Kustomization " + fluxNS + "/flux"}},
 		{name: "the caller may not read it, the ServiceAccount finds it forged",
 			setup:  serviceAccount(fluxNS, kubetest.Kustomization(fluxNS, "flux")),
@@ -255,7 +255,7 @@ func TestAnOrganizationsFluxLabelsCountOnlyWhenItsKustomizationListsIt(t *testin
 			labels = fromGitLabels("flux")
 		}
 		liveOrganization := func() *unstructured.Unstructured {
-			live := organization("payments", labels)
+			live := organizationObject("payments", labels)
 			live.SetAnnotations(map[string]string{organizations.PruneAnnotation: organizations.PruneDisabled})
 			return live
 		}
@@ -319,7 +319,7 @@ func TestAnOrganizationsFluxLabelsCountOnlyWhenItsKustomizationListsIt(t *testin
 // list_organizations reads each Kustomization once in a request: two
 // organizations that one Kustomization applies cost one read of it.
 func TestListOrganizationsReadsEachKustomizationOnce(t *testing.T) {
-	payments := organization("payments", fromGitLabels("flux"))
+	payments := organizationObject("payments", fromGitLabels("flux"))
 	billing := organizationIn("billing", billingNS)
 	billing.SetLabels(fromGitLabels("flux"))
 	f := newOrgFixture(t, payments, billing)

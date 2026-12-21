@@ -453,10 +453,10 @@ func readyStatus(ns string) map[string]any {
 	}
 }
 
-// organization is an Organization with the Agent Platform enabled, Ready
+// organizationObject is an Organization with the Agent Platform enabled, Ready
 // in orgNS, of UID uid-<name>: the UID the organization namespaces' label
 // names.
-func organization(name string, labels map[string]string) *unstructured.Unstructured {
+func organizationObject(name string, labels map[string]string) *unstructured.Unstructured {
 	u := &unstructured.Unstructured{Object: map[string]any{
 		"apiVersion": orgv1alpha1.GroupVersion.String(), "kind": "Organization",
 		"metadata": map[string]any{"name": name, "uid": "uid-" + name},
@@ -470,9 +470,9 @@ func organization(name string, labels map[string]string) *unstructured.Unstructu
 	return u
 }
 
-// organizationIn is organization, Ready in namespace ns.
+// organizationIn is organizationObject, Ready in namespace ns.
 func organizationIn(name, ns string) *unstructured.Unstructured {
-	u := organization(name, nil)
+	u := organizationObject(name, nil)
 	u.Object["status"] = readyStatus(ns)
 	return u
 }
@@ -491,7 +491,7 @@ func kaasOrganization(name string) *unstructured.Unstructured {
 // person typed the organization's name, and marks Flux's delete intent
 // before it deletes.
 func TestUpdateAndDeleteOrganizationInApplyMode(t *testing.T) {
-	f := newOrgFixture(t, organization("payments", nil), model("claude", true))
+	f := newOrgFixture(t, organizationObject("payments", nil), model("claude", true))
 
 	text, isErr := f.call(t, ToolUpdateOrganization, map[string]any{"name": "payments", "harnesses": []any{"kagent", "claude"}, "workerReplicas": 2})
 	require.False(t, isErr, text)
@@ -546,7 +546,7 @@ func TestDeleteOrganizationNamesOrganizationOperatorsNamespace(t *testing.T) {
 		{"before the Agent Platform namespace", false, false, ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			org := organization("payments", nil)
+			org := organizationObject("payments", nil)
 			require.NoError(t, unstructured.SetNestedField(org.Object, "org-payments", "status", "namespace"))
 			if !tc.agentsNS {
 				unstructured.RemoveNestedField(org.Object, "status", "namespaces")
@@ -571,7 +571,7 @@ func TestDeleteOrganizationNamesOrganizationOperatorsNamespace(t *testing.T) {
 // update_organization replaces the admin groups, or the admin users, of
 // spec.admins and keeps the other kind; an empty list removes them.
 func TestUpdateOrganizationChangesItsAdmins(t *testing.T) {
-	f := newOrgFixture(t, organization("payments", nil))
+	f := newOrgFixture(t, organizationObject("payments", nil))
 	admins := func() any { return f.get(t, orgGVR, "", "payments").Object["spec"].(map[string]any)["admins"] }
 
 	text, isErr := f.call(t, ToolUpdateOrganization, map[string]any{"name": "payments", "adminGroups": []any{"payments-owners", "platform"}})
@@ -597,7 +597,7 @@ func TestUpdateOrganizationChangesItsAdmins(t *testing.T) {
 // A delete the API server refuses after the delete intent is written
 // leaves the organization as it was, without the intent.
 func TestARefusedDeleteTakesTheDeleteIntentOffAgain(t *testing.T) {
-	f := newOrgFixture(t, organization("payments", nil))
+	f := newOrgFixture(t, organizationObject("payments", nil))
 	f.dryRuns.Refuse = func(u *unstructured.Unstructured) error {
 		if u.GetKind() == "organizations" {
 			return apierrors.NewForbidden(schema.GroupResource{Resource: "organizations"}, u.GetName(), errors.New("denied by policy"))
@@ -614,7 +614,7 @@ func TestARefusedDeleteTakesTheDeleteIntentOffAgain(t *testing.T) {
 
 // An organization Flux applies from git is not changed live.
 func TestOrganizationFromGitIsNotWrittenLive(t *testing.T) {
-	f := newOrgFixture(t, organization("payments", map[string]string{"kustomize.toolkit.fluxcd.io/name": "flux"}))
+	f := newOrgFixture(t, organizationObject("payments", map[string]string{"kustomize.toolkit.fluxcd.io/name": "flux"}))
 	text, isErr := f.call(t, ToolDeleteOrganization, map[string]any{"name": "payments", "confirm": "payments"})
 	require.True(t, isErr)
 	assert.True(t, strings.HasPrefix(text, "gitops_owned:"), text)
@@ -772,7 +772,7 @@ func TestCredentialsAreReferencesOnly(t *testing.T) {
 // review asked as the caller; a member who does not manage one sees its
 // status only.
 func TestListOrganizationsByTheCallersAccess(t *testing.T) {
-	lost := organization("payments", nil)
+	lost := organizationObject("payments", nil)
 	lost.Object["status"].(map[string]any)["conditions"] = append(lost.Object["status"].(map[string]any)["conditions"].([]any),
 		map[string]any{"type": orgv1alpha1.AgentPlatformOrphaned, "status": "True", "reason": orgv1alpha1.AgentPlatformOrphanedMissingFromGit, "message": "gone from git", "lastTransitionTime": "2026-11-04T00:00:00Z"})
 	billing := organizationIn("billing", "agents-billing-a1b2c")
@@ -847,7 +847,7 @@ func TestListOrganizationsSaysWhoMayCreateAgents(t *testing.T) {
 		{"admin", map[string]any{"updateOrganization": true, "listAgents": true, "createAgents": true}},
 	} {
 		t.Run(tc.role, func(t *testing.T) {
-			f := newOrgFixture(t, organization("payments", nil))
+			f := newOrgFixture(t, organizationObject("payments", nil))
 			f.deny = roles[tc.role]
 			reviews := recordAccessReviews(f)
 			text, isErr := f.call(t, ToolListOrganizations, nil)
@@ -862,7 +862,7 @@ func TestListOrganizationsSaysWhoMayCreateAgents(t *testing.T) {
 	}
 
 	t.Run("no namespace yet", func(t *testing.T) {
-		pending := organization("payments", nil)
+		pending := organizationObject("payments", nil)
 		unstructured.RemoveNestedField(pending.Object, "status", "namespaces")
 		f := newOrgFixture(t, pending)
 		reviews := recordAccessReviews(f)
@@ -892,7 +892,7 @@ func TestCreateAgentsIsTheRightCreateAgentNeeds(t *testing.T) {
 		{"helmreleases only", "agents", true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			f := newOrgFixture(t, organization("payments", nil),
+			f := newOrgFixture(t, organizationObject("payments", nil),
 				&unstructured.Unstructured{Object: map[string]any{
 					"apiVersion": "api.kagent.dev/v1alpha3", "kind": "ModelConfig",
 					"metadata": map[string]any{"name": "own", "namespace": orgNS},
@@ -972,7 +972,7 @@ func TestListOrganizationsLeavesOutCreateAgentsItCouldNotAsk(t *testing.T) {
 		{"allowed", func(*orgFixture) {}, map[string]any{"updateOrganization": true, "listAgents": true, "createAgents": true}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			f := newOrgFixture(t, organization("payments", nil))
+			f := newOrgFixture(t, organizationObject("payments", nil))
 			tc.review(f)
 			text, isErr := f.call(t, ToolListOrganizations, nil)
 			require.False(t, isErr, text)
@@ -1088,7 +1088,7 @@ func TestOrganizationMembers(t *testing.T) {
 // erased, one with the Agent Platform, and one without it, which the tools
 // do not turn on.
 func TestCreateOrganizationRefusesOneThatExists(t *testing.T) {
-	erased := organization("payments", nil)
+	erased := organizationObject("payments", nil)
 	now := metav1.Now()
 	erased.SetDeletionTimestamp(&now)
 	erased.SetFinalizers([]string{apov1alpha1.Finalizer})
@@ -1098,7 +1098,7 @@ func TestCreateOrganizationRefusesOneThatExists(t *testing.T) {
 		want     string
 	}{
 		{"being erased", erased, "being erased"},
-		{"with the Agent Platform", organization("payments", nil), "update_organization changes it"},
+		{"with the Agent Platform", organizationObject("payments", nil), "update_organization changes it"},
 		{"without the Agent Platform", kaasOrganization("payments"), "do not turn it on"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -1115,7 +1115,7 @@ func TestCreateOrganizationRefusesOneThatExists(t *testing.T) {
 // A delete the API server refuses after its dry run passed takes the delete
 // intent off again: the admission guard keeps protecting the object.
 func TestAFailedDeleteTakesTheDeleteIntentOffAgain(t *testing.T) {
-	f := newOrgFixture(t, organization("payments", nil))
+	f := newOrgFixture(t, organizationObject("payments", nil))
 	f.dyn.PrependReactor("delete", "organizations", func(a k8stesting.Action) (bool, runtime.Object, error) {
 		if len(a.(k8stesting.DeleteActionImpl).DeleteOptions.DryRun) == 0 {
 			return true, nil, apierrors.NewServiceUnavailable("webhook unavailable")
@@ -1211,7 +1211,7 @@ func TestConnectorURLsAndHeaders(t *testing.T) {
 // enabled, by name, and no other; a ServiceAccount that may not list them
 // answers unsupported.
 func TestListOrganizations(t *testing.T) {
-	f := newOrgFixture(t, organization("payments", nil), organization("billing", nil), kaasOrganization("treasury"))
+	f := newOrgFixture(t, organizationObject("payments", nil), organizationObject("billing", nil), kaasOrganization("treasury"))
 	names := func(text string) []string {
 		var out []string
 		for _, o := range decode(t, text)["organizations"].([]any) {
@@ -1240,7 +1240,7 @@ func TestListOrganizations(t *testing.T) {
 // of 1, and the tools report it so. An omitted workerReplicas writes no
 // field; an explicit 0 is written, also over an object without the field.
 func TestWorkerReplicasDefaultIsOneAndAnExplicitZeroIsWritten(t *testing.T) {
-	f := newOrgFixture(t, organization("payments", nil))
+	f := newOrgFixture(t, organizationObject("payments", nil))
 	replicasOf := func() (any, bool) {
 		v, found, _ := unstructured.NestedFieldNoCopy(f.get(t, orgGVR, "", "payments").Object, "spec", "capabilities", "agentPlatform", "workers", "replicas")
 		return v, found
@@ -1274,7 +1274,7 @@ func TestWorkerReplicasDefaultIsOneAndAnExplicitZeroIsWritten(t *testing.T) {
 // object without the field, so it stays when the operator's default
 // changes; a create with an explicit 0 writes 0.
 func TestWorkerReplicasExplicitValuesAreWritten(t *testing.T) {
-	f := newOrgFixture(t, organization("payments", nil))
+	f := newOrgFixture(t, organizationObject("payments", nil))
 	text, isErr := f.call(t, ToolUpdateOrganization, map[string]any{"name": "payments", "workerReplicas": 1})
 	require.False(t, isErr, text)
 	assert.Equal(t, []any{"workerReplicas"}, decode(t, text)["changed"])
@@ -1294,7 +1294,7 @@ func TestWorkerReplicasExplicitValuesAreWritten(t *testing.T) {
 // get_organization answers what a delete erases as far as the caller can
 // read it, and names what it cannot read instead of failing.
 func TestGetOrganizationNamesWhatItCannotRead(t *testing.T) {
-	f := newOrgFixture(t, organization("payments", nil), model("claude", true))
+	f := newOrgFixture(t, organizationObject("payments", nil), model("claude", true))
 	f.dyn.PrependReactor("list", "*", func(a k8stesting.Action) (bool, runtime.Object, error) {
 		if a.GetNamespace() == orgNS && (a.GetResource().Resource == "agents" || a.GetResource().Resource == "rolebindings") {
 			return true, nil, apierrors.NewForbidden(a.GetResource().GroupResource(), "", errors.New("RBAC: access denied"))
@@ -1326,7 +1326,7 @@ func TestGetOrganizationKeepsItsFieldNamesOverTheCapabilitiesShape(t *testing.T)
 	condition := func(typ, status, reason string) any {
 		return map[string]any{"type": typ, "status": status, "reason": reason, "message": typ + " " + reason, "lastTransitionTime": "2026-11-26T00:00:00Z"}
 	}
-	org := organization("payments", nil)
+	org := organizationObject("payments", nil)
 	now := metav1.Now()
 	org.SetDeletionTimestamp(&now)
 	org.SetFinalizers([]string{apov1alpha1.Finalizer})
@@ -1396,7 +1396,7 @@ func TestGitOwnedObjectsAreNotWrittenLive(t *testing.T) {
 		"subjects": []any{map[string]any{"kind": "Group", "name": "payments-team", "apiGroup": "rbac.authorization.k8s.io"}},
 	}}
 	gitEditors.SetLabels(fromGit)
-	gitOrg := organization("payments", fromGit)
+	gitOrg := organizationObject("payments", fromGit)
 	for name, call := range map[string]struct {
 		tool string
 		args map[string]any

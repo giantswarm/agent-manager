@@ -48,7 +48,7 @@ func TestAnOrganizationIsResolvedFromItsOrganization(t *testing.T) {
 		otherLabel = "conflict: organization payments is not ready yet: its namespace " + billingNS + " does not exist yet or does not carry the organization's labels; nothing was read or written, try again shortly"
 	)
 	reporting := func(ns string) *unstructured.Unstructured {
-		u := organization("payments", nil)
+		u := organizationObject("payments", nil)
 		if ns == "" {
 			unstructured.RemoveNestedField(u.Object, "status", "namespaces")
 		} else {
@@ -56,7 +56,7 @@ func TestAnOrganizationIsResolvedFromItsOrganization(t *testing.T) {
 		}
 		return u
 	}
-	switchedOff := organization("payments", nil)
+	switchedOff := organizationObject("payments", nil)
 	require.NoError(t, unstructured.SetNestedField(switchedOff.Object, false, "spec", "capabilities", "agentPlatform", "enabled"))
 
 	for _, tc := range []struct {
@@ -67,7 +67,7 @@ func TestAnOrganizationIsResolvedFromItsOrganization(t *testing.T) {
 		want     string
 	}{
 		{name: "not found", want: notFound},
-		{name: "no right in it", org: organization("payments", nil), stranger: true, want: notFound},
+		{name: "no right in it", org: organizationObject("payments", nil), stranger: true, want: notFound},
 		{name: "switched off", org: switchedOff, want: disabled},
 		{name: "no namespace yet", org: reporting(""), want: notReady},
 		{name: "another organization's namespace", org: reporting(billingNS), want: otherLabel},

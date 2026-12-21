@@ -281,9 +281,9 @@ func gitOrganization(t *testing.T) (*orgFixture, *forgetest.Remote) {
 // forge, as commitFixtureWith.
 func gitOrganizationWith(t *testing.T, wrap func(*forgetest.Remote) organizations.GitHubRemote) (*orgFixture, *forgetest.Remote) {
 	t.Helper()
-	live := organization("payments", fromGitLabels("flux"))
+	live := organizationObject("payments", fromGitLabels("flux"))
 	live.SetAnnotations(map[string]string{organizations.PruneAnnotation: organizations.PruneDisabled})
-	file := organization("payments", nil)
+	file := organizationObject("payments", nil)
 	delete(file.Object, "status")
 	file.SetAnnotations(map[string]string{organizations.PruneAnnotation: organizations.PruneDisabled})
 	fileYAML, err := yaml.Marshal(file.Object)
@@ -493,7 +493,7 @@ func TestARestoredFileOpensANewDeleteWhenTheListingKeepsFailing(t *testing.T) {
 // orgDocument is payments' object as a file carries it.
 func orgDocument(t *testing.T) map[string]any {
 	t.Helper()
-	o := organization("payments", nil)
+	o := organizationObject("payments", nil)
 	delete(o.Object, "status")
 	return o.Object
 }
@@ -508,7 +508,7 @@ func TestADeleteThatAddsOtherOrganizationsStillErases(t *testing.T) {
 	require.False(t, isErr, text)
 	pr := fake.PullRequests()[0]
 	other := func(name string) []byte {
-		o := organization(name, nil)
+		o := organizationObject(name, nil)
 		delete(o.Object, "status")
 		raw, err := yaml.Marshal(o.Object)
 		require.NoError(t, err)

@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"slices"
 
+	"github.com/giantswarm/mcp-toolkit/k8s/organization"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 
 	"github.com/giantswarm/agent-manager/internal/agents"
@@ -13,12 +14,9 @@ import (
 
 // CredentialRequest is replace_organization_credential's arguments.
 type CredentialRequest struct {
-	// Organization is the organization's name; empty for an installation
-	// model credential.
-	Organization string
-	// Public: the organization's public namespace, not its organization
-	// namespace.
-	Public bool
+	// Owner is the credential's organization or its public namespace; the
+	// platform for an installation model credential.
+	organization.Owner
 	Secret string
 	Key    string
 	DryRun bool
@@ -31,7 +29,7 @@ type CredentialRequest struct {
 // a namespace read: credential-api writes the Secret, every key its objects
 // read, and none of the objects.
 func (s *Service) ReplaceCredential(ctx context.Context, req CredentialRequest) (*ResourceResult, error) {
-	org, err := s.modelNamespace(ctx, req.Organization, SpaceOf(req.Public))
+	org, err := s.modelNamespace(ctx, req.Owner)
 	if err != nil {
 		return nil, err
 	}

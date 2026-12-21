@@ -30,7 +30,7 @@ func orphaned(t *testing.T, org *unstructured.Unstructured, reason string) {
 // pendingErase is payments in Pending erase: its delete pull request merged.
 func pendingErase(t *testing.T, labels map[string]string) *unstructured.Unstructured {
 	t.Helper()
-	org := organization("payments", labels)
+	org := organizationObject("payments", labels)
 	orphaned(t, org, orgv1alpha1.AgentPlatformOrphanedDeleteMerged)
 	return org
 }
@@ -38,7 +38,7 @@ func pendingErase(t *testing.T, labels map[string]string) *unstructured.Unstruct
 // beingErased is payments deleted, its finalizer still on, the operator on
 // the erasure step Namespace.
 func beingErased() *unstructured.Unstructured {
-	org := organization("payments", nil)
+	org := organizationObject("payments", nil)
 	now := metav1.Now()
 	org.SetDeletionTimestamp(&now)
 	org.SetFinalizers([]string{apov1alpha1.Finalizer})
@@ -156,7 +156,7 @@ func TestACallerWithoutRightsIsNotToldThePendingErase(t *testing.T) {
 // Orphaned for another reason than a merged delete is not Pending erase:
 // the write goes on.
 func TestAnOrganizationMissingFromGitIsStillWritten(t *testing.T) {
-	org := organization("payments", nil)
+	org := organizationObject("payments", nil)
 	orphaned(t, org, orgv1alpha1.AgentPlatformOrphanedMissingFromGit)
 	f := newOrgFixture(t, org)
 	text, isErr := f.call(t, ToolAddOrganizationMember, map[string]any{"organization": "payments", "role": "editor", "group": "payments-team"})
@@ -259,7 +259,7 @@ func TestUpdateOrganizationWithoutRightsIsNotToldThePendingErase(t *testing.T) {
 // Orphaned for another reason than a merged delete is not Pending erase:
 // update_organization goes on.
 func TestUpdateOrganizationMissingFromGitIsStillWritten(t *testing.T) {
-	org := organization("payments", nil)
+	org := organizationObject("payments", nil)
 	orphaned(t, org, orgv1alpha1.AgentPlatformOrphanedMissingFromGit)
 	f := newOrgFixture(t, org)
 	text, isErr := f.call(t, ToolUpdateOrganization, map[string]any{"name": "payments", "displayName": "Payments"})

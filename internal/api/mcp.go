@@ -15,6 +15,7 @@ import (
 	"github.com/giantswarm/mcp-oauth/handler"
 	"github.com/giantswarm/mcp-oauth/providers"
 	brandmcpgo "github.com/giantswarm/mcp-toolkit/brand/mcpgo"
+	"github.com/giantswarm/mcp-toolkit/k8s/organization"
 	tooldescmcpgo "github.com/giantswarm/mcp-toolkit/tooldesc/mcpgo"
 	urlelicitationmcpgo "github.com/giantswarm/mcp-toolkit/urlelicitation/mcpgo"
 	"github.com/mark3labs/mcp-go/mcp"
@@ -75,8 +76,8 @@ func AllToolNames() []string {
 
 const (
 	argNamespace      = "namespace"
-	argOrganization   = "organization"
-	argPublic         = "public"
+	argOrganization   = organization.ArgOrganization
+	argPublic         = organization.ArgPublic
 	argCluster        = "cluster"
 	argName           = "name"
 	argDisplayName    = "displayName"
