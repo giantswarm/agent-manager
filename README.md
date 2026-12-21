@@ -120,7 +120,7 @@ take one protocol; chart `agent.egress` from 2.2.0, on kagent 2 the
 EgressPolicy `<agent>-egress` the Agent references), `egressPolicyRefs` (names of the namespace's
 EgressPolicies whose origins, and credential headers, the agent may also
 reach; each must exist, read as the caller, and `list_egress_policies` lists
-them; chart `agent.egressPolicyRefs` from 2.3.0, the Agent's
+them; anyone who may write the agent may pick a curated platform policy; chart `agent.egressPolicyRefs` from 2.3.0, the Agent's
 `spec.egressPolicyRefs`; a change to a policy reaches the agent from its next
 Session without an update), `connectors` (names of the organization's own
 connectors, the RemoteMCPServers of the agent's organization namespace that
@@ -257,7 +257,10 @@ person.
   `agent.egress` (the EgressPolicy `<agent>-egress`) on every write and refuses any
   other origin. A coding Harness without an entry is refused with a message
   naming the missing entry; an empty list is how it reaches no origin. A
-  coding agent picks no EgressPolicy: `egressPolicyRefs` is refused.
+  coding agent picks only EgressPolicies the platform curates (`curated` in
+  `list_egress_policies`), such as a forge or ChatGPT reached with the
+  Session person's own credential; any other `egressPolicyRefs` entry is
+  refused.
 - **The egress note.** agent-manager sets `agent.platformPrompt.egressNote`,
   and the agent chart appends a short section to the system prompt, headed
   `## Network access (set by the platform)`, naming those origins and saying

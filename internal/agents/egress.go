@@ -282,12 +282,32 @@ func (s *Service) refuseCuratedOwnEgress(ctx context.Context, st *site, name str
 	return conflictf("egress: agent %s's origins render as the EgressPolicy %s/%s, which the platform curates and agent-manager never rewrites; pick it in egressPolicyRefs instead, or name the agent otherwise", name, st.ns(), policy)
 }
 
-// refuseCodingEgressPolicies refuses egressPolicyRefs on an agent of a coding
-// Harness: such an agent reaches its Harness's platform-set origins only.
-func refuseCodingEgressPolicies(harness string, values map[string]any) error {
+// refuseCodingEgressPolicies refuses an egressPolicyRefs entry of an agent on
+// a coding Harness that is not a curated EgressPolicy of the site's
+// namespace (IsCurated): such an agent reaches its Harness's origins and what
+// the platform curates, such as a forge or ChatGPT reached with the Session
+// person's own credential, and nothing a tenant writes.
+func (s *Service) refuseCodingEgressPolicies(ctx context.Context, st *site, harness string, values map[string]any) error {
 	refs := egressPolicyRefsFromValues(values)
 	if len(refs) == 0 {
 		return nil
 	}
-	return invalidf("egressPolicyRefs %s: an agent on coding Harness %s reaches its Harness's origins only, which the platform sets; it picks no EgressPolicy", strings.Join(refs, ", "), harness)
+	policies, err := s.listEgressPolicies(ctx, st)
+	if err != nil {
+		return err
+	}
+	curated := map[string]bool{}
+	for _, p := range policies {
+		curated[p.Name] = p.Curated
+	}
+	var refused []string
+	for _, name := range refs {
+		if !curated[name] {
+			refused = append(refused, name)
+		}
+	}
+	if len(refused) == 0 {
+		return nil
+	}
+	return invalidf("egressPolicyRefs %s: an agent on coding Harness %s reaches its Harness's origins, which the platform sets, and the EgressPolicies the platform curates (curated in list_egress_policies) only", strings.Join(refused, ", "), harness)
 }

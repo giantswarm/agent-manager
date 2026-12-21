@@ -137,7 +137,10 @@ func (s *Service) guardCoding(ctx context.Context, st *site, harness, runtime st
 		setEgressNote(agentBlock, true)
 	}
 
-	if err := refuseCodingEgressPolicies(harness, values); err != nil {
+	if err := s.refuseCodingEgressPolicies(ctx, st, harness, values); err != nil {
+		if !isDomainError(err) {
+			return nil, err
+		}
 		errs = append(errs, err)
 	}
 	errs = append(errs, refuseApproval(runtime, values)...)

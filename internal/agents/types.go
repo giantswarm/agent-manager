@@ -296,7 +296,8 @@ type Spec struct {
 	// EgressPolicyRefs names EgressPolicies of the agent's namespace whose
 	// origins the agent may also reach (chart value agent.egressPolicyRefs,
 	// the Agent's spec.egressPolicyRefs). Each must exist, read as the
-	// caller (list_egress_policies); an agent on a coding Harness takes none.
+	// caller (list_egress_policies); an agent on a coding Harness takes
+	// curated ones only (EgressPolicy.Curated).
 	EgressPolicyRefs []string `json:"egressPolicyRefs,omitempty"`
 	// Connectors names RemoteMCPServers of the agent's organization namespace
 	// the agent binds beside muster (chart value extraTools, one

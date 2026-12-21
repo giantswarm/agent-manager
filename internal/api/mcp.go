@@ -333,7 +333,7 @@ func NewMCPServer(svc *agents.Service, version string, opts ...Option) *mcpserve
 	egressDesc := "Extra origins the agent may reach: " + originShape + "."
 	egressProp := mcp.WithArray(argEgress, mcp.Description(egressDesc), mcp.Items(stringSchema))
 	egressReplaceProp := mcp.WithArray(argEgress, mcp.Description("Replaces the whole egress list ([] clears it): "+originShape+"."), mcp.Items(stringSchema))
-	policiesShape := "names in the agent's namespace (list_egress_policies), at most 16; none on a coding Harness"
+	policiesShape := "names in the agent's namespace (list_egress_policies), at most 16; on a coding Harness only curated ones, such as a forge reached as the Session's person"
 	policiesProp := mcp.WithArray(argEgressPolicies, mcp.Description("EgressPolicies the agent may also reach: "+policiesShape+"."), mcp.Items(stringSchema))
 	policiesReplaceProp := mcp.WithArray(argEgressPolicies, mcp.Description("Replaces the EgressPolicy list ([] clears it): "+policiesShape+"."), mcp.Items(stringSchema))
 	connectorsShape := "RemoteMCPServer names in the agent's organization namespace (list_organization_connectors)"

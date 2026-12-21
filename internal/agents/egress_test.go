@@ -197,16 +197,24 @@ func TestEgressPolicyRefsWithoutPolicies(t *testing.T) {
 	require.ErrorContains(t, err, `EgressPolicy "github" does not exist in namespace kagent (no EgressPolicies there`)
 }
 
-// An agent on a coding Harness reaches its Harness's origins only: any
-// egressPolicyRefs entry is refused, at create, validate and update, and on
-// a move to a coding Harness of an agent that picks one.
-func TestEgressPolicyRefsRefusedOnCodingHarness(t *testing.T) {
-	const want = "egressPolicyRefs github: an agent on coding Harness claude reaches its Harness's origins only"
+// An agent on a coding Harness reaches its Harness's origins and the
+// EgressPolicies the platform curates only: an egressPolicyRefs entry that
+// is not curated is refused, at create, validate and update, and on a move
+// to a coding Harness of an agent that picks one; a curated one (the
+// platform's label or agent-platform-operator's copy) is taken.
+func TestEgressPolicyRefsOnCodingHarness(t *testing.T) {
+	const want = "egressPolicyRefs github: an agent on coding Harness claude reaches its Harness's origins, which the platform sets, and the EgressPolicies the platform curates"
 	f, ctx := claudeFixture(t, coderValues("preset:read-only"))
 	mustCreate(t, f, egressGVR, egressPolicy("kagent", "github", "https://github.com"))
+	forge := egressPolicy("kagent", "forge", "https://gitlab.example.com")
+	forge.SetLabels(map[string]string{CuratedLabel: "true"})
+	mustCreate(t, f, egressGVR, forge)
+	chatgpt := egressPolicy("kagent", "chatgpt", "https://chatgpt.com")
+	chatgpt.SetLabels(map[string]string{OperatorObjectLabel: "curated"})
+	mustCreate(t, f, egressGVR, chatgpt)
 
 	spec := coderSpec("preset:read-only")
-	spec.Name, spec.EgressPolicyRefs = "coder-2", []string{"github"}
+	spec.Name, spec.EgressPolicyRefs = "coder-2", []string{"forge", "github"}
 	_, err := f.svc.Create(ctx, spec)
 	require.ErrorIs(t, err, ErrInvalid)
 	require.ErrorContains(t, err, want)
@@ -217,6 +225,17 @@ func TestEgressPolicyRefsRefusedOnCodingHarness(t *testing.T) {
 	_, err = f.svc.Update(ctx, Update{Name: "coder", EgressPolicyRefs: &[]string{"github"}})
 	require.ErrorIs(t, err, ErrInvalid)
 	require.ErrorContains(t, err, want)
+
+	spec.EgressPolicyRefs = []string{"forge", "chatgpt"}
+	dry, err = f.svc.ValidateCreate(ctx, spec)
+	require.NoError(t, err)
+	require.True(t, dry.Valid, dry.Errors)
+	_, err = f.svc.Create(ctx, spec)
+	require.NoError(t, err)
+	require.Equal(t, []any{"forge", "chatgpt"}, mustValues(mustGet(t, f, "coder-2"))["agent"].(map[string]any)["egressPolicyRefs"])
+	res, err := f.svc.Update(ctx, Update{Name: "coder", EgressPolicyRefs: &[]string{"chatgpt"}})
+	require.NoError(t, err)
+	require.Equal(t, []any{"chatgpt"}, res.After["agent"].(map[string]any)["egressPolicyRefs"])
 
 	_, err = f.svc.Update(ctx, Update{Name: "verifier", EgressPolicyRefs: &[]string{"github"}})
 	require.NoError(t, err)
