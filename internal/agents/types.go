@@ -809,6 +809,9 @@ type ModelConfig struct {
 	// only: the Secret is never read.
 	CredentialSecret string `json:"credentialSecret,omitempty"`
 	CredentialKey    string `json:"credentialKey,omitempty"`
+	// ETag is the ModelConfig's etag (ModelConfigETag), for the etag of
+	// delete_organization_object.
+	ETag string `json:"etag,omitempty"`
 }
 
 // EgressPolicy is a kagent EgressPolicy as list_egress_policies reports it:
@@ -818,6 +821,9 @@ type EgressPolicy struct {
 	Namespace    string              `json:"namespace"`
 	Destinations []EgressDestination `json:"destinations"`
 	ManagedBy    string              `json:"managedBy,omitempty"`
+	// ETag is the EgressPolicy's etag (k8s.ETag), for the etag of
+	// delete_organization_object.
+	ETag string `json:"etag,omitempty"`
 }
 
 // EgressDestination is one origin of an EgressPolicy. CredentialHeader names

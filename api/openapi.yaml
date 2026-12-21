@@ -408,6 +408,7 @@ paths:
         - name: force
           in: query
           schema: { type: boolean }
+        - { name: etag, in: query, description: "The etag the agent was read at (Agent.etag): a release with another one refuses the delete with 409 conflict and nothing is deleted; omitted, the delete goes ahead regardless", schema: { type: string } }
         - { name: mode, in: query, schema: { type: string, enum: [apply, commit] } }
         - { name: dryRun, in: query, schema: { type: boolean } }
         - { name: repository, in: query, description: "commit target owner/name, only where no Kustomization lists the agent; another than the one found is 409 conflict", schema: { type: string } }

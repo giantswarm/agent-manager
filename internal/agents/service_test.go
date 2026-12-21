@@ -499,9 +499,9 @@ func TestGitOpsOwnedReleaseInAnotherNamespace(t *testing.T) {
 	require.ErrorIs(t, err, ErrGitOpsOwned)
 	assert.Contains(t, err.Error(), "flux-giantswarm")
 	assert.Contains(t, err.Error(), "mode commit")
-	_, err = f.svc.Delete(ctx, In(""), "sre-agent", false, WriteOptions{})
+	_, err = f.svc.Delete(ctx, In(""), "sre-agent", false, "", WriteOptions{})
 	assert.ErrorIs(t, err, ErrGitOpsOwned)
-	_, err = f.svc.Delete(ctx, In(""), "sre-agent", true, WriteOptions{})
+	_, err = f.svc.Delete(ctx, In(""), "sre-agent", true, "", WriteOptions{})
 	assert.ErrorIs(t, err, ErrGitOpsOwned, "force never writes a GitOps-owned release live")
 
 	st, err := f.svc.Status(ctx, In(""), "sre-agent")
@@ -545,7 +545,7 @@ func TestPlatformOwnedAgentIsReadOnly(t *testing.T) {
 	assert.Contains(t, err.Error(), refusal)
 	_, err = f.svc.ValidateUpdate(ctx, Update{Name: "agent-manager-assistant", Description: str("x")})
 	require.ErrorIs(t, err, ErrConflict)
-	_, err = f.svc.Delete(ctx, In(""), "agent-manager-assistant", true, WriteOptions{})
+	_, err = f.svc.Delete(ctx, In(""), "agent-manager-assistant", true, "", WriteOptions{})
 	require.ErrorIs(t, err, ErrConflict)
 	assert.Contains(t, err.Error(), refusal)
 	_, err = f.svc.Get(ctx, In(""), "agent-manager-assistant")
@@ -944,7 +944,7 @@ func TestForcedDeleteKeepsAPlatformOwnedAgent(t *testing.T) {
 	platform.SetLabels(labels)
 	mustCreate(t, f, agentGVR, platform)
 
-	_, err := f.svc.Delete(ctx, In(""), "agent-manager-assistant", true, WriteOptions{})
+	_, err := f.svc.Delete(ctx, In(""), "agent-manager-assistant", true, "", WriteOptions{})
 	require.ErrorIs(t, err, ErrConflict)
 	assert.Contains(t, err.Error(), "ships with the Agent Platform")
 	_, err = f.svc.Update(ctx, Update{Name: "agent-manager-assistant", Description: str("x")})
@@ -982,7 +982,7 @@ func TestTheAgentsPlatformLabelSuffices(t *testing.T) {
 	}
 	_, err = f.svc.Update(ctx, Update{Name: "assistant", Description: str("x")})
 	require.ErrorIs(t, err, ErrConflict)
-	_, err = f.svc.Delete(ctx, In(""), "assistant", true, WriteOptions{})
+	_, err = f.svc.Delete(ctx, In(""), "assistant", true, "", WriteOptions{})
 	require.ErrorIs(t, err, ErrConflict)
 }
 
@@ -996,7 +996,7 @@ func TestDeleteKeepsTheOperatorsSource(t *testing.T) {
 	_, err = f.dyn.Resource(ociGVR).Namespace("kagent").Update(ctx, src, metav1.UpdateOptions{})
 	require.NoError(t, err)
 
-	res, err := f.svc.Delete(ctx, In(""), "verifier", false, WriteOptions{})
+	res, err := f.svc.Delete(ctx, In(""), "verifier", false, "", WriteOptions{})
 	require.NoError(t, err)
 	assert.True(t, res.HelmReleaseDeleted)
 	assert.False(t, res.OCIRepositoryDeleted)
@@ -1016,7 +1016,7 @@ func TestDeleteRemovesTheReleaseAndTheSourceOnlyWhenUnreferenced(t *testing.T) {
 	_, err := f.svc.Create(ctx, Spec{Name: "sre", ModelConfig: "default-model-config", Toolset: []string{"preset:read-only"}})
 	require.NoError(t, err)
 
-	res, err := f.svc.Delete(ctx, In(""), "sre", false, WriteOptions{})
+	res, err := f.svc.Delete(ctx, In(""), "sre", false, "", WriteOptions{})
 	require.NoError(t, err)
 	assert.True(t, res.HelmReleaseDeleted)
 	assert.False(t, res.OCIRepositoryDeleted)
@@ -1024,20 +1024,20 @@ func TestDeleteRemovesTheReleaseAndTheSourceOnlyWhenUnreferenced(t *testing.T) {
 	_, err = f.dyn.Resource(ociGVR).Namespace("kagent").Get(ctx, "agent", metav1.GetOptions{})
 	require.NoError(t, err, "the shared source stays while verifier references it")
 
-	res, err = f.svc.Delete(ctx, In(""), "verifier", false, WriteOptions{})
+	res, err = f.svc.Delete(ctx, In(""), "verifier", false, "", WriteOptions{})
 	require.NoError(t, err)
 	assert.True(t, res.HelmReleaseDeleted)
 	assert.True(t, res.OCIRepositoryDeleted)
 	_, err = f.dyn.Resource(ociGVR).Namespace("kagent").Get(ctx, "agent", metav1.GetOptions{})
 	assert.Error(t, err, "the last release takes the source with it")
 
-	_, err = f.svc.Delete(ctx, In(""), "verifier", false, WriteOptions{})
+	_, err = f.svc.Delete(ctx, In(""), "verifier", false, "", WriteOptions{})
 	assert.ErrorIs(t, err, ErrConflict, "the Agent is still there (the fake has no helm-controller): a bare Agent now")
-	_, err = f.svc.Delete(ctx, In(""), "nothing", false, WriteOptions{})
+	_, err = f.svc.Delete(ctx, In(""), "nothing", false, "", WriteOptions{})
 	assert.ErrorIs(t, err, ErrNotFound)
 
 	// Bare Agent: force deletes the object itself.
-	res, err = f.svc.Delete(ctx, In(""), "verifier", true, WriteOptions{})
+	res, err = f.svc.Delete(ctx, In(""), "verifier", true, "", WriteOptions{})
 	require.NoError(t, err)
 	assert.True(t, res.AgentDeleted)
 	assert.False(t, res.HelmReleaseDeleted)
@@ -1052,9 +1052,9 @@ func TestDeleteRemovesTheReleaseAndTheSourceOnlyWhenUnreferenced(t *testing.T) {
 	mustCreate(t, f, hrGVR, suspended)
 	mustCreate(t, f, agentGVR, agentObject("kagent", "susp", "susp", "kagent", true, true))
 	mustCreate(t, f, serverGVR, remoteMCPServer("kagent", "susp", "preset:none"))
-	_, err = f.svc.Delete(ctx, In(""), "susp", false, WriteOptions{})
+	_, err = f.svc.Delete(ctx, In(""), "susp", false, "", WriteOptions{})
 	assert.ErrorIs(t, err, ErrConflict)
-	res, err = f.svc.Delete(ctx, In(""), "susp", true, WriteOptions{})
+	res, err = f.svc.Delete(ctx, In(""), "susp", true, "", WriteOptions{})
 	require.NoError(t, err)
 	assert.True(t, res.HelmReleaseDeleted)
 	assert.True(t, res.AgentDeleted)
@@ -1227,7 +1227,7 @@ func TestMutationsCarryTheCaller(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, "admin@lab.local", updated.RequestedBy)
 
-	deleted, err := f.svc.Delete(ctx, In(""), "sre", false, WriteOptions{})
+	deleted, err := f.svc.Delete(ctx, In(""), "sre", false, "", WriteOptions{})
 	require.NoError(t, err)
 	assert.Equal(t, "admin@lab.local", deleted.RequestedBy)
 

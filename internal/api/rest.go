@@ -309,7 +309,7 @@ func (h *REST) deleteAgent(w http.ResponseWriter, r *http.Request) {
 		h.writeError(w, err)
 		return
 	}
-	res, err := h.svc.Delete(r.Context(), loc, r.PathValue("name"), force, opts)
+	res, err := h.svc.Delete(r.Context(), loc, r.PathValue("name"), force, q.Get("etag"), opts)
 	if err != nil {
 		h.writeError(w, err)
 		return

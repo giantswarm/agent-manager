@@ -531,6 +531,7 @@ func NewMCPServer(svc *agents.Service, version string, opts ...Option) *mcpserve
 			"The chart's shared OCIRepository goes too when nothing else in the namespace uses it; the answer says why it was kept. A bare Agent or a suspended release is refused unless force is true; a GitOps-owned one needs mode commit; a platform one (managed: platform) is refused."),
 		mcp.WithString(argName, mcp.Required(), mcp.Description("Agent name")),
 		mcp.WithBoolean(argForce, mcp.Description("Also delete bare Agent objects and suspended releases (default false). A GitOps-owned release is never deleted live: use mode commit")),
+		mcp.WithString(argETag, mcp.Description("The etag get_agent reported: refused with conflict when the agent changed since (omit to delete regardless)")),
 		nsProp,
 		orgProp,
 		publicProp,
@@ -1035,7 +1036,7 @@ func (t *tools) deleteAgent(ctx context.Context, req mcp.CallToolRequest) (*mcp.
 	if err != nil {
 		return errResult(err), nil
 	}
-	res, err := t.svc.Delete(ctx, loc, name, req.GetBool(argForce, false), w)
+	res, err := t.svc.Delete(ctx, loc, name, req.GetBool(argForce, false), req.GetString(argETag, ""), w)
 	if err != nil {
 		return errResult(err), nil
 	}

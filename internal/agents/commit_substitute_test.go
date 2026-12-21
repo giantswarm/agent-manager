@@ -192,7 +192,7 @@ func TestARemovalFromAKustomizationThatSubstitutesFromConfigMapsOrSecretsIsAllow
 		remove func(ctx context.Context, svc *Service) (*CommitResult, error)
 	}{
 		{"delete_agent", func(ctx context.Context, svc *Service) (*CommitResult, error) {
-			res, err := svc.Delete(ctx, In(""), "alert-review", false, WriteOptions{Mode: ModeCommit})
+			res, err := svc.Delete(ctx, In(""), "alert-review", false, "", WriteOptions{Mode: ModeCommit})
 			if err != nil {
 				return nil, err
 			}

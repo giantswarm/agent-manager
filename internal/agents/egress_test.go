@@ -93,6 +93,10 @@ func TestListEgressPolicies(t *testing.T) {
 
 	list, err := f.svc.ListEgressPolicies(t.Context(), Location{})
 	require.NoError(t, err)
+	for i := range list {
+		require.NotEmpty(t, list[i].ETag)
+		list[i].ETag = ""
+	}
 	require.Equal(t, []EgressPolicy{
 		{Name: "github", Namespace: "kagent", Destinations: []EgressDestination{
 			{Origin: "https://api.github.com", CredentialHeader: "Authorization", CredentialSecret: "github-token", CredentialKey: "token"},

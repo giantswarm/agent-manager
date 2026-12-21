@@ -177,7 +177,7 @@ func TestDeleteTellsMusterAndKeepsAPendingRecordOnFailure(t *testing.T) {
 	a := newApprovalFixture(t, nil)
 	a.grantMerge()
 	a.bindings.dropFails = 100
-	res, err := a.svc.Delete(dana(t), Location{}, "alert-review", false, WriteOptions{})
+	res, err := a.svc.Delete(dana(t), Location{}, "alert-review", false, "", WriteOptions{})
 	require.NoError(t, err)
 	require.NotNil(t, res.SessionsUpdated)
 	assert.False(t, *res.SessionsUpdated)

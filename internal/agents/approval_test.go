@@ -574,7 +574,7 @@ func TestACommitDropsEveryGrant(t *testing.T) {
 func TestDeleteRemovesTheGrants(t *testing.T) {
 	a := newApprovalFixture(t, nil)
 	a.grantMerge()
-	_, err := a.svc.Delete(dana(t), Location{}, "alert-review", false, WriteOptions{})
+	_, err := a.svc.Delete(dana(t), Location{}, "alert-review", false, "", WriteOptions{})
 	require.NoError(t, err)
 	assert.Empty(t, a.stored(t))
 }

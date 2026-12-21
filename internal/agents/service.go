@@ -1002,7 +1002,7 @@ func (s *Service) readModelConfigs(ctx context.Context, st *site) (namespaceMode
 	}
 	models := namespaceModels{namespace: ns, configs: make([]ModelConfig, 0, len(list.Items)), marked: markedModelConfigs(list.Items)}
 	for _, item := range list.Items {
-		mc := ModelConfig{Name: item.GetName(), Namespace: item.GetNamespace()}
+		mc := ModelConfig{Name: item.GetName(), Namespace: item.GetNamespace(), ETag: ModelConfigETag(&item)}
 		mc.Provider, _, _ = unstructured.NestedString(item.Object, "spec", "provider")
 		mc.Model, _, _ = unstructured.NestedString(item.Object, "spec", "model")
 		if mc.CredentialSecret, _, _ = unstructured.NestedString(item.Object, "spec", "apiKeySecret"); mc.CredentialSecret != "" {
@@ -2236,6 +2236,16 @@ func releaseETag(hr *unstructured.Unstructured) string {
 	return toolkitk8s.ETag(hr)
 }
 
+// checkReleaseETag refuses a write whose etag is not the release's
+// (releaseETag; "" for an agent without a release) as a conflict. An empty
+// etag is no check.
+func checkReleaseETag(hr *unstructured.Unstructured, ns, name, etag string) error {
+	if etag == "" || etag == releaseETag(hr) {
+		return nil
+	}
+	return conflictf("agent %s/%s changed since it was read (etag %s is stale): read it again with get_agent and apply the change to what it holds now", ns, name, etag)
+}
+
 // checkReleaseRead refuses an Update whose caller read the agent's release
 // before its last change: an etag other than the live release's (k8s.ETag,
 // from its uid and generation, so a status write leaves it), or, without an
@@ -2953,7 +2963,10 @@ func changedPaths(prefix string, before, after map[string]any) []string {
 // other release references it. A bare Agent object is only deleted with
 // force. A dry run reports what would go and deletes nothing; in commit
 // mode the files are removed with a pull request instead.
-func (s *Service) Delete(ctx context.Context, loc Location, name string, force bool, w WriteOptions) (*DeleteResult, error) {
+// A nonempty etag that is not the release's (releaseETag) refuses the delete
+// as a conflict, and the live delete then also requires the release's uid and
+// resourceVersion of that read.
+func (s *Service) Delete(ctx context.Context, loc Location, name string, force bool, etag string, w WriteOptions) (*DeleteResult, error) {
 	if err := ValidateName(name); err != nil {
 		return nil, err
 	}
@@ -2970,6 +2983,11 @@ func (s *Service) Delete(ctx context.Context, loc Location, name string, force b
 	hr, obj, err := s.writableHelmRelease(ctx, st, name, force, mode == ModeCommit)
 	if err != nil {
 		if mode == ModeApply && hr == nil && obj != nil && force && errorsIs(err, ErrConflict) && !PlatformOwned(obj) {
+			// get_agent answers no etag for a bare Agent: any etag is
+			// stale.
+			if err := checkReleaseETag(nil, ns, name, etag); err != nil {
+				return nil, err
+			}
 			// A bare Agent, forced: delete the object itself (also the
 			// leftover of a deleted release). One the platform ships —
 			// labelled on the Agent too — never goes this way.
@@ -2981,10 +2999,19 @@ func (s *Service) Delete(ctx context.Context, loc Location, name string, force b
 		}
 		return nil, err
 	}
+	if err := checkReleaseETag(hr, ns, name, etag); err != nil {
+		return nil, err
+	}
 	if mode == ModeCommit {
 		return s.deleteCommit(ctx, st, hr, w, res)
 	}
-	if err := s.deleteLive(ctx, st, hr, obj, name, liveDelete{tool: "delete_agent", force: force, dryRun: w.DryRun}, res); err != nil {
+	uid := hr.GetUID()
+	precondition := &metav1.Preconditions{UID: &uid}
+	if etag != "" {
+		version := hr.GetResourceVersion()
+		precondition.ResourceVersion = &version
+	}
+	if err := s.deleteLive(ctx, st, hr, obj, name, liveDelete{tool: "delete_agent", force: force, dryRun: w.DryRun, precondition: precondition}, res); err != nil {
 		return nil, err
 	}
 	return res, nil
