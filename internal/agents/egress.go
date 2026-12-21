@@ -155,8 +155,9 @@ func (s *Service) getOwnEgressPolicy(ctx context.Context, st *site, obj *unstruc
 }
 
 // egressPolicyOf reads an EgressPolicy's destinations: each origin with the
-// name of the header its credential is sent in and the Secret and key it
-// comes from, by name. The Secret itself is never read.
+// name of the header its credential is sent in and where the value comes
+// from (a Secret and key by name, or a credential provider), and its
+// overrides alike. The Secret itself is never read.
 func egressPolicyOf(obj *unstructured.Unstructured) EgressPolicy {
 	p := EgressPolicy{Name: obj.GetName(), Namespace: obj.GetNamespace(), Destinations: []EgressDestination{}}
 	raw, _, _ := unstructured.NestedSlice(obj.Object, "spec", "destinations")
@@ -168,17 +169,56 @@ func egressPolicyOf(obj *unstructured.Unstructured) EgressPolicy {
 		dest := EgressDestination{}
 		dest.Origin, _ = d["origin"].(string)
 		if auth, ok := d["authentication"].(map[string]any); ok {
-			dest.CredentialHeader, _ = auth["header"].(string)
-			if ref, ok := auth["secretKeyRef"].(map[string]any); ok {
-				if dest.CredentialSecret, _ = ref["name"].(string); dest.CredentialSecret != "" {
-					dest.CredentialKey, _ = ref["key"].(string)
-				}
+			dest.CredentialHeader, dest.CredentialSecret, dest.CredentialKey, dest.CredentialProvider = egressCredentialOf(auth)
+		}
+		overrides, _ := d["overrides"].([]any)
+		for _, o := range overrides {
+			om, ok := o.(map[string]any)
+			if !ok {
+				continue
 			}
+			ov := EgressOverride{}
+			ov.PathPrefix, _, _ = unstructured.NestedString(om, "match", "path", "prefix")
+			if auth, ok := om["authentication"].(map[string]any); ok {
+				ov.CredentialHeader, ov.CredentialSecret, ov.CredentialKey, ov.CredentialProvider = egressCredentialOf(auth)
+			}
+			dest.Overrides = append(dest.Overrides, ov)
 		}
 		p.Destinations = append(p.Destinations, dest)
 	}
 	p.ManagedBy = obj.GetLabels()[ManagedByLabel]
+	p.Curated = IsCurated(obj)
 	return p
+}
+
+// egressCredentialOf reads an EgressPolicy authentication: its header, the
+// Secret and key by name (the key only with the Secret's name), and its
+// credential provider.
+func egressCredentialOf(auth map[string]any) (header, secret, key string, provider *EgressCredentialProvider) {
+	header, _ = auth["header"].(string)
+	if ref, ok := auth["secretKeyRef"].(map[string]any); ok {
+		if secret, _ = ref["name"].(string); secret != "" {
+			key, _ = ref["key"].(string)
+		}
+	}
+	if cp, ok := auth["credentialProvider"].(map[string]any); ok {
+		provider = &EgressCredentialProvider{}
+		provider.Name, _ = cp["name"].(string)
+		provider.Path, _ = cp["path"].(string)
+	}
+	return header, secret, key, provider
+}
+
+// IsCurated reports whether obj is what the platform curates: an object
+// labelled CuratedLabel "true", or agent-platform-operator's copy
+// (OperatorObjectLabel). Neither is agent-manager's to rewrite or delete.
+func IsCurated(obj *unstructured.Unstructured) bool {
+	if obj == nil {
+		return false
+	}
+	labels := obj.GetLabels()
+	_, copied := labels[OperatorObjectLabel]
+	return copied || labels[CuratedLabel] == "true"
 }
 
 // requireEgressPolicies fails, naming each entry, when a name has no
@@ -217,6 +257,29 @@ func (s *Service) requireEgressPolicies(ctx context.Context, st *site, names []s
 		return invalidf("%s does not exist in namespace %s (no EgressPolicies there; a tenant admin writes them; list_egress_policies)", what, ns)
 	}
 	return invalidf("%s does not exist in namespace %s; valid: %s", what, ns, strings.Join(valid, ", "))
+}
+
+// refuseCuratedOwnEgress refuses values that render the agent name's own
+// origins (agent.egress) as the EgressPolicy <name>-egress where a curated
+// EgressPolicy of that name exists (IsCurated): the release would take over
+// what the platform curates. A policy the caller may not read is left to
+// the release.
+func (s *Service) refuseCuratedOwnEgress(ctx context.Context, st *site, name string, values map[string]any) error {
+	if len(egressFromValues(values)) == 0 {
+		return nil
+	}
+	policy := name + "-egress"
+	obj, err := st.agent.Resource(s.egressPolicyGVR()).Namespace(st.ns()).Get(ctx, policy, metav1.GetOptions{})
+	if apierrors.IsNotFound(err) || apierrors.IsForbidden(err) {
+		return nil
+	}
+	if err != nil {
+		return wrapKube(err, "get egresspolicy "+st.ns()+"/"+policy)
+	}
+	if !IsCurated(obj) {
+		return nil
+	}
+	return conflictf("egress: agent %s's origins render as the EgressPolicy %s/%s, which the platform curates and agent-manager never rewrites; pick it in egressPolicyRefs instead, or name the agent otherwise", name, st.ns(), policy)
 }
 
 // refuseCodingEgressPolicies refuses egressPolicyRefs on an agent of a coding

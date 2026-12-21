@@ -259,3 +259,81 @@ func TestAgentFromAKagent2Object(t *testing.T) {
 	require.Equal(t, "sre-egress", ownEgressPolicyName(obj))
 	require.Empty(t, ownEgressPolicyName(agentObject("kagent", "sre", "sre", "kagent", true, true)), "kagent 1 carries spec.egress")
 }
+
+// list_egress_policies reports a credential a credentialProvider serves and
+// each override with its path prefix and credential, and marks a policy the
+// platform curates and agent-platform-operator's copy of one as curated.
+func TestListEgressPoliciesProvidersOverridesAndCurated(t *testing.T) {
+	f := seeded(t)
+	forge := egressPolicy("kagent", "github", "https://github.com")
+	require.NoError(t, unstructured.SetNestedSlice(forge.Object, []any{map[string]any{
+		"origin": "https://github.com",
+		"authentication": map[string]any{"header": "Authorization", "prefix": "Basic ",
+			"credentialProvider": map[string]any{"name": "muster.giantswarm.io", "path": "github/git"}},
+		"overrides": []any{map[string]any{
+			"match": map[string]any{"path": map[string]any{"prefix": "/api/"}},
+			"authentication": map[string]any{"header": "Authorization", "prefix": "Bearer ",
+				"credentialProvider": map[string]any{"name": "muster.giantswarm.io", "path": "github/api"}},
+		}},
+	}}, "spec", "destinations"))
+	forge.SetLabels(map[string]string{CuratedLabel: "true"})
+	mustCreate(t, f, egressGVR, forge)
+	copied := egressPolicy("kagent", "chatgpt", "https://chatgpt.com")
+	copied.SetLabels(map[string]string{OperatorObjectLabel: "curated"})
+	mustCreate(t, f, egressGVR, copied)
+	notCurated := egressPolicy("kagent", "go-modules", "https://proxy.golang.org")
+	notCurated.SetLabels(map[string]string{CuratedLabel: "false"})
+	mustCreate(t, f, egressGVR, notCurated)
+
+	list, err := f.svc.ListEgressPolicies(t.Context(), Location{})
+	require.NoError(t, err)
+	provider := func(path string) *EgressCredentialProvider {
+		return &EgressCredentialProvider{Name: "muster.giantswarm.io", Path: path}
+	}
+	require.Equal(t, []EgressPolicy{
+		{Name: "chatgpt", Namespace: "kagent", Destinations: []EgressDestination{{Origin: "https://chatgpt.com"}}, Curated: true},
+		{Name: "github", Namespace: "kagent", Curated: true, Destinations: []EgressDestination{{
+			Origin: "https://github.com", CredentialHeader: "Authorization", CredentialProvider: provider("github/git"),
+			Overrides: []EgressOverride{{PathPrefix: "/api/", CredentialHeader: "Authorization", CredentialProvider: provider("github/api")}},
+		}}},
+		{Name: "go-modules", Namespace: "kagent", Destinations: []EgressDestination{{Origin: "https://proxy.golang.org"}}},
+	}, list)
+	b, err := json.Marshal(list[1])
+	require.NoError(t, err)
+	require.JSONEq(t, `{"name":"github","namespace":"kagent","curated":true,"destinations":[{"origin":"https://github.com","credentialHeader":"Authorization",
+		"credentialProvider":{"name":"muster.giantswarm.io","path":"github/git"},
+		"overrides":[{"pathPrefix":"/api/","credentialHeader":"Authorization","credentialProvider":{"name":"muster.giantswarm.io","path":"github/api"}}]}]}`, string(b))
+	requireNoSecretRead(t, f, "egresspolicies")
+}
+
+// An agent whose own origins would render as a curated EgressPolicy
+// (<agent>-egress) is refused at create, validate and update; one without
+// origins of its own, or whose <agent>-egress is not curated, is not.
+func TestOwnEgressRefusedOverACuratedPolicy(t *testing.T) {
+	f := seeded(t)
+	ctx := t.Context()
+	curated := egressPolicy("kagent", "gopher-egress", "https://github.com")
+	curated.SetLabels(map[string]string{OperatorObjectLabel: "curated"})
+	mustCreate(t, f, egressGVR, curated)
+	const want = "EgressPolicy kagent/gopher-egress, which the platform curates"
+
+	spec := Spec{Name: "gopher", ModelConfig: "default-model-config", Toolset: []string{"preset:read-only"}, Egress: []string{"https://example.com"}}
+	_, err := f.svc.Create(ctx, spec)
+	require.ErrorIs(t, err, ErrConflict)
+	require.ErrorContains(t, err, want)
+	dry, err := f.svc.ValidateCreate(ctx, spec)
+	require.NoError(t, err)
+	require.False(t, dry.Valid)
+	require.True(t, containsLine(dry.Errors, want), dry.Errors)
+
+	spec.Egress = nil
+	_, err = f.svc.Create(ctx, spec)
+	require.NoError(t, err)
+	_, err = f.svc.Update(ctx, Update{Name: "gopher", Egress: &[]string{"https://example.com"}})
+	require.ErrorIs(t, err, ErrConflict)
+	require.ErrorContains(t, err, want)
+
+	mustCreate(t, f, egressGVR, egressPolicy("kagent", "verifier-egress", "https://github.com"))
+	_, err = f.svc.Update(ctx, Update{Name: "verifier", Egress: &[]string{"https://example.com"}})
+	require.NoError(t, err)
+}

@@ -1280,6 +1280,12 @@ func (s *Service) guardUpdate(ctx context.Context, st *site, upd Update, before,
 		})
 	}
 	errs = append(errs, s.checkPlugins(ctx, harness, h, after, accepted)...)
+	if err := s.refuseCuratedOwnEgress(ctx, st, upd.Name, after); err != nil {
+		if !isDomainError(err) {
+			return nil, err
+		}
+		errs = append(errs, err)
+	}
 	if upd.DefaultToolchains != nil || !sameHarness {
 		if err := s.checkDefaultToolchains(ctx, harness, runtime, after); err != nil {
 			if !isDomainError(err) {
@@ -1430,6 +1436,12 @@ func (s *Service) ValidateCreateWithApproval(ctx context.Context, spec Spec, app
 		for _, e := range errs {
 			res.addError(e)
 		}
+	}
+	if err := s.refuseCuratedOwnEgress(ctx, st, spec.Name, values); err != nil {
+		if !isDomainError(err) {
+			return nil, err
+		}
+		res.addError(err)
 	}
 	for _, e := range s.checkPlugins(ctx, harness, h, values, nil) {
 		res.addError(e)
@@ -1936,6 +1948,9 @@ func (s *Service) Create(ctx context.Context, spec Spec) (*CreateResult, error) 
 		if len(errs) > 0 {
 			return nil, errs[0]
 		}
+	}
+	if err := s.refuseCuratedOwnEgress(ctx, st, spec.Name, values); err != nil {
+		return nil, err
 	}
 	if errs := s.checkPlugins(ctx, harness, h, values, nil); len(errs) > 0 {
 		return nil, firstRefusal(errs)

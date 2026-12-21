@@ -632,7 +632,7 @@ func NewMCPServer(svc *agents.Service, version string, opts ...Option) *mcpserve
 
 	s.AddTool(mcp.NewTool(ToolListEgressPolicies,
 		tooldescmcpgo.Describe("List the EgressPolicies of a namespace: the names create_agent and update_agent accept for egressPolicyRefs.",
-			"Each with its origins and, where the egress gateway adds a credential, credentialHeader, credentialSecret and credentialKey: names only, never a value. Read as you; organization admins write them with set_organization_egress_policy. A change to a policy reaches every agent that picks it from its next Session on."),
+			"Each origin with, where the egress gateway adds a credential, credentialHeader and credentialSecret, credentialKey or credentialProvider {name, path} (the Session person's own): names only, never a value. overrides: the credential under a pathPrefix. curated: the platform's policy or agent-platform-operator's copy, read-only. Read as you; organization admins write the rest with set_organization_egress_policy. A change reaches each agent that picks it from its next Session."),
 		nsProp,
 		orgProp,
 		publicProp,

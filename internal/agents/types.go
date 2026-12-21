@@ -129,6 +129,11 @@ const (
 	// object. The operator declares it in its internal controller package,
 	// which is not importable.
 	OperatorObjectLabel = "agent-platform.giantswarm.io/organization-object"
+	// CuratedLabel ("true") marks an object of the platform namespace the
+	// platform curates, such as the platform chart's EgressPolicies, which
+	// agent-platform-operator copies into the organizations' namespaces:
+	// agent-manager never rewrites or deletes such an object.
+	CuratedLabel = "agent-platform.giantswarm.io/curated"
 )
 
 // The kinds an agent renders to.
@@ -819,18 +824,45 @@ type EgressPolicy struct {
 	Namespace    string              `json:"namespace"`
 	Destinations []EgressDestination `json:"destinations"`
 	ManagedBy    string              `json:"managedBy,omitempty"`
+	// Curated marks a policy the platform curates (CuratedLabel "true") or
+	// agent-platform-operator's copy of one (OperatorObjectLabel): read-only
+	// to every agent-manager write, and the only kind an agent on a coding
+	// Harness may pick.
+	Curated bool `json:"curated,omitempty"`
 }
 
 // EgressDestination is one origin of an EgressPolicy. CredentialHeader names
 // the request header the egress gateway fills with a credential, when the
-// origin carries one; CredentialSecret and CredentialKey name the Secret and
-// its key the value comes from; the key only with the Secret's name, as on a
-// ModelConfig. The names only: the Secret is never read.
+// origin carries one; the value comes from the Secret and key
+// CredentialSecret and CredentialKey name (the key only with the Secret's
+// name, as on a ModelConfig), or from CredentialProvider. The names only:
+// the Secret is never read. Overrides replace that credential on the
+// requests under their path prefix.
 type EgressDestination struct {
-	Origin           string `json:"origin"`
-	CredentialHeader string `json:"credentialHeader,omitempty"`
-	CredentialSecret string `json:"credentialSecret,omitempty"`
-	CredentialKey    string `json:"credentialKey,omitempty"`
+	Origin             string                    `json:"origin"`
+	CredentialHeader   string                    `json:"credentialHeader,omitempty"`
+	CredentialSecret   string                    `json:"credentialSecret,omitempty"`
+	CredentialKey      string                    `json:"credentialKey,omitempty"`
+	CredentialProvider *EgressCredentialProvider `json:"credentialProvider,omitempty"`
+	Overrides          []EgressOverride          `json:"overrides,omitempty"`
+}
+
+// EgressCredentialProvider is an authentication's credentialProvider: the
+// external credential provider registered with the egress gateway by Name,
+// which serves the credential Path names for the Session's actor.
+type EgressCredentialProvider struct {
+	Name string `json:"name"`
+	Path string `json:"path"`
+}
+
+// EgressOverride is one of a destination's overrides: the credential of the
+// requests whose path starts with PathPrefix, named as on the destination.
+type EgressOverride struct {
+	PathPrefix         string                    `json:"pathPrefix"`
+	CredentialHeader   string                    `json:"credentialHeader,omitempty"`
+	CredentialSecret   string                    `json:"credentialSecret,omitempty"`
+	CredentialKey      string                    `json:"credentialKey,omitempty"`
+	CredentialProvider *EgressCredentialProvider `json:"credentialProvider,omitempty"`
 }
 
 // Manifests are the objects a create/update applies, as YAML, plus the values.

@@ -7,6 +7,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 
+	"github.com/giantswarm/agent-manager/internal/agents"
 	"github.com/giantswarm/agent-manager/internal/organizations"
 )
 
@@ -72,4 +73,48 @@ func TestEditEgressPolicyChecksTheOriginalOrigins(t *testing.T) {
 		require.Empty(t, forge.PullRequests())
 		require.Equal(t, other, forge.Files(mcRepo, "main")[file])
 	})
+}
+
+// set_organization_egress_policy and delete_organization_object refuse a
+// curated EgressPolicy (the platform's label or agent-platform-operator's
+// copy) and one whose destinations carry what the tool cannot write; nothing
+// is written.
+func TestOrganizationEgressWritesRefuseCuratedAndUnwritablePolicies(t *testing.T) {
+	plain := map[string]any{"origin": "https://github.com"}
+	provider := map[string]any{"origin": "https://github.com", "authentication": map[string]any{
+		"header": "Authorization", "prefix": "Basic ", "credentialProvider": map[string]any{"name": "muster.giantswarm.io", "path": "github/git"},
+	}}
+	overrides := map[string]any{"origin": "https://gitlab.example.com", "overrides": []any{map[string]any{
+		"match":          map[string]any{"path": map[string]any{"prefix": "/api/"}},
+		"authentication": map[string]any{"header": "Authorization", "secretKeyRef": map[string]any{"name": "gitlab", "key": "token"}},
+	}}}
+	for name, tc := range map[string]struct {
+		labels map[string]string
+		dest   map[string]any
+		want   string
+	}{
+		"operator copy":       {labels: map[string]string{agents.OperatorObjectLabel: "curated"}, dest: plain, want: "agent-platform-operator's"},
+		"platform curated":    {labels: map[string]string{agents.CuratedLabel: "true"}, dest: plain, want: "curated by the platform"},
+		"credential provider": {dest: provider, want: "from credentialProvider"},
+		"overrides":           {dest: overrides, want: "has overrides"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			live := egressPolicy("forge", tc.dest)
+			live.SetLabels(tc.labels)
+			f := newOrgFixture(t, live)
+			text, failed := f.call(t, ToolSetOrganizationEgress, map[string]any{
+				"organization": "payments", "name": "forge", "destinations": []any{map[string]any{"origin": "https://example.com"}},
+			})
+			require.True(t, failed, text)
+			require.Contains(t, text, "conflict:")
+			require.Contains(t, text, tc.want)
+			require.Zero(t, consumerWrites(f))
+			if tc.labels != nil {
+				text, failed = f.call(t, ToolDeleteOrganizationObject, map[string]any{"organization": "payments", "kind": organizations.KindEgressPolicy, "name": "forge"})
+				require.True(t, failed, text)
+				require.Contains(t, text, "conflict:")
+				require.NotNil(t, f.get(t, egressGVR, orgNS, "forge"))
+			}
+		})
+	}
 }

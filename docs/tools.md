@@ -916,7 +916,7 @@ Each grant names the agent and its display name, the entry (or default), the con
 ```text
 List the EgressPolicies of a namespace: the names create_agent and update_agent accept for egressPolicyRefs.
 
-Each with its origins and, where the egress gateway adds a credential, credentialHeader, credentialSecret and credentialKey: names only, never a value. Read as you; organization admins write them with set_organization_egress_policy. A change to a policy reaches every agent that picks it from its next Session on.
+Each origin with, where the egress gateway adds a credential, credentialHeader and credentialSecret, credentialKey or credentialProvider {name, path} (the Session person's own): names only, never a value. overrides: the credential under a pathPrefix. curated: the platform's policy or agent-platform-operator's copy, read-only. Read as you; organization admins write the rest with set_organization_egress_policy. A change reaches each agent that picks it from its next Session.
 ```
 
 ```json
@@ -1524,7 +1524,7 @@ A credential field sets the Secret-backed header it names (default: the only one
 ```text
 Create or replace an organization's egress policy as you: origins its agents may reach, credentials by Secret name.
 
-destinations replaces the whole list. A credentialHeader makes the egress gateway add that header from the Secret (default: the origin's current one, else a new one credential-api names tenant-credential-egresspolicy-<policy>-<suffix>; key token). Never pass a value: a credential to enter is a URL elicitation of credential-api's page. list_egress_policies lists them. Needs agent-platform:admin.
+destinations replaces the whole list. A credentialHeader makes the egress gateway add that header from the Secret (default: the origin's current one, else a new one credential-api names tenant-credential-egresspolicy-<policy>-<suffix>; key token). Never pass a value: a credential to enter is a URL elicitation of credential-api's page. Refused for a curated policy and one with overrides, credentialProvider or actorJwt, which it would drop. Needs agent-platform:admin.
 ```
 
 ```json

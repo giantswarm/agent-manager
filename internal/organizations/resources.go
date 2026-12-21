@@ -1030,6 +1030,9 @@ func (s *Service) SetEgressPolicy(ctx context.Context, req EgressRequest) (*Reso
 	if err != nil {
 		return nil, err
 	}
+	if err := refuseUnwritableEgress(obj); err != nil {
+		return nil, err
+	}
 	if req.ExpectedDestinations != nil {
 		if obj == nil || !slices.Equal(egressDestinations(obj), req.ExpectedDestinations) {
 			return nil, egressEditConflict(ns, req.Name)
@@ -1081,6 +1084,31 @@ func (s *Service) SetEgressPolicy(ctx context.Context, req EgressRequest) (*Reso
 		s.log.Info("organization egress policy written", agents.UserAttr(ctx), fieldNamespace, ns, "name", req.Name, "created", res.Created)
 	}
 	return res, nil
+}
+
+// refuseUnwritableEgress refuses to replace an EgressPolicy whose
+// destinations carry what set_organization_egress_policy cannot write:
+// overrides, or a credential from a credentialProvider or the actor's JWT.
+// Replacing the destination list would drop it.
+func refuseUnwritableEgress(obj *unstructured.Unstructured) error {
+	if obj == nil {
+		return nil
+	}
+	raw, _, _ := unstructured.NestedSlice(obj.Object, "spec", "destinations")
+	for _, v := range raw {
+		d, _ := v.(map[string]any)
+		origin, _ := d["origin"].(string)
+		if _, ok := d["overrides"]; ok {
+			return fmt.Errorf("%w: EgressPolicy %s/%s: destination %s has overrides, which this tool does not write; replacing its destinations would drop them, so change it where it is written", agents.ErrConflict, obj.GetNamespace(), obj.GetName(), origin)
+		}
+		auth, _ := d["authentication"].(map[string]any)
+		for _, field := range []string{"credentialProvider", "actorJwt"} {
+			if _, ok := auth[field]; ok {
+				return fmt.Errorf("%w: EgressPolicy %s/%s: destination %s takes its credential from %s, which this tool does not write; replacing its destinations would drop it, so change it where it is written", agents.ErrConflict, obj.GetNamespace(), obj.GetName(), origin, field)
+			}
+		}
+	}
+	return nil
 }
 
 func egressEditConflict(namespace, name string) error {
