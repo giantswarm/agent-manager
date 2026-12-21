@@ -428,3 +428,101 @@ func TestCodingAgentWhenEgressPoliciesCannotBeListed(t *testing.T) {
 	_, err = f.svc.Create(ctx, spec)
 	require.ErrorIs(t, err, ErrForbidden)
 }
+
+func TestKeylessModelOrigin(t *testing.T) {
+	subscription := func(mutate func(spec map[string]any)) *unstructured.Unstructured {
+		mc := modelConfig("kagent", "chatgpt-subscription", "OpenAI", "gpt-5.6-luna")
+		spec := mc.Object["spec"].(map[string]any)
+		spec["openAI"] = map[string]any{"apiFormat": "responses", "baseUrl": "https://chatgpt.com/backend-api/codex"}
+		if mutate != nil {
+			mutate(spec)
+		}
+		return mc
+	}
+	baseURL := func(u string) func(map[string]any) {
+		return func(spec map[string]any) { spec["openAI"].(map[string]any)["baseUrl"] = u }
+	}
+	tests := []struct {
+		name string
+		mc   *unstructured.Unstructured
+		want string
+	}{
+		{"keyless model", subscription(nil), "https://chatgpt.com"},
+		{"default port dropped, host lowercased", subscription(baseURL("https://ChatGPT.com:443/backend-api/codex")), "https://chatgpt.com"},
+		{"other port kept", subscription(baseURL("https://models.example.com:8443/v1")), "https://models.example.com:8443"},
+		{"key of its own", subscription(func(spec map[string]any) { spec["apiKeySecret"] = "openai" }), ""},
+		{"actor JWT", subscription(func(spec map[string]any) { spec["actorJwt"] = map[string]any{"audiences": []any{"models"}} }), ""},
+		{"token passthrough", subscription(func(spec map[string]any) { spec["tokenPassthrough"] = true }), ""},
+		{"no baseUrl", modelConfig("kagent", "gpt", "OpenAI", "gpt-5.1-codex"), ""},
+		{"relative baseUrl", subscription(baseURL("/v1")), ""},
+		{"unknown provider", modelConfig("kagent", "x", "Unknown", "x"), ""},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			require.Equal(t, tt.want, KeylessModelOrigin(tt.mc))
+		})
+	}
+}
+
+func TestReferModelEgress(t *testing.T) {
+	curated := map[string][]string{"https://chatgpt.com": {"chatgpt"}, "https://github.com": {"github"}}
+
+	block := map[string]any{"egressPolicyRefs": []any{"github"}}
+	added, removed := ReferModelEgress(block, curated, "https://chatgpt.com", "", nil)
+	require.Equal(t, []string{"chatgpt"}, added)
+	require.Empty(t, removed)
+	require.Equal(t, []any{"github", "chatgpt"}, block["egressPolicyRefs"])
+
+	added, removed = ReferModelEgress(block, curated, "https://chatgpt.com", "https://chatgpt.com", nil)
+	require.Empty(t, added, "referenced already")
+	require.Empty(t, removed, "same model")
+
+	added, removed = ReferModelEgress(block, curated, "", "https://chatgpt.com", []string{"github"})
+	require.Empty(t, added)
+	require.Equal(t, []string{"chatgpt"}, removed, "the model moved to a key of its own")
+	require.Equal(t, []any{"github"}, block["egressPolicyRefs"])
+
+	block = map[string]any{"egressPolicyRefs": []any{"github"}}
+	added, removed = ReferModelEgress(block, map[string][]string{"https://github.com": {"github"}}, "", "https://github.com", []string{"github"})
+	require.Empty(t, added)
+	require.Empty(t, removed, "the Harness's origins keep it")
+
+	block = map[string]any{"egressPolicyRefs": []any{"chatgpt"}}
+	_, removed = ReferModelEgress(block, curated, "", "https://chatgpt.com", nil)
+	require.Equal(t, []string{"chatgpt"}, removed)
+	require.NotContains(t, block, "egressPolicyRefs", "no reference left")
+
+	block = map[string]any{}
+	added, removed = ReferModelEgress(block, curated, "https://models.example.com", "", nil)
+	require.Empty(t, added, "no curated policy holds the origin")
+	require.Empty(t, removed)
+	require.Equal(t, map[string]any{}, block)
+}
+
+// A coding agent on a model without a key of its own reaches the model through
+// the curated EgressPolicy that holds its origin, with the Session person's
+// credential; moved to a model with a key, it loses that reference.
+func TestCodingAgentReachesAKeylessModelThroughThePolicy(t *testing.T) {
+	f, ctx := codingFixture(t)
+	chatgpt := egressPolicy("kagent", "chatgpt", "https://chatgpt.com")
+	chatgpt.SetLabels(map[string]string{OperatorObjectLabel: "curated"})
+	mustCreate(t, f, egressGVR, chatgpt)
+	subscription := modelConfig("kagent", "chatgpt-subscription", "OpenAI", "gpt-5.6-luna")
+	subscription.Object["spec"].(map[string]any)["openAI"] = map[string]any{"apiFormat": "responses", "baseUrl": "https://chatgpt.com/backend-api/codex"}
+	mustCreate(t, f, f.svc.modelConfigGVR(), subscription)
+	keyed := modelConfig("kagent", "openai-key", "OpenAI", "gpt-5.1-codex")
+	keyed.Object["spec"].(map[string]any)["openAI"] = map[string]any{"apiFormat": "responses", "baseUrl": "https://chatgpt.com/backend-api/codex"}
+	keyed.Object["spec"].(map[string]any)["apiKeySecret"] = "openai"
+	mustCreate(t, f, f.svc.modelConfigGVR(), keyed)
+
+	spec := coderSpec("preset:read-only")
+	spec.Harness, spec.ModelConfig = "codex", "chatgpt-subscription"
+	_, err := f.svc.Create(ctx, spec)
+	require.NoError(t, err)
+	require.Equal(t, []any{"chatgpt"}, mustValues(mustGet(t, f, "coder"))["agent"].(map[string]any)["egressPolicyRefs"])
+
+	model := "openai-key"
+	res, err := f.svc.Update(ctx, Update{Name: "coder", ModelConfig: &model})
+	require.NoError(t, err)
+	require.NotContains(t, res.After["agent"].(map[string]any), "egressPolicyRefs", "a key of its own: no person's credential")
+}

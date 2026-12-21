@@ -109,12 +109,14 @@ func (s *Service) harnessEgress(harness string) (origins []string, listed bool) 
 // and plugins are ones the runtime takes. requested is the egress the caller
 // asked for, nil when the write leaves it alone. A Harness origin a curated
 // EgressPolicy carries is reached through that policy instead
-// (ReferCuratedEgress), with the Session person's credential; a caller who
+// (ReferCuratedEgress), with the Session person's credential, and so is the
+// origin of a model without a key of its own (ReferModelEgress; before is
+// the release's values ahead of an update, nil on a create); a caller who
 // may not list the namespace's EgressPolicies keeps the raw origins. A
 // Harness the platform has no origin entry for is refused: its agents would
 // silently reach nothing.
 // Every refusal is returned; values are completed even when one is.
-func (s *Service) guardCoding(ctx context.Context, st *site, harness, runtime string, values map[string]any, requested []string) ([]error, error) {
+func (s *Service) guardCoding(ctx context.Context, st *site, harness, runtime string, before, values map[string]any, requested []string) ([]error, error) {
 	var errs []error
 	agentBlock, _ := values["agent"].(map[string]any)
 	if agentBlock == nil {
@@ -135,11 +137,29 @@ func (s *Service) guardCoding(ctx context.Context, st *site, harness, runtime st
 	if listErr != nil && !errors.Is(listErr, ErrForbidden) {
 		return nil, listErr
 	}
+	curated := CuratedEgressOrigins(policies)
 	if len(allowed) > 0 {
 		agentBlock["egress"] = toAnySlice(allowed)
-		ReferCuratedEgress(agentBlock, CuratedEgressOrigins(policies))
+		ReferCuratedEgress(agentBlock, curated)
 	} else {
 		delete(agentBlock, "egress")
+	}
+	if listErr == nil {
+		origin, err := s.keylessModelOrigin(ctx, st, values)
+		if err != nil {
+			return nil, err
+		}
+		var previous string
+		if before != nil {
+			if previous, err = s.keylessModelOrigin(ctx, st, before); err != nil {
+				return nil, err
+			}
+		}
+		var harnessPolicies []string
+		for _, o := range allowed {
+			harnessPolicies = append(harnessPolicies, curated[o]...)
+		}
+		ReferModelEgress(agentBlock, curated, origin, previous, harnessPolicies)
 	}
 
 	if s.chartRendersEgressNote(ctx) {

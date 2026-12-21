@@ -106,7 +106,7 @@ func TestClaudeHarnessRefusesRequireApproval(t *testing.T) {
 	require.NoError(t, err)
 	values := BuildValues(coderSpec("preset:read-only"), st.compose)
 	values["muster"].(map[string]any)["requireApproval"] = true
-	errs, err := f.svc.guardCoding(ctx, st, "claude", ClaudeRuntime, values, nil)
+	errs, err := f.svc.guardCoding(ctx, st, "claude", ClaudeRuntime, nil, values, nil)
 	require.NoError(t, err)
 	require.Len(t, errs, 1)
 	assert.Contains(t, errs[0].Error(), "takes no requireApproval binding")

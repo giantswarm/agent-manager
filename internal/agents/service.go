@@ -1269,7 +1269,7 @@ func (s *Service) guardUpdate(ctx context.Context, st *site, upd Update, before,
 		if upd.Egress != nil {
 			requested = *upd.Egress
 		}
-		if errs, err = s.guardCoding(ctx, st, harness, runtime, after, requested); err != nil {
+		if errs, err = s.guardCoding(ctx, st, harness, runtime, before, after, requested); err != nil {
 			return nil, err
 		}
 	} else {
@@ -1439,7 +1439,7 @@ func (s *Service) ValidateCreateWithApproval(ctx context.Context, spec Spec, app
 		dropEgressNote(values)
 	}
 	if isCodingRuntime(runtime) {
-		errs, err := s.guardCoding(ctx, st, harness, runtime, values, spec.Egress)
+		errs, err := s.guardCoding(ctx, st, harness, runtime, nil, values, spec.Egress)
 		if err != nil {
 			return nil, err
 		}
@@ -1951,7 +1951,7 @@ func (s *Service) Create(ctx context.Context, spec Spec) (*CreateResult, error) 
 		dropEgressNote(values)
 	}
 	if isCodingRuntime(runtime) {
-		errs, err := s.guardCoding(ctx, st, harness, runtime, values, spec.Egress)
+		errs, err := s.guardCoding(ctx, st, harness, runtime, nil, values, spec.Egress)
 		if err != nil {
 			return nil, err
 		}

@@ -2,6 +2,7 @@ package agents
 
 import (
 	"context"
+	"net/url"
 	"slices"
 	"sort"
 	"strings"
@@ -354,4 +355,96 @@ func ReferCuratedEgress(agentBlock map[string]any, curated map[string][]string) 
 	agentBlock["egress"] = toAnySlice(kept)
 	agentBlock["egressPolicyRefs"] = toAnySlice(refs)
 	return moved, added
+}
+
+// defaultPorts are the ports an origin leaves out, by scheme.
+var defaultPorts = map[string]string{"https": "443", "http": "80"}
+
+// KeylessModelOrigin is the origin of a ModelConfig's provider endpoint, the
+// scheme and host of spec.<provider block>.baseUrl with the port only when it
+// is not the scheme's default, when the model carries no credential of its
+// own: no apiKeySecret, actorJwt or tokenPassthrough. Its calls then carry a
+// credential only through a curated EgressPolicy that holds the origin, the
+// Session person's own (ReferModelEgress). "" for a model with a credential
+// or without an absolute baseUrl.
+func KeylessModelOrigin(obj *unstructured.Unstructured) string {
+	spec, _ := obj.Object["spec"].(map[string]any)
+	if secret, _ := spec["apiKeySecret"].(string); secret != "" {
+		return ""
+	}
+	if _, set := spec["actorJwt"]; set {
+		return ""
+	}
+	if passthrough, _ := spec["tokenPassthrough"].(bool); passthrough {
+		return ""
+	}
+	provider, _ := spec["provider"].(string)
+	key := ProviderBlockKey(provider)
+	if key == "" {
+		return ""
+	}
+	base, _, _ := unstructured.NestedString(spec, key, "baseUrl")
+	u, err := url.Parse(base)
+	if err != nil || u.Host == "" || (u.Scheme != "https" && u.Scheme != "http") {
+		return ""
+	}
+	host := strings.ToLower(u.Hostname())
+	if port := u.Port(); port != "" && port != defaultPorts[u.Scheme] {
+		host += ":" + port
+	}
+	return u.Scheme + "://" + host
+}
+
+// ReferModelEgress has agentBlock's egressPolicyRefs name the curated
+// EgressPolicies that hold origin, the KeylessModelOrigin of the agent's
+// model, and drop those that hold only previous, that of the model before
+// the write, unless keep names them: the Session person's credential follows
+// the model, so an agent moved to a model with a key of its own no longer
+// reaches the host with it. added and removed are policy names, in order.
+// kagent-dev/kagent#4065 (ModelConfig.spec.tokenExchange) lets the model
+// carry that credential itself, which retires this.
+func ReferModelEgress(agentBlock map[string]any, curated map[string][]string, origin, previous string, keep []string) (added, removed []string) {
+	refs := stringSlice(agentBlock["egressPolicyRefs"])
+	want := curated[origin]
+	if previous != origin {
+		for _, p := range curated[previous] {
+			if slices.Contains(want, p) || slices.Contains(keep, p) {
+				continue
+			}
+			if i := slices.Index(refs, p); i >= 0 {
+				refs = slices.Delete(refs, i, i+1)
+				removed = append(removed, p)
+			}
+		}
+	}
+	for _, p := range want {
+		if !slices.Contains(refs, p) {
+			refs = append(refs, p)
+			added = append(added, p)
+		}
+	}
+	if len(added)+len(removed) == 0 {
+		return nil, nil
+	}
+	if len(refs) == 0 {
+		delete(agentBlock, "egressPolicyRefs")
+	} else {
+		agentBlock["egressPolicyRefs"] = toAnySlice(refs)
+	}
+	return added, removed
+}
+
+// keylessModelOrigin is the KeylessModelOrigin of the ModelConfig values
+// name (modelConfig.name) in the site's namespace; "" when values name none
+// or it is not there.
+func (s *Service) keylessModelOrigin(ctx context.Context, st *site, values map[string]any) (string, error) {
+	name, _, _ := unstructured.NestedString(values, "modelConfig", "name")
+	if name == "" {
+		return "", nil
+	}
+	mc, err := s.getObject(ctx, st.agent, s.modelConfigGVR(), st.ns(), name, "modelconfig")
+	if err != nil || mc == nil {
+		return "", err
+	}
+	return KeylessModelOrigin(mc), nil
 }
