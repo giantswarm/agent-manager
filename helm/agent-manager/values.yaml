@@ -838,6 +838,17 @@ tenants:
     contentPrefix: agent-platform/organizations
     # -- Trusted repository-relative directory for installation model commits.
     platformModelsPath: ""
+  connectors:
+    # -- Refuse `set_organization_connector` and `delete_organization_object`
+    # with `kind: connector`, answering `message`: on this installation
+    # another service writes connectors. The refused tool stays listed, its
+    # description starting with the refusal, and `delete_organization_object`
+    # no longer offers `kind: connector`. Reading connectors and every other
+    # organization object stays.
+    readOnly: false
+    # -- The answer a refused connector write gets: where connectors are
+    # written instead. Required with `readOnly`, refused without it.
+    message: ""
 
 credentials:
   # -- Base URL of credential-api's manager API, normally its in-cluster

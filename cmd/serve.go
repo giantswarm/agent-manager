@@ -165,6 +165,7 @@ type serveOptions struct {
 	credentialAPITokenFile        string
 	platformModelsPath            string
 	principals                    principalOptions
+	connectors                    connectorsOptions
 }
 
 func newServeCmd() *cobra.Command {
@@ -266,6 +267,7 @@ environment variable named next to it; flags win over the environment.`,
 	f.StringVar(&o.credentialAPITokenFile, "credential-api-token-file", envOr("AGENT_MANAGER_CREDENTIAL_API_TOKEN_FILE", ""), "Projected ServiceAccount token for credential-api's audience, read on every call (AGENT_MANAGER_CREDENTIAL_API_TOKEN_FILE)")
 	f.StringVar(&o.platformModelsPath, "platform-models-path", envOr("AGENT_MANAGER_PLATFORM_MODELS_PATH", ""), "Trusted repository-relative directory for installation model commits in the configured organizations repository (AGENT_MANAGER_PLATFORM_MODELS_PATH)")
 	o.principals.addFlags(cmd)
+	o.connectors.addFlags(cmd)
 	return cmd
 }
 
@@ -289,6 +291,10 @@ func runServe(ctx context.Context, o *serveOptions) error {
 		}
 	}
 	if err := validateCredentialOptions(o, oauthSettings); err != nil {
+		return err
+	}
+	connectorsReadOnlyMessage, err := o.connectors.refusal()
+	if err != nil {
 		return err
 	}
 	principals, err := o.principals.verifier(o.oauthEnabled, oauthSettings, log)
@@ -689,6 +695,9 @@ func runServe(ctx context.Context, o *serveOptions) error {
 	mcpOptions := []api.Option{api.WithOrganizations(orgs), api.WithLifecycle(ctx)}
 	if principals != nil {
 		mcpOptions = append(mcpOptions, api.WithPrincipalTools(principals.Tools()))
+	}
+	if connectorsReadOnlyMessage != "" {
+		mcpOptions = append(mcpOptions, api.WithConnectorsReadOnly(connectorsReadOnlyMessage))
 	}
 	elicitor, err := urlElicitor(log)
 	if err != nil {
