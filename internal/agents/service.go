@@ -2239,28 +2239,26 @@ func releaseETag(hr *unstructured.Unstructured) string {
 	return toolkitk8s.ETag(hr)
 }
 
-// bareAgentAnnotations are the annotations of an Agent object that get_agent
-// serves and that do not raise its generation.
-var bareAgentAnnotations = []string{toolkitk8s.DisplayNameAnnotation, toolkitk8s.TagsAnnotation, IconURLAnnotation, DefaultWorkspaceAnnotation, DefaultToolchainsAnnotation}
-
 // bareAgentETag is the etag of an Agent object without a release, as
 // get_agent and list_agents answer it and delete_agent checks it: its uid and
-// generation, which track the spec, and the annotations of
-// bareAgentAnnotations, as stored. An Agent with none of them has k8s.ETag's
-// etag of its uid and generation alone; one without a uid (composed, not
-// read) has none.
+// generation, which track the spec, and the values get_agent serves from its
+// annotations, which do not raise its generation: display name, tags, icon,
+// default workspace and default toolchains. An Agent with none of them has
+// k8s.ETag's etag of its uid and generation alone; one without a uid
+// (composed, not read) has none.
 func bareAgentETag(obj *unstructured.Unstructured) string {
 	if obj == nil || obj.GetUID() == "" {
 		return ""
 	}
 	annotations := obj.GetAnnotations()
-	values := make([]string, len(bareAgentAnnotations))
-	set := false
-	for i, key := range bareAgentAnnotations {
-		values[i] = annotations[key]
-		set = set || values[i] != ""
+	values := []string{
+		toolkitk8s.DisplayName(obj),
+		strings.Join(toolkitk8s.Tags(obj), ","),
+		annotations[IconURLAnnotation],
+		annotations[DefaultWorkspaceAnnotation],
+		strings.Join(splitList(annotations[DefaultToolchainsAnnotation]), ","),
 	}
-	if !set {
+	if strings.Join(values, "") == "" {
 		return toolkitk8s.ETag(obj)
 	}
 	return toolkitk8s.ETag(obj, values...)
