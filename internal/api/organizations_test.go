@@ -1572,3 +1572,46 @@ func TestListConnectorsReportsCredentialAndAcceptedState(t *testing.T) {
 	assert.Equal(t, []struct{ Secret, State string }{{"tenant-credential-jira", "present"}}, got["jira"].Credentials)
 	assert.Equal(t, []struct{ Secret, State string }{{"tenant-credential-wiki", "unknown"}}, got["wiki"].Credentials)
 }
+
+func TestConnectorsReadOnly(t *testing.T) {
+	const guidance = "Use connector-manager to write connectors."
+	for _, readOnly := range []bool{false, true} {
+		t.Run(fmt.Sprintf("readOnly=%t", readOnly), func(t *testing.T) {
+			fixture := newOrgFixture(t, model("claude", false))
+			if readOnly {
+				service, _ := newService(t)
+				fixture.srv = NewMCPServer(service, "test", WithOrganizations(fixture.orgs), WithConnectorsReadOnly(guidance), WithLifecycle(t.Context()))
+			}
+			listing := rawCall(t, fixture.ctx, fixture.srv, map[string]any{"jsonrpc": "2.0", "id": 1, "method": "tools/list"})
+			result, ok := listing["result"].(map[string]any)
+			require.True(t, ok, listing)
+			var names []string
+			for _, entry := range result["tools"].([]any) {
+				names = append(names, entry.(map[string]any)["name"].(string))
+			}
+			require.Contains(t, names, ToolListOrganizationConnector)
+			require.Contains(t, names, ToolDeleteOrganizationObject)
+			require.Contains(t, names, ToolSetOrganizationConnector)
+
+			for _, mode := range []string{"apply", "commit"} {
+				for _, dryRun := range []bool{false, true} {
+					for _, tool := range []string{ToolSetOrganizationConnector, ToolDeleteOrganizationObject} {
+						arguments := map[string]any{"organization": "payments", "name": "example", "mode": mode, "dryRun": dryRun}
+						if tool == ToolDeleteOrganizationObject {
+							arguments["kind"] = "connector"
+						}
+						response, failed := fixture.call(t, tool, arguments)
+						if readOnly {
+							require.True(t, failed, response)
+							require.Contains(t, response, guidance)
+						} else {
+							require.NotContains(t, response, guidance)
+						}
+					}
+				}
+			}
+			response, failed := fixture.call(t, ToolDeleteOrganizationObject, map[string]any{"organization": "payments", "name": "claude", "kind": "model"})
+			require.False(t, failed, response)
+		})
+	}
+}
