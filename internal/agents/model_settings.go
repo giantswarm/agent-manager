@@ -4,6 +4,7 @@ import (
 	"slices"
 	"strings"
 
+	toolkitk8s "github.com/giantswarm/mcp-toolkit/k8s"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 )
 
@@ -73,7 +74,7 @@ func IsAnthropic(provider string) bool { return strings.EqualFold(provider, "Ant
 // whose block has no such field; unset on one that has it, it is false,
 // kagent's default.
 func modelSettings(item *unstructured.Unstructured, mc *ModelConfig) {
-	mc.DisplayName = item.GetAnnotations()[DisplayNameAnnotation]
+	mc.DisplayName = toolkitk8s.DisplayName(item)
 	block, ok := SettingsBlockOf(mc.Provider)
 	if !ok {
 		return

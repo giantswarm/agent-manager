@@ -12,6 +12,7 @@ import (
 
 	"github.com/giantswarm/mcp-oauth/handler"
 	"github.com/giantswarm/mcp-oauth/providers"
+	toolkitk8s "github.com/giantswarm/mcp-toolkit/k8s"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -202,7 +203,7 @@ func agentObject(ns, name, hrName, hrNs string, ready bool, bound bool) *unstruc
 	}
 	return &unstructured.Unstructured{Object: map[string]any{
 		"apiVersion": kagentAPI, "kind": "Agent",
-		"metadata": map[string]any{"name": name, "namespace": ns, "generation": int64(1), "labels": labels, "annotations": map[string]any{DisplayNameAnnotation: "Display " + name, IconURLAnnotation: "https://avatars.example/" + name + ".png"}},
+		"metadata": map[string]any{"name": name, "namespace": ns, "generation": int64(1), "labels": labels, "annotations": map[string]any{toolkitk8s.DisplayNameAnnotation: "Display " + name, IconURLAnnotation: "https://avatars.example/" + name + ".png"}},
 		"spec": map[string]any{
 			"harnessRef": map[string]any{"name": "kagent"},
 			"template": map[string]any{

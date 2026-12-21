@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 
+	toolkitk8s "github.com/giantswarm/mcp-toolkit/k8s"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/client-go/dynamic"
 
@@ -185,7 +186,7 @@ func (s *Service) platformAgentApproval(ctx context.Context, readers []dynamic.I
 	if def == "" && requireApprovalBinds(p.Values) {
 		def = SettingAsk
 	}
-	out := &boundApproval{agent: approvalgrants.Agent{Namespace: ref.Namespace, Name: ref.Name}, binding: &muster.Approval{Default: def}, displayName: boundDisplayName(obj.GetAnnotations()[DisplayNameAnnotation])}
+	out := &boundApproval{agent: approvalgrants.Agent{Namespace: ref.Namespace, Name: ref.Name}, binding: &muster.Approval{Default: def}, displayName: boundDisplayName(toolkitk8s.DisplayName(obj))}
 	for _, e := range list {
 		if e.Setting != "" && slices.Contains(toolset, e.Selector) {
 			out.binding.Entries = append(out.binding.Entries, muster.ApprovalEntry{Entry: e.Selector, Setting: e.Setting})

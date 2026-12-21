@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	toolkitk8s "github.com/giantswarm/mcp-toolkit/k8s"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	authorizationv1 "k8s.io/api/authorization/v1"
@@ -729,7 +730,7 @@ func (a *approvalFixture) setAgentDisplayName(t *testing.T, name string) {
 	t.Helper()
 	obj, err := a.dyn.Resource(agentGVR).Namespace("kagent").Get(t.Context(), "alert-review", metav1.GetOptions{})
 	require.NoError(t, err)
-	obj.SetAnnotations(map[string]string{DisplayNameAnnotation: name})
+	obj.SetAnnotations(map[string]string{toolkitk8s.DisplayNameAnnotation: name})
 	_, err = a.dyn.Resource(agentGVR).Namespace("kagent").Update(t.Context(), obj, metav1.UpdateOptions{})
 	require.NoError(t, err)
 }
