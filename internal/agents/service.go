@@ -60,6 +60,9 @@ type Config struct {
 	// filled with the skills GitHub App's token; nil: the Secret is
 	// provisioned by someone else.
 	SkillsBootSecret *skills.BootSecret
+	// SharedSkillsSecret keeps the shared skills credential in every
+	// organization namespace; nil: off.
+	SharedSkillsSecret *skills.SharedSecret
 	// Sessions is the kagent controller the session operations call through
 	// agentgateway as the caller. Nil: they are refused as unsupported.
 	Sessions SessionClient
@@ -348,6 +351,17 @@ type InfoResponse struct {
 	// it filled with the skills GitHub App's token: the last refresh, the
 	// token's expiry and a failed refresh's error.
 	SkillsGitAuthMint *skills.BootSecretStatus `json:"skillsGitAuthMint,omitempty"`
+	// SharedSkills is the shared skills credential kept in every
+	// organization namespace: its Secret, the namespaces, the last refresh
+	// and a failed refresh's error, and the sources it reads.
+	SharedSkills *SharedSkillsInfo `json:"sharedSkills,omitempty"`
+}
+
+// SharedSkillsInfo is get_info's report of the shared skills credential.
+type SharedSkillsInfo struct {
+	skills.BootSecretStatus
+	// Sources are the skill sources its token reads.
+	Sources []string `json:"sources"`
 }
 
 // Info reports the installation's capabilities.
@@ -420,6 +434,9 @@ func (s *Service) Info(ctx context.Context) InfoResponse {
 	if s.cfg.SkillsBootSecret != nil {
 		st := s.cfg.SkillsBootSecret.Status()
 		out.SkillsGitAuthMint = &st
+	}
+	if s.cfg.SharedSkillsSecret != nil {
+		out.SharedSkills = &SharedSkillsInfo{BootSecretStatus: s.cfg.SharedSkillsSecret.Status(), Sources: s.cfg.Compose.SharedSkillsSources}
 	}
 	return out
 }
