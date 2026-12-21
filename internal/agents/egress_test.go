@@ -8,6 +8,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime"
 	k8stesting "k8s.io/client-go/testing"
 )
 
@@ -115,7 +116,7 @@ func TestEgressPolicyOfNamesNoKeyWithoutTheSecret(t *testing.T) {
 	dests, _, _ := unstructured.NestedSlice(obj.Object, "spec", "destinations")
 	delete(dests[0].(map[string]any)["authentication"].(map[string]any)["secretKeyRef"].(map[string]any), "name")
 	require.NoError(t, unstructured.SetNestedSlice(obj.Object, dests, "spec", "destinations"))
-	require.Equal(t, []EgressDestination{{Origin: "https://api.github.com", CredentialHeader: "Authorization"}}, egressPolicyOf(obj).Destinations)
+	require.Equal(t, []EgressDestination{{Origin: "https://api.github.com", CredentialHeader: "Authorization"}}, EgressPolicyOf(obj).Destinations)
 }
 
 // requireNoSecretRead fails when the fixture's clients were asked for a
@@ -355,4 +356,75 @@ func TestOwnEgressRefusedOverACuratedPolicy(t *testing.T) {
 	mustCreate(t, f, egressGVR, egressPolicy("kagent", "verifier-egress", "https://github.com"))
 	_, err = f.svc.Update(ctx, Update{Name: "verifier", Egress: &[]string{"https://example.com"}})
 	require.NoError(t, err)
+}
+
+// A coding agent reaches a Harness origin that a curated EgressPolicy
+// carries through that policy, with the Session person's credential, rather
+// than as a raw origin of its own: the policy joins egressPolicyRefs and the
+// origin leaves egress. A policy the platform does not curate is not used.
+func TestCodingAgentReachesCuratedHarnessOriginsThroughThePolicy(t *testing.T) {
+	f, ctx := claudeFixture(t, nil)
+	mustCreate(t, f, egressGVR, egressPolicy("kagent", "mirror", "https://*.githubusercontent.com"))
+	spec := coderSpec("preset:read-only")
+
+	_, err := f.svc.Create(ctx, spec)
+	require.NoError(t, err)
+	agent := mustValues(mustGet(t, f, "coder"))["agent"].(map[string]any)
+	require.Equal(t, []any{"https://github.com", "https://*.githubusercontent.com"}, agent["egress"], "no curated policy: the Harness's raw origins")
+	require.NotContains(t, agent, "egressPolicyRefs")
+
+	github := egressPolicy("kagent", "github", "https://github.com", "https://api.github.com")
+	github.SetLabels(map[string]string{OperatorObjectLabel: "curated"})
+	mustCreate(t, f, egressGVR, github)
+	res, err := f.svc.Update(ctx, Update{Name: "coder", Toolset: &[]string{"preset:read-only"}})
+	require.NoError(t, err)
+	agent = res.After["agent"].(map[string]any)
+	require.Equal(t, []any{"https://*.githubusercontent.com"}, agent["egress"])
+	require.Equal(t, []any{"github"}, agent["egressPolicyRefs"])
+}
+
+func TestReferCuratedEgress(t *testing.T) {
+	curated := CuratedEgressOrigins([]EgressPolicy{
+		{Name: "github", Curated: true, Destinations: []EgressDestination{{Origin: "https://github.com"}, {Origin: "https://api.github.com"}}},
+		{Name: "chatgpt", Curated: true, Destinations: []EgressDestination{{Origin: "https://chatgpt.com"}}},
+		{Name: "own", Destinations: []EgressDestination{{Origin: "https://pypi.org"}}},
+	})
+	require.Equal(t, map[string][]string{"https://github.com": {"github"}, "https://api.github.com": {"github"}, "https://chatgpt.com": {"chatgpt"}}, curated)
+
+	block := map[string]any{"egress": []any{"https://github.com", "https://pypi.org", "https://api.github.com"}, "egressPolicyRefs": []any{"own"}}
+	moved, added := ReferCuratedEgress(block, curated)
+	require.Equal(t, []string{"https://github.com", "https://api.github.com"}, moved)
+	require.Equal(t, []string{"github"}, added)
+	require.Equal(t, map[string]any{"egress": []any{"https://pypi.org"}, "egressPolicyRefs": []any{"own", "github"}}, block)
+
+	block = map[string]any{"egress": []any{"https://chatgpt.com"}, "egressPolicyRefs": []any{"chatgpt"}}
+	moved, added = ReferCuratedEgress(block, curated)
+	require.Equal(t, []string{"https://chatgpt.com"}, moved)
+	require.Empty(t, added, "referenced already")
+	require.Equal(t, map[string]any{"egress": []any{}, "egressPolicyRefs": []any{"chatgpt"}}, block, "egress stays stated")
+
+	block = map[string]any{"egress": []any{"https://pypi.org"}}
+	moved, added = ReferCuratedEgress(block, curated)
+	require.Empty(t, moved)
+	require.Empty(t, added)
+	require.Equal(t, map[string]any{"egress": []any{"https://pypi.org"}}, block)
+}
+
+// A caller who may not list the namespace's EgressPolicies writes a coding
+// agent with its Harness's raw origins; an egressPolicyRefs entry is then
+// refused as forbidden, since whether it is curated cannot be read.
+func TestCodingAgentWhenEgressPoliciesCannotBeListed(t *testing.T) {
+	f, ctx := claudeFixture(t, nil)
+	f.dyn.PrependReactor("list", "egresspolicies", func(k8stesting.Action) (bool, runtime.Object, error) {
+		return true, nil, forbiddenErr("egresspolicies")
+	})
+	spec := coderSpec("preset:read-only")
+
+	_, err := f.svc.Create(ctx, spec)
+	require.NoError(t, err)
+	require.Equal(t, []any{"https://github.com", "https://*.githubusercontent.com"}, mustValues(mustGet(t, f, "coder"))["agent"].(map[string]any)["egress"])
+
+	spec.Name, spec.EgressPolicyRefs = "coder-2", []string{"github"}
+	_, err = f.svc.Create(ctx, spec)
+	require.ErrorIs(t, err, ErrForbidden)
 }

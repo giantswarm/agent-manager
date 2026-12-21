@@ -16,7 +16,10 @@
 //     only while it holds no object.
 //   - 2.x -> 3.x: the same api.kagent.dev Agent; muster.requireApproval
 //     (removed in 3.0) becomes `default: Ask`, an unset modelConfig.name is
-//     written as the 2.x default. Nothing of the old line is left to delete.
+//     written as the 2.x default; an agent.egress origin a curated
+//     EgressPolicy of the namespace carries (a forge, ChatGPT) moves onto that
+//     policy in agent.egressPolicyRefs, so kagent 2.0 reaches it with the
+//     Session person's credential. Nothing of the old line is left to delete.
 //
 // A release deployed from a chart older than the hop's source major is
 // reported, never rewritten. The command runs once per installation as a Job
@@ -374,6 +377,9 @@ type nsState struct {
 	// templates are the names a sub-agent templateRef resolves to in ns;
 	// nil when the hop has none or they cannot be listed.
 	templates map[string]bool
+	// curated maps each origin of ns's curated EgressPolicies to them, on
+	// the 2.x -> 3.x hop (curatedEgress); nil otherwise.
+	curated map[string][]string
 	// expandDone: every release rendering into ns is on target values and
 	// every writable source on the target range.
 	expandDone bool
@@ -569,6 +575,12 @@ func (r *Runner) discoverIn(ctx context.Context, ns string, org bool) (*nsState,
 			for _, tpl := range templates {
 				st.templates[tpl.GetName()] = true
 			}
+		}
+	}
+
+	if r.hop.to == 3 {
+		if st.curated, err = r.curatedEgress(ctx, ns); err != nil {
+			return nil, err
 		}
 	}
 
@@ -798,6 +810,7 @@ func (r *Runner) planRelease(ctx context.Context, st *nsState, rel *release, cha
 	}
 	renameWarning := r.renameSkillsGitAuth(ctx, rel, rewritten, changes)
 	setMusterActorJWTAudience(rewritten, r.opts.MusterResourceIdentifier, changes)
+	referCuratedEgress(rewritten, st.curated, changes)
 	onTargetValues := changes.Empty() && reflect.DeepEqual(values, rewritten)
 	if err := renameMovedTools(rewritten, r.opts.MovedConnectors, keepsToolNames(r.opts.PlatformNamespaces), changes); err != nil {
 		rep.Action, rep.Reason = ActionFailed, err.Error()

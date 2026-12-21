@@ -263,7 +263,10 @@ person.
   coding agent picks only EgressPolicies the platform curates (`curated` in
   `list_egress_policies`), such as a forge or ChatGPT reached with the
   Session person's own credential; any other `egressPolicyRefs` entry is
-  refused.
+  refused. A Harness origin a curated EgressPolicy carries is reached through
+  that policy: agent-manager writes it into `egressPolicyRefs` instead of
+  `agent.egress`, and `agent-manager migrate` (2.x to 3.x) moves an existing
+  agent's such origins the same way.
 - **The egress note.** agent-manager sets `agent.platformPrompt.egressNote`,
   and the agent chart appends a short section to the system prompt, headed
   `## Network access (set by the platform)`, naming those origins and saying

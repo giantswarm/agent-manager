@@ -51,16 +51,18 @@ const kagentAPI = "kagent.dev/v1alpha3"
 const kagentNS = "kagent"
 
 var (
-	hrGVR      = schema.GroupVersionResource{Group: "helm.toolkit.fluxcd.io", Version: "v2", Resource: "helmreleases"}
-	ociGVR     = schema.GroupVersionResource{Group: "source.toolkit.fluxcd.io", Version: "v1", Resource: "ocirepositories"}
-	tplGVR     = schema.GroupVersionResource{Group: "kagent.dev", Version: "v1alpha3", Resource: "agenttemplates"}
-	serverGVR  = schema.GroupVersionResource{Group: "kagent.dev", Version: "v1alpha3", Resource: "remotemcpservers"}
-	harnessGVR = schema.GroupVersionResource{Group: "kagent.dev", Version: "v1alpha3", Resource: "harnesses"}
-	mcGVR      = schema.GroupVersionResource{Group: "kagent.dev", Version: "v1alpha3", Resource: "modelconfigs"}
-	listKinds  = map[schema.GroupVersionResource]string{
+	hrGVR              = schema.GroupVersionResource{Group: "helm.toolkit.fluxcd.io", Version: "v2", Resource: "helmreleases"}
+	ociGVR             = schema.GroupVersionResource{Group: "source.toolkit.fluxcd.io", Version: "v1", Resource: "ocirepositories"}
+	tplGVR             = schema.GroupVersionResource{Group: "kagent.dev", Version: "v1alpha3", Resource: "agenttemplates"}
+	serverGVR          = schema.GroupVersionResource{Group: "kagent.dev", Version: "v1alpha3", Resource: "remotemcpservers"}
+	harnessGVR         = schema.GroupVersionResource{Group: "kagent.dev", Version: "v1alpha3", Resource: "harnesses"}
+	mcGVR              = schema.GroupVersionResource{Group: "kagent.dev", Version: "v1alpha3", Resource: "modelconfigs"}
+	apiEgressPolicyGVR = schema.GroupVersionResource{Group: agents.KagentAPIGroup, Version: "v1alpha3", Resource: "egresspolicies"}
+	listKinds          = map[schema.GroupVersionResource]string{
 		hrGVR: "HelmReleaseList", ociGVR: "OCIRepositoryList", tplGVR: "AgentTemplateList", serverGVR: "RemoteMCPServerList",
 		harnessGVR: "HarnessList", mcGVR: "ModelConfigList", legacyAgentGVR: "AgentList", crdGVR: "CustomResourceDefinitionList",
 		agentGVR: "AgentList", apiTemplateGVR: "AgentTemplateList", apiServerGVR: "RemoteMCPServerList", apiHarnessGVR: "HarnessList", apiModelConfigGVR: "ModelConfigList",
+		apiEgressPolicyGVR: "EgressPolicyList",
 	}
 )
 

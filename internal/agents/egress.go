@@ -2,6 +2,7 @@ package agents
 
 import (
 	"context"
+	"slices"
 	"sort"
 	"strings"
 
@@ -41,7 +42,7 @@ func egressFromObject(obj, own *unstructured.Unstructured) []string {
 		return nil
 	}
 	var out []string
-	for _, d := range egressPolicyOf(own).Destinations {
+	for _, d := range EgressPolicyOf(own).Destinations {
 		out = append(out, d.Origin)
 	}
 	return out
@@ -110,7 +111,7 @@ func (s *Service) listEgressPolicies(ctx context.Context, st *site) ([]EgressPol
 	}
 	out := make([]EgressPolicy, 0, len(list.Items))
 	for i := range list.Items {
-		out = append(out, egressPolicyOf(&list.Items[i]))
+		out = append(out, EgressPolicyOf(&list.Items[i]))
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
 	return out, nil
@@ -154,11 +155,11 @@ func (s *Service) getOwnEgressPolicy(ctx context.Context, st *site, obj *unstruc
 	return policy, nil
 }
 
-// egressPolicyOf reads an EgressPolicy's destinations: each origin with the
+// EgressPolicyOf reads an EgressPolicy's destinations: each origin with the
 // name of the header its credential is sent in and where the value comes
 // from (a Secret and key by name, or a credential provider), and its
 // overrides alike. The Secret itself is never read.
-func egressPolicyOf(obj *unstructured.Unstructured) EgressPolicy {
+func EgressPolicyOf(obj *unstructured.Unstructured) EgressPolicy {
 	p := EgressPolicy{Name: obj.GetName(), Namespace: obj.GetNamespace(), Destinations: []EgressDestination{}}
 	raw, _, _ := unstructured.NestedSlice(obj.Object, "spec", "destinations")
 	for _, v := range raw {
@@ -283,26 +284,15 @@ func (s *Service) refuseCuratedOwnEgress(ctx context.Context, st *site, name str
 }
 
 // refuseCodingEgressPolicies refuses an egressPolicyRefs entry of an agent on
-// a coding Harness that is not a curated EgressPolicy of the site's
-// namespace (IsCurated): such an agent reaches its Harness's origins and what
-// the platform curates, such as a forge or ChatGPT reached with the Session
+// a coding Harness that is not a curated EgressPolicy among policies, the
+// site namespace's: such an agent reaches its Harness's origins and what the
+// platform curates, such as a forge or ChatGPT reached with the Session
 // person's own credential, and nothing a tenant writes.
-func (s *Service) refuseCodingEgressPolicies(ctx context.Context, st *site, harness string, values map[string]any) error {
+func refuseCodingEgressPolicies(policies []EgressPolicy, harness string, values map[string]any) error {
 	refs := egressPolicyRefsFromValues(values)
-	if len(refs) == 0 {
-		return nil
-	}
-	policies, err := s.listEgressPolicies(ctx, st)
-	if err != nil {
-		return err
-	}
-	curated := map[string]bool{}
-	for _, p := range policies {
-		curated[p.Name] = p.Curated
-	}
 	var refused []string
 	for _, name := range refs {
-		if !curated[name] {
+		if !slices.ContainsFunc(policies, func(p EgressPolicy) bool { return p.Name == name && p.Curated }) {
 			refused = append(refused, name)
 		}
 	}
@@ -310,4 +300,58 @@ func (s *Service) refuseCodingEgressPolicies(ctx context.Context, st *site, harn
 		return nil
 	}
 	return invalidf("egressPolicyRefs %s: an agent on coding Harness %s reaches its Harness's origins, which the platform sets, and the EgressPolicies the platform curates (curated in list_egress_policies) only", strings.Join(refused, ", "), harness)
+}
+
+// CuratedEgressOrigins maps each origin a curated policy carries (Curated)
+// to the names of those policies, sorted: the origins an agent reaches
+// through a platform policy, with the Session person's credential, rather
+// than as a raw origin of its own egress.
+func CuratedEgressOrigins(policies []EgressPolicy) map[string][]string {
+	out := map[string][]string{}
+	for _, p := range policies {
+		if !p.Curated {
+			continue
+		}
+		for _, d := range p.Destinations {
+			if d.Origin != "" && !slices.Contains(out[d.Origin], p.Name) {
+				out[d.Origin] = append(out[d.Origin], p.Name)
+			}
+		}
+	}
+	for origin := range out {
+		slices.Sort(out[origin])
+	}
+	return out
+}
+
+// ReferCuratedEgress moves each origin of agentBlock's egress that a
+// curated EgressPolicy carries (CuratedEgressOrigins) onto that policy: the
+// policy joins egressPolicyRefs and the origin leaves egress, which stays
+// stated ([] when none is left). A raw origin reaches its host without a
+// credential, the curated policy with the Session person's own. moved are
+// the origins taken out, added the policies newly referenced, both in order.
+func ReferCuratedEgress(agentBlock map[string]any, curated map[string][]string) (moved, added []string) {
+	egress := stringSlice(agentBlock["egress"])
+	refs := stringSlice(agentBlock["egressPolicyRefs"])
+	kept := make([]string, 0, len(egress))
+	for _, origin := range egress {
+		policies := curated[origin]
+		if len(policies) == 0 {
+			kept = append(kept, origin)
+			continue
+		}
+		moved = append(moved, origin)
+		for _, p := range policies {
+			if !slices.Contains(refs, p) {
+				refs = append(refs, p)
+				added = append(added, p)
+			}
+		}
+	}
+	if len(moved) == 0 {
+		return nil, nil
+	}
+	agentBlock["egress"] = toAnySlice(kept)
+	agentBlock["egressPolicyRefs"] = toAnySlice(refs)
+	return moved, added
 }
