@@ -293,7 +293,7 @@ func runServe(ctx context.Context, o *serveOptions) error {
 	if err := validateCredentialOptions(o, oauthSettings); err != nil {
 		return err
 	}
-	connectorsReadOnly, err := o.connectors.refusal()
+	connectorsReadOnlyMessage, err := o.connectors.refusal()
 	if err != nil {
 		return err
 	}
@@ -696,8 +696,8 @@ func runServe(ctx context.Context, o *serveOptions) error {
 	if principals != nil {
 		mcpOptions = append(mcpOptions, api.WithPrincipalTools(principals.Tools()))
 	}
-	if connectorsReadOnly != "" {
-		mcpOptions = append(mcpOptions, api.WithConnectorsReadOnly(connectorsReadOnly))
+	if connectorsReadOnlyMessage != "" {
+		mcpOptions = append(mcpOptions, api.WithConnectorsReadOnly(connectorsReadOnlyMessage))
 	}
 	elicitor, err := urlElicitor(log)
 	if err != nil {
