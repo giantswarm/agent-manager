@@ -30,22 +30,22 @@ import (
 )
 
 // EmbeddedSchemaVersion is the agent chart version whose archive is compiled
-// into the binary (internal/chart/embedded/agent.tgz): the Generic chart 2.x
-// values contract. One release renders an api.kagent.dev/v1alpha3 Agent plus
-// the agent's muster RemoteMCPServer; skills and plugins are lists of commit-
-// or digest-pinned sources (bundled $defs/skill.schema.json and
-// $defs/plugin.schema.json); `agent.harness` is the Agent's spec.harnessRef;
-// `muster.url`, `muster.tools`,
-// `muster.discovery`; none of the 0.x runtime keys; `skillsGitAuthSecretRef`,
-// the one read credential of every private git skill and plugin;
-// `agent.egress` takes HTTP(S) origins and tls://<host>:<port>;
-// `agent.egressPolicyRefs` names EgressPolicies of the agent's namespace;
-// `agent.platformPrompt.egressNote` appends the egress note to the prompt;
-// `agent.tags` takes tags checked against $defs/tag.schema.json;
-// `muster.actorJwt.audiences` names the audience of the Actor's JWT the
-// egress gateway adds on calls to muster (spec.actorJwt); `kagent.version`
-// names the kagent release line, whose major decides the Agent's shape.
-const EmbeddedSchemaVersion = "2.8.0"
+// into the binary (internal/chart/embedded/agent.tgz): the Generic chart 4.x
+// values contract. One release renders the api.kagent.dev/v1alpha3 Agent of
+// kagent 2 (its template inline in spec.template.inline, agent.egress as the
+// EgressPolicy <agent>-egress) plus the agent's muster RemoteMCPServer; skills
+// and plugins are lists of commit- or digest-pinned sources (bundled
+// $defs/skill.schema.json and $defs/plugin.schema.json); `agent.harness` is the
+// Agent's spec.harnessRef; `muster.url`, `muster.tools`, `muster.discovery`;
+// tool approval through `default`, `tools` and `toolset`, never
+// muster.requireApproval; `skillsGitAuthSecretRef`, the one read credential
+// of every private git skill and plugin; `agent.egress` takes HTTP(S) origins
+// and tls://<host>:<port>; `agent.egressPolicyRefs` names EgressPolicies of
+// the agent's namespace; `agent.platformPrompt.egressNote` appends the egress
+// note to the prompt; `agent.tags` takes tags checked against
+// $defs/tag.schema.json; `muster.actorJwt.audiences` names the audience of the
+// Actor's JWT the egress gateway adds on calls to muster (spec.actorJwt).
+const EmbeddedSchemaVersion = "4.0.0-rc.2"
 
 //go:embed embedded/agent.tgz
 var embeddedArchive []byte
@@ -60,7 +60,7 @@ const (
 type Info struct {
 	// OCIURL is the chart's OCI URL as the OCIRepository carries it.
 	OCIURL string `json:"ociUrl"`
-	// Semver is the range the OCIRepository tracks (2.x: every 2.x release).
+	// Semver is the range the OCIRepository tracks (4.x: every 4.x release).
 	Semver string `json:"semver"`
 	// SemverFilter is the regular expression the tags must match before the
 	// range is evaluated, as the OCIRepository's ref.semverFilter; empty

@@ -2,15 +2,18 @@ package chart
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 )
 
-// The embedded chart renders the Agent and the agent's RemoteMCPServer in the
-// release namespace, named after the release, as helm-controller installs them.
+// The embedded chart renders the Agent, the agent's RemoteMCPServer and, for
+// agent.egress, the EgressPolicy <release>-egress in the release namespace,
+// as helm-controller installs them.
 func TestRenderEmbeddedChart(t *testing.T) {
 	values := map[string]any{
 		"agent":       map[string]any{"egress": []any{"tls://db.example.com:5432"}},
@@ -19,16 +22,17 @@ func TestRenderEmbeddedChart(t *testing.T) {
 	}
 	objs, err := EmbeddedSchema().Render(t.Context(), "dba", "kagent", values)
 	require.NoError(t, err)
-	require.Len(t, objs, 2)
+	require.Len(t, objs, 3)
 	kinds := map[string]string{}
 	for _, o := range objs {
 		assert.Equal(t, "api.kagent.dev/v1alpha3", o.GetAPIVersion())
 		assert.Equal(t, "kagent", o.GetNamespace())
-		assert.Equal(t, "dba", o.GetName())
 		kinds[o.GetKind()] = o.GetName()
 	}
-	assert.Contains(t, kinds, "Agent")
-	assert.Contains(t, kinds, "RemoteMCPServer")
+	assert.Equal(t, map[string]string{"Agent": "dba", "RemoteMCPServer": "dba", "EgressPolicy": "dba-egress"}, kinds)
+	inline, found, err := unstructured.NestedMap(objs[slices.IndexFunc(objs, func(o *unstructured.Unstructured) bool { return o.GetKind() == "Agent" })].Object, "spec", "template", "inline")
+	require.NoError(t, err)
+	assert.True(t, found && len(inline) > 0, "the Agent of kagent 2 carries its template in spec.template.inline")
 }
 
 // The chart's own refusal while rendering (a template's fail) is the error.

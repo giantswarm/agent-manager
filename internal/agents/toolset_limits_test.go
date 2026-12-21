@@ -47,6 +47,8 @@ func TestToolsetCountComesFromChartSchema(t *testing.T) {
 	}
 }
 
+// On a chart without `tools` the toolset is written as is, up to the chart's
+// toolset maxItems.
 func TestValidateCreateToolsetLimits(t *testing.T) {
 	selectors := func(count int) []string {
 		values := make([]string, count)
@@ -71,6 +73,7 @@ func TestValidateCreateToolsetLimits(t *testing.T) {
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			fixture := seeded(t)
+			fixture.svc.chart = noToolsChart{}
 			result, err := fixture.svc.ValidateCreate(t.Context(), Spec{Name: "fresh", ModelConfig: "default-model-config", Toolset: test.toolset})
 			require.NoError(t, err)
 			if test.invalid != "" {

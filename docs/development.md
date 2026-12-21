@@ -31,9 +31,9 @@ make helm-docs          # regenerate helm/agent-manager/README.md
   challenge, tag list, a chart archive or one file out of it, the digest a tag
   resolves to) with a fake registry for tests in `ocitest`.
 - `internal/chart` — the agent chart: the resolver that tracks the latest
-  in-range version (`>=2.8.0 <3.0.0`, Masterminds semantics like Flux), its
+  in-range version (`>=4.0.0 <5.0.0`, Masterminds semantics like Flux), its
   `values.schema.json` and its in-process render (the Helm SDK), and the
-  embedded copy of the chart 2.8.0 archive as the offline fallback.
+  embedded copy of the chart 4.0.0-rc.2 archive as the offline fallback.
 - `internal/skills` — SKILL.md discovery in GitHub repositories (the portal
   backend's `/agent-skills` semantics, each repository with the head commit it
   was read at) and the `Resolver` that pins a branch or tag to its head commit and

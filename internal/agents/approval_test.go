@@ -35,6 +35,20 @@ import (
 // default) in its schema, as the agent chart from tool approval on.
 type toolsChart struct{ embeddedChart }
 
+// noToolsChart is a chart of the 2.x line: `toolset` without `tools` and
+// `default`, so no tool approval setting.
+type noToolsChart struct{ embeddedChart }
+
+func (noToolsChart) Schema(context.Context) chart.Schema {
+	s := chart.EmbeddedSchema()
+	doc := runtime.DeepCopyJSONValue(s.Document).(map[string]any)
+	props := doc["properties"].(map[string]any)
+	delete(props, ToolsValuesKey)
+	delete(props, DefaultValuesKey)
+	s.Document = doc
+	return s
+}
+
 func (toolsChart) Schema(context.Context) chart.Schema {
 	s := chart.EmbeddedSchema()
 	doc := runtime.DeepCopyJSONValue(s.Document).(map[string]any)
@@ -269,6 +283,7 @@ func TestTheDeprecatedToolsetIsAToolListWithoutSettings(t *testing.T) {
 
 func TestAChartWithoutToolsKeepsToolsetAndRefusesSettings(t *testing.T) {
 	f := seeded(t)
+	f.svc.chart = noToolsChart{}
 	_, err := f.svc.Create(dana(t), Spec{Name: "fresh", ModelConfig: "default-model-config", Tools: ToolList{{Selector: "server:github", Setting: "Ask"}}})
 	require.ErrorIs(t, err, ErrUnsupported)
 	assert.Contains(t, err.Error(), "no tool approval settings")

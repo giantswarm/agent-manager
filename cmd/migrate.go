@@ -10,6 +10,8 @@ import (
 	"time"
 
 	"github.com/spf13/cobra"
+	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/client-go/openapi"
 
 	"github.com/giantswarm/agent-manager/internal/agents"
 	"github.com/giantswarm/agent-manager/internal/chart"
@@ -66,7 +68,7 @@ func newMigrateCmd() *cobra.Command {
 	o := &migrateOptions{}
 	cmd := &cobra.Command{
 		Use:   "migrate",
-		Short: "Migrate the managed namespaces' agents to the next Generic chart major: 2.x to 3.x (muster.requireApproval to default: Ask), 1.x to 2.x (api.kagent.dev Agent), or 0.x to 1.x (kagent.dev AgentTemplate)",
+		Short: "Migrate the managed namespaces' agents to a later Generic chart major: 2.x or 3.x to 4.x (the Agent of kagent 2), 2.x to 3.x (muster.requireApproval to default: Ask), 1.x to 2.x (api.kagent.dev Agent), or 0.x to 1.x (kagent.dev AgentTemplate)",
 		Long: `Expand–contract migration of an installation's agents, run once per
 installation as a Job of the connectivity chart or by hand with a kubeconfig.
 Every phase is idempotent and gated on the previous one; re-running is safe.
@@ -75,6 +77,11 @@ The target range (--agent-chart-semver) picks the path by its major, because a
 cluster serves one kagent line at a time and a namespace's releases share one
 chart source:
 
+  4.x       2.x or 3.x to 4.x: the Agent of kagent 2 (spec.template.inline,
+            agent.egress as the EgressPolicy <agent>-egress), which the kagent
+            2 upgrade converts in the cluster; only values move. A 2.x release
+            gets the 3.x move below; the kagent block (kagent.version) is
+            dropped. Needs the kagent 2 Agent served, except with --dry-run.
   3.x       2.x to 3.x: the same api.kagent.dev Agent; only values move.
             muster.requireApproval: true becomes default: Ask (muster asks a
             person before every tool call, where kagent's flag paused the
@@ -173,7 +180,7 @@ variable named next to it; flags win.`,
 	f.StringVar(&o.helmReleaseAPI, "flux-helmrelease-api-version", envOr("FLUX_HELMRELEASE_API_VERSION", "auto"), "helm.toolkit.fluxcd.io API version composed into HelmReleases; auto discovers it (FLUX_HELMRELEASE_API_VERSION)")
 	f.StringVar(&o.ociRepositoryAPI, "flux-ocirepository-api-version", envOr("FLUX_OCIREPOSITORY_API_VERSION", "auto"), "source.toolkit.fluxcd.io API version composed into OCIRepositories; auto discovers it (FLUX_OCIREPOSITORY_API_VERSION)")
 	f.StringVar(&o.chartOCIURL, "agent-chart-oci-url", envOr("AGENT_CHART_OCI_URL", agents.DefaultChartOCIURL), "OCI URL of the agent chart every agent renders from (AGENT_CHART_OCI_URL)")
-	f.StringVar(&o.chartSemver, "agent-chart-semver", envOr("AGENT_CHART_SEMVER", agents.DefaultChartSemver), "Semver range the agent-chart OCIRepositories move to; its major picks the path: 3.x migrates 2.x releases (muster.requireApproval to default: Ask), 2.x migrates 1.x releases (kagent.dev AgentTemplate) to 2.x (api.kagent.dev Agent), 1.x migrates 0.x releases to 1.x. the default follows every 2.x release of the Generic chart from 2.8.0 and never a pre-release (AGENT_CHART_SEMVER)")
+	f.StringVar(&o.chartSemver, "agent-chart-semver", envOr("AGENT_CHART_SEMVER", agents.DefaultChartSemver), "Semver range the agent-chart OCIRepositories move to; its major picks the path: 4.x migrates 2.x and 3.x releases to the Agent of kagent 2 (after the kagent 2 upgrade; muster.requireApproval to default: Ask, the kagent block dropped), 3.x migrates 2.x releases (muster.requireApproval to default: Ask), 2.x migrates 1.x releases (kagent.dev AgentTemplate) to 2.x (api.kagent.dev Agent), 1.x migrates 0.x releases to 1.x. The default follows every 4.x release of the Generic chart and never a pre-release (AGENT_CHART_SEMVER)")
 	f.StringVar(&o.chartSemverFilter, "agent-chart-semver-filter", envOr("AGENT_CHART_SEMVER_FILTER", ""), "Regular expression the agent chart's tags must match before the range is evaluated, as the OCIRepository's ref.semverFilter; empty filters nothing; unset, each source keeps its own, set empty removes it (AGENT_CHART_SEMVER_FILTER)")
 	f.StringVar(&o.skillsGitHubAPI, "skills-github-api", envOr("AGENT_MANAGER_SKILLS_GITHUB_API", "https://api.github.com"), "GitHub API base URL for skill discovery and for resolving a skill's branch or tag to its head commit (AGENT_MANAGER_SKILLS_GITHUB_API)")
 	f.StringVar(&o.skillsToken, "skills-github-token", envOr("GITHUB_TOKEN", ""), "GitHub token for private skill repositories and a higher rate limit; prefer the environment (GITHUB_TOKEN)")
@@ -209,6 +216,9 @@ func runMigrate(ctx context.Context, out io.Writer, o *migrateOptions) error {
 	}
 	kagentVersion, err := migrateKagentVersion(clients, o, major, log)
 	if err != nil {
+		return err
+	}
+	if err := migrateKagentLine(ctx, clients, o, major, kagentVersion, log); err != nil {
 		return err
 	}
 	helmReleaseAPI := discoverGroupVersion(o.helmReleaseAPI, clients, "helm.toolkit.fluxcd.io", "helmreleases", agents.DefaultHelmReleaseAPIVersion, log)
@@ -304,6 +314,31 @@ func migrateOrganizations(ctx context.Context, clients kube.Client, flag string,
 		return orgs, nil
 	}
 	return splitList(flag), nil
+}
+
+// migrateKagentLine refuses a target chart that renders the Agent of
+// kagent 2 (Generic chart 4.x) while the cluster serves kagent 1's: kagent 1
+// prunes spec.template.inline, so every agent would lose its template. The
+// served Agent schema tells the lines apart, both serving the same group and
+// version. A dry run goes ahead and says so.
+func migrateKagentLine(ctx context.Context, clients kube.Client, o *migrateOptions, major uint64, version string, log *slog.Logger) error {
+	if major < migrate.Kagent2ChartMajor {
+		return nil
+	}
+	gvk := schema.GroupVersionKind{Group: agents.KagentAPIGroup, Version: version, Kind: "Agent"}
+	inline, err := kube.ServedSchemaHas(ctx, openapi.ToClientWithContext(clients.Discovery().OpenAPIV3()), gvk, "spec", "template", "inline")
+	if err == nil && inline {
+		return nil
+	}
+	why := "the cluster serves the Agent of kagent 1 (no spec.template.inline)"
+	if err != nil {
+		why = err.Error()
+	}
+	if o.dryRun {
+		log.Warn("the target chart renders the Agent of kagent 2; the dry run validates and diffs only", "reason", why)
+		return nil
+	}
+	return fmt.Errorf("the target chart %d.x renders the Agent of kagent 2, and %s; run migrate after the kagent 2 upgrade (--dry-run works before it), nothing was changed", major, why)
 }
 
 // migrateKagentVersion is the served version of the kagent API the target

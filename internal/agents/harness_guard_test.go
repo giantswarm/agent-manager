@@ -84,7 +84,7 @@ func TestClaudeHarnessTakesAnyToolset(t *testing.T) {
 			_, err = f.svc.Create(ctx, spec)
 			require.NoError(t, err)
 			values := mustValues(mustGet(t, f, "fresh"))
-			assert.Equal(t, toAnySlice(toolset), values[ToolsetValuesKey])
+			assert.Equal(t, toAnySlice(toolset), values[ToolsValuesKey], "tools replaces toolset")
 			assert.Equal(t, []any{"https://github.com", "https://*.githubusercontent.com"}, values["agent"].(map[string]any)["egress"], "the Harness's list is written on create")
 
 			dryUpd, err := f.svc.ValidateUpdate(ctx, Update{Name: "coder", Toolset: &toolset})
@@ -92,7 +92,7 @@ func TestClaudeHarnessTakesAnyToolset(t *testing.T) {
 			assert.True(t, dryUpd.Valid, "validate update: %v", dryUpd.Errors)
 			_, err = f.svc.Update(ctx, Update{Name: "coder", Toolset: &toolset})
 			require.NoError(t, err)
-			assert.Equal(t, toAnySlice(toolset), mustValues(mustGet(t, f, "coder"))[ToolsetValuesKey])
+			assert.Equal(t, toAnySlice(toolset), mustValues(mustGet(t, f, "coder"))[ToolsetValuesKey], "a release on toolset keeps it")
 		})
 	}
 }

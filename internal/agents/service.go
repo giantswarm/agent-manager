@@ -2306,13 +2306,8 @@ func (s *Service) mergedValues(ctx context.Context, st *site, upd Update, hr *un
 	if current == nil {
 		current = map[string]any{}
 	}
-	// kagent.version is set on the live side: a release written by an earlier
-	// agent-manager gains it with its next change, and it is never a change of
-	// its own (an unchanged save writes nothing). Before stays the release's
-	// values as they are.
 	before := runtime.DeepCopyJSON(current)
 	after := runtime.DeepCopyJSON(current)
-	setKagentVersion(after)
 	agentBlock, _ := after["agent"].(map[string]any)
 	if agentBlock == nil {
 		agentBlock = map[string]any{}
@@ -2639,9 +2634,7 @@ func (s *Service) update(ctx context.Context, st *site, upd Update) (*UpdateResu
 		// with it were validated.
 		keepOmittedAgentName(before, after)
 	}
-	changed := slices.DeleteFunc(changedPaths("", before, after), func(path string) bool {
-		return path == kagentValuesKey+".version"
-	})
+	changed := changedPaths("", before, after)
 	if changed == nil {
 		changed = []string{}
 	}

@@ -40,7 +40,16 @@ type hop struct {
 	// and named; without it the objects of that kind go with the CRD.
 	crds          []string
 	emptyCRDsOnly bool
+	// v3Values: the target line is on the 3.x values contract (tool approval
+	// through `default`, `tools` and `toolset`, no muster.requireApproval,
+	// which every released 2.x chart took); the hop runs the 2.x -> 3.x
+	// approval move, its holds and curated egress.
+	v3Values bool
 }
+
+// Kagent2ChartMajor is the first Generic chart major that renders the Agent
+// of kagent 2 (spec.template.inline), which kagent 1 does not serve.
+const Kagent2ChartMajor = 4
 
 // legacyTemplateGVR is the AgentTemplate of the kagent.dev line, the object
 // Generic chart 1.x renders.
@@ -79,9 +88,20 @@ func hopFor(to uint64, kagentAPIVersion string) (*hop, error) {
 			from: 2, to: 3, rewrite: rewriteValuesV3,
 			rendered:     schema.GroupVersionResource{Group: agents.KagentAPIGroup, Version: kagentAPIVersion, Resource: "agents"},
 			renderedKind: "api.kagent.dev Agent",
+			v3Values:     true,
+		}, nil
+	case 4:
+		// 4.x takes the 3.x values and renders the Agent of kagent 2; the
+		// kagent upgrade converts the live Agents, so from 2.x and from 3.x
+		// only the values move (values_v4.go).
+		return &hop{
+			from: 2, to: 4, rewrite: rewriteValuesV4,
+			rendered:     schema.GroupVersionResource{Group: agents.KagentAPIGroup, Version: kagentAPIVersion, Resource: "agents"},
+			renderedKind: "api.kagent.dev Agent",
+			v3Values:     true,
 		}, nil
 	}
-	return nil, fmt.Errorf("no migration path to Generic chart %d.x: migrate moves releases from 0.x to 1.x, from 1.x to 2.x and from 2.x to 3.x", to)
+	return nil, fmt.Errorf("no migration path to Generic chart %d.x: migrate moves releases from 0.x to 1.x, from 1.x to 2.x, from 2.x to 3.x and from 2.x or 3.x to 4.x", to)
 }
 
 // hasLeftover is true when the source line renders an object the target
@@ -92,10 +112,10 @@ func (h *hop) hasLeftover() bool { return h.leftover.Resource != "" }
 func (h *hop) String() string { return fmt.Sprintf("%d.x -> %d.x", h.from, h.to) }
 
 // TargetMajor is the one chart major the range admits; the migration path
-// follows from it (1: 0.x to 1.x, 2: 1.x to 2.x, 3: 2.x to 3.x). A range that admits no
-// version or versions of two majors is refused. majorsOf reads every
-// alternative of a `||` range, as the agent-platform chart's guard reads it
-// (agent-platform.agentChart.majors).
+// follows from it (1: 0.x to 1.x, 2: 1.x to 2.x, 3: 2.x to 3.x, 4: 2.x or
+// 3.x to 4.x). A range that admits no version or versions of two majors is
+// refused. majorsOf reads every alternative of a `||` range, as the
+// agent-platform chart's guard reads it (agent-platform.agentChart.majors).
 //
 // Supported grammar, the same in agent-manager, the agent-platform-operator
 // and the agent-platform chart: a Masterminds semver range as Flux reads it

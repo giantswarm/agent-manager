@@ -12,11 +12,11 @@ for **agents themselves**, the sibling of [model-manager](https://github.com/gia
 (models) next to muster's own management tools (MCP servers, workflows).
 
 On the platform an agent is a Flux `HelmRelease` of the Generic
-[`agent` chart](https://github.com/giantswarm/agent) (2.x). One release
-renders one `api.kagent.dev/v1alpha3` `Agent` (the template inline under
-`spec.template`, the Harness by name in `spec.harnessRef`) plus the agent's
-own muster `RemoteMCPServer`, from the shared per-namespace `OCIRepository` of
-that chart, tracking it at `>=2.8.0 <3.0.0`. That is exactly what the portal's create
+[`agent` chart](https://github.com/giantswarm/agent) (4.x). One release
+renders one `api.kagent.dev/v1alpha3` `Agent` of kagent 2 (the template under
+`spec.template.inline`, the Harness by name in `spec.harnessRef`) plus the
+agent's own muster `RemoteMCPServer`, from the shared per-namespace
+`OCIRepository` of that chart, tracking it at `>=4.0.0 <5.0.0`. That is exactly what the portal's create
 flow composes; agent-manager composes the same two objects from a small,
 curated argument set, pins every skill to an immutable source, validates the
 values against the chart's `values.schema.json` and has the API server dry-run
@@ -50,7 +50,7 @@ MCP-server-writer half.
 
 | Operation | REST | MCP tool | Writes |
 |---|---|---|---|
-| Version, chart (OCI URL, `>=2.8.0 <3.0.0` range, latest version, schema in use), managed namespaces, capabilities, API versions, platform Harness, muster URL, identity | `GET /api/v1/info` | `get_info` | no |
+| Version, chart (OCI URL, `>=4.0.0 <5.0.0` range, latest version, schema in use), managed namespaces, capabilities, API versions, platform Harness, muster URL, identity | `GET /api/v1/info` | `get_info` | no |
 | Agents of a namespace (Agent objects + HelmReleases of the chart not rendered yet), one summary each: display name, description, model config, Harness, toolset, readiness, management mode, and a suspended, deleting or failing release; `details` reports each in full; `tags` keeps those with any of them | `GET /api/v1/agents?namespace=[&details=true&tags=]` | `list_agents` | no |
 | One agent with its HelmRelease values, Harness, pinned skills and plugins, toolset and the Agent's status | `GET /api/v1/agents/{ns}/{name}` | `get_agent` | no |
 | Create: OCIRepository (when missing) + HelmRelease, after skill pinning, schema, ModelConfig and Harness validation | `POST /api/v1/agents` | `create_agent` | HelmRelease, OCIRepository |
@@ -116,8 +116,8 @@ agent may reach besides what its revision compiles: HTTP(S) origins such as
 `https://github.com:443` or `https://*.githubusercontent.com`, and
 `tls://<host>:<port>` with a required port, such as `tls://db.example.com:5432`,
 TLS the egress gateway forwards without decrypting it; a host pattern and port
-take one protocol; chart `agent.egress` from 2.2.0, on kagent 2 the
-EgressPolicy `<agent>-egress` the Agent references), `egressPolicyRefs` (names of the namespace's
+take one protocol; chart `agent.egress`, the EgressPolicy `<agent>-egress`
+the Agent references), `egressPolicyRefs` (names of the namespace's
 EgressPolicies whose origins, and credential headers, the agent may also
 reach; each must exist, read as the caller, and `list_egress_policies` lists
 them; anyone who may write the agent may pick a curated platform policy; chart `agent.egressPolicyRefs` from 2.3.0, the Agent's
@@ -154,7 +154,7 @@ and composes:
 apiVersion: source.toolkit.fluxcd.io/v1
 kind: OCIRepository
 metadata: {name: agent, namespace: kagent}
-spec: {interval: 30m, url: oci://gsoci.azurecr.io/charts/giantswarm/agent, ref: {semver: '>=2.8.0 <3.0.0'}}
+spec: {interval: 30m, url: oci://gsoci.azurecr.io/charts/giantswarm/agent, ref: {semver: '>=4.0.0 <5.0.0'}}
 ---
 apiVersion: helm.toolkit.fluxcd.io/v2
 kind: HelmRelease
@@ -176,13 +176,11 @@ spec:
       - {name: kubectl, oci: ghcr.io/giantswarm/skills/kubectl@sha256:5b0b…1270}
     plugins:
       - {git: {url: https://github.com/giantswarm/agent-skills, commit: fedcba9876543210fedcba9876543210fedcba98}, path: bundles/sre, skills: [triage, postmortem]}
-    toolset: [preset:read-only, workflow:incident-triage]
+    tools: [preset:read-only, workflow:incident-triage]
     muster: {url: http://muster.agent-platform.svc.cluster.local:8090/mcp}
 ```
 
-agent-manager sets `kagent.version: "2"` on every agent: it calls
-`kagent.api.v1`, which only kagent 2 serves. The chart then renders the
-`Agent` (`spec.harnessRef.name: <agent.harness>`, `spec.egressPolicyRefs:
+The chart renders the `Agent` (`spec.harnessRef.name: <agent.harness>`, `spec.egressPolicyRefs:
 [{name: …}]` from `agent.egressPolicyRefs`, then `<agent>-egress`, the
 EgressPolicy it renders from `agent.egress`; under `spec.template.inline` the
 `description`, `systemPrompt`, `modelConfig`,
@@ -577,9 +575,9 @@ not write, or a kind the cluster does not serve, is not dry-run: it is left to
 Flux's install and named in `validate_agent`'s `notes`. The chart comes from the
 
 registry (`agentChart.ociUrl`, the newest version in `agentChart.semver`,
-`>=2.8.0 <3.0.0`, the same resolution Flux's OCIRepository performs, so a pre-release
+`>=4.0.0 <5.0.0`, the same resolution Flux's OCIRepository performs, so a pre-release
 build never counts) and is re-read every `agentChart.refresh`; when the
-registry cannot be reached the copy compiled into the binary (chart 2.8.0) validates and renders, and `get_info` reports `chart.schemaSource: embedded` with
+registry cannot be reached the copy compiled into the binary (chart 4.0.0-rc.2) validates and renders, and `get_info` reports `chart.schemaSource: embedded` with
 the error. The schema refuses every 0.x key the contract removed
 (`agent.runtime`, `replicas`, `resources`, `nodeSelector`, `tolerations`,
 `muster.serverRef`, `muster.allowedHeaders`, `muster.stsWellKnownUri`,
@@ -1246,7 +1244,7 @@ own, and it runs by hand with a kubeconfig the same way. Every phase is
 idempotent and gated on the previous one; re-running is always safe, and a
 second run on a migrated installation changes nothing and says so.
 
-The target range (`--agent-chart-semver`, default `>=2.8.0 <3.0.0`) picks the path by its
+The target range (`--agent-chart-semver`, default `>=4.0.0 <5.0.0`) picks the path by its
 major. A cluster serves one kagent line at a time and a namespace's releases
 share one chart source, so the path belongs to the installation, not to a
 release. Each release's deployed chart is checked against it: a release on a
@@ -1255,6 +1253,7 @@ rewritten. A range that admits two majors (`>=1.0.0`) is refused.
 
 | Target | Path | Old line → new line | Precondition |
 |---|---|---|---|
+| `>=4.0.0 <5.0.0` | 2.x or 3.x → 4.x | the same `api.kagent.dev/v1alpha3` `Agent`, in kagent 2's shape (the kagent 2 upgrade converts the live Agents); the 2.x → 3.x values move, and the `kagent` block (`kagent.version` of chart 2.8) is dropped | the served `Agent` schema has `spec.template.inline` (kagent 2), read from the apiserver's OpenAPI v3 document; `--dry-run` runs before it |
 | `>=3.0.0 <4.0.0` | 2.x → 3.x | the same `api.kagent.dev/v1alpha3` `Agent`; values only (below) | `agents.api.kagent.dev` served |
 | `2.x` | 1.x → 2.x | `kagent.dev/v1alpha3` `AgentTemplate` → `api.kagent.dev/v1alpha3` `Agent` | `agents.api.kagent.dev` served (kagent 1.3 line); `--dry-run` runs before it |
 | `1.x` | 0.x → 1.x | `kagent.dev/v1alpha2` `Agent` → `kagent.dev/v1alpha3` `AgentTemplate` | `agenttemplates.kagent.dev` served (kagent 1.0 to 1.2 line) |

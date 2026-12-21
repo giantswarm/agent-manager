@@ -196,7 +196,7 @@ func TestRESTLifecycle(t *testing.T) {
 	code, body = do(t, mux, http.MethodPost, Prefix+"/agents/validate", map[string]any{"name": "sre", "modelConfig": "default-model-config", "toolset": readOnly})
 	assert.Equal(t, http.StatusOK, code)
 	assert.Equal(t, true, body["valid"], body["errors"])
-	assert.Equal(t, []any{"preset:read-only"}, body["manifests"].(map[string]any)["values"].(map[string]any)["toolset"])
+	assert.Equal(t, []any{"preset:read-only"}, body["manifests"].(map[string]any)["values"].(map[string]any)["tools"])
 
 	code, body = do(t, mux, http.MethodPost, Prefix+"/agents", map[string]any{"name": "sre", "modelConfig": "default-model-config", "displayName": "SRE", "toolset": readOnly, "tags": []string{"ops", "triage"},
 		"skills": []map[string]any{{"git": map[string]any{"url": skillsRepo, "ref": "main"}, "path": "runbooks"}}})
@@ -251,8 +251,8 @@ func TestRESTLifecycle(t *testing.T) {
 
 	code, body = do(t, mux, http.MethodPatch, Prefix+"/agents/kagent/sre", map[string]any{"description": "helps", "toolset": []string{"preset:read-only", "server:github"}})
 	assert.Equal(t, http.StatusOK, code, body)
-	assert.Equal(t, []any{"agent.description", "toolset"}, body["changed"])
-	assert.Equal(t, []any{"preset:read-only", "server:github"}, body["after"].(map[string]any)["toolset"])
+	assert.Equal(t, []any{"agent.description", "tools"}, body["changed"])
+	assert.Equal(t, []any{"preset:read-only", "server:github"}, body["after"].(map[string]any)["tools"])
 	code, body = do(t, mux, http.MethodPatch, Prefix+"/agents/kagent/sre", map[string]any{"refreshSkills": true})
 	assert.Equal(t, http.StatusOK, code, body)
 	assert.Empty(t, body["changed"], "already at the default-branch head")
@@ -520,7 +520,7 @@ func TestMCPToolsMirrorREST(t *testing.T) {
 	assert.NotContains(t, text, "\n", "tool results are compact JSON")
 	assert.Contains(t, text, `"identity":"serviceAccount"`)
 	assert.Contains(t, text, `"agent":"api.kagent.dev/v1alpha3"`)
-	assert.Contains(t, text, `"semver":"\u003e=2.8.0 \u003c3.0.0"`)
+	assert.Contains(t, text, `"semver":"\u003e=4.0.0 \u003c5.0.0"`)
 
 	text, isErr = callTool(t, srv, ToolCreateAgent, map[string]any{"name": "sre", "modelConfig": "nope", "toolset": []string{"preset:read-only"}})
 	assert.True(t, isErr)
@@ -561,7 +561,7 @@ func TestMCPToolsMirrorREST(t *testing.T) {
 	require.NoError(t, err)
 	values, _, _ := unstructured.NestedMap(hr.Object, "spec", "values")
 	assert.Equal(t, []any{map[string]any{"name": "runbooks", "path": "runbooks", "git": map[string]any{"url": skillsRepo, "commit": mainHead}}}, values["skills"], "the chart's skills list, pinned")
-	assert.Equal(t, []any{"preset:read-only", "workflow:incident-triage"}, values["toolset"])
+	assert.Equal(t, []any{"preset:read-only", "workflow:incident-triage"}, values["tools"])
 	_, hasMuster := values["muster"]
 	assert.False(t, hasMuster, "no muster.url configured: nothing composed, the chart default applies")
 
@@ -583,7 +583,7 @@ func TestMCPToolsMirrorREST(t *testing.T) {
 	assert.Contains(t, text, "update_agent_access does not take default: use set_agent_approval")
 	text, isErr = callTool(t, srv, ToolUpdateAgentAccess, map[string]any{"name": "sre", "toolset": []string{"preset:none"}})
 	require.False(t, isErr, text)
-	assert.Contains(t, text, `"changed":["toolset"]`)
+	assert.Contains(t, text, `"changed":["tools"]`)
 	text, isErr = callTool(t, srv, ToolUpdateAgentAccess, map[string]any{"name": "sre", "toolset": []string{}})
 	assert.True(t, isErr)
 	assert.Contains(t, text, "preset:none")

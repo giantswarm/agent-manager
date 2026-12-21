@@ -104,9 +104,8 @@ func TestBuildValuesIsTheChartContract(t *testing.T) {
 	minimal := BuildValues(Spec{Name: "sre", ModelConfig: "default-model-config", Description: "  "}, cfg)
 	assert.Equal(t, map[string]any{
 		"agent":       map[string]any{"name": "sre", "harness": "kagent"},
-		"kagent":      map[string]any{"version": kagentVersion},
 		"modelConfig": map[string]any{"name": "default-model-config"},
-	}, minimal, "the platform Harness and the kagent line are always composed, the caller's fields only when set")
+	}, minimal, "the platform Harness is always composed, the caller's fields only when set")
 
 	pinned := Skills{
 		{Name: "runbooks", Path: "nested/runbooks", Git: &GitSkill{URL: skillsRepo, Commit: mainHead}},
@@ -131,7 +130,6 @@ func TestBuildValuesIsTheChartContract(t *testing.T) {
 			"iconUrl": "https://avatars.example/v1/sre.png", "harness": "claude",
 			"egress": []any{"https://github.com:443", "https://*.githubusercontent.com"},
 		},
-		"kagent":      map[string]any{"version": kagentVersion},
 		"modelConfig": map[string]any{"name": "mc"},
 		"skills": []any{
 			map[string]any{"name": "runbooks", "path": "nested/runbooks", "git": map[string]any{"url": skillsRepo, "commit": mainHead}},
@@ -215,8 +213,8 @@ func TestBuildHelmReleaseAndOCIRepositoryTrackTheChartRange(t *testing.T) {
 	assert.Equal(t, "source.toolkit.fluxcd.io/v1", got["apiVersion"])
 	assert.Equal(t, "OCIRepository", got["kind"])
 	assert.Equal(t, map[string]any{"name": "agent", "namespace": "kagent", "labels": map[string]any{ManagedByLabel: ManagedByValue}}, got["metadata"])
-	assert.Equal(t, map[string]any{"interval": "30m", "url": DefaultChartOCIURL, "ref": map[string]any{"semver": ">=2.8.0 <3.0.0"}}, got["spec"], "the range stays on 2.x from 2.8.0, never x.x.x")
-	assert.Equal(t, ">=2.8.0 <3.0.0", DefaultChartSemver)
+	assert.Equal(t, map[string]any{"interval": "30m", "url": DefaultChartOCIURL, "ref": map[string]any{"semver": ">=4.0.0 <5.0.0"}}, got["spec"], "the range stays on 4.x, never x.x.x")
+	assert.Equal(t, ">=4.0.0 <5.0.0", DefaultChartSemver)
 
 	cfg.ChartSemver, cfg.ChartSemverFilter = ">=1.5.0-0 <2.0.0-0", `^v?[0-9]+\.[0-9]+\.[0-9]+(-rc\.[0-9]+)?$`
 	repo = BuildOCIRepository("kagent", cfg)

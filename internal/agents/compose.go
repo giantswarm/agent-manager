@@ -26,7 +26,7 @@ type ComposeConfig struct {
 	ChartOCIURL string
 	// ChartName is the OCIRepository's name (the chart name).
 	ChartName string
-	// ChartSemver is the OCIRepository ref.semver range (>=2.8.0 <3.0.0).
+	// ChartSemver is the OCIRepository ref.semver range (>=4.0.0 <5.0.0).
 	ChartSemver string
 	// ChartSemverFilter is the OCIRepository ref.semverFilter: the regular
 	// expression the tags must match before the range is evaluated. Empty
@@ -131,9 +131,9 @@ const FieldManager = "agent-manager"
 const (
 	DefaultChartOCIURL = "oci://gsoci.azurecr.io/charts/giantswarm/agent"
 	// DefaultChartSemver is the range the per-namespace OCIRepository tracks:
-	// every 2.x release of the Generic chart from 2.8.0, the first that renders
-	// kagent.version, never a pre-release build and never a next major.
-	DefaultChartSemver             = ">=2.8.0 <3.0.0"
+	// every 4.x release of the Generic chart, the line that renders the Agent
+	// of kagent 2, never a pre-release build and never a next major.
+	DefaultChartSemver             = ">=4.0.0 <5.0.0"
 	DefaultHelmReleaseInterval     = "10m"
 	DefaultOCIRepositoryInterval   = "30m"
 	DefaultHelmReleaseAPIVersion   = "helm.toolkit.fluxcd.io/v2"
@@ -298,27 +298,7 @@ func BuildValues(spec Spec, cfg ComposeConfig) map[string]any {
 	}
 	setDefaultWorkspace(values, spec.DefaultWorkspace)
 	setDefaultToolchains(values, spec.DefaultToolchains)
-	setKagentVersion(values)
 	return values
-}
-
-// kagentVersion is the kagent release line every agent runs on: agent-manager
-// calls kagent.api.v1, which only kagent 2 serves.
-const kagentVersion = "2"
-
-// kagentValuesKey is the agent chart's block that names the kagent the agent
-// runs on; its version decides the shape of the rendered Agent.
-const kagentValuesKey = "kagent"
-
-// setKagentVersion sets the agent chart's kagent.version to kagentVersion,
-// keeping any other key of the block.
-func setKagentVersion(values map[string]any) {
-	block, _ := values[kagentValuesKey].(map[string]any)
-	if block == nil {
-		block = map[string]any{}
-	}
-	block["version"] = kagentVersion
-	values[kagentValuesKey] = block
 }
 
 // BuildHelmRelease composes the HelmRelease of an agent.
