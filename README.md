@@ -122,7 +122,10 @@ EgressPolicies whose origins, and credential headers, the agent may also
 reach; each must exist, read as the caller, and `list_egress_policies` lists
 them; anyone who may write the agent may pick a curated platform policy; chart `agent.egressPolicyRefs` from 2.3.0, the Agent's
 `spec.egressPolicyRefs`; a change to a policy reaches the agent from its next
-Session without an update), `connectors` (names of the organization's own
+Session without an update; with `muster.credentialProvider` set,
+`start_session` answers auth_required with muster's sign-in while the person
+has not granted a provider App whose credential a referenced policy takes
+from muster), `connectors` (names of the organization's own
 connectors, the RemoteMCPServers of the agent's organization namespace that
 `list_organization_connectors` lists; each must exist, read as the caller,
 and becomes one `extraTools` entry `{mcp: {server: {kind: RemoteMCPServer,

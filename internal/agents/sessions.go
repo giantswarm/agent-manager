@@ -690,6 +690,9 @@ func (s *Service) StartSession(ctx context.Context, in StartSession) (*SessionSt
 			return nil, err
 		}
 	}
+	if err := s.requireProviderAppGrants(ctx, token, ref); err != nil {
+		return nil, err
+	}
 	toolchains, warning, err := s.sessionToolchains(ctx, token, ref, in.Toolchains, in.NoToolchains)
 	if err != nil {
 		return nil, err

@@ -172,7 +172,7 @@ name is the DNS-1123 name the person chose, never derived from displayName. mode
       "type": "array"
     },
     "egressPolicyRefs": {
-      "description": "EgressPolicies the agent may also reach: names in the agent's namespace (list_egress_policies), at most 16; none on a coding Harness.",
+      "description": "EgressPolicies the agent may also reach: names in its namespace (list_egress_policies), at most 16; curated ones only on a coding Harness.",
       "items": {
         "type": "string"
       },
@@ -1748,7 +1748,7 @@ A new model becomes the default when none is set; default true moves the mark. N
 ```text
 Start a conversation with an agent as you, optionally sending the first message. Read replies with get_session.
 
-Refused with conflict while the agent has no ready revision (get_agent_status). With message it answers once the agent accepted the turn; the agent keeps working. Without it, send the first message with send_session_message. The agent runs its tools as you, within toolset (the answer's: bound to the session; update_agent applies to new sessions). Pass a requestId and reuse it on a retry: it never starts a second turn.
+Refused with conflict while the agent has no ready revision (get_agent_status). With message it answers once the agent accepted the turn; the agent keeps working. Without it, send the first message with send_session_message. The agent runs its tools as you, within toolset (the answer's: bound to the session; update_agent applies to new sessions). Pass a requestId and reuse it on a retry: it never starts a second turn. auth_required: grant the provider Apps its EgressPolicies need.
 ```
 
 ```json
@@ -2005,7 +2005,7 @@ Only fields passed change; a list replaces the whole value. Presets: preset:read
       "type": "array"
     },
     "egressPolicyRefs": {
-      "description": "Replaces the EgressPolicy list ([] clears it): names in the agent's namespace (list_egress_policies), at most 16; none on a coding Harness.",
+      "description": "Replaces the EgressPolicy list ([] clears it): names in its namespace (list_egress_policies), at most 16; curated ones only on a coding Harness.",
       "items": {
         "type": "string"
       },
@@ -2358,7 +2358,7 @@ Checks the name, modelConfig (omitted: the default), egressPolicyRefs, connector
       "type": "array"
     },
     "egressPolicyRefs": {
-      "description": "EgressPolicies the agent may also reach: names in the agent's namespace (list_egress_policies), at most 16; none on a coding Harness.",
+      "description": "EgressPolicies the agent may also reach: names in its namespace (list_egress_policies), at most 16; curated ones only on a coding Harness.",
       "items": {
         "type": "string"
       },

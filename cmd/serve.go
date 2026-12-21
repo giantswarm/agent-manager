@@ -66,6 +66,7 @@ type serveOptions struct {
 	toolchainRegCfg          string
 	musterURL                string
 	musterResourceIdentifier string
+	musterCredentialProvider string
 	targetMusterURL          string
 	musterBindingsURL        string
 	musterActorBearer        bool
@@ -193,6 +194,7 @@ environment variable named next to it; flags win over the environment.`,
 	f.StringVar(&o.harnessEgress, "harness-egress", envOr("AGENT_MANAGER_HARNESS_EGRESS", ""), "JSON object of the origins a coding agent (on a Harness whose runtime is not kagent) reaches, by Harness name ({\"claude\": [\"https://github.com\"]}): written into the Agent's spec.egress, and the only origins such an agent may name; a coding Harness without an entry is refused, an empty list reaches none (AGENT_MANAGER_HARNESS_EGRESS)")
 	f.StringVar(&o.musterURL, "muster-url", envOr("AGENT_MUSTER_URL", ""), "The platform's muster MCP URL, composed into every agent as the chart value muster.url; empty composes nothing and the chart default applies (AGENT_MUSTER_URL)")
 	f.StringVar(&o.musterResourceIdentifier, "muster-resource-identifier", envOr("AGENT_MANAGER_MUSTER_RESOURCE_IDENTIFIER", ""), "muster's OAuth resource identifier (RFC 8707), composed into every agent as the chart value muster.actorJwt.audiences: agents ask kagent for their Actor JWT with it as the audience, and the egress gateway adds that JWT to the agent's calls to muster (kagent 2.0). Empty composes nothing (AGENT_MANAGER_MUSTER_RESOURCE_IDENTIFIER)")
+	f.StringVar(&o.musterCredentialProvider, "muster-credential-provider", envOr("AGENT_MANAGER_MUSTER_CREDENTIAL_PROVIDER", ""), "The name muster's credential provider is registered under with the egress gateway (an EgressPolicy credentialProvider.name): start_session asks muster, as the caller, for the grant of each provider App whose credential an EgressPolicy the agent references takes from it, and refuses the start auth_required with the sign-in while one is missing. Empty, or without --muster-mcp-url: not asked (AGENT_MANAGER_MUSTER_CREDENTIAL_PROVIDER)")
 	f.BoolVar(&o.musterActorBearer, "muster-actor-bearer", envBool("AGENT_MANAGER_MUSTER_ACTOR_BEARER", false), "muster trusts the actor JWT of a bound session: get_agent, list_agents and get_info report an agent's toolset as bound to each session at its start, which every session start_session binds carries. Needs --muster-bindings-url (AGENT_MANAGER_MUSTER_ACTOR_BEARER)")
 	f.StringVar(&o.musterBindingsURL, "muster-bindings-url", envOr("AGENT_MANAGER_MUSTER_BINDINGS_URL", ""), "muster's session bindings endpoint (http(s)://host[:port]/session-bindings), which start_session binds the sandbox actor of every Session with a Substrate actor to the caller at and delete_session unbinds it from, as the caller. Empty: start_session refuses a workspace grant. Needs --kagent-target (AGENT_MANAGER_MUSTER_BINDINGS_URL)")
 	f.StringVar(&o.musterMCPURL, "muster-mcp-url", envOr("AGENT_MANAGER_MUSTER_MCP_URL", ""), "muster's MCP endpoint (http(s)://host[:port]/mcp), where start_session calls, as the caller, the workspace-manager's authorize_workspace for an agent's default workspace when the start names no workspace, and the toolchain-manager's list_toolchains. Needs --workspaces-tools-prefix or --toolchains-tools-prefix (AGENT_MANAGER_MUSTER_MCP_URL)")
@@ -566,12 +568,16 @@ func runServe(ctx context.Context, o *serveOptions) error {
 	// binding, the objects that carry an agent's approval settings; the
 	// starter reads what it may not.
 	var approvals agents.ApprovalReporter
+	var providerApps agents.ProviderAppSignIn
 	if o.musterMCPURL != "" {
 		client, err := mustermcp.NewMeta(o.musterMCPURL, build.Version)
 		if err != nil {
 			return fmt.Errorf("--muster-mcp-url: %w", err)
 		}
 		approvals = musterapproval.New(client)
+		if o.musterCredentialProvider != "" {
+			providerApps = client
+		}
 	}
 	var grants approvalgrants.Store
 	if o.approvalGrantsNamespace != "" {
@@ -647,32 +653,34 @@ func runServe(ctx context.Context, o *serveOptions) error {
 			SharedSkillsSecretName:           o.sharedSkillsSecret,
 			SharedSkillsSources:              sharedSources,
 		},
-		SkillsBootSecret:     bootSecret,
-		SharedSkillsSecret:   sharedSecret,
-		SharedSkillsPublic:   sharedSkillsPublic(o.skillsGitHubAPI, sharedTokens != nil, app),
-		SourceRuntime:        sourceRuntime,
-		SourceEvidence:       sourceEvidenceOrNil(sourceEvidence),
-		OrganizationIdentity: orgIdentity,
-		KagentAPIVersion:     kagentVersion,
-		Version:              build.Version,
-		GitHub:               gitHubRemote(resolveGitHub != nil, o.githubAPIURL),
-		GitHubUser:           resolveGitHub,
-		Sessions:             sessions,
-		Bindings:             bindings,
-		Workspaces:           workspaceManager,
-		ToolchainCatalog:     toolchainCatalog,
-		ToolsetBound:         o.musterActorBearer,
-		HarnessEgress:        harnessEgress,
-		Toolchains:           toolchains,
-		Tenants:              tenantSetOrNil(orgNamespaces),
-		SkillManager:         skillManager,
-		Installation:         o.installation,
-		Approvals:            approvals,
-		Grants:               grants,
-		ApprovalReader:       approvalReader,
-		PlatformAgents:       platformAgents,
-		PlatformReleases:     platformReleases,
-		ReleaseNamespaces:    splitList(o.approvalReleaseNamespaces),
+		SkillsBootSecret:         bootSecret,
+		SharedSkillsSecret:       sharedSecret,
+		SharedSkillsPublic:       sharedSkillsPublic(o.skillsGitHubAPI, sharedTokens != nil, app),
+		SourceRuntime:            sourceRuntime,
+		SourceEvidence:           sourceEvidenceOrNil(sourceEvidence),
+		OrganizationIdentity:     orgIdentity,
+		KagentAPIVersion:         kagentVersion,
+		Version:                  build.Version,
+		GitHub:                   gitHubRemote(resolveGitHub != nil, o.githubAPIURL),
+		GitHubUser:               resolveGitHub,
+		Sessions:                 sessions,
+		Bindings:                 bindings,
+		Workspaces:               workspaceManager,
+		ProviderApps:             providerApps,
+		MusterCredentialProvider: o.musterCredentialProvider,
+		ToolchainCatalog:         toolchainCatalog,
+		ToolsetBound:             o.musterActorBearer,
+		HarnessEgress:            harnessEgress,
+		Toolchains:               toolchains,
+		Tenants:                  tenantSetOrNil(orgNamespaces),
+		SkillManager:             skillManager,
+		Installation:             o.installation,
+		Approvals:                approvals,
+		Grants:                   grants,
+		ApprovalReader:           approvalReader,
+		PlatformAgents:           platformAgents,
+		PlatformReleases:         platformReleases,
+		ReleaseNamespaces:        splitList(o.approvalReleaseNamespaces),
 		// Every listing reports the default agent: read it once per
 		// caller and quarter minute, not per call.
 		DefaultAgentTTL: 15 * time.Second,

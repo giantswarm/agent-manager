@@ -412,6 +412,10 @@
                     "type": "string",
                     "description": "muster's session bindings endpoint: `start_session` binds the sandbox actor of every Session to the caller there, as the caller, before its first turn, and `delete_session` unbinds it, so muster releases the person's provider token to that sandbox alone. Rendered with the session tools (`oauth.enabled` and `kagent.controllerTarget`); empty refuses a workspace grant. With `networkPolicy.enabled` the policy opens egress to it: the Service's namespace for an in-cluster host, every address otherwise."
                 },
+                "credentialProvider": {
+                    "type": "string",
+                    "description": "The name muster's credential provider is registered under with the egress gateway (an EgressPolicy `credentialProvider.name`, such as `muster.giantswarm.io`). With `muster.mcpUrl`, start_session asks muster as the person for the grant of each provider App whose credential an EgressPolicy the agent references takes from it, and answers auth_required with the sign-in while one is missing. Empty asks nothing."
+                },
                 "mcpServer": {
                     "type": "object",
                     "additionalProperties": false,

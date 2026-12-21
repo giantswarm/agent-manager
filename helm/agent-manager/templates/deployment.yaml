@@ -77,6 +77,9 @@ spec:
             {{- with .Values.muster.resourceIdentifier }}
             - --muster-resource-identifier={{ . }}
             {{- end }}
+            {{- with .Values.muster.credentialProvider }}
+            - --muster-credential-provider={{ . }}
+            {{- end }}
             {{- with .Values.muster.targetUrl }}
             - --target-muster-url={{ . }}
             {{- end }}
@@ -201,7 +204,8 @@ spec:
             {{- $workspaces := and $.Values.muster.bindingsUrl $.Values.muster.mcpUrl $.Values.muster.workspacesToolsPrefix }}
             {{- $toolchainList := and $.Values.toolchains.repository $.Values.muster.mcpUrl $.Values.muster.toolchainsToolsPrefix }}
             {{- $toolApproval := include "agent-manager.toolApproval" $ }}
-            {{- if or $workspaces $toolchainList $toolApproval }}
+            {{- $providerApps := and $.Values.muster.mcpUrl $.Values.muster.credentialProvider }}
+            {{- if or $workspaces $toolchainList $toolApproval $providerApps }}
             - --muster-mcp-url={{ $.Values.muster.mcpUrl }}
             {{- end }}
             {{- if $toolApproval }}
