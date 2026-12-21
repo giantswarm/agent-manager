@@ -78,7 +78,7 @@ meta chart (`components.agent-manager.enabled`), which sets `kagent.namespace`,
 
 | Repository | Name | Version |
 |------------|------|---------|
-| oci://gsoci.azurecr.io/charts/giantswarm | helm-mcp-lib | 0.8.2 |
+| oci://gsoci.azurecr.io/charts/giantswarm | helm-mcp-lib | 0.14.1 |
 
 ## Values
 
