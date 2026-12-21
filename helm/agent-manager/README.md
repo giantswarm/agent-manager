@@ -66,7 +66,7 @@ meta chart (`components.agent-manager.enabled`), which sets `kagent.namespace`,
 
 ## Maintainers
 
-| Name | Email | Url |
+| Name | Email | URL |
 | ---- | ------ | --- |
 | Giant Swarm | <team-bumblebee@giantswarm.io> |  |
 
