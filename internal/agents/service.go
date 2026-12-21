@@ -912,6 +912,9 @@ func withholdRelease(a *Agent, withheld string) {
 		a.Managed = ManagedUnknown
 	}
 	a.ReleaseWithheld = withheld
+	// The agent may have a release the caller cannot read: neither its etag
+	// nor the Agent object's is one a write could check.
+	a.ETag = ""
 }
 
 // agentChartSources returns the names of the OCIRepositories in ns that point
@@ -2236,11 +2239,38 @@ func releaseETag(hr *unstructured.Unstructured) string {
 	return toolkitk8s.ETag(hr)
 }
 
-// checkReleaseETag refuses a write whose etag is not the release's
-// (releaseETag; "" for an agent without a release) as a conflict. An empty
-// etag is no check.
-func checkReleaseETag(hr *unstructured.Unstructured, ns, name, etag string) error {
-	if etag == "" || etag == releaseETag(hr) {
+// bareAgentAnnotations are the annotations of an Agent object that get_agent
+// serves and that do not raise its generation.
+var bareAgentAnnotations = []string{toolkitk8s.DisplayNameAnnotation, toolkitk8s.TagsAnnotation, IconURLAnnotation, DefaultWorkspaceAnnotation, DefaultToolchainsAnnotation}
+
+// bareAgentETag is the etag of an Agent object without a release, as
+// get_agent and list_agents answer it and delete_agent checks it: its uid and
+// generation, which track the spec, and the annotations of
+// bareAgentAnnotations, as stored. An Agent with none of them has k8s.ETag's
+// etag of its uid and generation alone; one without a uid (composed, not
+// read) has none.
+func bareAgentETag(obj *unstructured.Unstructured) string {
+	if obj == nil || obj.GetUID() == "" {
+		return ""
+	}
+	annotations := obj.GetAnnotations()
+	values := make([]string, len(bareAgentAnnotations))
+	set := false
+	for i, key := range bareAgentAnnotations {
+		values[i] = annotations[key]
+		set = set || values[i] != ""
+	}
+	if !set {
+		return toolkitk8s.ETag(obj)
+	}
+	return toolkitk8s.ETag(obj, values...)
+}
+
+// checkAgentETag refuses a write whose etag is not current, the etag of the
+// object the write acts on (releaseETag, or bareAgentETag for an Agent
+// without a release), as a conflict. An empty etag is no check.
+func checkAgentETag(current, ns, name, etag string) error {
+	if etag == "" || etag == current {
 		return nil
 	}
 	return conflictf("agent %s/%s changed since it was read (etag %s is stale): read it again with get_agent and apply the change to what it holds now", ns, name, etag)
@@ -2963,8 +2993,9 @@ func changedPaths(prefix string, before, after map[string]any) []string {
 // other release references it. A bare Agent object is only deleted with
 // force. A dry run reports what would go and deletes nothing; in commit
 // mode the files are removed with a pull request instead.
-// A nonempty etag that is not the release's (releaseETag) refuses the delete
-// as a conflict, and the live delete then also requires the release's uid and
+// A nonempty etag that is not the etag of what it deletes (releaseETag, or
+// bareAgentETag for a bare Agent) refuses the delete as a conflict, and the
+// live delete of a release then also requires the release's uid and
 // resourceVersion of that read.
 func (s *Service) Delete(ctx context.Context, loc Location, name string, force bool, etag string, w WriteOptions) (*DeleteResult, error) {
 	if err := ValidateName(name); err != nil {
@@ -2983,9 +3014,7 @@ func (s *Service) Delete(ctx context.Context, loc Location, name string, force b
 	hr, obj, err := s.writableHelmRelease(ctx, st, name, force, mode == ModeCommit)
 	if err != nil {
 		if mode == ModeApply && hr == nil && obj != nil && force && errorsIs(err, ErrConflict) && !PlatformOwned(obj) {
-			// get_agent answers no etag for a bare Agent: any etag is
-			// stale.
-			if err := checkReleaseETag(nil, ns, name, etag); err != nil {
+			if err := checkAgentETag(bareAgentETag(obj), ns, name, etag); err != nil {
 				return nil, err
 			}
 			// A bare Agent, forced: delete the object itself (also the
@@ -2999,7 +3028,7 @@ func (s *Service) Delete(ctx context.Context, loc Location, name string, force b
 		}
 		return nil, err
 	}
-	if err := checkReleaseETag(hr, ns, name, etag); err != nil {
+	if err := checkAgentETag(releaseETag(hr), ns, name, etag); err != nil {
 		return nil, err
 	}
 	if mode == ModeCommit {
@@ -3277,6 +3306,7 @@ func agentFromObject(obj, server *unstructured.Unstructured, rule *tags.Rule) Ag
 	a.IconURL = obj.GetAnnotations()[IconURLAnnotation]
 	a.CreatedBy = obj.GetAnnotations()[CreatedByAnnotation]
 	a.CreatedByName = obj.GetAnnotations()[CreatedByNameAnnotation]
+	a.ETag = bareAgentETag(obj)
 	a.DefaultWorkspace = obj.GetAnnotations()[DefaultWorkspaceAnnotation]
 	a.DefaultToolchains = splitList(obj.GetAnnotations()[DefaultToolchainsAnnotation])
 	a.Harness, _, _ = unstructured.NestedString(obj.Object, "spec", "harnessRef", "name")

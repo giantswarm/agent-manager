@@ -5,9 +5,12 @@ import (
 	"net/url"
 	"testing"
 
+	toolkitk8s "github.com/giantswarm/mcp-toolkit/k8s"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 
 	"github.com/giantswarm/agent-manager/internal/agents"
 )
@@ -138,4 +141,50 @@ func TestDeleteOrganizationObjectChecksTheETag(t *testing.T) {
 	text, isErr = f.call(t, ToolDeleteOrganizationObject, map[string]any{"organization": "payments", "kind": "model", "name": "claude", "etag": agents.ModelConfigETag(stored)})
 	require.False(t, isErr, text)
 	assert.Nil(t, f.get(t, mcGVR, orgNS, "claude"))
+}
+
+// A bare Agent, without a release, has the Agent object's etag: get_agent
+// and list_agents answer it, a rename changes it, and delete_agent with
+// force refuses a stale one and deletes with the current one.
+func TestABareAgentHasItsOwnETag(t *testing.T) {
+	svc, dyn := newService(t)
+	agentsIn := dyn.Resource(agentGVR).Namespace("kagent")
+	_, err := agentsIn.Create(t.Context(), &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": "api.kagent.dev/v1alpha3", "kind": "Agent",
+		"metadata": map[string]any{"name": "verifier", "namespace": "kagent", "uid": "uid-verifier", "generation": int64(1),
+			"annotations": map[string]any{toolkitk8s.DisplayNameAnnotation: "Verifier"}},
+	}}, metav1.CreateOptions{})
+	require.NoError(t, err)
+	srv := NewMCPServer(svc, "test")
+	etagOf := func() string {
+		t.Helper()
+		text, isErr := callTool(t, srv, ToolGetAgent, map[string]any{"name": "verifier"})
+		require.False(t, isErr, text)
+		etag, _ := decode(t, text)["etag"].(string)
+		require.NotEmpty(t, etag, "a bare Agent has an etag")
+		text, isErr = callTool(t, srv, ToolListAgents, nil)
+		require.False(t, isErr, text)
+		assert.Contains(t, text, etag, "list_agents answers the same etag")
+		return etag
+	}
+	read := etagOf()
+
+	stored, err := agentsIn.Get(t.Context(), "verifier", metav1.GetOptions{})
+	require.NoError(t, err)
+	stored.SetAnnotations(map[string]string{toolkitk8s.DisplayNameAnnotation: "Renamed"})
+	_, err = agentsIn.Update(t.Context(), stored, metav1.UpdateOptions{})
+	require.NoError(t, err)
+	current := etagOf()
+	require.NotEqual(t, read, current, "a rename changes the etag, though not the generation")
+
+	text, isErr := callTool(t, srv, ToolDeleteAgent, map[string]any{"name": "verifier", "force": true, "etag": read})
+	require.True(t, isErr, text)
+	assert.Contains(t, text, "read it again with get_agent")
+	_, err = agentsIn.Get(t.Context(), "verifier", metav1.GetOptions{})
+	require.NoError(t, err, "a stale etag deletes nothing")
+
+	text, isErr = callTool(t, srv, ToolDeleteAgent, map[string]any{"name": "verifier", "force": true, "etag": current})
+	require.False(t, isErr, text)
+	_, err = agentsIn.Get(t.Context(), "verifier", metav1.GetOptions{})
+	assert.True(t, apierrors.IsNotFound(err), "the current etag deletes: %v", err)
 }

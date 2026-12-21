@@ -644,9 +644,10 @@ type Agent struct {
 	// update_agent, update_agent_access and set_agent_approval take as
 	// expectedGeneration; absent for a bare Agent.
 	Generation int64 `json:"generation,omitempty"`
-	// ETag is the owning HelmRelease's opaque etag (k8s.ETag), which
-	// update_agent, update_agent_access and set_agent_approval take back as
-	// etag to refuse a stale write; absent for a bare Agent.
+	// ETag is the owning HelmRelease's opaque etag (releaseETag), which
+	// update_agent, update_agent_access, set_agent_approval and delete_agent
+	// take back as etag to refuse a stale write; for a bare Agent, the Agent
+	// object's (bareAgentETag), which delete_agent takes.
 	ETag string `json:"etag,omitempty"`
 	// release is the owning HelmRelease's uid and generation, which the
 	// grants are keyed and checked by, and whether it takes valuesFrom.
