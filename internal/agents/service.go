@@ -3245,8 +3245,8 @@ func agentFromObject(obj, server *unstructured.Unstructured, rule *tags.Rule) Ag
 	if PlatformOwned(obj) {
 		a.Managed = ManagedPlatform
 	}
-	a.DisplayName = obj.GetAnnotations()[DisplayNameAnnotation]
-	a.Tags = rule.Parse(obj.GetAnnotations()[TagsAnnotation])
+	a.DisplayName = toolkitk8s.DisplayName(obj)
+	a.Tags = rule.Parse(obj.GetAnnotations()[toolkitk8s.TagsAnnotation])
 	a.IconURL = obj.GetAnnotations()[IconURLAnnotation]
 	a.CreatedBy = obj.GetAnnotations()[CreatedByAnnotation]
 	a.CreatedByName = obj.GetAnnotations()[CreatedByNameAnnotation]

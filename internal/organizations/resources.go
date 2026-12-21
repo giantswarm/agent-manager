@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	apov1alpha1 "github.com/giantswarm/agent-platform-operator/api/v1alpha1"
+	toolkitk8s "github.com/giantswarm/mcp-toolkit/k8s"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -158,7 +159,7 @@ type ModelRequest struct {
 	// Mode is apply (default) or commit.
 	Mode string
 	// DisplayName is the name people see (annotation
-	// agents.DisplayNameAnnotation); nil keeps it, "" removes it.
+	// k8s.DisplayNameAnnotation); nil keeps it, a blank name removes it.
 	DisplayName *string
 	// MaxTokens is the token limit of an answer, the provider block's
 	// maxTokens; nil keeps it, 0 removes it (the provider's default).
@@ -445,18 +446,7 @@ func refuseProviderChangeOnSameSecret(obj *unstructured.Unstructured, current st
 // it moves the limit only into a block that has one, so that a provider
 // change that gives no limit is not refused for the old one.
 func setModelSettings(obj *unstructured.Unstructured, req ModelRequest, provider string, fresh bool, carried map[string]any) error {
-	if req.DisplayName != nil {
-		annotations := obj.GetAnnotations()
-		if *req.DisplayName == "" {
-			delete(annotations, agents.DisplayNameAnnotation)
-		} else {
-			if annotations == nil {
-				annotations = map[string]string{}
-			}
-			annotations[agents.DisplayNameAnnotation] = *req.DisplayName
-		}
-		obj.SetAnnotations(annotations)
-	}
+	toolkitk8s.SetDisplayName(obj, req.DisplayName)
 	key := agents.ProviderBlockKey(provider)
 	if block, _ := agents.SettingsBlockOf(provider); block.MaxTokens {
 		if limit := agents.IntValue(carried["maxTokens"]); limit > 0 && req.MaxTokens == nil {

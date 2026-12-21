@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	apov1alpha1 "github.com/giantswarm/agent-platform-operator/api/v1alpha1"
+	toolkitk8s "github.com/giantswarm/mcp-toolkit/k8s"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -15,7 +16,6 @@ import (
 	dynamicfake "k8s.io/client-go/dynamic/fake"
 	k8stesting "k8s.io/client-go/testing"
 
-	"github.com/giantswarm/agent-manager/internal/agents"
 )
 
 // modelBlock is the provider block key of the ModelConfig obj, or nil.
@@ -31,7 +31,7 @@ func modelBlock(t *testing.T, obj *unstructured.Unstructured, key string) map[st
 // caching for 5m, a token limit of 32000 and a display name.
 func withSettings() *unstructured.Unstructured {
 	m := model("claude", true)
-	m.SetAnnotations(map[string]string{agents.DisplayNameAnnotation: "Claude Sonnet", apov1alpha1.DefaultModelConfigAnnotation: "true"})
+	m.SetAnnotations(map[string]string{toolkitk8s.DisplayNameAnnotation: "Claude Sonnet", apov1alpha1.DefaultModelConfigAnnotation: "true"})
 	_ = unstructured.SetNestedField(m.Object, map[string]any{"promptCaching": true, "cacheTTL": "5m", "maxTokens": int64(32000)}, "spec", "anthropic")
 	return m
 }
@@ -45,7 +45,7 @@ func TestSetModelNewAnthropicModelCachesByDefault(t *testing.T) {
 	require.False(t, failed, text)
 	live := fixture.get(t, mcGVR, orgNS, "claude")
 	assert.Equal(t, map[string]any{"promptCaching": true, "cacheTTL": "5m", "maxTokens": int64(32000)}, modelBlock(t, live, "anthropic"))
-	assert.Equal(t, "Claude Sonnet", live.GetAnnotations()[agents.DisplayNameAnnotation])
+	assert.Equal(t, "Claude Sonnet", live.GetAnnotations()[toolkitk8s.DisplayNameAnnotation])
 
 	fixture = newOrgFixture(t)
 	seedSecret(t, fixture, "tenant-credential-modelconfig-claude", "apiKey")
@@ -65,13 +65,13 @@ func TestSetModelUpdateKeepsTheStoredSettings(t *testing.T) {
 	live := fixture.get(t, mcGVR, orgNS, "claude")
 	assert.Equal(t, "claude-opus-5", liveModelSpec(t, fixture))
 	assert.Equal(t, map[string]any{"promptCaching": true, "cacheTTL": "5m", "maxTokens": int64(32000)}, modelBlock(t, live, "anthropic"))
-	assert.Equal(t, "Claude Sonnet", live.GetAnnotations()[agents.DisplayNameAnnotation])
+	assert.Equal(t, "Claude Sonnet", live.GetAnnotations()[toolkitk8s.DisplayNameAnnotation])
 
 	text, failed = fixture.call(t, ToolSetOrganizationModel, map[string]any{"organization": "payments", "name": "claude", "cacheTTL": "1h", "maxTokens": 0, "displayName": ""})
 	require.False(t, failed, text)
 	live = fixture.get(t, mcGVR, orgNS, "claude")
 	assert.Equal(t, map[string]any{"promptCaching": true, "cacheTTL": "1h"}, modelBlock(t, live, "anthropic"))
-	assert.NotContains(t, live.GetAnnotations(), agents.DisplayNameAnnotation)
+	assert.NotContains(t, live.GetAnnotations(), toolkitk8s.DisplayNameAnnotation)
 	assert.True(t, marked(live), "the default mark stays")
 
 	off := model("claude", true)
@@ -126,7 +126,7 @@ func TestSetModelSettingsInCommitMode(t *testing.T) {
 	require.Len(t, forge.PullRequests(), 1)
 	file := parseFile(t, forge.Files(mcRepo, forge.PullRequests()[0].Head)[paymentsPath+"/modelconfig-haiku.yaml"])
 	assert.Equal(t, map[string]any{"promptCaching": true, "cacheTTL": "5m", "maxTokens": int64(8000)}, normalized(t, modelBlock(t, file, "anthropic")))
-	assert.Equal(t, "Claude Haiku", file.GetAnnotations()[agents.DisplayNameAnnotation])
+	assert.Equal(t, "Claude Haiku", file.GetAnnotations()[toolkitk8s.DisplayNameAnnotation])
 	assert.Nil(t, fixture.get(t, mcGVR, orgNS, "haiku"), "nothing live")
 
 	path := paymentsPath + "/modelconfig-claude.yaml"
@@ -141,7 +141,7 @@ func TestSetModelSettingsInCommitMode(t *testing.T) {
 	model, _, _ := unstructured.NestedString(file.Object, "spec", "model")
 	assert.Equal(t, "claude-opus-5", model)
 	assert.Equal(t, map[string]any{"promptCaching": true, "cacheTTL": "5m", "maxTokens": int64(32000)}, normalized(t, modelBlock(t, file, "anthropic")))
-	assert.Equal(t, "Claude Sonnet", file.GetAnnotations()[agents.DisplayNameAnnotation])
+	assert.Equal(t, "Claude Sonnet", file.GetAnnotations()[toolkitk8s.DisplayNameAnnotation])
 }
 
 // withoutSecret is m without a credential reference: its provider change is
@@ -268,7 +268,7 @@ func normalized(t *testing.T, block map[string]any) map[string]any {
 func TestListModelConfigsReportsTheSettings(t *testing.T) {
 	svc, dyn := newService(t)
 	platform := markedModelConfig("anthropic-sonnet-5-5")
-	platform.SetAnnotations(map[string]string{agents.DisplayNameAnnotation: "Claude Sonnet 5.5"})
+	platform.SetAnnotations(map[string]string{toolkitk8s.DisplayNameAnnotation: "Claude Sonnet 5.5"})
 	_ = unstructured.SetNestedField(platform.Object, map[string]any{"promptCaching": true, "cacheTTL": "5m", "maxTokens": int64(32000)}, "spec", "anthropic")
 	_ = unstructured.SetNestedField(platform.Object, "kagent-anthropic", "spec", "apiKeySecret")
 	_ = unstructured.SetNestedField(platform.Object, "ANTHROPIC_API_KEY", "spec", "apiKeySecretKey")

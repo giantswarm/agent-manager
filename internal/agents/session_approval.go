@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 
+	toolkitk8s "github.com/giantswarm/mcp-toolkit/k8s"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -174,7 +175,7 @@ func (s *Service) agentDisplayName(ctx context.Context, readers []dynamic.Interf
 	if err != nil || obj == nil {
 		return ""
 	}
-	return boundDisplayName(obj.GetAnnotations()[DisplayNameAnnotation])
+	return boundDisplayName(toolkitk8s.DisplayName(obj))
 }
 
 // maxBoundDisplayName caps the display name a binding carries (runes); muster
