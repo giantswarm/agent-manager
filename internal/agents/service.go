@@ -578,7 +578,7 @@ func (s *Service) dyn(ctx context.Context) (dynamic.Interface, kube.Client, erro
 	c, err := s.kube.Client(ctx)
 	if err != nil {
 		if errorsIs(err, kube.ErrNoCallerToken) {
-			return nil, nil, fmt.Errorf("%w: the request carries no identity token to act with: %v", ErrUnauthenticated, err)
+			return nil, nil, fmt.Errorf("%w: the request carries no identity token to act with: %v", ErrInvalidToken, err)
 		}
 		return nil, nil, fmt.Errorf("kubernetes client: %w", err)
 	}
@@ -595,9 +595,7 @@ func wrapKube(err error, what string) error {
 	case apierrors.IsNotFound(err):
 		return fmt.Errorf("%w: %s", ErrNotFound, what)
 	case apierrors.IsUnauthorized(err):
-		// On a workload cluster: its apiserver does not trust the
-		// installation's identity provider.
-		return fmt.Errorf("%w: %s: the API server refused the caller's token (401); a workload cluster's apiserver must trust the installation's identity provider (OIDC issuer and client id set when the cluster is created): %w", ErrUnauthenticated, what, err)
+		return fmt.Errorf("%w: %s: the API server refused the caller's token (401): %w", ErrInvalidToken, what, err)
 	case apierrors.IsForbidden(err):
 		return fmt.Errorf("%w: %s: %w", ErrForbidden, what, err)
 	case apierrors.IsAlreadyExists(err), apierrors.IsConflict(err):
@@ -3245,8 +3243,8 @@ func agentFromObject(obj, server *unstructured.Unstructured, rule *tags.Rule) Ag
 	if PlatformOwned(obj) {
 		a.Managed = ManagedPlatform
 	}
-	a.DisplayName = obj.GetAnnotations()[DisplayNameAnnotation]
-	a.Tags = rule.Parse(obj.GetAnnotations()[TagsAnnotation])
+	a.DisplayName = toolkitk8s.DisplayName(obj)
+	a.Tags = rule.Parse(obj.GetAnnotations()[toolkitk8s.TagsAnnotation])
 	a.IconURL = obj.GetAnnotations()[IconURLAnnotation]
 	a.CreatedBy = obj.GetAnnotations()[CreatedByAnnotation]
 	a.CreatedByName = obj.GetAnnotations()[CreatedByNameAnnotation]

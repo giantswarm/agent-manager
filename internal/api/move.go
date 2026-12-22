@@ -4,10 +4,10 @@ import (
 	"context"
 	"fmt"
 
+	"github.com/giantswarm/mcp-toolkit/k8s/organization"
 	"github.com/mark3labs/mcp-go/mcp"
 
 	"github.com/giantswarm/agent-manager/internal/agents"
-	"github.com/giantswarm/agent-manager/internal/organizations"
 )
 
 // ToolMoveAgent moves an organization's agent between its organization
@@ -33,7 +33,7 @@ func (t *tools) moveAgent(ctx context.Context, req mcp.CallToolRequest) (*mcp.Ca
 	if err != nil {
 		return errResult(fmt.Errorf("%w: %v", agents.ErrInvalid, err)), nil
 	}
-	organization, err := req.RequireString(argOrganization)
+	orgName, err := req.RequireString(argOrganization)
 	if err != nil {
 		return errResult(fmt.Errorf("%w: %v", agents.ErrInvalid, err)), nil
 	}
@@ -46,17 +46,17 @@ func (t *tools) moveAgent(ctx context.Context, req mcp.CallToolRequest) (*mcp.Ca
 		return errResult(fmt.Errorf("%w: %v", agents.ErrInvalid, err)), nil
 	}
 	if t.orgs == nil || !t.orgs.OrganizationToolsEnabled() {
-		return errResult(fmt.Errorf("%w: organization %s: this installation serves no organizations (tenants.enabled)", agents.ErrUnsupported, organization)), nil
+		return errResult(fmt.Errorf("%w: organization %s: this installation serves no organizations (tenants.enabled)", agents.ErrUnsupported, orgName)), nil
 	}
-	private, err := t.orgs.Resolve(ctx, organization, organizations.Private)
+	private, err := t.orgs.Resolve(ctx, organization.Owner{Organization: orgName})
 	if err != nil {
 		return errResult(err), nil
 	}
-	public, err := t.orgs.Resolve(ctx, organization, organizations.Public)
+	public, err := t.orgs.Resolve(ctx, organization.Owner{Organization: orgName, Public: true})
 	if err != nil {
 		return errResult(err), nil
 	}
-	m := agents.Move{Organization: organization, Name: name, From: private.Name, To: public.Name, ToPublic: true, Mode: w.Mode, DryRun: w.DryRun}
+	m := agents.Move{Organization: orgName, Name: name, From: private.Name, To: public.Name, ToPublic: true, Mode: w.Mode, DryRun: w.DryRun}
 	if to == moveToPrivate {
 		m.From, m.To, m.ToPublic = public.Name, private.Name, false
 	}
@@ -64,5 +64,5 @@ func (t *tools) moveAgent(ctx context.Context, req mcp.CallToolRequest) (*mcp.Ca
 	if err != nil {
 		return errResult(err), nil
 	}
-	return jsonResultIn(res, addressed{organization: organization})
+	return jsonResultIn(res, addressed{organization: orgName})
 }

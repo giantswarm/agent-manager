@@ -6,6 +6,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/giantswarm/mcp-toolkit/k8s/organization"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -58,9 +59,9 @@ type Members struct {
 }
 
 // ListMembers lists the subjects bound to the roles of the organization
-// named organization, in its namespace, as the caller: groups first.
-func (s *Service) ListMembers(ctx context.Context, organization string) (*Members, error) {
-	org, err := s.organization(ctx, organization, Private)
+// named name, in its namespace, as the caller: groups first.
+func (s *Service) ListMembers(ctx context.Context, name string) (*Members, error) {
+	org, err := s.Resolve(ctx, organization.Owner{Organization: name})
 	if err != nil {
 		return nil, err
 	}
@@ -226,7 +227,7 @@ func (s *Service) AddMember(ctx context.Context, req MemberRequest) (*MemberResu
 	if err != nil {
 		return nil, err
 	}
-	org, err := s.organization(ctx, req.Organization, Private)
+	org, err := s.Resolve(ctx, organization.Owner{Organization: req.Organization})
 	if err != nil {
 		return nil, err
 	}
@@ -306,7 +307,7 @@ func (s *Service) RemoveMember(ctx context.Context, req MemberRequest) (*MemberR
 			return nil, err
 		}
 	}
-	org, err := s.organization(ctx, req.Organization, Private)
+	org, err := s.Resolve(ctx, organization.Owner{Organization: req.Organization})
 	if err != nil {
 		return nil, err
 	}

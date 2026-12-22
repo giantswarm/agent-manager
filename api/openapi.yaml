@@ -56,7 +56,7 @@ info:
     opens a pull
     request as the caller, with
     the caller's grant of the GitHub App fetched from muster's broker; nothing
-    is written live. Without that grant commit answers `401 auth_required`
+    is written live. Without that grant commit answers `403 grant_required`
     naming the App; where the
     installation offers no commit mode, `501 unsupported` (`GET /info`
     `capabilities.commit`). A bare Agent (`managed: none`) has no HelmRelease
@@ -219,7 +219,10 @@ paths:
                         organization: { type: string }
                   unreadableCount: { type: integer, description: "public=true: the public namespaces that could not be read for another reason than a refusal; not named" }
         "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
         "501": { $ref: "#/components/responses/Error" }
+        "502": { $ref: "#/components/responses/Error" }
     post:
       tags: [agents]
       summary: Create an agent
@@ -255,10 +258,11 @@ paths:
             application/json:
               schema: { $ref: "#/components/schemas/CreateResult" }
         "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
         "403": { $ref: "#/components/responses/Error" }
         "409": { $ref: "#/components/responses/Error" }
-        "401": { $ref: "#/components/responses/Error" }
         "501": { $ref: "#/components/responses/Error" }
+        "502": { $ref: "#/components/responses/Error" }
   /api/v1/agents/validate:
     post:
       tags: [agents]
@@ -311,8 +315,11 @@ paths:
             application/json:
               schema: { $ref: "#/components/schemas/ValidateResult" }
         "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
         "404": { $ref: "#/components/responses/Error" }
         "409": { $ref: "#/components/responses/Error" }
+        "502": { $ref: "#/components/responses/Error" }
   /api/v1/agents/{namespace}/{name}:
     parameters:
       - $ref: "#/components/parameters/namespacePath"
@@ -330,7 +337,11 @@ paths:
           content:
             application/json:
               schema: { $ref: "#/components/schemas/Agent" }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
         "404": { $ref: "#/components/responses/Error" }
+        "502": { $ref: "#/components/responses/Error" }
     patch:
       tags: [agents]
       summary: Update an agent
@@ -386,10 +397,12 @@ paths:
             application/json:
               schema: { $ref: "#/components/schemas/UpdateResult" }
         "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
         "404": { $ref: "#/components/responses/Error" }
         "409": { $ref: "#/components/responses/Error" }
-        "401": { $ref: "#/components/responses/Error" }
         "501": { $ref: "#/components/responses/Error" }
+        "502": { $ref: "#/components/responses/Error" }
     delete:
       tags: [agents]
       summary: Delete an agent
@@ -419,10 +432,13 @@ paths:
           content:
             application/json:
               schema: { $ref: "#/components/schemas/DeleteResult" }
+        "400": { $ref: "#/components/responses/Error" }
         "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
         "404": { $ref: "#/components/responses/Error" }
         "409": { $ref: "#/components/responses/Error" }
         "501": { $ref: "#/components/responses/Error" }
+        "502": { $ref: "#/components/responses/Error" }
   /api/v1/agents/{namespace}/{name}/status:
     parameters:
       - $ref: "#/components/parameters/namespacePath"
@@ -449,7 +465,11 @@ paths:
           content:
             application/json:
               schema: { $ref: "#/components/schemas/Status" }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
         "404": { $ref: "#/components/responses/Error" }
+        "502": { $ref: "#/components/responses/Error" }
   /api/v1/modelconfigs:
     get:
       tags: [modelconfigs]
@@ -471,6 +491,10 @@ paths:
                   modelConfigs:
                     type: array
                     items: { $ref: "#/components/schemas/ModelConfig" }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "502": { $ref: "#/components/responses/Error" }
   /api/v1/egresspolicies:
     get:
       tags: [egresspolicies]
@@ -493,6 +517,10 @@ paths:
                   egressPolicies:
                     type: array
                     items: { $ref: "#/components/schemas/EgressPolicy" }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "502": { $ref: "#/components/responses/Error" }
   /api/v1/skills:
     get:
       tags: [skills]
@@ -532,7 +560,9 @@ paths:
               schema: { $ref: "#/components/schemas/SkillsResult" }
         "400": { $ref: "#/components/responses/Error" }
         "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
         "501": { $ref: "#/components/responses/Error" }
+        "502": { $ref: "#/components/responses/Error" }
   /api/v1/agents/{namespace}/{name}/sessions:
     parameters:
       - $ref: "#/components/parameters/namespacePath"
@@ -641,7 +671,9 @@ paths:
               schema: { $ref: "#/components/schemas/ToolchainUsage" }
         "400": { $ref: "#/components/responses/Error" }
         "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
         "501": { $ref: "#/components/responses/Error" }
+        "502": { $ref: "#/components/responses/Error" }
   /api/v1/sessions/{id}:
     parameters:
       - name: id
@@ -693,6 +725,62 @@ paths:
               schema: { $ref: "#/components/schemas/SessionDetail" }
         "400": { $ref: "#/components/responses/Error" }
         "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+        "501": { $ref: "#/components/responses/Error" }
+        "502": { $ref: "#/components/responses/Error" }
+    patch:
+      tags: [sessions]
+      summary: Rename one of the caller's sessions
+      description: |
+        `SessionService/UpdateSessionName` as the caller. kagent scopes it to
+        the session's creator: a session of somebody else is `404`, as one
+        that does not exist.
+      operationId: renameSession
+      x-mcp-tool: rename_session
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/RenameSessionRequest" }
+      responses:
+        "200":
+          description: the renamed session
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/SessionRename" }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "501": { $ref: "#/components/responses/Error" }
+        "502": { $ref: "#/components/responses/Error" }
+    delete:
+      tags: [sessions]
+      summary: Delete one of the caller's sessions
+      description: |
+        `SessionService/DeleteSession` as the caller: the controller ends the
+        session's runtime, removes its state and answers the session in
+        `RUNTIME_STATE_DELETED`; it is gone from every read after. kagent
+        scopes the delete to the session's creator: a session of somebody
+        else is `404`, as one that does not exist. While another operation on
+        the session runs the delete is `409`; retry it shortly. A bound
+        session's sandbox is then unbound at muster's session bindings, as
+        the caller; when muster did not remove the binding the delete still
+        answers `200` with `warning`, and the binding expires with the
+        Session idle TTL.
+      operationId: deleteSession
+      x-mcp-tool: delete_session
+      responses:
+        "200":
+          description: the deleted session
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/SessionDelete" }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
         "404": { $ref: "#/components/responses/Error" }
         "409": { $ref: "#/components/responses/Error" }
         "501": { $ref: "#/components/responses/Error" }
@@ -746,59 +834,7 @@ paths:
               schema: { $ref: "#/components/schemas/SessionTurn" }
         "400": { $ref: "#/components/responses/Error" }
         "401": { $ref: "#/components/responses/Error" }
-        "404": { $ref: "#/components/responses/Error" }
-        "409": { $ref: "#/components/responses/Error" }
-        "501": { $ref: "#/components/responses/Error" }
-        "502": { $ref: "#/components/responses/Error" }
-    patch:
-      tags: [sessions]
-      summary: Rename one of the caller's sessions
-      description: |
-        `SessionService/UpdateSessionName` as the caller. kagent scopes it to
-        the session's creator: a session of somebody else is `404`, as one
-        that does not exist.
-      operationId: renameSession
-      x-mcp-tool: rename_session
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema: { $ref: "#/components/schemas/RenameSessionRequest" }
-      responses:
-        "200":
-          description: the renamed session
-          content:
-            application/json:
-              schema: { $ref: "#/components/schemas/SessionRename" }
-        "400": { $ref: "#/components/responses/Error" }
-        "401": { $ref: "#/components/responses/Error" }
-        "404": { $ref: "#/components/responses/Error" }
-        "501": { $ref: "#/components/responses/Error" }
-        "502": { $ref: "#/components/responses/Error" }
-    delete:
-      tags: [sessions]
-      summary: Delete one of the caller's sessions
-      description: |
-        `SessionService/DeleteSession` as the caller: the controller ends the
-        session's runtime, removes its state and answers the session in
-        `RUNTIME_STATE_DELETED`; it is gone from every read after. kagent
-        scopes the delete to the session's creator: a session of somebody
-        else is `404`, as one that does not exist. While another operation on
-        the session runs the delete is `409`; retry it shortly. A bound
-        session's sandbox is then unbound at muster's session bindings, as
-        the caller; when muster did not remove the binding the delete still
-        answers `200` with `warning`, and the binding expires with the
-        Session idle TTL.
-      operationId: deleteSession
-      x-mcp-tool: delete_session
-      responses:
-        "200":
-          description: the deleted session
-          content:
-            application/json:
-              schema: { $ref: "#/components/schemas/SessionDelete" }
-        "400": { $ref: "#/components/responses/Error" }
-        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
         "404": { $ref: "#/components/responses/Error" }
         "409": { $ref: "#/components/responses/Error" }
         "501": { $ref: "#/components/responses/Error" }
@@ -844,26 +880,39 @@ components:
     Error:
       description: error
       content:
-        application/json:
+        application/problem+json:
           schema: { $ref: "#/components/schemas/Error" }
   schemas:
     Error:
       type: object
+      description: An RFC 9457 problem
+      required: [type, title, status, code]
       properties:
+        type: { type: string, description: "The problem type's documentation, or about:blank when the status says it all" }
+        title: { type: string, description: "The problem type's summary, or with about:blank the HTTP status's text" }
+        status: { type: integer }
+        detail: { type: string, description: What failed }
+        code:
+          type: string
+          enum: [not_found, invalid_request, conflict, gitops_owned, forbidden, invalid_token, grant_required, auth_required, unsupported, already_exists, approval_unavailable, backend_error]
+          description: "A stable code to switch on. invalid_token (401): only the caller's own token, so get a new one. already_exists (409): a create whose object exists by then, live or as its file in git: set_organization_model, set_organization_connector or set_organization_egress_policy with create"
+        apps:
+          type: array
+          items: { type: string }
+          description: "With grant_required: the provider Apps to grant, by muster's name for them. Sign in to the App through muster, or, with connectUrl, connect GitHub to skill-manager in the person's browser, then repeat the request as the same person."
+        connectUrl: { type: string, description: "With grant_required: skill-manager's connect link, bound to the authenticated person; for their browser only, never for a model" }
         error:
           type: object
+          deprecated: true
+          description: Repeats code, detail, apps and connectUrl for clients of the older body
           properties:
-            code:
-              type: string
-              enum: [not_found, invalid_request, conflict, gitops_owned, forbidden, unauthenticated, auth_required, unsupported, already_exists, approval_unavailable, backend_error]
-              description: "A stable code to switch on. already_exists (409): a create whose object exists by then, live or as its file in git: set_organization_model, set_organization_connector or set_organization_egress_policy with create"
+            code: { type: string }
             message: { type: string }
             grant:
               type: object
-              description: "With auth_required: the provider App grant the call needs. Sign in to app through muster, or, with connectUrl, connect GitHub to skill-manager in the person's browser, then repeat the request as the same person."
               properties:
-                app: { type: string, description: The provider App, by muster's name for it }
-                connectUrl: { type: string, description: "skill-manager's connect link, bound to the authenticated person; for their browser only, never for a model" }
+                app: { type: string }
+                connectUrl: { type: string }
     Info:
       type: object
       properties:

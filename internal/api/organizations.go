@@ -8,6 +8,8 @@ import (
 	"log/slog"
 	"strconv"
 
+	"github.com/giantswarm/mcp-toolkit/k8s/organization"
+
 	tooldescmcpgo "github.com/giantswarm/mcp-toolkit/tooldesc/mcpgo"
 	orgv1alpha1 "github.com/giantswarm/organization-operator/api/v1alpha1"
 	"github.com/mark3labs/mcp-go/mcp"
@@ -110,7 +112,10 @@ type serverOptions struct {
 	lifecycle      context.Context
 	urlElicitor    *URLElicitor
 	principalTools []string
-	log            *slog.Logger
+	// connectorsReadOnlyMessage, when set, refuses the connector writes
+	// with it (WithConnectorsReadOnly).
+	connectorsReadOnlyMessage string
+	log                       *slog.Logger
 }
 
 func WithLifecycle(ctx context.Context) Option {
@@ -400,8 +405,7 @@ func addOrganizationTools(s *mcpserver.MCPServer, orgs *organizations.Service, e
 		mcp.WithOpenWorldHintAnnotation(false),
 	), t.runWrite(func(ctx context.Context, req mcp.CallToolRequest) (*organizations.ResourceResult, error) {
 		var in struct {
-			Organization          string  `json:"organization"`
-			Public                bool    `json:"public"`
+			organization.Owner
 			Name                  string  `json:"name"`
 			Provider              string  `json:"provider"`
 			Model                 string  `json:"model"`
@@ -441,8 +445,7 @@ func addOrganizationTools(s *mcpserver.MCPServer, orgs *organizations.Service, e
 		mcp.WithOpenWorldHintAnnotation(false),
 	), t.run(func(ctx context.Context, req mcp.CallToolRequest) (any, error) {
 		var in struct {
-			Organization string `json:"organization"`
-			Public       bool   `json:"public"`
+			organization.Owner
 		}
 		if err := bindArgs(req, &in); err != nil {
 			return nil, err
@@ -450,7 +453,7 @@ func addOrganizationTools(s *mcpserver.MCPServer, orgs *organizations.Service, e
 		if err := requireOrganizationForPublic(in.Public, in.Organization); err != nil {
 			return nil, err
 		}
-		list, err := t.svc.ListConnectors(ctx, in.Organization, organizations.SpaceOf(in.Public))
+		list, err := t.svc.ListConnectors(ctx, in.Owner)
 		out := map[string]any{"organization": in.Organization, "connectors": list}
 		if in.Public {
 			out[argPublic] = true
@@ -479,8 +482,7 @@ func addOrganizationTools(s *mcpserver.MCPServer, orgs *organizations.Service, e
 		mcp.WithOpenWorldHintAnnotation(false),
 	), t.runWrite(func(ctx context.Context, req mcp.CallToolRequest) (*organizations.ResourceResult, error) {
 		var in struct {
-			Organization     string `json:"organization"`
-			Public           bool   `json:"public"`
+			organization.Owner
 			Name             string `json:"name"`
 			URL              string `json:"url"`
 			Description      string `json:"description"`
@@ -529,8 +531,7 @@ func addOrganizationTools(s *mcpserver.MCPServer, orgs *organizations.Service, e
 		mcp.WithOpenWorldHintAnnotation(false),
 	), t.runWrite(func(ctx context.Context, req mcp.CallToolRequest) (*organizations.ResourceResult, error) {
 		var in struct {
-			Organization         string                            `json:"organization"`
-			Public               bool                              `json:"public"`
+			organization.Owner
 			Name                 string                            `json:"name"`
 			Destinations         []organizations.EgressDestination `json:"destinations"`
 			ExpectedDestinations []organizations.EgressDestination `json:"expectedDestinations"`
@@ -562,12 +563,11 @@ func addOrganizationTools(s *mcpserver.MCPServer, orgs *organizations.Service, e
 		mcp.WithOpenWorldHintAnnotation(false),
 	), t.runWrite(func(ctx context.Context, req mcp.CallToolRequest) (*organizations.ResourceResult, error) {
 		var in struct {
-			Organization string `json:"organization"`
-			Public       bool   `json:"public"`
-			Secret       string `json:"secret"`
-			Key          string `json:"key"`
-			DryRun       bool   `json:"dryRun"`
-			Mode         string `json:"mode"`
+			organization.Owner
+			Secret string `json:"secret"`
+			Key    string `json:"key"`
+			DryRun bool   `json:"dryRun"`
+			Mode   string `json:"mode"`
 		}
 		if err := bindArgs(req, &in); err != nil {
 			return nil, err
@@ -592,12 +592,11 @@ func addOrganizationTools(s *mcpserver.MCPServer, orgs *organizations.Service, e
 		mcp.WithOpenWorldHintAnnotation(false),
 	), t.run(func(ctx context.Context, req mcp.CallToolRequest) (any, error) {
 		var in struct {
-			Organization string `json:"organization"`
-			Public       bool   `json:"public"`
-			Kind         string `json:"kind"`
-			Name         string `json:"name"`
-			DryRun       bool   `json:"dryRun"`
-			Mode         string `json:"mode"`
+			organization.Owner
+			Kind   string `json:"kind"`
+			Name   string `json:"name"`
+			DryRun bool   `json:"dryRun"`
+			Mode   string `json:"mode"`
 		}
 		if err := bindArgs(req, &in); err != nil {
 			return nil, err
@@ -605,7 +604,7 @@ func addOrganizationTools(s *mcpserver.MCPServer, orgs *organizations.Service, e
 		if err := requireOrganizationForPublic(in.Public, in.Organization); err != nil {
 			return nil, err
 		}
-		return t.svc.DeleteResource(ctx, in.Organization, organizations.SpaceOf(in.Public), in.Kind, in.Name, in.DryRun, in.Mode)
+		return t.svc.DeleteResource(ctx, in.Owner, in.Kind, in.Name, in.DryRun, in.Mode)
 	}))
 }
 

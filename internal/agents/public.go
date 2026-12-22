@@ -77,8 +77,8 @@ func (s *Service) ListPublic(ctx context.Context, filter tags.Filter) (*PublicAg
 		g.Go(func() error {
 			list, err := s.List(gctx, In(ns), nil)
 			switch {
-			case errors.Is(err, ErrUnauthenticated):
-				return fmt.Errorf("%w: the API server refused your token (401): sign in again", ErrUnauthenticated)
+			case errors.Is(err, ErrInvalidToken):
+				return fmt.Errorf("%w: the API server refused your token (401): sign in again", ErrInvalidToken)
 			case errors.Is(err, ErrForbidden):
 				return nil
 			case err != nil:
@@ -127,8 +127,8 @@ func (s *Service) holdsMusterServer(ctx context.Context, ns string) (bool, error
 	switch {
 	case err == nil:
 		return len(list.Items) > 0, nil
-	case errors.Is(err, ErrUnauthenticated):
-		return false, fmt.Errorf("%w: the API server refused your token (401): sign in again", ErrUnauthenticated)
+	case errors.Is(err, ErrInvalidToken):
+		return false, fmt.Errorf("%w: the API server refused your token (401): sign in again", ErrInvalidToken)
 	default:
 		s.log.Debug("muster MCPServers of a public namespace could not be listed; none are counted", UserAttr(ctx), "namespace", ns, "error", err)
 		return false, nil

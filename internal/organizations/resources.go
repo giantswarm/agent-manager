@@ -11,6 +11,8 @@ import (
 	"strings"
 
 	apov1alpha1 "github.com/giantswarm/agent-platform-operator/api/v1alpha1"
+	toolkitk8s "github.com/giantswarm/mcp-toolkit/k8s"
+	"github.com/giantswarm/mcp-toolkit/k8s/organization"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -131,12 +133,9 @@ func (s *Service) apiVersion() string { return agents.KagentAPIGroup + "/" + s.c
 // ModelRequest is set_organization_model's arguments. On an existing model an
 // empty field keeps its value.
 type ModelRequest struct {
-	// Organization is the organization's name; empty for an installation
-	// model.
-	Organization string
-	// Public: the organization's public namespace, its own ModelConfigs and
-	// keys, not its organization namespace.
-	Public                bool
+	// Owner is the model's organization or its public namespace, with its
+	// own ModelConfigs and keys; the platform for an installation model.
+	organization.Owner
 	Name                  string
 	Provider              string
 	Model                 string
@@ -158,7 +157,7 @@ type ModelRequest struct {
 	// Mode is apply (default) or commit.
 	Mode string
 	// DisplayName is the name people see (annotation
-	// agents.DisplayNameAnnotation); nil keeps it, "" removes it.
+	// k8s.DisplayNameAnnotation); nil keeps it, a blank name removes it.
 	DisplayName *string
 	// MaxTokens is the token limit of an answer, the provider block's
 	// maxTokens; nil keeps it, 0 removes it (the provider's default).
@@ -179,7 +178,7 @@ func (s *Service) SetModel(ctx context.Context, req ModelRequest) (*ResourceResu
 	if req.Name == "" {
 		return nil, invalidf("name is required")
 	}
-	org, err := s.modelNamespace(ctx, req.Organization, SpaceOf(req.Public))
+	org, err := s.modelNamespace(ctx, req.Owner)
 	if err != nil {
 		return nil, err
 	}
@@ -445,18 +444,7 @@ func refuseProviderChangeOnSameSecret(obj *unstructured.Unstructured, current st
 // it moves the limit only into a block that has one, so that a provider
 // change that gives no limit is not refused for the old one.
 func setModelSettings(obj *unstructured.Unstructured, req ModelRequest, provider string, fresh bool, carried map[string]any) error {
-	if req.DisplayName != nil {
-		annotations := obj.GetAnnotations()
-		if *req.DisplayName == "" {
-			delete(annotations, agents.DisplayNameAnnotation)
-		} else {
-			if annotations == nil {
-				annotations = map[string]string{}
-			}
-			annotations[agents.DisplayNameAnnotation] = *req.DisplayName
-		}
-		obj.SetAnnotations(annotations)
-	}
+	toolkitk8s.SetDisplayName(obj, req.DisplayName)
 	key := agents.ProviderBlockKey(provider)
 	if block, _ := agents.SettingsBlockOf(provider); block.MaxTokens {
 		if limit := agents.IntValue(carried["maxTokens"]); limit > 0 && req.MaxTokens == nil {
@@ -599,11 +587,8 @@ func firstOf(values ...string) string {
 // ConnectorRequest is set_organization_connector's arguments. On an existing
 // connector an empty field keeps its value.
 type ConnectorRequest struct {
-	// Organization is the organization's name.
-	Organization string
-	// Public: the organization's public namespace, not its organization
-	// namespace.
-	Public      bool
+	// Owner is the organization or its public namespace.
+	organization.Owner
 	Name        string
 	URL         string
 	Description string
@@ -744,8 +729,8 @@ func connectorCredentials(u *unstructured.Unstructured) []ConnectorCredential {
 // the caller, each credential by reference with the state of its Secret,
 // each connector's Accepted condition, and the agent whose muster binding a
 // server is.
-func (s *Service) ListConnectors(ctx context.Context, organization string, space Space) ([]Connector, error) {
-	org, err := s.organization(ctx, organization, space)
+func (s *Service) ListConnectors(ctx context.Context, owner organization.Owner) ([]Connector, error) {
+	org, err := s.Resolve(ctx, owner)
 	if err != nil {
 		return nil, err
 	}
@@ -795,7 +780,7 @@ func (s *Service) SetConnector(ctx context.Context, req ConnectorRequest) (*Reso
 	if withCredential && req.NoCredential {
 		return nil, invalidf("noCredential and a credential field: pick one")
 	}
-	org, err := s.organization(ctx, req.Organization, SpaceOf(req.Public))
+	org, err := s.Resolve(ctx, req.Owner)
 	if err != nil {
 		return nil, err
 	}
@@ -960,11 +945,8 @@ func egressDestinations(u *unstructured.Unstructured) []EgressDestination {
 // EgressRequest is set_organization_egress_policy's arguments: the whole
 // destination list.
 type EgressRequest struct {
-	// Organization is the organization's name.
-	Organization string
-	// Public: the organization's public namespace, not its organization
-	// namespace.
-	Public       bool
+	// Owner is the organization or its public namespace.
+	organization.Owner
 	Name         string
 	Destinations []EgressDestination
 	// A non-nil ExpectedDestinations requires an existing policy with this destination list.
@@ -1021,7 +1003,7 @@ func (s *Service) SetEgressPolicy(ctx context.Context, req EgressRequest) (*Reso
 	if req.Create && req.ExpectedDestinations != nil {
 		return nil, invalidf("create and expectedDestinations cannot be combined")
 	}
-	org, err := s.organization(ctx, req.Organization, SpaceOf(req.Public))
+	org, err := s.Resolve(ctx, req.Owner)
 	if err != nil {
 		return nil, err
 	}
@@ -1110,7 +1092,7 @@ func egressEditConflict(namespace, name string) error {
 // DeleteResource deletes a model, connector or egress policy of an
 // organization namespace as the caller, dry run first. Its credential
 // Secret stays: another object may name it.
-func (s *Service) DeleteResource(ctx context.Context, organization string, space Space, kind, name string, dryRun bool, mode string) (*ResourceResult, error) {
+func (s *Service) DeleteResource(ctx context.Context, owner organization.Owner, kind, name string, dryRun bool, mode string) (*ResourceResult, error) {
 	info, ok := kinds[kind]
 	if !ok {
 		return nil, invalidf("kind %q: %s, %s or %s", kind, KindModel, KindConnector, KindEgressPolicy)
@@ -1121,9 +1103,9 @@ func (s *Service) DeleteResource(ctx context.Context, organization string, space
 	var org Namespace
 	var err error
 	if kind == KindModel {
-		org, err = s.modelNamespace(ctx, organization, space)
+		org, err = s.modelNamespace(ctx, owner)
 	} else {
-		org, err = s.organization(ctx, organization, space)
+		org, err = s.Resolve(ctx, owner)
 	}
 	if err != nil {
 		return nil, err

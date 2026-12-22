@@ -157,7 +157,7 @@ func (s *Service) caller(ctx context.Context) (kube.Client, error) {
 	c, err := s.kube.Client(ctx)
 	if err != nil {
 		if errors.Is(err, kube.ErrNoCallerToken) {
-			return nil, fmt.Errorf("%w: the request carries no identity token to act with: %v", agents.ErrUnauthenticated, err)
+			return nil, fmt.Errorf("%w: the request carries no identity token to act with: %v", agents.ErrInvalidToken, err)
 		}
 		return nil, fmt.Errorf("kubernetes client: %w", err)
 	}
@@ -209,7 +209,7 @@ func kubeErr(err error, what, way string) error {
 		}
 		return fmt.Errorf("%w: %s: %w; %s", agents.ErrForbidden, what, err, way)
 	case apierrors.IsUnauthorized(err):
-		return fmt.Errorf("%w: %s: %w", agents.ErrUnauthenticated, what, err)
+		return fmt.Errorf("%w: %s: %w", agents.ErrInvalidToken, what, err)
 	case apierrors.IsAlreadyExists(err), apierrors.IsConflict(err):
 		return fmt.Errorf("%w: %s: %w", agents.ErrConflict, what, err)
 	case apierrors.IsInvalid(err), apierrors.IsBadRequest(err):
@@ -295,7 +295,7 @@ var dryRunAll = []string{metav1.DryRunAll}
 // errTokenRefused answers a caller whose token the API server refuses (401)
 // before the caller has shown access to any organization namespace: it
 // names none of them, nor carries the API server's message about one.
-var errTokenRefused = fmt.Errorf("%w: the API server refused your token (401): sign in again", agents.ErrUnauthenticated)
+var errTokenRefused = fmt.Errorf("%w: the API server refused your token (401): sign in again", agents.ErrInvalidToken)
 
 // write is one object write a tool makes: dry-run first, all of them, then
 // applied in order.

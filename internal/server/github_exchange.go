@@ -110,7 +110,7 @@ func newGitHubExchange(configuration GitHubExchangeConfig, client *http.Client) 
 		subjectToken, hasToken := idtoken.FromContext(ctx)
 		claims := idtoken.ClaimsOf(subjectToken)
 		if person == nil || person.ID == "" || !hasToken || claims.Issuer != configuration.SubjectIssuer {
-			return nil, fmt.Errorf("%w: a verified platform identity is required for GitHub authorization", agents.ErrUnauthenticated)
+			return nil, fmt.Errorf("%w: a verified platform identity is required for GitHub authorization", agents.ErrForbidden)
 		}
 		// A delegated call (an actor acting for the user, RFC 8693 4.1) never
 		// receives the person's GitHub grant, whether mcp-oauth or the subject

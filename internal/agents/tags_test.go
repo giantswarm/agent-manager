@@ -5,6 +5,7 @@ import (
 	"strings"
 	"testing"
 
+	toolkitk8s "github.com/giantswarm/mcp-toolkit/k8s"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -82,7 +83,7 @@ func TestAgentReadsTags(t *testing.T) {
 	rule := tagstest.Rule()
 	obj := agentObject("kagent", "sre", "", "", true, true)
 	annotations := obj.GetAnnotations()
-	annotations[TagsAnnotation] = "util, marketing"
+	annotations[toolkitk8s.TagsAnnotation] = "util, marketing"
 	obj.SetAnnotations(annotations)
 	a := agentFromObject(obj, nil, rule)
 	assert.Equal(t, []string{"util", "marketing"}, a.Tags, "from the annotation")
@@ -116,7 +117,7 @@ func TestAgentReadsTagsFromTheValuesFirst(t *testing.T) {
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			obj := agentObject("kagent", "sre", "sre", "kagent", true, true)
-			obj.SetAnnotations(map[string]string{TagsAnnotation: "stale"})
+			obj.SetAnnotations(map[string]string{toolkitk8s.TagsAnnotation: "stale"})
 			a := agentFromObject(obj, nil, rule)
 			hr := helmRelease("kagent", "sre", tc.values, true, nil)
 			if tc.valuesFrom != nil {
@@ -143,7 +144,7 @@ func TestAgentReadsHandSetTagsNormalized(t *testing.T) {
 	for _, tc := range tests {
 		t.Run(tc.name+"/annotation", func(t *testing.T) {
 			obj := agentObject("kagent", "bare", "", "", true, true)
-			obj.SetAnnotations(map[string]string{TagsAnnotation: tc.annotation})
+			obj.SetAnnotations(map[string]string{toolkitk8s.TagsAnnotation: tc.annotation})
 			assert.Equal(t, tc.want, agentFromObject(obj, nil, rule).Tags)
 		})
 		t.Run(tc.name+"/release values", func(t *testing.T) {
@@ -194,7 +195,7 @@ func TestListFiltersByTags(t *testing.T) {
 	// The Agent object renders c with a stale annotation; c's values, which
 	// an update wrote, decide.
 	obj := agentObject("kagent", "c", "c", "kagent", true, true)
-	obj.SetAnnotations(map[string]string{TagsAnnotation: "old"})
+	obj.SetAnnotations(map[string]string{toolkitk8s.TagsAnnotation: "old"})
 	mustCreate(t, f, agentGVR, obj)
 	hr, err := f.dyn.Resource(hrGVR).Namespace("kagent").Get(t.Context(), "c", metav1.GetOptions{})
 	require.NoError(t, err)

@@ -5,13 +5,13 @@ import (
 	"strings"
 	"testing"
 
+	toolkitk8s "github.com/giantswarm/mcp-toolkit/k8s"
 	"github.com/stretchr/testify/require"
 	authorizationv1 "k8s.io/api/authorization/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
 	k8stesting "k8s.io/client-go/testing"
 
-	"github.com/giantswarm/agent-manager/internal/agents"
 	"github.com/giantswarm/agent-manager/internal/organizations"
 )
 
@@ -84,7 +84,7 @@ func TestInstallationModelToolsAskForTheirVerbOnModelConfigs(t *testing.T) {
 			"update modelconfigs.api.kagent.dev/claude in kagent",
 			func(t *testing.T, fixture *orgFixture, text string, failed bool) {
 				require.False(t, failed, text)
-				require.Equal(t, "Claude", fixture.get(t, mcGVR, "kagent", "claude").GetAnnotations()[agents.DisplayNameAnnotation])
+				require.Equal(t, "Claude", fixture.get(t, mcGVR, "kagent", "claude").GetAnnotations()[toolkitk8s.DisplayNameAnnotation])
 			},
 		},
 		{

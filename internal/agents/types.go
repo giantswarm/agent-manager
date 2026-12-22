@@ -41,16 +41,17 @@ var (
 	// muster cannot give it: not configured, unreachable, or approval
 	// reported as unavailable. 503.
 	ErrApprovalUnavailable = errors.New("approval_unavailable")
-	// ErrUnauthenticated: the request reached the service without the caller
-	// token it needs to act (the server runs as the caller only). 401.
-	ErrUnauthenticated = errors.New("unauthenticated")
+	// ErrInvalidToken: the caller's own token is missing or was refused, so
+	// a new one fixes it. No other missing or refused credential is one: a
+	// 401 makes the client renew its token. 401.
+	ErrInvalidToken = errors.New("invalid_token")
 	// ErrGitOpsOwned: an apply-mode write targets a HelmRelease a Flux
 	// Kustomization applies from git; the refusal names mode commit and the
 	// repository and directory it would write. 409.
 	ErrGitOpsOwned = errors.New("gitops_owned")
-	// ErrAuthRequired: commit mode needs the person's GitHub authorization
-	// and the call carries none (or GitHub refused it); the refusal names the
-	// consent. 401.
+	// ErrAuthRequired: the person must sign in to another server first; the
+	// refusal names it. A missing provider App grant is a
+	// GrantRequiredError. 403.
 	ErrAuthRequired = errors.New("auth_required")
 )
 
@@ -80,15 +81,12 @@ type WriteOptions struct {
 
 // Labels and annotations the platform agrees on.
 const (
-	// DisplayNameAnnotation is the agent chart's contract for the friendly
-	// name; IconURLAnnotation for the avatar (the template has no icon
-	// field). Both are rendered on the Agent object by the Generic chart and
-	// read by the Dev Portal, Swarmgeist and agent-manager.
-	DisplayNameAnnotation = "ui.giantswarm.io/display-name"
-	IconURLAnnotation     = "ui.giantswarm.io/icon-url"
-	// TagsAnnotation is the agent chart's contract for the agent's tags
-	// (chart agent.tags, comma-joined).
-	TagsAnnotation = "ui.giantswarm.io/tags"
+	// IconURLAnnotation is the agent chart's contract for the avatar (the
+	// template has no icon field), rendered on the Agent object by the
+	// Generic chart beside mcp-toolkit's k8s.DisplayNameAnnotation and
+	// k8s.TagsAnnotation, and read by the Dev Portal, Swarmgeist and
+	// agent-manager.
+	IconURLAnnotation = "ui.giantswarm.io/icon-url"
 	// CreatedByAnnotation records who created an agent: on the HelmRelease
 	// and, through the chart's annotations value, on the Agent object. Set
 	// on create, never changed, and read for display and filtering only,
@@ -563,7 +561,7 @@ type Agent struct {
 	Exists      bool   `json:"exists"`
 	DisplayName string `json:"displayName,omitempty"`
 	// Tags are the agent's tags: the release's agent.tags, which an update
-	// writes, else the Agent's TagsAnnotation; empty when the embedded
+	// writes, else the Agent's k8s.TagsAnnotation; empty when the embedded
 	// chart has no tag rule.
 	Tags        []string `json:"tags,omitempty"`
 	Description string   `json:"description,omitempty"`
@@ -796,7 +794,7 @@ type ModelConfig struct {
 	// Default: the namespace default a create without a modelConfig takes,
 	// the one ModelConfig marked apov1alpha1.DefaultModelConfigAnnotation.
 	Default bool `json:"default"`
-	// DisplayName is the name people see, annotation DisplayNameAnnotation.
+	// DisplayName is the name people see, annotation k8s.DisplayNameAnnotation.
 	DisplayName string `json:"displayName,omitempty"`
 	// MaxTokens is the token limit of an answer, the provider block's
 	// maxTokens; 0 when unset (the provider's default).
@@ -1048,7 +1046,7 @@ func gitOpsOwnedf(format string, args ...any) error {
 	return fmt.Errorf("%w: %s", ErrGitOpsOwned, fmt.Sprintf(format, args...))
 }
 
-// GrantRequiredError is an ErrAuthRequired a provider App grant answers:
+// GrantRequiredError is a missing provider App grant, 403 grant_required:
 // the call needs the person's grant of App, which muster keeps, and they have
 // not given it. The MCP answer names App so muster turns it into the App's
 // sign-in.
@@ -1064,9 +1062,7 @@ type GrantRequiredError struct {
 	ConnectURL string
 }
 
-func (e *GrantRequiredError) Error() string { return ErrAuthRequired.Error() + ": " + e.Reason }
-
-func (e *GrantRequiredError) Unwrap() error { return ErrAuthRequired }
+func (e *GrantRequiredError) Error() string { return "grant_required: " + e.Reason }
 
 func authRequiredf(format string, args ...any) error {
 	return fmt.Errorf("%w: %s", ErrAuthRequired, fmt.Sprintf(format, args...))

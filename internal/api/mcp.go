@@ -15,6 +15,7 @@ import (
 	"github.com/giantswarm/mcp-oauth/handler"
 	"github.com/giantswarm/mcp-oauth/providers"
 	brandmcpgo "github.com/giantswarm/mcp-toolkit/brand/mcpgo"
+	"github.com/giantswarm/mcp-toolkit/k8s/organization"
 	tooldescmcpgo "github.com/giantswarm/mcp-toolkit/tooldesc/mcpgo"
 	urlelicitationmcpgo "github.com/giantswarm/mcp-toolkit/urlelicitation/mcpgo"
 	"github.com/mark3labs/mcp-go/mcp"
@@ -75,8 +76,8 @@ func AllToolNames() []string {
 
 const (
 	argNamespace      = "namespace"
-	argOrganization   = "organization"
-	argPublic         = "public"
+	argOrganization   = organization.ArgOrganization
+	argPublic         = organization.ArgPublic
 	argCluster        = "cluster"
 	argName           = "name"
 	argDisplayName    = "displayName"
@@ -230,9 +231,11 @@ func NewMCPServer(svc *agents.Service, version string, opts ...Option) *mcpserve
 	// middleware works on it; the telemetry around it counts refusals too.
 	middleware := []mcpserver.ServerOption{
 		mcpserver.WithToolFilter(validationOutputSchemaForProtocol),
+		mcpserver.WithToolFilter(describeConnectorsReadOnly(o.connectorsReadOnlyMessage)),
 		mcpserver.WithToolHandlerMiddleware(genAIToolName),
 		mcpserver.WithToolHandlerMiddleware(toolDuration(otel.Meter(tracerName))),
 		mcpserver.WithToolHandlerMiddleware(principalGate(o.principalTools, log)),
+		mcpserver.WithToolHandlerMiddleware(refuseConnectorWrites(o.connectorsReadOnlyMessage)),
 		mcpserver.WithToolHandlerMiddleware(reportProgress),
 	}
 	middleware = append(middleware, mcpserver.WithToolHandlerMiddleware(relayURLElicitations(o.urlElicitor)))
@@ -1243,32 +1246,21 @@ func jsonResult(v any) (*mcp.CallToolResult, error) {
 	return mcp.NewToolResultText(string(data)), nil
 }
 
-// statusGrantRequired is muster's provider App contract: a tool result whose
-// structured status it is names, under apps, the Apps the call needs.
-const statusGrantRequired = "grant_required"
-
-// errResult answers "<code>: <message>". A domain error's message leads with
-// its sentinel ("forbidden: create HelmRelease …"); that lead is dropped so
-// the code stands once. A missing provider App grant also carries
-// {"status": "grant_required", "apps": [<app>]} as structured content, which
-// muster answers with the App's sign-in, and that content serialized in a
-// second text block.
+// errResult answers "<code>: <message>". A missing provider App grant also
+// carries muster's provider App contract, {"status": "grant_required",
+// "apps": [<app>]}, as structured content, which muster answers with the
+// App's sign-in, and that content serialized in a second text block.
 func errResult(err error) *mcp.CallToolResult {
+	t, detail := classify(err)
+	res := mcp.NewToolResultError(t.Code + ": " + detail)
 	if grant, ok := errors.AsType[*agents.GrantRequiredError](err); ok {
-		structured := map[string]any{"status": statusGrantRequired, "apps": []string{grant.App}, "message": grant.Reason}
-		res := mcp.NewToolResultError(statusGrantRequired + ": " + grant.Reason)
+		structured := map[string]any{"status": t.Code, "apps": []string{grant.App}, "message": detail}
 		res.StructuredContent = structured
 		if serialized, marshalErr := json.Marshal(structured); marshalErr == nil {
 			res.Content = append(res.Content, mcp.NewTextContent(string(serialized)))
 		}
-		return res
 	}
-	_, code, sentinel := classify(err)
-	msg := err.Error()
-	if sentinel != nil {
-		msg = strings.TrimPrefix(msg, sentinel.Error()+": ")
-	}
-	return mcp.NewToolResultError(code + ": " + msg)
+	return res
 }
 
 // tagsArg reads the tags filter of list_agents and list_skills: a list of

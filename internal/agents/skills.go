@@ -132,7 +132,7 @@ func sourceError(at string, err error) error {
 	case errors.Is(err, skills.ErrNotReadable):
 		return fmt.Errorf("%w: %s: %w", ErrForbidden, at, err)
 	case errors.Is(err, skillmanager.ErrUnauthenticated):
-		return fmt.Errorf("%w: %s: %w", ErrUnauthenticated, at, err)
+		return fmt.Errorf("%w: %s: %w", ErrInvalidToken, at, err)
 	case errors.Is(err, skillmanager.ErrUnavailable):
 		return fmt.Errorf("%s: %w", at, err)
 	}
@@ -150,7 +150,7 @@ func skillManagerError(err error) error {
 	case errors.Is(err, skills.ErrNotReadable):
 		return fmt.Errorf("%w: %w", ErrForbidden, err)
 	case errors.Is(err, skillmanager.ErrUnauthenticated):
-		return fmt.Errorf("%w: %w", ErrUnauthenticated, err)
+		return fmt.Errorf("%w: %w", ErrInvalidToken, err)
 	}
 	return err
 }

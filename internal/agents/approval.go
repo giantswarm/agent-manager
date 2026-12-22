@@ -776,7 +776,7 @@ func (s *Service) ListApprovalGrants(ctx context.Context, namespace, server stri
 		switch {
 		case err == nil:
 			out.Grants = append(out.Grants, grants...)
-		case organization && errors.Is(err, ErrUnauthenticated):
+		case organization && errors.Is(err, ErrInvalidToken):
 			return nil, err
 		case organization && errors.Is(err, ErrForbidden):
 			// An organization the caller does not belong to.

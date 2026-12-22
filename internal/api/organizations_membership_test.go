@@ -108,7 +108,7 @@ func TestListOrganizationsServiceAccountOfTheBindingsNamespace(t *testing.T) {
 // An organization the operator has not reported a namespace for yet has no
 // role bindings to read: member is left out, not known.
 func TestListOrganizationsLeavesAPendingOrganizationsMemberOut(t *testing.T) {
-	pending := organization("payments", nil)
+	pending := organizationObject("payments", nil)
 	delete(pending.Object, "status")
 	f := newOrgFixture(t, pending)
 	f.answerWhoAmI("oidc:alice", []string{"payments-leads"}, nil)
