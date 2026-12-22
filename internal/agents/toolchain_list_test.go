@@ -189,7 +189,7 @@ func TestToolchainUsersNamesTheAgentsAndTheSessions(t *testing.T) {
 	_, err = svc.ToolchainUsers(ctx, "Go", "")
 	require.ErrorIs(t, err, ErrInvalid)
 	_, err = svc.ToolchainUsers(t.Context(), "go", "")
-	require.ErrorIs(t, err, ErrUnauthenticated, "read as the caller only")
+	require.ErrorIs(t, err, ErrInvalidToken, "read as the caller only")
 }
 
 const privateRepo = "private.example.io/team/toolchains"

@@ -129,14 +129,14 @@ func do(t *testing.T, h http.Handler, method, path string, body any) (int, map[s
 	rec := httptest.NewRecorder()
 	h.ServeHTTP(rec, req)
 	var out map[string]any
-	if rec.Body.Len() > 0 && strings.HasPrefix(rec.Header().Get("Content-Type"), "application/json") {
+	if rec.Body.Len() > 0 && strings.Contains(rec.Header().Get("Content-Type"), "json") {
 		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &out), rec.Body.String())
 	}
 	return rec.Code, out
 }
 
 func errorMessage(body map[string]any) string {
-	msg, _ := body["error"].(map[string]any)["message"].(string)
+	msg, _ := body["detail"].(string)
 	return msg
 }
 
@@ -163,7 +163,7 @@ func TestRESTLifecycle(t *testing.T) {
 	readOnly := []string{"preset:read-only"}
 	code, body := do(t, mux, http.MethodPost, Prefix+"/agents", map[string]any{"name": "sre", "modelConfig": "nope", "toolset": readOnly})
 	assert.Equal(t, http.StatusBadRequest, code)
-	assert.Equal(t, "invalid_request", body["error"].(map[string]any)["code"])
+	assert.Equal(t, "invalid_request", body["code"])
 
 	code, body = do(t, mux, http.MethodPost, Prefix+"/agents", map[string]any{"name": "sre", "modelConfig": "default-model-config", "displayName": "SRE", "toolset": readOnly, "unknown": 1})
 	assert.Equal(t, http.StatusBadRequest, code, "unknown fields are rejected: %v", body)
@@ -281,7 +281,7 @@ func TestRESTLifecycle(t *testing.T) {
 	assert.Contains(t, errorMessage(body), "want apply or commit")
 	code, body = do(t, mux, http.MethodPost, Prefix+"/agents/validate", map[string]any{"name": "sre", "update": true, "description": "helps", "mode": "commit"})
 	assert.Equal(t, http.StatusNotImplemented, code, body)
-	assert.Equal(t, "unsupported", body["error"].(map[string]any)["code"], "commit mode is not configured here")
+	assert.Equal(t, "unsupported", body["code"], "commit mode is not configured here")
 	code, body = do(t, mux, http.MethodPost, Prefix+"/agents/validate", map[string]any{"name": "sre", "update": true, "description": "helps", "mode": "apply"})
 	assert.Equal(t, http.StatusOK, code, body)
 	assert.Equal(t, true, body["valid"], body["errors"])
@@ -664,7 +664,7 @@ func TestMCPToolsMirrorREST(t *testing.T) {
 	assert.True(t, strings.HasPrefix(text, "not_found:"), text)
 }
 
-func TestStatusForMapsEverySentinel(t *testing.T) {
+func TestClassifyMapsEverySentinel(t *testing.T) {
 	for _, tc := range []struct {
 		err    error
 		status int
@@ -674,15 +674,16 @@ func TestStatusForMapsEverySentinel(t *testing.T) {
 		{agents.ErrInvalid, http.StatusBadRequest, "invalid_request"},
 		{agents.ErrConflict, http.StatusConflict, "conflict"},
 		{agents.ErrForbidden, http.StatusForbidden, "forbidden"},
-		{agents.ErrUnauthenticated, http.StatusUnauthorized, "unauthenticated"},
+		{agents.ErrInvalidToken, http.StatusUnauthorized, "invalid_token"},
 		{agents.ErrUnsupported, http.StatusNotImplemented, "unsupported"},
 		{agents.ErrGitOpsOwned, http.StatusConflict, "gitops_owned"},
-		{agents.ErrAuthRequired, http.StatusUnauthorized, "auth_required"},
+		{agents.ErrAuthRequired, http.StatusForbidden, "auth_required"},
+		{&agents.GrantRequiredError{App: "github"}, http.StatusForbidden, "grant_required"},
 		{errors.New("boom"), http.StatusBadGateway, "backend_error"},
 	} {
-		status, code := statusFor(fmt.Errorf("%w: detail", tc.err))
-		assert.Equal(t, tc.status, status, tc.code)
-		assert.Equal(t, tc.code, code)
+		answer, _ := classify(fmt.Errorf("%w: detail", tc.err))
+		assert.Equal(t, tc.status, answer.Status, tc.code)
+		assert.Equal(t, tc.code, answer.Code)
 	}
 }
 
@@ -704,9 +705,9 @@ func TestMCPErrorsCarryTheCodeOnce(t *testing.T) {
 	assert.True(t, isErr)
 	assert.True(t, strings.HasPrefix(text, "conflict: HelmRelease kagent/sre already exists"), text)
 
-	for _, c := range errorCodes {
+	for _, c := range errorTypes {
 		got := errResult(fmt.Errorf("%w: detail", c.sentinel)).Content[0].(mcp.TextContent).Text
-		assert.Equal(t, c.code+": detail", got)
+		assert.Equal(t, c.problem.Code+": detail", got)
 	}
 	got := errResult(errors.New("boom")).Content[0].(mcp.TextContent).Text
 	assert.Equal(t, "backend_error: boom", got)
@@ -727,9 +728,34 @@ func TestErrResultNamesTheMissingGrant(t *testing.T) {
 	var serialized map[string]any
 	require.NoError(t, json.Unmarshal([]byte(res.Content[1].(mcp.TextContent).Text), &serialized))
 	require.Equal(t, wire.StructuredContent, serialized, "the second text block is the structured content serialized")
+}
 
-	_, code := statusFor(&agents.GrantRequiredError{App: "github", Reason: "grant it"})
-	require.Equal(t, "auth_required", code, "REST keeps answering auth_required")
+// REST answers a problem; its deprecated member error repeats it for clients
+// of the older body.
+func TestRESTErrorsAreProblems(t *testing.T) {
+	for name, tc := range map[string]struct {
+		err  error
+		want string
+	}{
+		"described by its status": {
+			err: fmt.Errorf("%w: no agent sre", agents.ErrNotFound),
+			want: `{"type": "about:blank", "title": "Not Found", "status": 404, "detail": "no agent sre", "code": "not_found",
+				"error": {"code": "not_found", "message": "not found: no agent sre"}}`,
+		},
+		"a missing grant": {
+			err: fmt.Errorf("create: %w", &agents.GrantRequiredError{App: "github", Reason: "grant it", ConnectURL: "https://skills.example.test/connect"}),
+			want: `{"type": "https://github.com/giantswarm/mcp-toolkit/blob/main/docs/problems.md#grant_required", "title": "Provider App grant required",
+				"status": 403, "detail": "grant it", "code": "grant_required", "apps": ["github"], "connectUrl": "https://skills.example.test/connect",
+				"error": {"code": "grant_required", "message": "create: grant_required: grant it", "grant": {"app": "github", "connectUrl": "https://skills.example.test/connect"}}}`,
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			rec := httptest.NewRecorder()
+			NewREST(nil, nil).writeError(rec, tc.err)
+			require.Equal(t, "application/problem+json", rec.Header().Get("Content-Type"))
+			require.JSONEq(t, tc.want, rec.Body.String())
+		})
+	}
 }
 
 type toolApprovalChart struct{ embeddedChart }

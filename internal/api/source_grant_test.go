@@ -350,10 +350,10 @@ func (s *expiringSealer) Open(user *providers.UserInfo, request, sealed string) 
 	return s.Sealer.Open(user, request, sealed)
 }
 
-// A retry whose requestState lapsed is a fresh call, whatever it answers: the
-// sources are checked again as the person, who is asked again while not
-// connected; nothing is written.
-func TestLapsedConnectionStateStartsAFreshCheck(t *testing.T) {
+// An accept whose requestState lapsed is a fresh call: the sources are checked
+// again as the person, who is asked again while not connected. A decline or
+// cancel ends the call all the same. Nothing is written.
+func TestLapsedConnectionState(t *testing.T) {
 	for _, action := range []mcp.ElicitationResponseAction{mcp.ElicitationResponseActionAccept, mcp.ElicitationResponseActionDecline, mcp.ElicitationResponseActionCancel} {
 		t.Run(string(action), func(t *testing.T) {
 			secret := make([]byte, 32)
@@ -378,10 +378,16 @@ func TestLapsedConnectionStateStartsAFreshCheck(t *testing.T) {
 			sealer.lapsed.Store(true)
 			res, err = callAs(t, alice, ToolCreateAgent, args, answer(t, res, action))
 			require.NoError(t, err)
-			requireConnectElicitation(t, res, "alice")
 			calls := f.sm.calledBy()
-			require.Greater(t, len(calls), checks, "the sources are checked again")
-			require.Equal(t, "alice", calls[len(calls)-1])
+			if action == mcp.ElicitationResponseActionAccept {
+				requireConnectElicitation(t, res, "alice")
+				require.Greater(t, len(calls), checks, "the sources are checked again")
+				require.Equal(t, "alice", calls[len(calls)-1])
+			} else {
+				require.False(t, res.NeedsInput(), textOfResult(res))
+				require.Contains(t, textOfResult(res), "nothing was checked or written")
+				require.Len(t, calls, checks, "the sources are not checked again")
+			}
 			require.Zero(t, f.writes())
 			require.False(t, f.hasRelease(t, "sre"))
 		})
@@ -420,21 +426,20 @@ func TestConnectionRequestLeavesNoLinkInTraces(t *testing.T) {
 }
 
 // The contract declares the connection requirement where the server answers
-// it: 401 on discovery, create and update, with grant {app, connectUrl}.
+// it: 403 on discovery, create and update, with apps and connectUrl.
 func TestTheContractDeclaresTheConnectionRequirement(t *testing.T) {
 	var document map[string]any
 	require.NoError(t, yaml.Unmarshal(contract.OpenAPI, &document))
 	paths := document["paths"].(map[string]any)
 	for path, method := range map[string]string{"/api/v1/skills": "get", "/api/v1/agents": "post", "/api/v1/agents/{namespace}/{name}": "patch"} {
 		operation := paths[path].(map[string]any)[method].(map[string]any)
-		unauthorized, ok := operation["responses"].(map[string]any)["401"].(map[string]any)
-		require.True(t, ok, "%s %s lists 401", method, path)
-		require.Equal(t, "#/components/responses/Error", unauthorized["$ref"])
+		forbidden, ok := operation["responses"].(map[string]any)["403"].(map[string]any)
+		require.True(t, ok, "%s %s lists 403", method, path)
+		require.Equal(t, "#/components/responses/Error", forbidden["$ref"])
 	}
-	detail := document["components"].(map[string]any)["schemas"].(map[string]any)["Error"].(map[string]any)["properties"].(map[string]any)["error"].(map[string]any)["properties"].(map[string]any)
-	grant := detail["grant"].(map[string]any)["properties"].(map[string]any)
-	require.Contains(t, grant, "app")
-	require.Contains(t, grant, "connectUrl")
+	members := document["components"].(map[string]any)["schemas"].(map[string]any)["Error"].(map[string]any)["properties"].(map[string]any)
+	require.Contains(t, members, "apps")
+	require.Contains(t, members, "connectUrl")
 }
 
 // A 2025-11-25 caller declaring URL mode elicitation is asked with -32042;
@@ -505,8 +510,8 @@ func TestConnectWithoutURLElicitationIsTheGrantRequiredAnswer(t *testing.T) {
 	}
 }
 
-// REST answers the connection requirement in its error: auth_required with
-// grant {app, connectUrl} for the person's browser; a grant muster keeps
+// REST answers the connection requirement in its error: grant_required with
+// apps and connectUrl for the person's browser; a grant muster keeps
 // names the App alone. The person's repeated request writes once they
 // connected.
 func TestRESTAnswersTheConnectionRequirement(t *testing.T) {
@@ -527,30 +532,31 @@ func TestRESTAnswersTheConnectionRequirement(t *testing.T) {
 			f := newConnectFixture(t, &connectingSkillManager{legacy: legacy}, newElicitor(t))
 			spec := privateSkillAgent("sre", map[string]any{"url": privateSourceRepo, "ref": "main"})
 			code, body := post(t, f, "alice", spec)
-			require.Equal(t, http.StatusUnauthorized, code, body)
-			detail := body["error"].(map[string]any)
-			require.Equal(t, "auth_required", detail["code"])
-			want := map[string]any{"app": skillManagerApp}
+			require.Equal(t, http.StatusForbidden, code, body)
+			require.Equal(t, "grant_required", body["code"])
+			require.Equal(t, []any{skillManagerApp}, body["apps"])
+			var link any
 			if !legacy {
-				want["connectUrl"] = connectLink("alice")
+				link = connectLink("alice")
 			}
-			require.Equal(t, want, detail["grant"])
-			require.NotContains(t, detail["message"], connectHost)
+			require.Equal(t, link, body["connectUrl"])
+			require.NotContains(t, body["detail"], connectHost)
+			require.NotContains(t, body["error"].(map[string]any)["message"], connectHost)
 			require.Zero(t, f.writes())
 
 			discovery := httptest.NewRequest(http.MethodGet, Prefix+"/skills", nil)
 			discovery.Header.Set("X-User", "alice")
 			rec := httptest.NewRecorder()
 			f.rest.ServeHTTP(rec, discovery)
-			require.Equal(t, http.StatusUnauthorized, rec.Code, rec.Body.String())
+			require.Equal(t, http.StatusForbidden, rec.Code, rec.Body.String())
 			var listed map[string]any
 			require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &listed))
-			require.Equal(t, want, listed["error"].(map[string]any)["grant"], "discovery answers the same requirement")
+			require.Equal(t, link, listed["connectUrl"], "discovery answers the same requirement")
 
 			code, body = post(t, f, "bob", spec)
-			require.Equal(t, http.StatusUnauthorized, code, body)
+			require.Equal(t, http.StatusForbidden, code, body)
 			if !legacy {
-				require.Equal(t, connectLink("bob"), body["error"].(map[string]any)["grant"].(map[string]any)["connectUrl"])
+				require.Equal(t, connectLink("bob"), body["connectUrl"])
 			}
 
 			f.sm.connect("alice")

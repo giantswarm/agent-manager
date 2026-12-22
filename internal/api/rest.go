@@ -15,7 +15,11 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/giantswarm/mcp-toolkit/httpx"
+	"github.com/giantswarm/mcp-toolkit/problem"
+
 	spec "github.com/giantswarm/agent-manager/api"
+
 	"github.com/giantswarm/agent-manager/internal/agents"
 	"github.com/giantswarm/agent-manager/internal/organizations"
 	"github.com/giantswarm/agent-manager/internal/tags"
@@ -85,21 +89,14 @@ func (h *REST) Register(mux *http.ServeMux) {
 	}
 }
 
-type errorBody struct {
-	Error errorDetail `json:"error"`
-}
-
+// errorDetail is the deprecated member "error" of a problem, which repeats
+// its code, detail, apps and connectUrl.
 type errorDetail struct {
-	Code    string `json:"code"`
-	Message string `json:"message"`
-	// Grant is the provider App grant an auth_required answer needs.
-	Grant *grantDetail `json:"grant,omitempty"`
+	Code    string       `json:"code"`
+	Message string       `json:"message"`
+	Grant   *grantDetail `json:"grant,omitempty"`
 }
 
-// grantDetail is a missing provider App grant: the App, by muster's name for
-// it, and, when the service behind keeps the grant itself, where the person
-// connects GitHub to it. The link is bound to the authenticated person and is
-// for their browser.
 type grantDetail struct {
 	App        string `json:"app"`
 	ConnectURL string `json:"connectUrl,omitempty"`
@@ -558,53 +555,62 @@ func (h *REST) decode(w http.ResponseWriter, r *http.Request, into any) bool {
 	return true
 }
 
+// writeError answers err as an RFC 9457 problem. A missing provider App
+// grant names, under apps, the App by muster's name for it and, when the
+// service behind keeps the grant itself, under connectUrl where the person
+// connects GitHub to it: a link bound to the authenticated person, for their
+// browser.
 func (h *REST) writeError(w http.ResponseWriter, err error) {
-	status, code := statusFor(err)
-	if status >= http.StatusInternalServerError {
-		h.log.Error("request failed", "status", status, "error", err)
+	t, detail := classify(err)
+	if t.Status >= http.StatusInternalServerError {
+		h.log.Error("request failed", "status", t.Status, "error", err)
 	}
-	detail := errorDetail{Code: code, Message: err.Error()}
+	answer := t.New(detail)
+	deprecated := errorDetail{Code: t.Code, Message: err.Error()}
 	if grant, ok := errors.AsType[*agents.GrantRequiredError](err); ok {
-		detail.Grant = &grantDetail{App: grant.App, ConnectURL: grant.ConnectURL}
+		answer.Extensions["apps"] = []string{grant.App}
+		if grant.ConnectURL != "" {
+			answer.Extensions["connectUrl"] = grant.ConnectURL
+		}
+		deprecated.Grant = &grantDetail{App: grant.App, ConnectURL: grant.ConnectURL}
 	}
-	writeJSON(w, status, errorBody{Error: detail})
+	answer.Extensions["error"] = deprecated
+	httpx.WriteProblem(w, answer)
 }
 
-// errorCodes maps the domain sentinels, in match order, to HTTP status and a
-// stable code clients can switch on.
-var errorCodes = []struct {
+const errorDocs = "https://github.com/giantswarm/agent-manager/blob/main/docs/errors.md#"
+
+// errorTypes maps the domain sentinels, in match order, to the problem they
+// answer. docs/errors.md documents agent-manager's own.
+var errorTypes = []struct {
 	sentinel error
-	status   int
-	code     string
+	problem  problem.Type
 }{
-	{organizations.ErrAlreadyExists, http.StatusConflict, "already_exists"},
-	{agents.ErrNotFound, http.StatusNotFound, "not_found"},
-	{agents.ErrInvalid, http.StatusBadRequest, "invalid_request"},
-	{agents.ErrGitOpsOwned, http.StatusConflict, "gitops_owned"},
-	{agents.ErrAuthRequired, http.StatusUnauthorized, "auth_required"},
-	{agents.ErrConflict, http.StatusConflict, "conflict"},
-	{agents.ErrForbidden, http.StatusForbidden, "forbidden"},
-	{agents.ErrUnauthenticated, http.StatusUnauthorized, "unauthenticated"},
-	{agents.ErrUnsupported, http.StatusNotImplemented, "unsupported"},
-	{agents.ErrApprovalUnavailable, http.StatusServiceUnavailable, "approval_unavailable"},
+	{organizations.ErrAlreadyExists, problem.Type{URI: errorDocs + "already_exists", Title: "Already exists", Status: http.StatusConflict, Code: "already_exists"}},
+	{agents.ErrNotFound, problem.NotFound},
+	{agents.ErrInvalid, problem.InvalidRequest},
+	{agents.ErrGitOpsOwned, problem.GitOpsOwned},
+	{agents.ErrAuthRequired, problem.AuthRequired},
+	{agents.ErrConflict, problem.Conflict},
+	{agents.ErrForbidden, problem.Forbidden},
+	{agents.ErrInvalidToken, problem.InvalidToken},
+	{agents.ErrUnsupported, problem.Unsupported},
+	{agents.ErrApprovalUnavailable, problem.Type{URI: errorDocs + "approval_unavailable", Title: "Tool approval unavailable", Status: http.StatusServiceUnavailable, Code: "approval_unavailable"}},
 }
 
-// statusFor maps domain errors to HTTP status and a stable code clients can
-// switch on.
-func statusFor(err error) (int, string) {
-	status, code, _ := classify(err)
-	return status, code
-}
-
-// classify is statusFor plus the sentinel that matched, nil for
-// backend_error.
-func classify(err error) (int, string, error) {
-	for _, c := range errorCodes {
+// classify is the problem err answers, the same for REST and MCP, and its
+// detail: err's message without the lead of its sentinel, which the code
+// repeats.
+func classify(err error) (problem.Type, string) {
+	if grant, ok := errors.AsType[*agents.GrantRequiredError](err); ok {
+		return problem.GrantRequired, grant.Reason
+	}
+	for _, c := range errorTypes {
 		if errors.Is(err, c.sentinel) {
-			return c.status, c.code, c.sentinel
+			return c.problem, strings.TrimPrefix(err.Error(), c.sentinel.Error()+": ")
 		}
 	}
-	return http.StatusBadGateway, "backend_error", nil
+	return problem.BackendError, err.Error()
 }
 
 // writeCompactJSON answers 200 with v unindented: a session read is bounded

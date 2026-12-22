@@ -144,17 +144,17 @@ func TestGitHubExchange(t *testing.T) {
 			_, grantRequired := errors.AsType[*agents.GrantRequiredError](err)
 			switch scenario {
 			case "no grant", "GitHub refuses":
-				require.ErrorIs(t, err, agents.ErrAuthRequired)
 				grant, ok := errors.AsType[*agents.GrantRequiredError](err)
 				require.True(t, ok)
 				require.Equal(t, "manager-app", grant.App)
 				require.Contains(t, grant.Reason, "core_auth_login app=manager-app")
 			case "delegated actor", "act claim":
 				require.ErrorIs(t, err, agents.ErrForbidden)
-				require.NotErrorIs(t, err, agents.ErrUnauthenticated)
+				require.NotErrorIs(t, err, agents.ErrInvalidToken)
 				require.Zero(t, exchanges)
 			case "wrong identity issuer", "missing user", "missing identity token", "opaque subject token":
-				require.ErrorIs(t, err, agents.ErrUnauthenticated)
+				require.ErrorIs(t, err, agents.ErrForbidden)
+				require.NotErrorIs(t, err, agents.ErrInvalidToken)
 				require.Zero(t, exchanges)
 			case "GitHub unavailable", "GitHub forbids":
 				require.False(t, grantRequired, "only a 401 asks for the grant again")

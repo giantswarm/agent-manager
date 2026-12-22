@@ -87,7 +87,7 @@ func TestPatchAgentChecksTheETag(t *testing.T) {
 
 	code, body = do(t, mux, http.MethodPatch, Prefix+"/agents/kagent/sre", map[string]any{"description": "stale", "etag": "W/stale"})
 	assert.Equal(t, http.StatusConflict, code, body)
-	assert.Equal(t, "conflict", body["error"].(map[string]any)["code"])
+	assert.Equal(t, "conflict", body["code"])
 	assert.Contains(t, errorMessage(body), "read it again with get_agent")
 	assert.Nil(t, description(), "nothing written")
 

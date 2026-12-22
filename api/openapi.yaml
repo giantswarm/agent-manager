@@ -56,7 +56,7 @@ info:
     opens a pull
     request as the caller, with
     the caller's grant of the GitHub App fetched from muster's broker; nothing
-    is written live. Without that grant commit answers `401 auth_required`
+    is written live. Without that grant commit answers `403 grant_required`
     naming the App; where the
     installation offers no commit mode, `501 unsupported` (`GET /info`
     `capabilities.commit`). A bare Agent (`managed: none`) has no HelmRelease
@@ -880,26 +880,39 @@ components:
     Error:
       description: error
       content:
-        application/json:
+        application/problem+json:
           schema: { $ref: "#/components/schemas/Error" }
   schemas:
     Error:
       type: object
+      description: An RFC 9457 problem
+      required: [type, title, status, code]
       properties:
+        type: { type: string, description: "The problem type's documentation, or about:blank when the status says it all" }
+        title: { type: string, description: "The problem type's summary, or with about:blank the HTTP status's text" }
+        status: { type: integer }
+        detail: { type: string, description: What failed }
+        code:
+          type: string
+          enum: [not_found, invalid_request, conflict, gitops_owned, forbidden, invalid_token, grant_required, auth_required, unsupported, already_exists, approval_unavailable, backend_error]
+          description: "A stable code to switch on. invalid_token (401): only the caller's own token, so get a new one. already_exists (409): a create whose object exists by then, live or as its file in git: set_organization_model, set_organization_connector or set_organization_egress_policy with create"
+        apps:
+          type: array
+          items: { type: string }
+          description: "With grant_required: the provider Apps to grant, by muster's name for them. Sign in to the App through muster, or, with connectUrl, connect GitHub to skill-manager in the person's browser, then repeat the request as the same person."
+        connectUrl: { type: string, description: "With grant_required: skill-manager's connect link, bound to the authenticated person; for their browser only, never for a model" }
         error:
           type: object
+          deprecated: true
+          description: Repeats code, detail, apps and connectUrl for clients of the older body
           properties:
-            code:
-              type: string
-              enum: [not_found, invalid_request, conflict, gitops_owned, forbidden, unauthenticated, auth_required, unsupported, already_exists, approval_unavailable, backend_error]
-              description: "A stable code to switch on. already_exists (409): a create whose object exists by then, live or as its file in git: set_organization_model, set_organization_connector or set_organization_egress_policy with create"
+            code: { type: string }
             message: { type: string }
             grant:
               type: object
-              description: "With auth_required: the provider App grant the call needs. Sign in to app through muster, or, with connectUrl, connect GitHub to skill-manager in the person's browser, then repeat the request as the same person."
               properties:
-                app: { type: string, description: The provider App, by muster's name for it }
-                connectUrl: { type: string, description: "skill-manager's connect link, bound to the authenticated person; for their browser only, never for a model" }
+                app: { type: string }
+                connectUrl: { type: string }
     Info:
       type: object
       properties:

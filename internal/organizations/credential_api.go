@@ -57,7 +57,7 @@ func ContextWithCredentialRequest(ctx context.Context, tool, arguments, clientID
 func credentialRequestID(ctx context.Context, person *providers.UserInfo, secret string) (string, error) {
 	request, bound := ctx.Value(credentialRequestKey{}).(credentialRequest)
 	if !bound || request.clientID == "" {
-		return "", fmt.Errorf("%w: a credential operation needs an authenticated client", agents.ErrUnauthenticated)
+		return "", fmt.Errorf("%w: a credential operation needs an authenticated client", agents.ErrForbidden)
 	}
 	raw, err := json.Marshal([]string{person.Issuer, person.ID, request.clientID, request.tool, request.arguments, secret})
 	if err != nil {
@@ -422,7 +422,7 @@ func (s *Service) openCredential(ctx context.Context, w *contentWriter, credenti
 	}
 	person := credentialOwner(ctx)
 	if person == nil || person.Issuer == "" || person.ID == "" {
-		return client.Request{}, client.Status{}, fmt.Errorf("%w: entering a credential needs the person's own sign-in; a delegated caller cannot start it", agents.ErrUnauthenticated)
+		return client.Request{}, client.Status{}, fmt.Errorf("%w: entering a credential needs the person's own sign-in; a delegated caller cannot start it", agents.ErrForbidden)
 	}
 	requestID, err := credentialRequestID(ctx, person, credential.Secret)
 	if err != nil {

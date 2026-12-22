@@ -622,7 +622,7 @@ func TestTheRESTRoutesTakePublicWhereItNamesTheNamespace(t *testing.T) {
 	} {
 		code, body := do(http.MethodDelete, target)
 		assert.Equal(t, http.StatusBadRequest, code, target)
-		assert.Equal(t, "invalid_request", body["error"].(map[string]any)["code"], target)
+		assert.Equal(t, "invalid_request", body["code"], target)
 	}
 	assert.NotNil(t, f.get(t, hrGVR, orgNS, "sre"), "nothing is deleted")
 	assert.NotNil(t, f.get(t, hrGVR, pubNS, "sre"))
@@ -630,7 +630,7 @@ func TestTheRESTRoutesTakePublicWhereItNamesTheNamespace(t *testing.T) {
 	for _, target := range []string{Prefix + "/agents?public=true", Prefix + "/agents/validate?public=true"} {
 		code, body := do(http.MethodPost, target, fresh)
 		assert.Equal(t, http.StatusBadRequest, code, target)
-		assert.Equal(t, "invalid_request", body["error"].(map[string]any)["code"], target)
+		assert.Equal(t, "invalid_request", body["code"], target)
 	}
 	assert.Nil(t, f.get(t, hrGVR, orgNS, "fresh"), "nothing is created")
 	code, _ := do(http.MethodGet, Prefix+"/modelconfigs?namespace="+pubNS+"&public=true")

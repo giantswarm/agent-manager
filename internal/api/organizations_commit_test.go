@@ -1313,10 +1313,10 @@ func TestANamespaceWithAnEmptyOrganizationLabelIsRefusedNamingTheLabel(t *testin
 			mux.ServeHTTP(recorder, httptest.NewRequestWithContext(f.ctx, http.MethodPost, Prefix+"/agents", strings.NewReader(body)))
 
 			require.Equal(t, http.StatusNotImplemented, recorder.Code, recorder.Body.String())
-			answer, _ := decode(t, recorder.Body.String())["error"].(map[string]any)
+			answer := decode(t, recorder.Body.String())
 			assert.Equal(t, "unsupported", answer["code"])
-			assert.Contains(t, answer["message"], tc.needs+", and namespace "+tc.ns+" does not name its organization (its label "+apov1alpha1.OrganizationLabel+" is empty)")
-			assert.NotContains(t, answer["message"], "tenants.commit.repository", "the installation has the organizations commit mode")
+			assert.Contains(t, answer["detail"], tc.needs+", and namespace "+tc.ns+" does not name its organization (its label "+apov1alpha1.OrganizationLabel+" is empty)")
+			assert.NotContains(t, answer["detail"], "tenants.commit.repository", "the installation has the organizations commit mode")
 			assert.Empty(t, fake.PullRequests())
 		})
 	}

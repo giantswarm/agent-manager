@@ -142,13 +142,13 @@ func TestSessionsNeverRunWithoutTheCallerToken(t *testing.T) {
 	svc, ctrl := newSessionFixture(t)
 	assert.True(t, svc.Info(t.Context()).Capabilities["sessions"])
 	_, err := svc.ListSessions(t.Context(), "", "sre", false, "")
-	require.ErrorIs(t, err, ErrUnauthenticated)
+	require.ErrorIs(t, err, ErrInvalidToken)
 	_, err = svc.GetSession(t.Context(), SessionQuery{SessionID: uuid.NewString()})
-	require.ErrorIs(t, err, ErrUnauthenticated)
+	require.ErrorIs(t, err, ErrInvalidToken)
 	_, err = svc.StartSession(t.Context(), StartSession{Name: "sre", Message: "hi"})
-	require.ErrorIs(t, err, ErrUnauthenticated)
+	require.ErrorIs(t, err, ErrInvalidToken)
 	_, err = svc.DeleteSession(t.Context(), uuid.NewString())
-	require.ErrorIs(t, err, ErrUnauthenticated)
+	require.ErrorIs(t, err, ErrInvalidToken)
 	assert.Empty(t, ctrl.Calls(), "nothing reaches kagent without a caller")
 }
 
@@ -475,7 +475,7 @@ func TestKagentErrorMapping(t *testing.T) {
 		codes.FailedPrecondition: ErrConflict,
 		codes.AlreadyExists:      ErrConflict,
 		codes.PermissionDenied:   ErrForbidden,
-		codes.Unauthenticated:    ErrUnauthenticated,
+		codes.Unauthenticated:    ErrInvalidToken,
 		codes.Unimplemented:      ErrUnsupported,
 	} {
 		err := kagentError(status.Error(code, "because"), "x")
@@ -483,11 +483,11 @@ func TestKagentErrorMapping(t *testing.T) {
 		assert.Contains(t, err.Error(), "because")
 	}
 	err := kagentError(status.Error(codes.Unavailable, "no route"), "x")
-	for _, sentinel := range []error{ErrNotFound, ErrInvalid, ErrConflict, ErrForbidden, ErrUnauthenticated, ErrUnsupported} {
+	for _, sentinel := range []error{ErrNotFound, ErrInvalid, ErrConflict, ErrForbidden, ErrInvalidToken, ErrUnsupported} {
 		assert.False(t, errors.Is(err, sentinel))
 	}
 	assert.Contains(t, err.Error(), "Unavailable")
-	require.ErrorIs(t, kagentError(kagent.ErrNoToken, "x"), ErrUnauthenticated)
+	require.ErrorIs(t, kagentError(kagent.ErrNoToken, "x"), ErrInvalidToken)
 }
 
 func TestRenameSessionRenamesTheCallersOwn(t *testing.T) {

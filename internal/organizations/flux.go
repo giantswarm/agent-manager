@@ -160,7 +160,7 @@ func (g fluxGate) commitRefusal(ctx context.Context, obj *unstructured.Unstructu
 	case errors.Is(err, flux.ErrNotGit):
 		return invalidf("%s: the Flux Kustomization %s applies it from a source that is no git source (%v), so a file in a GitHub repository would not be applied; nothing was written", what, kustomizationOf(obj), err)
 	case apierrors.IsUnauthorized(err):
-		return fmt.Errorf("%w: %w", agents.ErrUnauthenticated, err)
+		return fmt.Errorf("%w: %w", agents.ErrInvalidToken, err)
 	}
 	return fmt.Errorf("find whether Flux applies %s from git: %w", what, err)
 }

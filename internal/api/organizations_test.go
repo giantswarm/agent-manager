@@ -330,7 +330,7 @@ func TestCreateOrganizationWritesTheObjectWithItsAdminsAsTheCaller(t *testing.T)
 
 	text, isErr := callTool(t, f.srv, ToolCreateOrganization, args)
 	require.True(t, isErr)
-	assert.True(t, strings.HasPrefix(text, "unauthenticated:"), text)
+	assert.True(t, strings.HasPrefix(text, "invalid_token:"), text)
 	assert.Nil(t, f.get(t, orgGVR, "", "payments"), "nothing is written without a caller")
 
 	text, isErr = f.call(t, ToolCreateOrganization, args)
@@ -818,7 +818,7 @@ func TestListOrganizationsByTheCallersAccess(t *testing.T) {
 	})
 	text, isErr = f.call(t, ToolListOrganizations, nil)
 	require.True(t, isErr)
-	assert.True(t, strings.HasPrefix(text, "unauthenticated:"), text)
+	assert.True(t, strings.HasPrefix(text, "invalid_token:"), text)
 	assert.NotContains(t, text, "agents-", "a refused token learns no organization namespace")
 }
 

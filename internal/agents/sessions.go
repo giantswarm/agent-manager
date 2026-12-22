@@ -1062,7 +1062,7 @@ func bindingError(err error, sessionID string) error {
 	case errors.Is(err, muster.ErrInvalid):
 		return fmt.Errorf("%w: %s: %v", ErrInvalid, what, err)
 	case errors.Is(err, muster.ErrUnauthenticated):
-		return fmt.Errorf("%w: %s: %v", ErrUnauthenticated, what, err)
+		return fmt.Errorf("%w: %s: %v", ErrInvalidToken, what, err)
 	}
 	return fmt.Errorf("%s: %w", what, err)
 }
@@ -1098,7 +1098,7 @@ func (s *Service) sessionCall(ctx context.Context, namespace, name string) (kage
 func sessionToken(ctx context.Context) (string, error) {
 	token, ok := idtoken.FromContext(ctx)
 	if !ok {
-		return "", fmt.Errorf("%w: the session tools act as the caller towards kagent and the request carries no identity token (agent-manager runs without OAuth, or the caller's token could not be resolved)", ErrUnauthenticated)
+		return "", fmt.Errorf("%w: the session tools act as the caller towards kagent and the request carries no identity token (agent-manager runs without OAuth, or the caller's token could not be resolved)", ErrInvalidToken)
 	}
 	return token, nil
 }
@@ -1107,7 +1107,7 @@ func sessionToken(ctx context.Context) (string, error) {
 // the domain sentinels, keeping the controller's message.
 func kagentError(err error, what string) error {
 	if errors.Is(err, kagent.ErrNoToken) {
-		return fmt.Errorf("%w: %v", ErrUnauthenticated, err)
+		return fmt.Errorf("%w: %v", ErrInvalidToken, err)
 	}
 	st, ok := status.FromError(err)
 	if !ok {
@@ -1124,7 +1124,7 @@ func kagentError(err error, what string) error {
 	case codes.PermissionDenied:
 		sentinel = ErrForbidden
 	case codes.Unauthenticated:
-		sentinel = ErrUnauthenticated
+		sentinel = ErrInvalidToken
 	case codes.Unimplemented:
 		sentinel = ErrUnsupported
 	default:
