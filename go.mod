@@ -16,7 +16,7 @@ require (
 	github.com/giantswarm/mcp-toolkit/k8s v0.9.0
 	github.com/giantswarm/mcp-toolkit/telemetry v0.3.0
 	// The commit of organization-operator's v2.3.0 tag: its module path has no /v2 (giantswarm/giantswarm#39492).
-	github.com/giantswarm/organization-operator v1.6.5-0.20261218075624-6755a22b2fac
+	github.com/giantswarm/organization-operator v1.6.5-0.20261221094946-0b3f84ef2d17
 	github.com/go-jose/go-jose/v4 v4.1.9
 	github.com/golang-jwt/jwt/v5 v5.4.0
 	github.com/google/uuid v1.6.0
