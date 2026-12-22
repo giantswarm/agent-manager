@@ -46,27 +46,43 @@ func NewREST(svc *agents.Service, log *slog.Logger, opts ...Option) *REST {
 	return &REST{svc: svc, orgs: o.orgs, log: log}
 }
 
+// route is one operation of the API: a method, a path under Prefix and its
+// handler.
+type route struct {
+	method, path string
+	handler      http.HandlerFunc
+}
+
+// routes is every operation api/openapi.yaml describes.
+func (h *REST) routes() []route {
+	return []route{
+		{http.MethodGet, "/info", h.getInfo},
+		{http.MethodGet, "/openapi.yaml", h.getOpenAPI},
+		{http.MethodGet, "/agents", h.listAgents},
+		{http.MethodPost, "/agents", h.createAgent},
+		{http.MethodPost, "/agents/validate", h.validateAgent},
+		{http.MethodGet, "/agents/{namespace}/{name}", h.getAgent},
+		{http.MethodPatch, "/agents/{namespace}/{name}", h.updateAgent},
+		{http.MethodDelete, "/agents/{namespace}/{name}", h.deleteAgent},
+		{http.MethodGet, "/agents/{namespace}/{name}/status", h.getAgentStatus},
+		{http.MethodGet, "/modelconfigs", h.listModelConfigs},
+		{http.MethodGet, "/egresspolicies", h.listEgressPolicies},
+		{http.MethodGet, "/skills", h.listSkills},
+		{http.MethodGet, "/agents/{namespace}/{name}/sessions", h.listSessions},
+		{http.MethodPost, "/agents/{namespace}/{name}/sessions", h.startSession},
+		{http.MethodGet, "/sessions/{id}", h.getSession},
+		{http.MethodPatch, "/sessions/{id}", h.renameSession},
+		{http.MethodGet, "/sessions/{id}/turns/{turn}", h.getSessionTurn},
+		{http.MethodDelete, "/sessions/{id}", h.deleteSession},
+		{http.MethodGet, "/toolchains/{name}/users", h.toolchainUsers},
+	}
+}
+
 // Register mounts the routes on mux.
 func (h *REST) Register(mux *http.ServeMux) {
-	mux.HandleFunc("GET "+Prefix+"/info", h.getInfo)
-	mux.HandleFunc("GET "+Prefix+"/openapi.yaml", h.getOpenAPI)
-	mux.HandleFunc("GET "+Prefix+"/agents", h.listAgents)
-	mux.HandleFunc("POST "+Prefix+"/agents", h.createAgent)
-	mux.HandleFunc("POST "+Prefix+"/agents/validate", h.validateAgent)
-	mux.HandleFunc("GET "+Prefix+"/agents/{namespace}/{name}", h.getAgent)
-	mux.HandleFunc("PATCH "+Prefix+"/agents/{namespace}/{name}", h.updateAgent)
-	mux.HandleFunc("DELETE "+Prefix+"/agents/{namespace}/{name}", h.deleteAgent)
-	mux.HandleFunc("GET "+Prefix+"/agents/{namespace}/{name}/status", h.getAgentStatus)
-	mux.HandleFunc("GET "+Prefix+"/modelconfigs", h.listModelConfigs)
-	mux.HandleFunc("GET "+Prefix+"/egresspolicies", h.listEgressPolicies)
-	mux.HandleFunc("GET "+Prefix+"/skills", h.listSkills)
-	mux.HandleFunc("GET "+Prefix+"/agents/{namespace}/{name}/sessions", h.listSessions)
-	mux.HandleFunc("POST "+Prefix+"/agents/{namespace}/{name}/sessions", h.startSession)
-	mux.HandleFunc("GET "+Prefix+"/sessions/{id}", h.getSession)
-	mux.HandleFunc("PATCH "+Prefix+"/sessions/{id}", h.renameSession)
-	mux.HandleFunc("GET "+Prefix+"/sessions/{id}/turns/{turn}", h.getSessionTurn)
-	mux.HandleFunc("DELETE "+Prefix+"/sessions/{id}", h.deleteSession)
-	mux.HandleFunc("GET "+Prefix+"/toolchains/{name}/users", h.toolchainUsers)
+	for _, r := range h.routes() {
+		mux.HandleFunc(r.method+" "+Prefix+r.path, r.handler)
+	}
 }
 
 type errorBody struct {

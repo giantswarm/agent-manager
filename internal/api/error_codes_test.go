@@ -2,7 +2,9 @@ package api
 
 import (
 	"net/http"
+	"slices"
 	"strconv"
+	"strings"
 	"testing"
 
 	"github.com/santhosh-tekuri/jsonschema/v6"
@@ -60,6 +62,42 @@ func readContract(t *testing.T) contractDocument {
 	var document contractDocument
 	require.NoError(t, yaml.Unmarshal(contract.OpenAPI, &document))
 	return document
+}
+
+// TestTheContractDescribesTheRoutes compares both directions: a client
+// generated from the contract calls no path the server does not serve, and
+// misses none it does. The probes are outside the API.
+func TestTheContractDescribesTheRoutes(t *testing.T) {
+	var described []string
+	for path, item := range readContract(t).Paths {
+		if !strings.HasPrefix(path, Prefix+"/") {
+			continue
+		}
+		for method, operation := range map[string]*contractOperation{
+			http.MethodGet: item.Get, http.MethodPost: item.Post, http.MethodPatch: item.Patch, http.MethodDelete: item.Delete,
+		} {
+			if operation != nil {
+				described = append(described, method+" "+path)
+			}
+		}
+	}
+	var served []string
+	for _, r := range (&REST{}).routes() {
+		served = append(served, r.method+" "+Prefix+r.path)
+	}
+	assert.ElementsMatch(t, served, described)
+}
+
+// Every operation that acts on a backend as the caller can answer a refused
+// request, token or permission, and a failed backend.
+func TestEveryOperationOnABackendListsItsErrorStatuses(t *testing.T) {
+	static := []string{"healthz", "readyz", "getInfo", "getOpenAPI"}
+	for operation, statuses := range contractErrorStatuses(t, readContract(t)) {
+		if slices.Contains(static, operation) {
+			continue
+		}
+		assert.Subset(t, statuses, []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusBadGateway}, operation)
+	}
 }
 
 // contractErrorStatuses is every operation's listed 4xx and 5xx statuses by
