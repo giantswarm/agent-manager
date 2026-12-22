@@ -18,6 +18,10 @@ import (
 	"github.com/stretchr/testify/require"
 	"k8s.io/client-go/rest"
 
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime/schema"
+
 	"github.com/giantswarm/agent-manager/internal/idtoken"
 )
 
@@ -126,6 +130,26 @@ func TestFromKubeconfigForTokenPresentsOnlyTheCallerToken(t *testing.T) {
 	p := NewCallerProvider(testClients(t), nil)
 	_, err = p.Remote(t.Context(), []byte(capiKubeconfig))
 	assert.ErrorIs(t, err, ErrNoCallerToken)
+}
+
+// A 401 of a workload cluster is not the caller's token to renew: the
+// installation accepted the same token.
+func TestAWorkloadClusterRefusingTheTokenIsNotUnauthorized(t *testing.T) {
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusUnauthorized)
+		_, _ = w.Write([]byte(`{"kind":"Status","apiVersion":"v1","status":"Failure","message":"Unauthorized","reason":"Unauthorized","code":401}`))
+	}))
+	t.Cleanup(server.Close)
+	kubeconfig := strings.Replace(capiKubeconfig, "https://wc1.example.test:6443", server.URL, 1)
+	c, err := FromKubeconfigForToken([]byte(kubeconfig), "user-id-token")
+	require.NoError(t, err)
+
+	_, err = c.Typed().CoreV1().Events("kagent").List(t.Context(), metav1.ListOptions{})
+	require.ErrorIs(t, err, ErrRemoteTokenRefused)
+	require.False(t, apierrors.IsUnauthorized(err))
+	_, err = c.Dynamic().Resource(schema.GroupVersionResource{Version: "v1", Resource: "events"}).Namespace("kagent").List(t.Context(), metav1.ListOptions{})
+	require.ErrorIs(t, err, ErrRemoteTokenRefused)
 }
 
 func TestServiceAccountProviderRemoteUsesTheKubeconfig(t *testing.T) {

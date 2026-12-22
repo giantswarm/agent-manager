@@ -44,6 +44,25 @@ const (
 // other credential to fall back to.
 var ErrNoCallerToken = errors.New("no caller token on the request")
 
+// ErrRemoteTokenRefused is a workload cluster's API server refusing the
+// token, which the installation has accepted already. It is no
+// apierrors.IsUnauthorized: a new token would be refused too.
+var ErrRemoteTokenRefused = errors.New("the workload cluster's API server refused the token (401): it must trust the installation's identity provider (OIDC issuer and client id set when the cluster is created)")
+
+// remoteTransport answers a workload cluster's 401 as ErrRemoteTokenRefused.
+type remoteTransport struct{ base http.RoundTripper }
+
+func newRemoteTransport(base http.RoundTripper) http.RoundTripper { return remoteTransport{base} }
+
+func (t remoteTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	resp, err := t.base.RoundTrip(req)
+	if err != nil || resp.StatusCode != http.StatusUnauthorized {
+		return resp, err
+	}
+	_ = resp.Body.Close()
+	return nil, ErrRemoteTokenRefused
+}
+
 // Client is what the service needs from Kubernetes: the dynamic client for the
 // custom resources (HelmRelease, OCIRepository, Agent, ModelConfig), the typed
 // client for the namespace events get_agent_status reports and discovery for the
@@ -175,6 +194,7 @@ func FromKubeconfig(kubeconfig []byte) (*Clients, error) {
 	if err != nil {
 		return nil, err
 	}
+	cfg.Wrap(newRemoteTransport)
 	return fromRESTConfig(cfg)
 }
 
@@ -189,7 +209,7 @@ func FromKubeconfigForToken(kubeconfig []byte, token string) (*Clients, error) {
 	if err != nil {
 		return nil, err
 	}
-	factory, err := toolkitk8s.NewUserClients(withDefaultRateLimit(cfg), nil)
+	factory, err := toolkitk8s.NewUserClients(withDefaultRateLimit(cfg), newRemoteTransport)
 	if err != nil {
 		return nil, err
 	}

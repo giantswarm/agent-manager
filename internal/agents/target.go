@@ -270,7 +270,7 @@ func (s *Service) site(ctx context.Context, loc Location) (*site, error) {
 	remote, err := s.kube.Remote(ctx, kubeconfig)
 	if err != nil {
 		if errorsIs(err, kube.ErrNoCallerToken) {
-			return nil, fmt.Errorf("%w: the request carries no identity token to act with on cluster %s: %v", ErrUnauthenticated, loc.Cluster, err)
+			return nil, fmt.Errorf("%w: the request carries no identity token to act with on cluster %s: %v", ErrInvalidToken, loc.Cluster, err)
 		}
 		return nil, fmt.Errorf("client for cluster %s: %w", loc.Cluster, err)
 	}

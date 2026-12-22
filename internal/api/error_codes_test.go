@@ -2,11 +2,13 @@ package api
 
 import (
 	"net/http"
+	"os"
 	"slices"
 	"strconv"
 	"strings"
 	"testing"
 
+	"github.com/giantswarm/mcp-toolkit/problem"
 	"github.com/santhosh-tekuri/jsonschema/v6"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -44,13 +46,9 @@ type contractDocument struct {
 		Schemas struct {
 			Error struct {
 				Properties struct {
-					Error struct {
-						Properties struct {
-							Code struct {
-								Enum []string `json:"enum"`
-							} `json:"code"`
-						} `json:"properties"`
-					} `json:"error"`
+					Code struct {
+						Enum []string `json:"enum"`
+					} `json:"code"`
 				} `json:"properties"`
 			} `json:"Error"`
 		} `json:"schemas"`
@@ -129,25 +127,35 @@ func contractErrorStatuses(t *testing.T, document contractDocument) map[string][
 // the contract lists no other, so a client generated from it can switch on
 // each.
 func TestTheContractListsEveryErrorCode(t *testing.T) {
-	listed := readContract(t).Components.Schemas.Error.Properties.Error.Properties.Code.Enum
+	listed := readContract(t).Components.Schemas.Error.Properties.Code.Enum
 	require.NotEmpty(t, listed)
 
-	_, backendError := statusFor(assert.AnError)
-	answered := []string{backendError}
-	for _, c := range errorCodes {
-		answered = append(answered, c.code)
+	answered := []string{problem.BackendError.Code, problem.GrantRequired.Code}
+	for _, c := range errorTypes {
+		answered = append(answered, c.problem.Code)
 	}
 	assert.ElementsMatch(t, answered, listed)
+}
+
+// docs/errors.md has a section for each problem type of agent-manager's own.
+func TestOwnProblemTypesAreDocumented(t *testing.T) {
+	page, err := os.ReadFile("../../docs/errors.md")
+	require.NoError(t, err)
+	for _, c := range errorTypes {
+		if strings.HasPrefix(c.problem.URI, errorDocs) {
+			assert.Equal(t, errorDocs+c.problem.Code, c.problem.URI)
+			assert.Contains(t, string(page), "\n## "+c.problem.Code+"\n\n"+strconv.Itoa(c.problem.Status)+". ")
+		}
+	}
 }
 
 // No operation lists an error status that no route of the server answers.
 // The check is global, not per route: an operation that lists a status only
 // another route answers still passes.
 func TestNoOperationListsAnErrorStatusNoRouteAnswers(t *testing.T) {
-	backendStatus, _ := statusFor(assert.AnError)
-	answered := []int{backendStatus}
-	for _, c := range errorCodes {
-		answered = append(answered, c.status)
+	answered := []int{problem.BackendError.Status, problem.GrantRequired.Status}
+	for _, c := range errorTypes {
+		answered = append(answered, c.problem.Status)
 	}
 	for operation, statuses := range contractErrorStatuses(t, readContract(t)) {
 		for _, status := range statuses {

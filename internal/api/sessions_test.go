@@ -119,7 +119,7 @@ func TestSessionsOverREST(t *testing.T) {
 	for _, query := range []string{"?maxBytes=lots", "?lastTurns=-1", "?detail=everything"} {
 		code, body = do(t, h, http.MethodGet, Prefix+"/sessions/"+session["id"].(string)+query, nil)
 		assert.Equal(t, http.StatusBadRequest, code, query)
-		assert.Equal(t, "invalid_request", body["error"].(map[string]any)["code"], query)
+		assert.Equal(t, "invalid_request", body["code"], query)
 	}
 	code, _ = do(t, h, http.MethodGet, Prefix+"/sessions/"+session["id"].(string)+"/turns/0?fromMessage=x", nil)
 	assert.Equal(t, http.StatusBadRequest, code)
@@ -162,8 +162,8 @@ func TestSessionsOverREST(t *testing.T) {
 	assert.Equal(t, grant, last.GetAdmissionToken())
 	code, body = do(t, h, http.MethodPost, Prefix+"/agents/kagent/sre/sessions", map[string]any{"message": "hello", "workspaceGrant": signer.Sign(t, "dev@lab.local", 5*time.Minute, kagenttest.WorkspaceGrant())})
 	assert.Equal(t, http.StatusForbidden, code)
-	assert.Equal(t, "forbidden", body["error"].(map[string]any)["code"])
-	assert.Contains(t, body["error"].(map[string]any)["message"], "names another person")
+	assert.Equal(t, "forbidden", body["code"])
+	assert.Contains(t, body["detail"], "names another person")
 	assert.NotContains(t, fmt.Sprint(body), grant[:16])
 
 	// DELETE ends the caller's session; it is gone from every read after.
@@ -175,18 +175,18 @@ func TestSessionsOverREST(t *testing.T) {
 	theirs := ctrl.AddSessionOf("dev@lab.local", "kagent", "sre")
 	code, body = do(t, h, http.MethodDelete, Prefix+"/sessions/"+theirs.GetId(), nil)
 	assert.Equal(t, http.StatusNotFound, code)
-	assert.Equal(t, "not_found", body["error"].(map[string]any)["code"])
+	assert.Equal(t, "not_found", body["code"])
 
 	ctrl.NotReady["kagent/fresh"] = true
 	code, body = do(t, h, http.MethodPost, Prefix+"/agents/kagent/fresh/sessions", map[string]any{"message": "hi"})
 	assert.Equal(t, http.StatusConflict, code)
-	assert.Equal(t, "conflict", body["error"].(map[string]any)["code"])
+	assert.Equal(t, "conflict", body["code"])
 
 	// Without the caller's token nothing is sent.
 	calls = len(ctrl.Calls())
 	code, body = do(t, mux, http.MethodGet, Prefix+"/agents/kagent/sre/sessions", nil)
 	assert.Equal(t, http.StatusUnauthorized, code)
-	assert.Equal(t, "unauthenticated", body["error"].(map[string]any)["code"])
+	assert.Equal(t, "invalid_token", body["code"])
 	assert.Len(t, ctrl.Calls(), calls)
 }
 
@@ -278,7 +278,7 @@ func TestSessionsOverMCP(t *testing.T) {
 
 	text, isErr = callTool(t, srv, ToolListSessions, map[string]any{"name": "sre"})
 	assert.True(t, isErr)
-	assert.Contains(t, text, "unauthenticated")
+	assert.Contains(t, text, "invalid_token")
 }
 
 func TestGetSessionAnswersAWholeSessionOverMCP(t *testing.T) {

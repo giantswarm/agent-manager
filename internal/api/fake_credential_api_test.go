@@ -57,7 +57,7 @@ func newFakeCredentialAPI(t *testing.T) *fakeCredentialAPI {
 	mux.HandleFunc("GET /v1/operations/{id}", api.read)
 	api.server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get("Authorization") != "Bearer "+api.token {
-			problem(w, http.StatusForbidden, "manager refused")
+			writeTestProblem(w, http.StatusForbidden, "manager refused")
 			return
 		}
 		mux.ServeHTTP(w, r)
@@ -73,7 +73,7 @@ func (a *fakeCredentialAPI) client(t *testing.T) *client.Client {
 	return c
 }
 
-func problem(w http.ResponseWriter, status int, detail string) {
+func writeTestProblem(w http.ResponseWriter, status int, detail string) {
 	w.Header().Set("Content-Type", "application/problem+json")
 	w.WriteHeader(status)
 	_ = json.NewEncoder(w).Encode(map[string]any{"status": status, "detail": detail})
@@ -90,20 +90,20 @@ func (a *fakeCredentialAPI) open(w http.ResponseWriter, r *http.Request) {
 	if json.NewDecoder(r.Body).Decode(&request) != nil || request.RequestID == "" || request.Person.Subject == "" || len(request.Consumers) == 0 ||
 		!slices.Contains([]string{client.VerbCreate, client.VerbUpdate}, request.Verb) ||
 		len(request.Fields.Properties) == 0 || slices.ContainsFunc(request.Consumers, func(consumer client.Consumer) bool { return consumer.Kind == "" || consumer.Name == "" }) {
-		problem(w, http.StatusBadRequest, "invalid credential request")
+		writeTestProblem(w, http.StatusBadRequest, "invalid credential request")
 		return
 	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	a.opened = append(a.opened, request)
 	if a.unbound[request.Namespace] {
-		problem(w, http.StatusForbidden, "manager refused")
+		writeTestProblem(w, http.StatusForbidden, "manager refused")
 		return
 	}
 	id := fakeOperationID(request)
 	if existing, ok := a.operations[id]; ok {
 		if !reflect.DeepEqual(existing.request, request) {
-			problem(w, http.StatusConflict, "operation changed; refresh the confirmation")
+			writeTestProblem(w, http.StatusConflict, "operation changed; refresh the confirmation")
 			return
 		}
 		status := existing.view()
@@ -147,7 +147,7 @@ func (a *fakeCredentialAPI) read(w http.ResponseWriter, r *http.Request) {
 	defer a.mu.Unlock()
 	operation, ok := a.operations[r.PathValue("id")]
 	if !ok {
-		problem(w, http.StatusNotFound, "operation unavailable")
+		writeTestProblem(w, http.StatusNotFound, "operation unavailable")
 		return
 	}
 	writeStatus(w, http.StatusOK, operation.view())

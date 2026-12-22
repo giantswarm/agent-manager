@@ -1246,32 +1246,21 @@ func jsonResult(v any) (*mcp.CallToolResult, error) {
 	return mcp.NewToolResultText(string(data)), nil
 }
 
-// statusGrantRequired is muster's provider App contract: a tool result whose
-// structured status it is names, under apps, the Apps the call needs.
-const statusGrantRequired = "grant_required"
-
-// errResult answers "<code>: <message>". A domain error's message leads with
-// its sentinel ("forbidden: create HelmRelease …"); that lead is dropped so
-// the code stands once. A missing provider App grant also carries
-// {"status": "grant_required", "apps": [<app>]} as structured content, which
-// muster answers with the App's sign-in, and that content serialized in a
-// second text block.
+// errResult answers "<code>: <message>". A missing provider App grant also
+// carries muster's provider App contract, {"status": "grant_required",
+// "apps": [<app>]}, as structured content, which muster answers with the
+// App's sign-in, and that content serialized in a second text block.
 func errResult(err error) *mcp.CallToolResult {
+	t, detail := classify(err)
+	res := mcp.NewToolResultError(t.Code + ": " + detail)
 	if grant, ok := errors.AsType[*agents.GrantRequiredError](err); ok {
-		structured := map[string]any{"status": statusGrantRequired, "apps": []string{grant.App}, "message": grant.Reason}
-		res := mcp.NewToolResultError(statusGrantRequired + ": " + grant.Reason)
+		structured := map[string]any{"status": t.Code, "apps": []string{grant.App}, "message": detail}
 		res.StructuredContent = structured
 		if serialized, marshalErr := json.Marshal(structured); marshalErr == nil {
 			res.Content = append(res.Content, mcp.NewTextContent(string(serialized)))
 		}
-		return res
 	}
-	_, code, sentinel := classify(err)
-	msg := err.Error()
-	if sentinel != nil {
-		msg = strings.TrimPrefix(msg, sentinel.Error()+": ")
-	}
-	return mcp.NewToolResultError(code + ": " + msg)
+	return res
 }
 
 // tagsArg reads the tags filter of list_agents and list_skills: a list of

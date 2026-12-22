@@ -21,7 +21,7 @@ func TestSkillManagerGrantRequiredNamesItsApp(t *testing.T) {
 			require.True(t, ok, "%v", err)
 			require.Equal(t, "skill-manager-app", grant.App)
 			require.Contains(t, grant.Reason, "core_auth_login app=skill-manager-app")
-			require.NotErrorIs(t, err, ErrUnauthenticated)
+			require.NotErrorIs(t, err, ErrInvalidToken)
 		})
 	}
 }

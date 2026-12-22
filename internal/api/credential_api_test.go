@@ -318,7 +318,7 @@ func TestADelegatedCallerCannotOpenACredentialOperation(t *testing.T) {
 	fixture.ctx = handler.ContextWithUserInfo(t.Context(), &providers.UserInfo{Issuer: "https://identity.example.com", ClientID: "platform", ID: "a", Email: "alice@example.com", ActorSubject: "agent"})
 	text, failed := fixture.call(t, ToolSetOrganizationModel, modelArguments(nil))
 	require.True(t, failed, text)
-	require.True(t, strings.HasPrefix(text, "unauthenticated:"), text)
+	require.True(t, strings.HasPrefix(text, "forbidden:"), text)
 	require.Empty(t, fixture.credentials.opened)
 	require.Nil(t, fixture.get(t, mcGVR, orgNS, "claude"))
 }
