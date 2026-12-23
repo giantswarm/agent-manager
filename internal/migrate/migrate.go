@@ -445,6 +445,17 @@ type leftover struct {
 
 func (st *nsState) fail(err error) { st.errs = append(st.errs, err) }
 
+// rendersMajor reports whether the release's chart is of major: the deployed
+// one, or before a first install the one its source serves.
+func (rel *release) rendersMajor(deployed string, major uint64) bool {
+	if deployed == "" && rel.source != nil {
+		m, err := TargetMajor(rel.source.semver)
+		return err == nil && m == major
+	}
+	m, ok := chartMajor(deployed)
+	return ok && m == major
+}
+
 // renderedName is the object a release renders: agent.name, else the Helm
 // release name, else the object's name.
 func (rel *release) renderedName() string {
@@ -802,8 +813,8 @@ func (r *Runner) planRelease(ctx context.Context, st *nsState, rel *release, cha
 		return r.planValuesFrom(rel, rep, values)
 	}
 	rewrite := func() (map[string]any, *ValueChanges, error) {
-		if major, ok := chartMajor(rep.ChartVersion); ok && major == Kagent2ChartMajor && to == Kagent2ChartMajor {
-			// The deployed chart already applies its own defaults.
+		if to == Kagent2ChartMajor && rel.rendersMajor(rep.ChartVersion, to) {
+			// The release's chart already applies its own defaults.
 			return r.hop.rewriteSpecValues(values)
 		}
 		return r.hop.rewrite(ctx, values, r.opts.HarnessName, r.pinner)

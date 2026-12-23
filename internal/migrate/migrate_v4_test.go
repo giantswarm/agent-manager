@@ -11,7 +11,7 @@ func TestV4ReleaseOnTheTargetKeepsTheChartsToolDefault(t *testing.T) {
 		"agent":       map[string]any{"name": "triage"},
 		"modelConfig": map[string]any{"name": "default-model-config"},
 	}
-	for deployed, want := range map[string]string{"4.0.0": ActionUnchanged, "4.0.0-rc.3": ActionUnchanged, "3.1.0": ActionPending} {
+	for deployed, want := range map[string]string{"4.0.0": ActionUnchanged, "4.0.0-rc.3": ActionUnchanged, "": ActionUnchanged, "3.1.0": ActionPending} {
 		t.Run(deployed, func(t *testing.T) {
 			c := newCluster(ociRepository(kagentNS, "4.x"), helmRelease(kagentNS, "triage", values, deployed))
 			res, err := c.runnerV3(t, Options{Namespaces: []string{kagentNS}, TargetSemver: ">=4.0.0 <5.0.0"}, "").Run(t.Context())
