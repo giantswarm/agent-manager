@@ -118,8 +118,8 @@ func renameDefault(values map[string]any, ch *ValueChanges) {
 // dropChatOnlyApproval removes `toolApproval` beside exactly ["preset:none"]:
 // 3.x rendered the setting to nothing there, 4.x refuses it.
 func dropChatOnlyApproval(values map[string]any, ch *ValueChanges) {
-	v, ok := values[agents.ToolApprovalValuesKey]
-	if !ok || !reflect.DeepEqual(values[agents.ToolsValuesKey], []any{presetNone}) {
+	v := values[agents.ToolApprovalValuesKey]
+	if v == nil || !reflect.DeepEqual(values[agents.ToolsValuesKey], []any{presetNone}) {
 		return
 	}
 	delete(values, agents.ToolApprovalValuesKey)

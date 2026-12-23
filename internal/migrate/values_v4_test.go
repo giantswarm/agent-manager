@@ -116,3 +116,9 @@ func TestRewriteSpecValuesV4LeavesUnsetKeysAlone(t *testing.T) {
 	require.Empty(t, ch.Set)
 	require.Equal(t, "toolApproval: Ask", h.askValue())
 }
+
+func TestV4KeepsANullApprovalOfAChatOnlyRelease(t *testing.T) {
+	values := map[string]any{"tools": []any{presetNone}, "toolApproval": nil}
+	dropChatOnlyApproval(values, &ValueChanges{})
+	require.Equal(t, map[string]any{"tools": []any{presetNone}, "toolApproval": nil}, values)
+}

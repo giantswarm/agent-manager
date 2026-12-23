@@ -3446,7 +3446,7 @@ func applyHelmRelease(a *Agent, hr *unstructured.Unstructured, own releaseOwners
 	// reported as such, even while the Agent has not been rendered yet. A
 	// release without one has its chart's default: the preset default from
 	// toolsChartMajor on, implicit full access before.
-	if values != nil {
+	if values != nil || versionTakesTools(ref.ChartVersion) {
 		a.ToolSettings, a.DefaultSetting = toolListFromValues(values)
 		if a.ToolSettings != nil {
 			a.Toolset, a.ImplicitFullAccess = a.ToolSettings.Selectors(), false
