@@ -586,7 +586,7 @@ var errorTypes = []struct {
 	sentinel error
 	problem  problem.Type
 }{
-	{organizations.ErrAlreadyExists, problem.Type{URI: errorDocs + "already_exists", Title: "Already exists", Status: http.StatusConflict, Code: "already_exists"}},
+	{organizations.ErrAlreadyExists, problem.AlreadyExists},
 	{agents.ErrNotFound, problem.NotFound},
 	{agents.ErrInvalid, problem.InvalidRequest},
 	{agents.ErrGitOpsOwned, problem.GitOpsOwned},
