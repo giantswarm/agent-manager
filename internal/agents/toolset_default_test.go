@@ -47,7 +47,7 @@ func TestA4xReleaseWithoutAListReportsWhatItsAgentRuns(t *testing.T) {
 			applyHelmRelease(a, hr, releaseOwnership{}, nil)
 			require.Equal(t, tc.want, a.Toolset)
 			require.Equal(t, tc.full, a.ImplicitFullAccess)
-			require.Equal(t, tc.valuesFrom || tc.nullList, a.toolsetUnknown)
+			require.Equal(t, tc.valuesFrom || tc.nullList || tc.full, a.toolsetUnbound)
 		})
 	}
 }
@@ -59,5 +59,17 @@ func TestAMissingServerIsNotFullAccess(t *testing.T) {
 	a := agentFromObject(obj, nil, nil, nil)
 	require.False(t, a.ImplicitFullAccess)
 	require.Empty(t, a.Toolset)
-	require.True(t, a.toolsetUnknown)
+	require.True(t, a.toolsetUnbound)
+}
+
+// A declared toolset is reported at once and as bound once it is rendered.
+func TestADeclaredToolsetIsBoundOnceRendered(t *testing.T) {
+	hr := helmRelease("kagent", "triage", map[string]any{"tools": []any{"preset:default"}}, true, nil)
+	a := Agent{Exists: true, ImplicitFullAccess: true}
+	applyHelmRelease(&a, hr, releaseOwnership{}, nil)
+	require.Equal(t, []string{presetDefault}, a.Toolset)
+	require.True(t, a.toolsetUnbound)
+	a = Agent{Exists: true, Toolset: []string{presetDefault}}
+	applyHelmRelease(&a, hr, releaseOwnership{}, nil)
+	require.False(t, a.toolsetUnbound)
 }

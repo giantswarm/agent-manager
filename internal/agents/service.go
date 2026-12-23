@@ -790,10 +790,10 @@ func (s *Service) toolsetBound() bool {
 
 // markToolsetBound marks an agent of the installation's own cluster whose
 // toolset its sessions are bound to: a declared one or no tools. Implicit
-// full access binds none and stays labelled as such; an unknown toolset starts
-// no session.
+// full access binds none and stays labelled as such, also while the
+// release declares a toolset that is not applied yet.
 func (s *Service) markToolsetBound(a *Agent) {
-	a.ToolsetBound = s.toolsetBound() && !a.IsSet() && !a.ImplicitFullAccess && !a.toolsetUnknown
+	a.ToolsetBound = s.toolsetBound() && !a.IsSet() && !a.ImplicitFullAccess && !a.toolsetUnbound
 }
 
 // agentObjects reads an agent's Agent object and its owning HelmRelease
@@ -3309,7 +3309,7 @@ func agentFromObject(obj, server, ownEgress *unstructured.Unstructured, rule *ta
 	if a.ImplicitFullAccess && server == nil {
 		// The server it binds is not there: the toolset is unknown, never
 		// full access.
-		a.ImplicitFullAccess, a.toolsetUnknown = false, true
+		a.ImplicitFullAccess, a.toolsetUnbound = false, true
 	}
 	a.Status = objectStatusOf(obj)
 	a.Ready = objectReady(a.Status)
@@ -3446,6 +3446,7 @@ func applyHelmRelease(a *Agent, hr *unstructured.Unstructured, own releaseOwners
 	// reported as such, even while the Agent has not been rendered yet. A
 	// release without one has its chart's default: the preset default from
 	// toolsChartMajor on, implicit full access before.
+	a.toolsetUnbound = a.toolsetUnbound || a.Exists && a.ImplicitFullAccess
 	if values != nil || versionTakesTools(ref.ChartVersion) {
 		a.ToolSettings, a.DefaultSetting = toolListFromValues(values)
 		if a.ToolSettings != nil {
@@ -3459,7 +3460,7 @@ func applyHelmRelease(a *Agent, hr *unstructured.Unstructured, own releaseOwners
 				if nullList || a.releaseValuesFrom || (set && on != true) {
 					a.Toolset = nil
 				}
-				a.toolsetUnknown = nullList || a.releaseValuesFrom
+				a.toolsetUnbound = nullList || a.releaseValuesFrom
 			}
 		} else {
 			a.Toolset, a.ImplicitFullAccess = nil, true

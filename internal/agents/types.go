@@ -666,9 +666,10 @@ type Agent struct {
 	// chart version it last ran; releaseRan: it ran its current generation.
 	releaseFound    bool
 	releaseHasTools bool
-	// toolsetUnknown: the Agent binds its RemoteMCPServer, which is not there,
-	// or is not rendered and its values do not say.
-	toolsetUnknown bool
+	// toolsetUnbound: a session started now is bound to no toolset, whatever
+	// the values declare: the rendered server has no toolset header or is not
+	// there, or nothing is rendered and the values do not say.
+	toolsetUnbound bool
 	releaseChart   string
 	releaseRan     bool
 	// Ready is the Agent object's verdict (Ready and the desired revision is
