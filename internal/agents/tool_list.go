@@ -304,7 +304,7 @@ func (s *Service) releaseTakesTools(ctx context.Context, st *site, hr *unstructu
 // toolsChartMajor or later, is taken not to: the create is refused instead of
 // an install that fails on `tools`. A source not yet
 // reconciled (no artifact) or one agent-manager creates follows the resolved
-// chart. version names the chart judged by, for messages.
+// chart, unless its ref leaves that chart out. version names the chart judged by, for messages.
 func (s *Service) sourceTakesTools(ctx context.Context, st *site) (takes bool, version string) {
 	return s.namedSourceTakesTools(ctx, st, st.fluxNS, BuildOCIRepository(st.fluxNS, st.compose).GetName())
 }
@@ -332,10 +332,36 @@ func (s *Service) namedSourceTakesTools(ctx context.Context, st *site, ns, name 
 	if url, _, _ := unstructured.NestedString(src.Object, "spec", "url"); url != "" && url != s.cfg.Compose.ChartOCIURL {
 		return false, url + " " + where
 	}
+	if served == "" {
+		if ref := refOutside(src, schemaVersion); ref != "" {
+			return false, ref + " " + where
+		}
+	}
 	if served == "" || schemaVersion == "" || served == strings.TrimPrefix(schemaVersion, "v") {
 		return true, schemaVersion
 	}
 	return false, served + " " + where
+}
+
+// refOutside is the version or range an OCIRepository's ref names when it
+// leaves version out, a pre-release counting as its release; "" otherwise.
+func refOutside(src *unstructured.Unstructured, version string) string {
+	v, err := semver.NewVersion(version)
+	if err != nil {
+		return ""
+	}
+	for _, field := range []string{"semver", "tag"} {
+		ref, _, _ := unstructured.NestedString(src.Object, "spec", "ref", field)
+		if ref == "" {
+			continue
+		}
+		core := semver.New(v.Major(), v.Minor(), v.Patch(), "", "")
+		if c, err := semver.NewConstraint(ref); err == nil && !c.Check(v) && !c.Check(core) {
+			return ref
+		}
+		return ""
+	}
+	return ""
 }
 
 // chartTakesTools reports whether the resolved agent chart declares

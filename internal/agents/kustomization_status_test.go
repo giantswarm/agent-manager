@@ -55,7 +55,7 @@ func TestStatusReportsTheReleasesKustomization(t *testing.T) {
 
 	t.Run("an organization's own, read by the ServiceAccount", func(t *testing.T) {
 		f, remote, ctx := organizationFixture(t)
-		mustCreate(t, f, ociGVR, ociRepository(orgNS, "2.x"))
+		mustCreate(t, f, ociGVR, ociRepository(orgNS, DefaultChartSemver))
 		seedSharedAgent(t, f, remote, ModeCommit, migrationValues(f))
 		f.svc.cfg.KustomizationReader = kubetest.NewDynamicClient(failedKustomization("flux-giantswarm", orgNS))
 
@@ -69,7 +69,7 @@ func TestStatusReportsTheReleasesKustomization(t *testing.T) {
 
 	t.Run("no labels", func(t *testing.T) {
 		f, remote, ctx := organizationFixture(t)
-		mustCreate(t, f, ociGVR, ociRepository(orgNS, "2.x"))
+		mustCreate(t, f, ociGVR, ociRepository(orgNS, DefaultChartSemver))
 		seedSharedAgent(t, f, remote, ModeApply, migrationValues(f))
 		hr, err := f.dyn.Resource(hrGVR).Namespace(orgNS).Get(ctx, "existing", metav1.GetOptions{})
 		require.NoError(t, err)

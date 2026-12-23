@@ -1010,7 +1010,7 @@ components:
       description: |
         The selectors that bound which of the gateway's tools the agent's
         meta-tools can see and call — composed as the agent chart's top-level
-        `toolset` value, rendered as the `X-Muster-Toolset` header on the
+        `tools` value, rendered as the `X-Muster-Toolset` header on the
         agent's own RemoteMCPServer, resolved by muster per caller. Each selector
         is `preset:<name>`, `server:<name>`, `workflow:<name>` or `tool:<name>`
         (exact names; inline count and UTF-8 byte limits, including commas, are validated by the resolved agent chart; define a preset for more). This schema states no count: the chart's count is the `maxItems` of `toolset` in the MCP `create_agent` and `update_agent` input schemas. Shipped presets:
@@ -1282,7 +1282,7 @@ components:
         toolSettings: { $ref: "#/components/schemas/ToolList", description: "The agent's tool list as its release stores it (tools, else toolset without settings); absent without a release" }
         defaultApproval: { type: string, enum: [Allow, Ask, Block], description: "The tool list's default (chart value toolApproval, default below 4.x)" }
         grants: { type: array, items: { $ref: "#/components/schemas/Grant" }, description: "The agent's grants that hold (written at the release's current generation)" }
-        approvalSettings: { type: boolean, description: "True where the agent chart takes tool approval settings and this installation binds them to sessions" }
+        approvalSettings: { type: boolean, description: "True where approval settings can be saved on this agent: its release is on an agent chart that takes toolApproval (4.x), and this installation binds settings to sessions. Settings of a release on an older chart can still be enforced, see approvalEnforcement" }
         generation: { type: integer, description: "The owning HelmRelease's metadata.generation, which a PATCH (and the MCP tools update_agent, update_agent_access, set_agent_approval) takes as expectedGeneration; absent for a bare Agent. Replaced by etag; it will be removed" }
         etag: { type: string, description: "The owning HelmRelease's opaque etag, which a PATCH (and the MCP tools update_agent, update_agent_access, set_agent_approval) takes back as etag to refuse a stale write; it changes when the release's spec changes or the release is recreated, not on a status change. Read nothing into its value. Absent for a bare Agent" }
         approvalEnforcement: { type: string, enum: [enforced, not-enforced, pending], description: "Whether the agent's settings are bound to its sessions: enforced; not-enforced (no binding, no HelmRelease, spec.valuesFrom, or a release without tools on an older chart: a session of an agent with settings is refused); pending until the release ran its current generation" }

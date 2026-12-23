@@ -34,6 +34,25 @@ func TestACreateFollowsTheNamespacesChartSource(t *testing.T) {
 	require.ErrorIs(t, err, ErrUnsupported)
 }
 
+// A source Flux has not fetched yet is judged by the version its ref names.
+func TestACreateOnASourceNotFetchedYetFollowsItsRef(t *testing.T) {
+	for ref, refused := range map[string]bool{"3.1.0": true, ">=2.6.0 <4.0.0": true, ">=4.0.0 <5.0.0": false, "4.x": false} {
+		t.Run(ref, func(t *testing.T) {
+			f := newFixture(t, []runtime.Object{modelConfig("org-acme", "default-model-config", "Anthropic", "claude-sonnet-4-6"), harness("org-acme", "kagent", "kagent"), ociRepository("org-acme", ref)})
+			withTenants(f, &fakeTenants{namespaces: []string{"org-acme"}})
+			f.svc.chart = toolsChart{}
+			f.svc.cfg.Bindings = &approvalBindings{}
+			_, err := f.svc.Create(dana(t), Spec{Location: In("org-acme"), Name: "bot", ModelConfig: "default-model-config", Tools: ToolList{{Selector: "server:github", Setting: "Ask"}}})
+			if !refused {
+				require.NoError(t, err)
+				return
+			}
+			require.ErrorIs(t, err, ErrUnsupported)
+			require.ErrorContains(t, err, ref+" that OCIRepository org-acme/agent")
+		})
+	}
+}
+
 // A namespace's source on another chart URL (another registry or chart) is
 // taken not to take `tools` unless it serves the 4.x line: the create is
 // refused naming the source (D-GO-13).

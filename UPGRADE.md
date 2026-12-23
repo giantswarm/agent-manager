@@ -64,6 +64,10 @@ and a muster that binds a session without providers
   `spec.values`, remove the field and run `migrate` again.
 - **A GitOps-owned release gets the diff in the report.** Apply it together with
   the move of its chart source to 4.x: charts 2.x do not know `tools`.
+- **A release can fail once on the way.** The values and the chart source are two
+  objects: a release Flux reconciles between the two renders the old chart with
+  the new values, keeps its running revision and upgrades when the 4.x chart
+  arrives.
 - **Going back to 3.x needs the old values too.** Chart 3.x refuses
   `toolApproval`: keep each HelmRelease's `spec.values` from before the run and
   restore them with the chart source, once kagent is back on 1.x (agent-platform's
