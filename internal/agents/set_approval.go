@@ -131,7 +131,7 @@ func (s *Service) SetApproval(ctx context.Context, in SetApproval) (*SetApproval
 
 func (s *Service) prepareApprovalUpdate(ctx context.Context, in SetApproval, hr *unstructured.Unstructured, before ToolList, beforeDef, mode string) (Update, error) {
 	if !s.chartTakesTools(ctx) {
-		return Update{}, fmt.Errorf("%w: the agent chart %s has no tool approval settings (tools, default); use a chart that has them", ErrUnsupported, orDefault(s.chartVersion(ctx), "in use"))
+		return Update{}, fmt.Errorf("%w: the agent chart %s has no tool approval settings (tools, toolApproval); use a chart that has them", ErrUnsupported, orDefault(s.chartVersion(ctx), "in use"))
 	}
 	if !s.sendsApproval() {
 		return Update{}, errNoBinding

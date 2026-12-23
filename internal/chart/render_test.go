@@ -18,7 +18,7 @@ func TestRenderEmbeddedChart(t *testing.T) {
 	values := map[string]any{
 		"agent":       map[string]any{"egress": []any{"tls://db.example.com:5432"}},
 		"modelConfig": map[string]any{"name": "default-model-config"},
-		"toolset":     []any{"preset:read-only"},
+		"tools":       []any{"preset:read-only"},
 	}
 	objs, err := EmbeddedSchema().Render(t.Context(), "dba", "kagent", values)
 	require.NoError(t, err)
@@ -37,9 +37,9 @@ func TestRenderEmbeddedChart(t *testing.T) {
 
 // The chart's own refusal while rendering (a template's fail) is the error.
 func TestRenderReturnsTheChartsRefusal(t *testing.T) {
-	_, err := EmbeddedSchema().Render(t.Context(), "dba", "kagent", map[string]any{"toolset": []any{}})
+	_, err := EmbeddedSchema().Render(t.Context(), "dba", "kagent", map[string]any{"tools": []any{}})
 	require.Error(t, err)
-	assert.Contains(t, err.Error(), "toolset is empty")
+	assert.Contains(t, err.Error(), "tools is empty")
 }
 
 func TestRenderWithoutAnArchive(t *testing.T) {
@@ -54,14 +54,14 @@ func TestEmbeddedChartToolsetLimits(t *testing.T) {
 			for index := range selectors {
 				selectors[index] = fmt.Sprintf("tool:x_example_%d", index)
 			}
-			objects, err := EmbeddedSchema().Render(t.Context(), "example", "kagent", map[string]any{"modelConfig": map[string]any{"name": "model"}, "toolset": selectors})
+			objects, err := EmbeddedSchema().Render(t.Context(), "example", "kagent", map[string]any{"modelConfig": map[string]any{"name": "model"}, "tools": selectors})
 			require.NoError(t, err)
 			require.Len(t, objects, 2)
 		})
 	}
 	for _, bytes := range []int{8192, 8193} {
 		t.Run(fmt.Sprintf("bytes-%d", bytes), func(t *testing.T) {
-			_, err := EmbeddedSchema().Render(t.Context(), "example", "kagent", map[string]any{"toolset": []any{"tool:" + strings.Repeat("x", bytes-5)}})
+			_, err := EmbeddedSchema().Render(t.Context(), "example", "kagent", map[string]any{"tools": []any{"tool:" + strings.Repeat("x", bytes-5)}})
 			if bytes > 8192 {
 				require.ErrorContains(t, err, "8193 bytes")
 			} else {

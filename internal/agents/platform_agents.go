@@ -39,8 +39,8 @@ type PlatformAgent struct {
 	// helm.toolkit.fluxcd.io/namespace and /name labels name it.
 	Release ReleaseRef `json:"release"`
 	// Values are the release's spec.values that carry its approval
-	// settings: tools, toolset, default and muster.requireApproval /
-	// muster.enabled. Empty: the agent has none.
+	// settings: tools and toolApproval (toolset and default of a release
+	// not on chart 4.x) and muster.requireApproval / muster.enabled. Empty: the agent has none.
 	Values map[string]any `json:"values,omitempty"`
 }
 
@@ -52,7 +52,7 @@ type ReleaseRef struct {
 
 // platformAgentValueKeys are the release values a PlatformAgent may carry:
 // the ones sessionApproval reads, nothing else.
-var platformAgentValueKeys = []string{ToolsValuesKey, ToolsetValuesKey, DefaultValuesKey, "muster"}
+var platformAgentValueKeys = []string{ToolsValuesKey, ToolApprovalValuesKey, ToolsetValuesKey, DefaultValuesKey, "muster"}
 
 // ParsePlatformAgents reads the platform agents from JSON (an array; empty
 // is none) and checks every entry strictly: an entry agent-manager would
@@ -108,10 +108,14 @@ func (p PlatformAgent) validate() error {
 			return fmt.Errorf("values.toolset must be a list")
 		}
 	}
-	if raw, ok := p.Values[DefaultValuesKey]; ok {
+	for _, key := range []string{ToolApprovalValuesKey, DefaultValuesKey} {
+		raw, ok := p.Values[key]
+		if !ok {
+			continue
+		}
 		def, isString := raw.(string)
 		if !isString {
-			return fmt.Errorf("values.default must be a string")
+			return fmt.Errorf("values.%s must be a string", key)
 		}
 		if err := ValidateDefault(def); err != nil {
 			return err

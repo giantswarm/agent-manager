@@ -300,9 +300,9 @@ func TestNoConnectorAdminWithoutTheCallersIdentity(t *testing.T) {
 	require.ErrorIs(t, err, ErrForbidden)
 }
 
-// a release still running a chart without `tools` keeps `toolset`, and
-// settings wait until it runs one that takes them.
-func TestAReleaseOnAnOlderChartKeepsItsToolset(t *testing.T) {
+// The tool list of a release still running a chart without `tools` waits
+// for migrate: the release keeps the `toolset` it has.
+func TestAReleaseOnAnOlderChartWaitsForMigrate(t *testing.T) {
 	a := newApprovalFixture(t, map[string]any{
 		"agent": map[string]any{"name": "alert-review"}, "modelConfig": map[string]any{"name": "default-model-config"},
 		"toolset": []any{"server:github"},
@@ -314,9 +314,10 @@ func TestAReleaseOnAnOlderChartKeepsItsToolset(t *testing.T) {
 	require.NoError(t, err)
 	tools := ToolList{{Selector: "server:github"}, {Selector: "server:pagerduty"}}
 	_, err = a.svc.UpdateAs(dana(t), "update_agent_access", Update{Name: "alert-review", Tools: &tools})
-	require.NoError(t, err)
+	require.ErrorIs(t, err, ErrUnsupported)
+	assert.Contains(t, err.Error(), "with migrate first")
 	values := a.values(t)
-	assert.Equal(t, []any{"server:github", "server:pagerduty"}, values[ToolsetValuesKey])
+	assert.Equal(t, []any{"server:github"}, values[ToolsetValuesKey])
 	assert.NotContains(t, values, ToolsValuesKey)
 	withSetting := ToolList{{Selector: "server:github", Setting: "Ask"}}
 	_, err = a.svc.UpdateAs(dana(t), "update_agent_access", Update{Name: "alert-review", Tools: &withSetting})

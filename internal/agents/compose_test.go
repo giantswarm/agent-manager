@@ -139,9 +139,9 @@ func TestBuildValuesIsTheChartContract(t *testing.T) {
 			map[string]any{"git": map[string]any{"url": skillsRepo, "commit": tagHead}, "path": "bundles/sre", "skills": []any{"triage", "postmortem"}},
 			map[string]any{"oci": kubectlRef + "@" + kubectlSum, "skills": []any{"k8s"}},
 		},
-		"toolset": []any{"preset:read-only", "workflow:incident-triage"},
-		"muster":  map[string]any{"url": "http://muster.agent-platform.svc.cluster.local:8090/mcp"},
-		"labels":  map[string]any{"tenant": "sre"},
+		"tools":  []any{"preset:read-only", "workflow:incident-triage"},
+		"muster": map[string]any{"url": "http://muster.agent-platform.svc.cluster.local:8090/mcp"},
+		"labels": map[string]any{"tenant": "sre"},
 	}, full)
 	_, violations := ValidateValues(context.Background(), embeddedChart{}, full)
 	assert.Empty(t, violations, "the composed values satisfy the Generic chart 2.x schema")

@@ -282,7 +282,7 @@ func BuildValues(spec Spec, cfg ComposeConfig) map[string]any {
 	if len(spec.Toolset) > 0 {
 		// Exactly the declared list, as the chart's top-level value. Never
 		// muster.tools: that key narrows the binding, not the toolset.
-		values[ToolsetValuesKey] = toAnySlice(spec.Toolset)
+		values[ToolsValuesKey] = toAnySlice(spec.Toolset)
 	}
 	if muster := musterValues(cfg); len(muster) > 0 {
 		values["muster"] = muster

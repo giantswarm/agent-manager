@@ -103,7 +103,7 @@ Writes the RoleBinding organization-<role>s, dry run first; a member already hol
 ```text
 Create an agent: a HelmRelease of the Generic agent chart. It needs a tool list; confirm its name with the person.
 
-name is the DNS-1123 name the person chose, never derived from displayName. modelConfig must exist (list_model_configs); omitted, the namespace default is written and reported. Skills and plugins are pinned at write time (list_skills) the values pass the chart schema and the API server's dry-run of the rendered objects; a failure writes nothing. Presets: preset:read-only, preset:none, preset:infrastructure, preset:agent-platform, preset:full. Poll get_agent_status until ready.
+name is the one the person chose, never derived from displayName. modelConfig must exist (list_model_configs); omitted, the namespace default is written and reported. Skills and plugins are pinned at write time (list_skills); values pass the chart schema and the API server's dry-run of the rendered objects; a failure writes nothing. Presets: preset:read-only, preset:none, preset:infrastructure, preset:agent-platform, preset:default, preset:full. Poll get_agent_status until ready.
 ```
 
 ```json
@@ -331,7 +331,7 @@ name is the DNS-1123 name the person chose, never derived from displayName. mode
       "type": "array"
     },
     "tools": {
-      "description": "Tool list: at most 32 selectors, each once, or {selector: Allow|Ask|Block}. Unlisted tools are invisible; strictest setting wins",
+      "description": "Tool list: at most 128 selectors, each once, or {selector: Allow|Ask|Block}. Unlisted tools are invisible; strictest setting wins",
       "items": {
         "oneOf": [
           {
@@ -354,7 +354,7 @@ name is the DNS-1123 name the person chose, never derived from displayName. mode
           }
         ]
       },
-      "maxItems": 32,
+      "maxItems": 128,
       "type": "array"
     },
     "toolset": {
@@ -1960,7 +1960,7 @@ Change what an agent is: name, description, prompt, model, tags, labels, annotat
 ```text
 Change what an agent can reach: tool list, skills, plugins, egress, connectors, Harness, workspace, toolchains.
 
-Only fields passed change; a list replaces the whole value. Presets: preset:read-only, preset:none, preset:infrastructure, preset:agent-platform, preset:full. refreshSkills re-pins git skills and plugins. tools keeps carried-over settings; a new Allow over a connector's Ask is refused (set_agent_approval grants it). Saving drops grants of connectors you are not connector admin of. Returns values before and after, grants kept and dropped.
+Only fields passed change; a list replaces the whole value. Presets: preset:read-only, preset:none, preset:infrastructure, preset:agent-platform, preset:default, preset:full. refreshSkills re-pins git skills and plugins. tools keeps carried-over settings; a new Allow over a connector's Ask is refused (set_agent_approval grants it). Saving drops grants of connectors you are not connector admin of. Returns values before and after, grants kept and dropped.
 ```
 
 ```json
@@ -2153,7 +2153,7 @@ Only fields passed change; a list replaces the whole value. Presets: preset:read
       "type": "array"
     },
     "tools": {
-      "description": "Replaces the tool list: at most 32 selectors, each once, or {selector: Allow|Ask|Block}; [] is refused (preset:none)",
+      "description": "Replaces the tool list: at most 128 selectors, each once, or {selector: Allow|Ask|Block}; [] is refused (preset:none)",
       "items": {
         "oneOf": [
           {
@@ -2176,7 +2176,7 @@ Only fields passed change; a list replaces the whole value. Presets: preset:read
           }
         ]
       },
-      "maxItems": 32,
+      "maxItems": 128,
       "type": "array"
     },
     "toolset": {
@@ -2525,7 +2525,7 @@ Checks the name, modelConfig (omitted: the default), egressPolicyRefs, connector
       "type": "array"
     },
     "tools": {
-      "description": "Tool list: at most 32 selectors, each once, or {selector: Allow|Ask|Block}. Unlisted tools are invisible; strictest setting wins",
+      "description": "Tool list: at most 128 selectors, each once, or {selector: Allow|Ask|Block}. Unlisted tools are invisible; strictest setting wins",
       "items": {
         "oneOf": [
           {
@@ -2548,7 +2548,7 @@ Checks the name, modelConfig (omitted: the default), egressPolicyRefs, connector
           }
         ]
       },
-      "maxItems": 32,
+      "maxItems": 128,
       "type": "array"
     },
     "toolset": {

@@ -47,7 +47,7 @@ func gitOpsFixture(t *testing.T, prune bool) (*fixture, *forgetest.Remote, conte
 	src.SetLabels(map[string]string{KustomizationNameLabel: "agents", KustomizationNamespaceLabel: "flux-system"})
 	_, err = f.dyn.Resource(ociGVR).Namespace("kagent").Update(context.Background(), src, metav1.UpdateOptions{})
 	require.NoError(t, err)
-	values := map[string]any{"agent": map[string]any{"name": "gitops"}, "modelConfig": map[string]any{"name": "default-model-config"}, ToolsetValuesKey: []any{"preset:read-only"}}
+	values := map[string]any{"agent": map[string]any{"name": "gitops"}, "modelConfig": map[string]any{"name": "default-model-config"}, ToolsValuesKey: []any{"preset:read-only"}}
 	mustCreate(t, f, hrGVR, helmRelease("kagent", "gitops", values, true, flux))
 	fake.AddBranch(fleetRepo, "main", map[string][]byte{
 		"agents/kustomization.yaml":               []byte("resources:\n  - agent-manager\n"),
@@ -334,7 +334,7 @@ func TestCommitInAnOrganizationGoesToItsContentPathWhenItsKustomizationCannotBeR
 	f, fake, ctx := organizationFixture(t)
 	const dir = orgContent + "/agent-manager"
 	values := func(name string) map[string]any {
-		return map[string]any{"agent": map[string]any{"name": name}, "modelConfig": map[string]any{"name": "own"}, ToolsetValuesKey: []any{"preset:read-only"}}
+		return map[string]any{"agent": map[string]any{"name": name}, "modelConfig": map[string]any{"name": "own"}, ToolsValuesKey: []any{"preset:read-only"}}
 	}
 	fake.AddBranch(orgRepo, "main", map[string][]byte{
 		orgContent + "/kustomization.yaml": []byte("resources:\n  - agent-manager\n"),
@@ -493,7 +493,7 @@ func testCommitInAPublicNamespace(t *testing.T, configured bool) {
 
 	// A merged public agent's release carries the labels of the Kustomization
 	// named after the public namespace.
-	values := map[string]any{"agent": map[string]any{"name": "first"}, "modelConfig": map[string]any{"name": "own"}, ToolsetValuesKey: []any{"preset:read-only"}}
+	values := map[string]any{"agent": map[string]any{"name": "first"}, "modelConfig": map[string]any{"name": "own"}, ToolsValuesKey: []any{"preset:read-only"}}
 	require.NoError(t, fake.Commit(ctx, orgRepo, "main", "first public agent", map[string][]byte{
 		pubPath + "/kustomization.yaml":               []byte("resources:\n  - agent-manager\n"),
 		pubPath + "/agent-manager/kustomization.yaml": []byte("resources:\n  - first.yaml\n"),
@@ -609,7 +609,7 @@ func TestCommitDeleteOfTheLastAgentKeepsItsTargetPath(t *testing.T) {
 			}
 			dir, marker := path.Join(target, "agent-manager"), path.Join(target, ".gitkeep")
 			f, fake, ctx := organizationFixture(t)
-			values := map[string]any{"agent": map[string]any{"name": "first"}, "modelConfig": map[string]any{"name": "own"}, ToolsetValuesKey: []any{"preset:read-only"}}
+			values := map[string]any{"agent": map[string]any{"name": "first"}, "modelConfig": map[string]any{"name": "own"}, ToolsValuesKey: []any{"preset:read-only"}}
 			base := map[string][]byte{
 				dir + "/kustomization.yaml": []byte("resources:\n  - first.yaml\n"),
 				dir + "/first.yaml":         []byte(ToYAML(BuildHelmRelease("first", orgNS, values, f.svc.cfg.Compose))),
@@ -770,7 +770,7 @@ func TestApplyRefusesAGitOpsOwnedReleaseNamingTheTarget(t *testing.T) {
 
 func TestCommitRefusesAPlatformOwnedRelease(t *testing.T) {
 	f, fake, ctx := gitOpsFixture(t, true)
-	values := map[string]any{"agent": map[string]any{"name": "agent-manager-assistant"}, "modelConfig": map[string]any{"name": "default-model-config"}, ToolsetValuesKey: []any{"preset:agent-platform"}}
+	values := map[string]any{"agent": map[string]any{"name": "agent-manager-assistant"}, "modelConfig": map[string]any{"name": "default-model-config"}, ToolsValuesKey: []any{"preset:agent-platform"}}
 	mustCreate(t, f, hrGVR, helmRelease("kagent", "agent-manager-assistant", values, true, map[string]any{PlatformManagedByLabel: PlatformManagedByValue, KustomizationNameLabel: "agents", KustomizationNamespaceLabel: "flux-system"}))
 	commit := WriteOptions{Mode: ModeCommit}
 

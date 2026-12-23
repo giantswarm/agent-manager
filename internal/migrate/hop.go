@@ -91,7 +91,7 @@ func hopFor(to uint64, kagentAPIVersion string) (*hop, error) {
 			v3Values:     true,
 		}, nil
 	case 4:
-		// 4.x takes the 3.x values and renders the Agent of kagent 2; the
+		// 4.x renders the Agent of kagent 2 and renames the tool values; the
 		// kagent upgrade converts the live Agents, so from 2.x and from 3.x
 		// only the values move (values_v4.go).
 		return &hop{
@@ -102,6 +102,33 @@ func hopFor(to uint64, kagentAPIVersion string) (*hop, error) {
 		}, nil
 	}
 	return nil, fmt.Errorf("no migration path to Generic chart %d.x: migrate moves releases from 0.x to 1.x, from 1.x to 2.x, from 2.x to 3.x and from 2.x or 3.x to 4.x", to)
+}
+
+// rewriteSpecValues is the hop's rewrite of a release that also takes
+// spec.valuesFrom: what valuesFrom may set stays unset.
+func (h *hop) rewriteSpecValues(values map[string]any) (map[string]any, *ValueChanges, error) {
+	if h.to == Kagent2ChartMajor {
+		return rewriteV4(values, false)
+	}
+	return rewriteV3(values, false)
+}
+
+// askValue is what replaces muster.requireApproval: true on the target line.
+func (h *hop) askValue() string {
+	key := agents.DefaultValuesKey
+	if h.to == Kagent2ChartMajor {
+		key = agents.ToolApprovalValuesKey
+	}
+	return key + ": " + agents.SettingAsk
+}
+
+// renamedValues says what else to rename in values this command does not
+// read, as a clause ending in ", "; empty when nothing is.
+func (h *hop) renamedValues() string {
+	if h.to != Kagent2ChartMajor {
+		return ""
+	}
+	return "rename toolset to tools and default to toolApproval, remove context, "
 }
 
 // hasLeftover is true when the source line renders an object the target

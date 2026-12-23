@@ -61,7 +61,7 @@ func sessionAgent(name string, toolset []any) []runtime.Object {
 	values := map[string]any{"agent": map[string]any{"name": name}}
 	var header []string
 	if toolset != nil {
-		values[ToolsetValuesKey] = toolset
+		values[ToolsValuesKey] = toolset
 		for _, sel := range toolset {
 			header = append(header, sel.(string))
 		}

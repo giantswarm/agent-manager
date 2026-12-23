@@ -59,7 +59,7 @@ func TestAToolsetChangeAppliesToNewSessions(t *testing.T) {
 	require.NoError(t, err)
 	hr, err := dyn.Resource(svc.helmReleaseGVR()).Namespace("kagent").Get(ctx, "sre", metav1.GetOptions{})
 	require.NoError(t, err)
-	require.NoError(t, unstructured.SetNestedStringSlice(hr.Object, []string{"preset:full"}, "spec", "values", ToolsetValuesKey))
+	require.NoError(t, unstructured.SetNestedStringSlice(hr.Object, []string{"preset:full"}, "spec", "values", ToolsValuesKey))
 	_, err = dyn.Resource(svc.helmReleaseGVR()).Namespace("kagent").Update(ctx, hr, metav1.UpdateOptions{})
 	require.NoError(t, err)
 

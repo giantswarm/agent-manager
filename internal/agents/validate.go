@@ -71,7 +71,7 @@ func flatten(err error) []string {
 				loc = "(root)"
 			}
 			line := fmt.Sprintf("%s: %s", loc, e.ErrorKind.LocalizedString(printer))
-			if _, tooMany := e.ErrorKind.(*kind.MaxItems); tooMany && loc == "/"+ToolsetValuesKey {
+			if _, tooMany := e.ErrorKind.(*kind.MaxItems); tooMany && (loc == "/"+ToolsValuesKey || loc == "/"+ToolsetValuesKey) {
 				line += ": " + toolsetPresetHint
 			}
 			out = append(out, line)

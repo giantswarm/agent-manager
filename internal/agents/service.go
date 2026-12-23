@@ -1161,7 +1161,7 @@ func skillsTagged(list []skills.Skill, filter tags.Filter) []skills.Skill {
 // ToolsetMaxItems returns the inline count the resolved chart schema accepts.
 func (s *Service) ToolsetMaxItems(ctx context.Context) int {
 	document, _ := s.chart.Schema(ctx).Document.(map[string]any)
-	maximum, _, _ := unstructured.NestedFloat64(document, "properties", ToolsetValuesKey, "maxItems")
+	maximum, _, _ := unstructured.NestedFloat64(document, "properties", ToolsValuesKey, "maxItems")
 	return int(maximum)
 }
 
@@ -3436,13 +3436,16 @@ func applyHelmRelease(a *Agent, hr *unstructured.Unstructured, own releaseOwners
 	a.DefaultWorkspace = defaultWorkspaceOf(values)
 	a.DefaultToolchains = defaultToolchainsOf(values)
 	a.Connectors = connectorsFromValues(values)
-	// The HelmRelease values are the declaration: a declared toolset is
-	// reported as such, a release without one is implicit full access — even
-	// while the Agent has not been rendered yet.
+	// The HelmRelease values are the declaration: a declared tool list is
+	// reported as such, even while the Agent has not been rendered yet. A
+	// release without one has its chart's default: the preset default from
+	// toolsChartMajor on, implicit full access before.
 	if values != nil {
 		a.ToolSettings, a.DefaultSetting = toolListFromValues(values)
 		if a.ToolSettings != nil {
 			a.Toolset, a.ImplicitFullAccess = a.ToolSettings.Selectors(), false
+		} else if versionTakesTools(ref.ChartVersion) {
+			a.Toolset, a.ImplicitFullAccess = []string{presetDefault}, false
 		} else {
 			a.Toolset, a.ImplicitFullAccess = nil, true
 		}

@@ -42,6 +42,21 @@ and a muster that binds a session without providers
   the actor every provider the egress policy kagent compiles for it asks for.
   An older muster refuses that bind, and the start fails.
 
+## Next — agent chart 4.x names one tool list
+
+**Breaking.** Needs an agent chart 4.x with `tools` as its only tool list and
+`toolApproval`, and an agent-platform that defines the preset `default`.
+
+- **agent-manager writes `tools` and `toolApproval`**, never `toolset` or
+  `default`, on every release of a 4.x chart. The tool arguments keep their
+  names (`tools`, `toolset`, `default`).
+- **`migrate` to 4.x renames both** and drops `context`. An agent without a tool
+  list had implicit full access; it gets `tools: ["preset:default"]`, named in
+  the report under `changes.set`. Set `preset:full` on an agent that needs
+  everything.
+- **A GitOps-owned release gets the diff in the report.** Apply it together with
+  the move of its chart source to 4.x: charts 2.x do not know `tools`.
+
 ## Next — migrate pins skills in process
 
 `migrate` no longer calls skill-manager: `--skill-manager-url`,

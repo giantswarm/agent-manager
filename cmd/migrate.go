@@ -80,8 +80,10 @@ chart source:
   4.x       2.x or 3.x to 4.x: the Agent of kagent 2 (spec.template.inline,
             agent.egress as the EgressPolicy <agent>-egress), which the kagent
             2 upgrade converts in the cluster; only values move. A 2.x release
-            gets the 3.x move below; the kagent block (kagent.version) is
-            dropped. Needs the kagent 2 Agent served, except with --dry-run.
+            gets the 3.x move below. toolset becomes tools, default becomes
+            toolApproval, context and the kagent block are dropped, and an
+            agent without a tool list gets preset:default (it had implicit
+            full access). Needs the kagent 2 Agent served, except with --dry-run.
   3.x       2.x to 3.x: the same api.kagent.dev Agent; only values move.
             muster.requireApproval: true becomes default: Ask (muster asks a
             person before every tool call, where kagent's flag paused the

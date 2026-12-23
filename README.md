@@ -398,8 +398,10 @@ public repositories only.
 ## The toolset
 
 The toolset is now the agent's **tool list** (`tools`, per-entry settings,
-`default`): see [docs/tool-approval.md](docs/tool-approval.md). `toolset` stays
-accepted without settings; a chart without `tools` keeps getting `toolset`.
+`default`, written as the chart's `toolApproval`): see
+[docs/tool-approval.md](docs/tool-approval.md). The `toolset` argument stays
+accepted without settings and is written as the chart's `tools`; only a release
+still on a chart below 4.x keeps the `toolset` value.
 
 Muster owns the runtime limits. The resolved chart supplies the declaration's
 count through `values.schema.json` and checks aggregate UTF-8 bytes during render.
@@ -409,7 +411,7 @@ bindings also check their complete serialized JSON against Muster's 16 KiB budge
 
 Every agent declares a **toolset**: the list of selectors that bounds which of
 the gateway's tools its meta-tools can see and call. It is the agent chart's
-top-level `toolset` value, which the chart renders as the `X-Muster-Toolset`
+top-level `tools` value, which the chart renders as the `X-Muster-Toolset`
 header on the agent's own `RemoteMCPServer`; muster resolves it per request
 and per caller. agent-manager validates the inline grammar and composes the
 list exactly as given — it never resolves a toolset, and it never writes
@@ -422,7 +424,7 @@ so).
   preset for more). `toolset:<name>` is reserved; `label:` selectors exist
   inside presets only.
 - Presets every installation has: `read-only`, `none`, `infrastructure`,
-  `agent-platform`, `full`. `create_agent` refuses a request without a
+  `agent-platform`, `default`, `full`. `create_agent` refuses a request without a
   toolset and names them: `preset:none` for a chat-only agent without tools,
   `preset:full` for the deliberate choice of every tool the gateway exposes.
   An empty list is refused too, so "no tools" is never confused with implicit
@@ -577,7 +579,7 @@ Flux's install and named in `validate_agent`'s `notes`. The chart comes from the
 registry (`agentChart.ociUrl`, the newest version in `agentChart.semver`,
 `>=4.0.0 <5.0.0`, the same resolution Flux's OCIRepository performs, so a pre-release
 build never counts) and is re-read every `agentChart.refresh`; when the
-registry cannot be reached the copy compiled into the binary (chart 4.0.0-rc.2) validates and renders, and `get_info` reports `chart.schemaSource: embedded` with
+registry cannot be reached the copy compiled into the binary (chart 4.0.0-rc.3) validates and renders, and `get_info` reports `chart.schemaSource: embedded` with
 the error. The schema refuses every 0.x key the contract removed
 (`agent.runtime`, `replicas`, `resources`, `nodeSelector`, `tolerations`,
 `muster.serverRef`, `muster.allowedHeaders`, `muster.stsWellKnownUri`,
@@ -1253,7 +1255,7 @@ rewritten. A range that admits two majors (`>=1.0.0`) is refused.
 
 | Target | Path | Old line → new line | Precondition |
 |---|---|---|---|
-| `>=4.0.0 <5.0.0` | 2.x or 3.x → 4.x | the same `api.kagent.dev/v1alpha3` `Agent`, in kagent 2's shape (the kagent 2 upgrade converts the live Agents); the 2.x → 3.x values move, and the `kagent` block (`kagent.version` of chart 2.8) is dropped | the served `Agent` schema has `spec.template.inline` (kagent 2), read from the apiserver's OpenAPI v3 document; `--dry-run` runs before it |
+| `>=4.0.0 <5.0.0` | 2.x or 3.x → 4.x | the same `api.kagent.dev/v1alpha3` `Agent`, in kagent 2's shape (the kagent 2 upgrade converts the live Agents); the 2.x → 3.x values move; `toolset` becomes `tools` (duplicates, and `preset:none` beside others, dropped), `default` becomes `toolApproval`, `context` and the `kagent` block (`kagent.version` of chart 2.8) are dropped, and an agent without a tool list gets `tools: ["preset:default"]`, reported in `changes.set` (it had implicit full access: `preset:full` keeps it) | the served `Agent` schema has `spec.template.inline` (kagent 2), read from the apiserver's OpenAPI v3 document; `--dry-run` runs before it |
 | `>=3.0.0 <4.0.0` | 2.x → 3.x | the same `api.kagent.dev/v1alpha3` `Agent`; values only (below) | `agents.api.kagent.dev` served |
 | `2.x` | 1.x → 2.x | `kagent.dev/v1alpha3` `AgentTemplate` → `api.kagent.dev/v1alpha3` `Agent` | `agents.api.kagent.dev` served (kagent 1.3 line); `--dry-run` runs before it |
 | `1.x` | 0.x → 1.x | `kagent.dev/v1alpha2` `Agent` → `kagent.dev/v1alpha3` `AgentTemplate` | `agenttemplates.kagent.dev` served (kagent 1.0 to 1.2 line) |

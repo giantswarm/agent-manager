@@ -80,7 +80,7 @@ func TestASessionOfAnAgentOnARemoteTargetBindsTheConfiguredSettings(t *testing.T
 // release is read (agent-manager could not).
 func TestAPlatformAgentWithoutSettingsBindsWithNone(t *testing.T) {
 	a := newApprovalFixture(t, nil)
-	a.onRemoteTarget(t, map[string]any{"toolset": []any{"preset:full"}})
+	a.onRemoteTarget(t, map[string]any{"tools": []any{"preset:full"}})
 	reads := 0
 	a.dyn.PrependReactor("get", "helmreleases", func(k8stesting.Action) (bool, runtime.Object, error) {
 		reads++
@@ -97,7 +97,7 @@ func TestAPlatformAgentWithoutSettingsBindsWithNone(t *testing.T) {
 // muster.requireApproval (agent chart 2.x) binds as default Ask.
 func TestAPlatformAgentWithRequireApprovalAsks(t *testing.T) {
 	a := newApprovalFixture(t, nil)
-	a.onRemoteTarget(t, map[string]any{"toolset": []any{"server:github"}, "muster": map[string]any{"requireApproval": true}})
+	a.onRemoteTarget(t, map[string]any{"tools": []any{"server:github"}, "muster": map[string]any{"requireApproval": true}})
 	b := a.start(t)
 	require.NotNil(t, b.Approval)
 	assert.Equal(t, "Ask", b.Approval.Default)

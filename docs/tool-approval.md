@@ -6,8 +6,8 @@ settings) is in [Governing tool calls](https://github.com/giantswarm/agent-platf
 ## The tool list
 
 The agent chart's `tools`: selectors (`preset:`, `server:`, `workflow:`,
-`tool:`), each optionally `Allow`, `Ask` or `Block`, plus an optional `default`
-for entries without a setting.
+`tool:`), each optionally `Allow`, `Ask` or `Block`, plus an optional
+`toolApproval` (the tools' `default` argument) for entries without a setting.
 
 ```yaml
 tools:
@@ -15,15 +15,15 @@ tools:
   - server:github: Ask
   - tool:x_github_merge_pull_request: Allow   # holds over GitHub's Ask only with a grant
   - tool:x_github_delete_repository: Block
-default: Ask
+toolApproval: Ask
 ```
 
 - muster combines these with the connectors' settings (strictest wins). An
   `Allow` over a connector's `Ask` holds only with a grant (below).
-- `tools`/`default` are written only where the chart the release gets takes
+- `tools`/`toolApproval` are written only where the chart the release gets takes
   them (on create: the namespace's agent chart source, per its
   `status.artifact.revision`; on update: the release runs such a chart or
-  already has `tools`). Otherwise `toolset` is written and any setting is
+  already has `tools`), which every 4.x chart does. Otherwise `toolset` is written and any setting is
   refused `unsupported`.
 - Settings are refused `unsupported` while this installation does not bind
   them (`muster.toolApproval.enabled` off, or no bindings endpoint or sender

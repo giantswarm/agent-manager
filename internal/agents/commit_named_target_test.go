@@ -151,7 +151,7 @@ func TestAReleaseFromANonGitSourceIsRefusedNamingTheSource(t *testing.T) {
 		"spec":     map[string]any{"path": "./", "prune": true, "sourceRef": map[string]any{"kind": "OCIRepository", "name": "apps"}},
 		"status":   fluxInventory(releaseID("kagent", "packaged")),
 	}})
-	values := map[string]any{"agent": map[string]any{"name": "packaged"}, "modelConfig": map[string]any{"name": "default-model-config"}, ToolsetValuesKey: []any{"preset:read-only"}}
+	values := map[string]any{"agent": map[string]any{"name": "packaged"}, "modelConfig": map[string]any{"name": "default-model-config"}, ToolsValuesKey: []any{"preset:read-only"}}
 	mustCreate(t, f, hrGVR, helmRelease("kagent", "packaged", values, true, map[string]any{KustomizationNameLabel: "apps", KustomizationNamespaceLabel: "flux-system"}))
 	const source = "HelmRelease kagent/packaged is applied by the Flux Kustomization flux-system/apps from the OCIRepository flux-system/apps, which is not a git source"
 
@@ -196,7 +196,7 @@ func TestAReleaseFromANonGitSourceIsRefusedNamingTheSource(t *testing.T) {
 func editorFixture(t *testing.T, own *unstructured.Unstructured, more map[string][]byte, refused []schema.GroupVersionResource, objs ...runtime.Object) (*fixture, *forgetest.Remote, context.Context) {
 	t.Helper()
 	f, fake, ctx := organizationFixture(t)
-	values := map[string]any{"agent": map[string]any{"name": "first"}, "modelConfig": map[string]any{"name": "own"}, ToolsetValuesKey: []any{"preset:read-only"}}
+	values := map[string]any{"agent": map[string]any{"name": "first"}, "modelConfig": map[string]any{"name": "own"}, ToolsValuesKey: []any{"preset:read-only"}}
 	file := []byte(ToYAML(BuildHelmRelease("first", orgNS, values, f.svc.cfg.Compose)))
 	files := map[string][]byte{
 		orgContent + "/kustomization.yaml":               []byte("resources:\n  - agent-manager\n"),
@@ -373,7 +373,7 @@ func TestAServiceAccountThatResolvesTheOrganizationsKustomizationGivesItsTarget(
 func unfoundReleaseFixture(t *testing.T, labels map[string]any) (*fixture, *forgetest.Remote, context.Context) {
 	t.Helper()
 	f, fake, ctx := organizationFixture(t)
-	values := map[string]any{"agent": map[string]any{"name": "first"}, "modelConfig": map[string]any{"name": "own"}, ToolsetValuesKey: []any{"preset:read-only"}}
+	values := map[string]any{"agent": map[string]any{"name": "first"}, "modelConfig": map[string]any{"name": "own"}, ToolsValuesKey: []any{"preset:read-only"}}
 	file := []byte(ToYAML(BuildHelmRelease("first", orgNS, values, f.svc.cfg.Compose)))
 	fake.AddBranch(orgRepo, "main", map[string][]byte{
 		orgContent + "/kustomization.yaml":               []byte("resources:\n  - agent-manager\n"),

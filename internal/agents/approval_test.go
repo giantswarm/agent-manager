@@ -44,7 +44,8 @@ func (noToolsChart) Schema(context.Context) chart.Schema {
 	doc := runtime.DeepCopyJSONValue(s.Document).(map[string]any)
 	props := doc["properties"].(map[string]any)
 	delete(props, ToolsValuesKey)
-	delete(props, DefaultValuesKey)
+	delete(props, ToolApprovalValuesKey)
+	props[ToolsetValuesKey] = map[string]any{"type": "array"}
 	s.Document = doc
 	return s
 }
@@ -54,7 +55,7 @@ func (toolsChart) Schema(context.Context) chart.Schema {
 	doc := runtime.DeepCopyJSONValue(s.Document).(map[string]any)
 	props := doc["properties"].(map[string]any)
 	props[ToolsValuesKey] = map[string]any{"type": "array", "maxItems": float64(MaxToolEntries)}
-	props[DefaultValuesKey] = map[string]any{"type": "string", "enum": []any{"Allow", "Ask", "Block"}}
+	props[ToolApprovalValuesKey] = map[string]any{"type": "string", "enum": []any{"Allow", "Ask", "Block"}}
 	s.Document = doc
 	return s
 }
@@ -264,7 +265,8 @@ func TestCreateWritesToolsAndDefaultWhereTheChartTakesThem(t *testing.T) {
 	require.NoError(t, err)
 	values := mustValues(hr)
 	assert.Equal(t, []any{map[string]any{"server:github": "Ask"}, map[string]any{"tool:x_github_delete_repository": "Block"}}, values[ToolsValuesKey])
-	assert.Equal(t, "Ask", values[DefaultValuesKey])
+	assert.Equal(t, "Ask", values[ToolApprovalValuesKey])
+	assert.NotContains(t, values, DefaultValuesKey)
 	assert.NotContains(t, values, ToolsetValuesKey, "tools replaces toolset")
 	assert.Equal(t, ToolList{{Selector: "server:github", Setting: "Ask"}, {Selector: "tool:x_github_delete_repository", Setting: "Block"}}, res.Agent.ToolSettings)
 	assert.Contains(t, a.logs.String(), `"msg":"agent tools changed"`)
@@ -281,16 +283,14 @@ func TestTheDeprecatedToolsetIsAToolListWithoutSettings(t *testing.T) {
 	require.ErrorIs(t, err, ErrInvalid)
 }
 
-func TestAChartWithoutToolsKeepsToolsetAndRefusesSettings(t *testing.T) {
+func TestAChartWithoutToolsIsRefused(t *testing.T) {
 	f := seeded(t)
 	f.svc.chart = noToolsChart{}
 	_, err := f.svc.Create(dana(t), Spec{Name: "fresh", ModelConfig: "default-model-config", Tools: ToolList{{Selector: "server:github", Setting: "Ask"}}})
 	require.ErrorIs(t, err, ErrUnsupported)
-	assert.Contains(t, err.Error(), "no tool approval settings")
+	assert.Contains(t, err.Error(), "does not take tools and toolApproval")
 	_, err = f.svc.Create(dana(t), Spec{Name: "fresh", ModelConfig: "default-model-config", Tools: ToolList{{Selector: "server:github"}}})
-	require.NoError(t, err)
-	hr, _ := f.dyn.Resource(hrGVR).Namespace("kagent").Get(t.Context(), "fresh", metav1.GetOptions{})
-	assert.Equal(t, []any{"server:github"}, mustValues(hr)[ToolsetValuesKey])
+	require.ErrorIs(t, err, ErrUnsupported)
 }
 
 func TestToolListRules(t *testing.T) {
@@ -463,7 +463,7 @@ func TestSetAgentApprovalRefusesWhoIsNoConnectorAdmin(t *testing.T) {
 	// Tightening needs no admin.
 	_, err = a.svc.SetApproval(dana(t), SetApproval{Name: "alert-review", Settings: map[string]string{"server:github": "Ask"}, Default: new("Block")})
 	require.NoError(t, err)
-	assert.Equal(t, "Block", a.values(t)[DefaultValuesKey])
+	assert.Equal(t, "Block", a.values(t)[ToolApprovalValuesKey])
 }
 
 func TestSetAgentApprovalRecordsNoGrantInGitOrOnValuesFrom(t *testing.T) {
@@ -720,13 +720,13 @@ func TestASessionOfARequireApprovalAgentIsBoundAskingBeforeEveryCall(t *testing.
 		want   string
 	}{
 		"the binding renders": {map[string]any{"agent": map[string]any{"name": "alert-review"}, "modelConfig": map[string]any{"name": "m"},
-			"muster": map[string]any{"requireApproval": true}, "toolset": []any{"server:github"}}, "Ask"},
+			"muster": map[string]any{"requireApproval": true}, "tools": []any{"server:github"}}, "Ask"},
 		"requireApproval false": {map[string]any{"agent": map[string]any{"name": "alert-review"}, "modelConfig": map[string]any{"name": "m"},
-			"muster": map[string]any{"requireApproval": false}, "toolset": []any{"server:github"}}, ""},
+			"muster": map[string]any{"requireApproval": false}, "tools": []any{"server:github"}}, ""},
 		"muster off: the flag sat on no binding": {map[string]any{"agent": map[string]any{"name": "alert-review"}, "modelConfig": map[string]any{"name": "m"},
-			"muster": map[string]any{"requireApproval": true, "enabled": false}, "toolset": []any{"server:github"}}, ""},
+			"muster": map[string]any{"requireApproval": true, "enabled": false}, "tools": []any{"server:github"}}, ""},
 		"chat-only: the flag sat on no binding": {map[string]any{"agent": map[string]any{"name": "alert-review"}, "modelConfig": map[string]any{"name": "m"},
-			"muster": map[string]any{"requireApproval": true}, "toolset": []any{"preset:none"}}, ""},
+			"muster": map[string]any{"requireApproval": true}, "tools": []any{"preset:none"}}, ""},
 	} {
 		t.Run(name, func(t *testing.T) {
 			a := newApprovalFixture(t, tc.values)

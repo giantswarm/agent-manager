@@ -13,7 +13,7 @@ import (
 )
 
 func defaultValues(name string) map[string]any {
-	return map[string]any{"agent": map[string]any{"name": name}, "modelConfig": map[string]any{"name": "default-model-config"}, ToolsetValuesKey: []any{"preset:full"}}
+	return map[string]any{"agent": map[string]any{"name": name}, "modelConfig": map[string]any{"name": "default-model-config"}, ToolsValuesKey: []any{"preset:full"}}
 }
 
 func defaultsOf(t *testing.T, f *fixture) map[string]bool {

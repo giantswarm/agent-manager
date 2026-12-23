@@ -45,7 +45,7 @@ import (
 // note to the prompt; `agent.tags` takes tags checked against
 // $defs/tag.schema.json; `muster.actorJwt.audiences` names the audience of the
 // Actor's JWT the egress gateway adds on calls to muster (spec.actorJwt).
-const EmbeddedSchemaVersion = "4.0.0-rc.2"
+const EmbeddedSchemaVersion = "4.0.0-rc.3"
 
 //go:embed embedded/agent.tgz
 var embeddedArchive []byte

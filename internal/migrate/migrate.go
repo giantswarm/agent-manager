@@ -844,7 +844,7 @@ func (r *Runner) planRelease(ctx context.Context, st *nsState, rel *release, cha
 		rep.Diff = manifestDiff(rel.obj, rewrittenHR)
 		rep.Reason = "never written by this command: its desired state lives in git — apply the diff in the owning repository"
 		if rel.org && rel.gitops {
-			rep.Reason = fmt.Sprintf("in an organization namespace and %s, never written by this command: apply the diff in the organization's repository (replace muster.requireApproval: true with default: Ask, never just delete it), then run migrate again; the agent-platform-operator keeps the namespace's chart source on its major until a run finds every release there on %d.x values", rel.gitopsVia, to)
+			rep.Reason = fmt.Sprintf("in an organization namespace and %s, never written by this command: apply the diff in the organization's repository (replace muster.requireApproval: true with %s, never just delete it), then run migrate again; the agent-platform-operator keeps the namespace's chart source on its major until a run finds every release there on %d.x values", rel.gitopsVia, r.hop.askValue(), to)
 		} else if rel.platform {
 			rep.Reason = "ships with the Agent Platform, never written by this command: it moves with the platform release"
 		} else if rel.gitops {
@@ -879,12 +879,12 @@ func (r *Runner) planRelease(ctx context.Context, st *nsState, rel *release, cha
 // spec.valuesFrom on the 2.x -> 3.x path, never writing it: migrate reads
 // spec.values only, so a model set in valuesFrom would be overwritten by the
 // spelled-out 2.x default, a muster.requireApproval there is not seen, and a
-// default: Ask written into spec.values would make agent-manager refuse every
+// the setting written into spec.values would make agent-manager refuse every
 // Session of the agent (it binds settings only from spec.values). The diff
 // shows what spec.values needs; the release fails, holding its source.
 func (r *Runner) planValuesFrom(rel *release, rep *ReleaseReport, values map[string]any) *ReleaseReport {
 	rep.Action = ActionFailed
-	rep.Reason = "takes values from spec.valuesFrom, which this command does not read: replace muster.requireApproval: true there with default: Ask (never just delete it), set modelConfig.name where 2.x rendered its default (default-model-config), and move the release's settings into spec.values: agent-manager binds tool approval settings only from spec.values"
+	rep.Reason = "takes values from spec.valuesFrom, which this command does not read: replace muster.requireApproval: true there with " + r.hop.askValue() + " (never just delete it), " + r.hop.renamedValues() + "set modelConfig.name where 2.x rendered its default (default-model-config), and move the release's settings into spec.values: agent-manager binds tool approval settings only from spec.values"
 	switch {
 	case rel.org:
 		rep.Reason += ". The agent-platform-operator keeps the namespace's chart source on 2.x until it is fixed and a run finds every release there on 3.x values"
@@ -893,7 +893,7 @@ func (r *Runner) planValuesFrom(rel *release, rep *ReleaseReport, values map[str
 	default:
 		rep.Reason += ". The release and its chart source stay on 2.x until it is fixed"
 	}
-	rewritten, changes, err := rewriteV3(values, false)
+	rewritten, changes, err := r.hop.rewriteSpecValues(values)
 	if err != nil {
 		rep.Reason += "; spec.values: " + err.Error()
 		return rep
