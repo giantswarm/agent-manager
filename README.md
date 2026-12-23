@@ -1239,8 +1239,8 @@ still propagates.
 chart major. Helm upgrades a release to the new chart, but nothing else moves
 existing agents: the namespace's shared `OCIRepository` keeps tracking the old
 range, and values the new chart or kagent API refuses are never rewritten.
-`create_agent` reuses a namespace's `OCIRepository` and only warns when its
-range differs. The connectivity chart of the
+`create_agent` reuses a namespace's `OCIRepository`: it warns when the range
+differs and refuses when the source serves a chart below 4.x, so migrate first. The connectivity chart of the
 [`agent-platform`](https://github.com/giantswarm/agent-platform) meta chart
 runs `migrate` once per installation as a Job under a ServiceAccount of its
 own, and it runs by hand with a kubeconfig the same way. Every phase is

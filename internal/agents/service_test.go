@@ -1694,7 +1694,7 @@ func TestCreateRefusesThePlatformsAgentNameElsewhere(t *testing.T) {
 	platform := helmRelease("agent-platform", "default-agent", nil, false, map[string]any{PlatformManagedByLabel: PlatformManagedByValue})
 	_ = unstructured.SetNestedField(platform.Object, "kagent", "spec", "targetNamespace")
 	_ = unstructured.SetNestedField(platform.Object, "default-agent", "spec", "releaseName")
-	f := newFixture(t, []runtime.Object{modelConfig("org-acme", "default-model-config", "Anthropic", "claude-sonnet-4-6"), harness("org-acme", "kagent", "kagent"), ociRepository("org-acme", "2.x"), platform})
+	f := newFixture(t, []runtime.Object{modelConfig("org-acme", "default-model-config", "Anthropic", "claude-sonnet-4-6"), harness("org-acme", "kagent", "kagent"), ociRepository("org-acme", DefaultChartSemver), platform})
 	withTenants(f, &fakeTenants{namespaces: []string{"org-acme"}})
 	spec := Spec{Location: In("org-acme"), Name: "default-agent", ModelConfig: "default-model-config", Toolset: []string{"preset:read-only"}}
 	want := `the name "default-agent" is taken by the Agent Platform's agent kagent/default-agent; pick another name`

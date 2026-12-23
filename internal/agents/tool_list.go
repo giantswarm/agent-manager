@@ -303,7 +303,7 @@ func (s *Service) releaseTakesTools(ctx context.Context, st *site, hr *unstructu
 // schema agent-manager judges by, or points at another URL without serving
 // toolsChartMajor or later, is taken not to: the create is refused instead of
 // an install that fails on `tools`. A source not yet
-// reconciled (no artifact) or one agent-manager creates follows the resolved
+// reconciled (no artifact), one pinned by digest or one agent-manager creates follows the resolved
 // chart, unless its ref leaves that chart out. version names the chart judged by, for messages.
 func (s *Service) sourceTakesTools(ctx context.Context, st *site) (takes bool, version string) {
 	return s.namedSourceTakesTools(ctx, st, st.fluxNS, BuildOCIRepository(st.fluxNS, st.compose).GetName())
@@ -326,6 +326,11 @@ func (s *Service) namedSourceTakesTools(ctx context.Context, st *site, ns, name 
 	revision, _, _ := unstructured.NestedString(src.Object, "status", "artifact", "revision")
 	served, _, _ := strings.Cut(revision, "@")
 	served = strings.TrimPrefix(served, "v")
+	if _, err := semver.NewVersion(served); err != nil {
+		// A source pinned by digest names no version: it follows the resolved
+		// chart as one not reconciled yet does.
+		served = ""
+	}
 	if versionTakesTools(served) {
 		return true, schemaVersion
 	}

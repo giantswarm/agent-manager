@@ -34,6 +34,19 @@ func TestACreateFollowsTheNamespacesChartSource(t *testing.T) {
 	require.ErrorIs(t, err, ErrUnsupported)
 }
 
+// Flux names no version for a source pinned by digest.
+func TestACreateOnASourcePinnedByDigestFollowsTheResolvedChart(t *testing.T) {
+	src := ociRepository("org-acme", "")
+	require.NoError(t, unstructured.SetNestedField(src.Object, map[string]any{"digest": "sha256:0123"}, "spec", "ref"))
+	require.NoError(t, unstructured.SetNestedField(src.Object, "sha256:0123", "status", "artifact", "revision"))
+	f := newFixture(t, []runtime.Object{modelConfig("org-acme", "default-model-config", "Anthropic", "claude-sonnet-4-6"), harness("org-acme", "kagent", "kagent"), src})
+	withTenants(f, &fakeTenants{namespaces: []string{"org-acme"}})
+	f.svc.chart = toolsChart{}
+	f.svc.cfg.Bindings = &approvalBindings{}
+	_, err := f.svc.Create(dana(t), Spec{Location: In("org-acme"), Name: "bot", ModelConfig: "default-model-config", Tools: ToolList{{Selector: "server:github"}}})
+	require.NoError(t, err)
+}
+
 // A source Flux has not fetched yet is judged by the version its ref names.
 func TestACreateOnASourceNotFetchedYetFollowsItsRef(t *testing.T) {
 	for ref, refused := range map[string]bool{"3.1.0": true, ">=2.6.0 <4.0.0": true, ">=4.0.0 <5.0.0": false, "4.x": false} {
