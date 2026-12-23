@@ -304,8 +304,9 @@ receives it. `start_session` binds the session's sandbox to the person in
 muster, with the agent's toolset and approval settings, and names no provider:
 the policies alone select them, and a changed policy reaches running sessions.
 agent-manager does not check whether the person has granted a provider App: the
-credential provider refuses the sandbox's request while they have not, and its
-answer says how to sign in.
+credential provider refuses the sandbox's request while they have not. The
+sandbox sees the egress gateway's 403 (`actor egress policy denied`); the
+reason, with the sign-in to call, is in the gateway's and muster's logs only.
 
 - `plugins` is a list of plugins, `{git: {url, ref | commit}, path, skills}`
   or `{oci: <reference>, path, skills}` (chart `plugins[]`,

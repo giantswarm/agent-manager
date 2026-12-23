@@ -43,8 +43,9 @@ not through a version range.
   `credentialProvider` decides where a person's credential goes: hold it by
   admission, as the agent-platform chart does.
 - **`start_session` does not ask for a missing provider App grant.** The
-  sandbox's first request to such an origin is refused, and the answer names
-  the muster sign-in to call (`core_auth_login` with the App).
+  sandbox's request to such an origin is answered 403 (`actor egress policy
+  denied`) until the person signs in through muster (`core_auth_login` with the
+  App). The answer does not say so; the gateway's and muster's logs do.
 - **Agents render from the Generic chart 4.x**, the line that renders the Agent
   of kagent 2; the next section has its range and values.
 - **Run `agent-manager migrate` after kagent 2.0 is serving**, with `--dry-run`
