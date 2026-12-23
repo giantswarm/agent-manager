@@ -3445,7 +3445,14 @@ func applyHelmRelease(a *Agent, hr *unstructured.Unstructured, own releaseOwners
 		if a.ToolSettings != nil {
 			a.Toolset, a.ImplicitFullAccess = a.ToolSettings.Selectors(), false
 		} else if versionTakesTools(ref.ChartVersion) {
-			a.Toolset, a.ImplicitFullAccess = []string{presetDefault}, false
+			// The rendered Agent says it better: its list may come from
+			// spec.valuesFrom, and muster may be off.
+			if !a.Exists || a.ImplicitFullAccess {
+				a.Toolset, a.ImplicitFullAccess = []string{presetDefault}, false
+				if on, found, _ := unstructured.NestedBool(values, "muster", "enabled"); found && !on {
+					a.Toolset = nil
+				}
+			}
 		} else {
 			a.Toolset, a.ImplicitFullAccess = nil, true
 		}

@@ -97,7 +97,7 @@ func TestAPlatformAgentWithoutSettingsBindsWithNone(t *testing.T) {
 // muster.requireApproval (agent chart 2.x) binds as default Ask.
 func TestAPlatformAgentWithRequireApprovalAsks(t *testing.T) {
 	a := newApprovalFixture(t, nil)
-	a.onRemoteTarget(t, map[string]any{"tools": []any{"server:github"}, "muster": map[string]any{"requireApproval": true}})
+	a.onRemoteTarget(t, map[string]any{"toolset": []any{"server:github"}, "muster": map[string]any{"requireApproval": true}})
 	b := a.start(t)
 	require.NotNil(t, b.Approval)
 	assert.Equal(t, "Ask", b.Approval.Default)
