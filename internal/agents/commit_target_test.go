@@ -143,7 +143,7 @@ func TestAnAgentItsKustomizationDoesNotListIsWrittenLive(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			f, fake, ctx := gitOpsFixture(t, true)
 			withOtherKustomization(t, f)
-			values := map[string]any{"agent": map[string]any{"name": "unlisted"}, "modelConfig": map[string]any{"name": "default-model-config"}, ToolsetValuesKey: []any{"preset:read-only"}}
+			values := map[string]any{"agent": map[string]any{"name": "unlisted"}, "modelConfig": map[string]any{"name": "default-model-config"}, ToolsValuesKey: []any{"preset:read-only"}}
 			mustCreate(t, f, hrGVR, helmRelease("kagent", "unlisted", values, true, map[string]any{KustomizationNameLabel: tc.kustomization, KustomizationNamespaceLabel: "flux-system"}))
 			if tc.kubeConfig != nil {
 				listIn(t, f, "flux-system", "agents", releaseID("kagent", "unlisted"))
@@ -172,7 +172,7 @@ func TestAnAgentItsKustomizationDoesNotListIsWrittenLive(t *testing.T) {
 			_, err := f.svc.Update(ctx, Update{Name: "unlisted", Description: str("in git"), WriteOptions: commitMode})
 			require.ErrorIs(t, err, tc.commitErr)
 			assert.Contains(t, err.Error(), tc.refusal)
-			_, err = f.svc.Delete(ctx, In(""), "unlisted", false, commitMode)
+			_, err = f.svc.Delete(ctx, In(""), "unlisted", false, "", commitMode)
 			require.ErrorIs(t, err, tc.commitErr)
 			assert.Empty(t, fake.PullRequests(), "no pull request where the labels lead")
 
@@ -180,7 +180,7 @@ func TestAnAgentItsKustomizationDoesNotListIsWrittenLive(t *testing.T) {
 			hr, getErr := f.dyn.Resource(hrGVR).Namespace("kagent").Get(ctx, "unlisted", metav1.GetOptions{})
 			require.NoError(t, getErr)
 			description, _, _ := unstructured.NestedString(hr.Object, "spec", "values", "agent", "description")
-			_, deleteErr := f.svc.Delete(ctx, In(""), "unlisted", false, WriteOptions{})
+			_, deleteErr := f.svc.Delete(ctx, In(""), "unlisted", false, "", WriteOptions{})
 			_, getErr = f.dyn.Resource(hrGVR).Namespace("kagent").Get(ctx, "unlisted", metav1.GetOptions{})
 			if !tc.live {
 				require.ErrorIs(t, updateErr, ErrGitOpsOwned)

@@ -7,6 +7,7 @@ import (
 	"sort"
 	"strings"
 
+	toolkitk8s "github.com/giantswarm/mcp-toolkit/k8s"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -162,7 +163,7 @@ func (s *Service) getOwnEgressPolicy(ctx context.Context, st *site, obj *unstruc
 // from (a Secret and key by name, or a credential provider), and its
 // overrides alike. The Secret itself is never read.
 func EgressPolicyOf(obj *unstructured.Unstructured) EgressPolicy {
-	p := EgressPolicy{Name: obj.GetName(), Namespace: obj.GetNamespace(), Destinations: []EgressDestination{}}
+	p := EgressPolicy{Name: obj.GetName(), Namespace: obj.GetNamespace(), Destinations: []EgressDestination{}, ETag: toolkitk8s.ETag(obj)}
 	raw, _, _ := unstructured.NestedSlice(obj.Object, "spec", "destinations")
 	for _, v := range raw {
 		d, ok := v.(map[string]any)

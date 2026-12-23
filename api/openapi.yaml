@@ -299,7 +299,8 @@ paths:
                     settings:
                       type: object
                       additionalProperties: { type: string, enum: [Allow, Ask, Block, ""] }
-                    default: { type: string, enum: [Allow, Ask, Block, ""] }
+                    toolApproval: { type: string, enum: [Allow, Ask, Block, ""], description: "Setting of the entries without their own" }
+                    default: { type: string, enum: [Allow, Ask, Block, ""], deprecated: true, description: "Deprecated: toolApproval" }
               oneOf:
                 - $ref: "#/components/schemas/Spec"
                   properties:
@@ -367,11 +368,11 @@ paths:
         Tool approval: REST keeps one PATCH for what the MCP tools
         `update_agent` and `update_agent_access` change (`tools` replaces the
         whole tool list); it never grants: an `Allow` that selects a tool
-        whose connector asks, new or changed, and `default: Allow` are `400`,
+        whose connector asks, new or changed, and `toolApproval: Allow` are `400`,
         and settings are `501 unsupported` where the installation does not
         bind them. Approval settings with grants are the MCP tool
         `set_agent_approval` (its answer names the list `toolSettings` and
-        `defaultApproval`, as an Agent does), grants are read with
+        `toolApproval`, as an Agent does), grants are read with
         `list_approval_grants` (MCP only: `{grants, unreadable,
         unreadableCount}`; without `namespace` every managed namespace,
         organizations included, the caller may list HelmReleases in; a
@@ -421,6 +422,7 @@ paths:
         - name: force
           in: query
           schema: { type: boolean }
+        - { name: etag, in: query, description: "The etag the agent was read at (Agent.etag): a release with another one refuses the delete with 409 conflict and nothing is deleted; omitted, the delete goes ahead regardless", schema: { type: string } }
         - { name: mode, in: query, schema: { type: string, enum: [apply, commit] } }
         - { name: dryRun, in: query, schema: { type: boolean } }
         - { name: repository, in: query, description: "commit target owner/name, only where no Kustomization lists the agent; another than the one found is 409 conflict", schema: { type: string } }
@@ -1010,12 +1012,13 @@ components:
       description: |
         The selectors that bound which of the gateway's tools the agent's
         meta-tools can see and call — composed as the agent chart's top-level
-        `toolset` value, rendered as the `X-Muster-Toolset` header on the
+        `tools` value, rendered as the `X-Muster-Toolset` header on the
         agent's own RemoteMCPServer, resolved by muster per caller. Each selector
         is `preset:<name>`, `server:<name>`, `workflow:<name>` or `tool:<name>`
         (exact names; inline count and UTF-8 byte limits, including commas, are validated by the resolved agent chart; define a preset for more). This schema states no count: the chart's count is the `maxItems` of `toolset` in the MCP `create_agent` and `update_agent` input schemas. Shipped presets:
         `read-only`, `none` (a chat-only agent without tools), `infrastructure`,
-        `agent-platform`, `full` (every tool the gateway exposes). `toolset:` is
+        `agent-platform`, `default` (what an agent on chart 4.x without a list
+        gets), `full` (every tool the gateway exposes). `toolset:` is
         reserved, `label:` exists inside presets only, an empty list is refused
         (use `preset:none`). The former `toolNames` never narrowed anything
         against muster (kagent filters muster's meta-tools only) and is refused
@@ -1060,7 +1063,7 @@ components:
       items: { type: string }
     ToolList:
       type: array
-      maxItems: 32
+      maxItems: 128
       description: "The agent's tool list (agent chart `tools`): each item a toolset selector, or a one-key object {selector: Allow|Ask|Block} with its approval setting. Each selector once. An Allow over a connector's Ask holds only with a grant (set_agent_approval)"
       items:
         oneOf:
@@ -1117,7 +1120,8 @@ components:
         connectors: { $ref: "#/components/schemas/Connectors" }
         gitAuthSecretName: { type: string, description: "Secret (key token) in the agent's namespace its git skills and plugins are fetched with (chart skillsGitAuthSecretRef.name); omitted, the installation's (GET /info skillsGitAuthSecretName)" }
         tools: { $ref: "#/components/schemas/ToolList", description: "The agent's tool list (tools or the deprecated toolset is required, not both); an Allow that selects a tool whose connector asks is refused (granted only with set_agent_approval)" }
-        default: { type: string, enum: [Ask, Block, ""], description: "Approval setting of every listed tool without its own. An empty string selects no default. Use set_agent_approval for Allow." }
+        toolApproval: { type: string, enum: [Ask, Block, ""], description: "Approval setting of every listed tool without its own (agent chart `toolApproval`); an empty string sets none. Use set_agent_approval for Allow." }
+        default: { type: string, enum: [Ask, Block, ""], deprecated: true, description: "Deprecated: toolApproval; both together are refused" }
         toolset: { $ref: "#/components/schemas/Toolset", description: "Deprecated: tools without settings" }
         labels: { type: object, additionalProperties: { type: string } }
         annotations: { type: object, additionalProperties: { type: string } }
@@ -1145,7 +1149,8 @@ components:
         gitAuthSecretName: { type: string, description: "Replaces the skills credential Secret; an empty string goes back to the installation's" }
         refreshSkills: { type: boolean, description: "Re-resolve every git skill to the head of its repository's default branch (a skill in skills with a ref goes to that ref's head; with skill-manager, one with none to its skill source's ref); nothing else changes" }
         tools: { $ref: "#/components/schemas/ToolList", description: "Replaces the whole tool list; an entry carried over unchanged keeps its setting (its grant follows the save rules), a new or changed Allow over a connector's Ask is refused" }
-        default: { type: string, enum: [Ask, Block, ""], description: "The list's default; \"\" removes it; Allow is refused here" }
+        toolApproval: { type: string, enum: [Ask, Block, ""], description: "Approval setting of the entries without their own; \"\" removes it; Allow is refused here" }
+        default: { type: string, enum: [Ask, Block, ""], deprecated: true, description: "Deprecated: toolApproval; both together are refused" }
         toolset: { $ref: "#/components/schemas/Toolset", description: "Deprecated: tools without settings" }
         labels: { type: object, additionalProperties: { type: string } }
         annotations: { type: object, additionalProperties: { type: string } }
@@ -1244,7 +1249,7 @@ components:
         toolset: { $ref: "#/components/schemas/Toolset" }
         connectors: { $ref: "#/components/schemas/Connectors" }
         implicitFullAccess: { type: boolean }
-        etag: { type: string, description: "Agent.etag: the owning HelmRelease's opaque etag, which a PATCH takes back as etag; absent for a bare Agent" }
+        etag: { type: string, description: "Agent.etag: the owning HelmRelease's opaque etag, which a PATCH and a DELETE take back as etag; for a bare Agent, the Agent object's, which a DELETE takes" }
         ready: { type: [boolean, "null"] }
         managed: { type: string, enum: [helmrelease, gitops, unconfirmed, platform, none, unknown] }
         default: { type: boolean, description: "The installation's default agent (label agent-platform.giantswarm.io/default); clients preselect it. Absent when not" }
@@ -1276,16 +1281,17 @@ components:
         egress: { $ref: "#/components/schemas/Egress", description: "The origins of the EgressPolicy <agent>-egress (the chart value agent.egress while nothing is rendered)" }
         egressPolicyRefs: { $ref: "#/components/schemas/EgressPolicyRefs", description: "The names of the Agent's spec.egressPolicyRefs (the chart value agent.egressPolicyRefs while nothing is rendered)" }
         connectors: { $ref: "#/components/schemas/Connectors", description: "The connectors the HelmRelease values bind: the extraTools entries of the mcp shape on a RemoteMCPServer" }
-        toolset: { $ref: "#/components/schemas/Toolset", description: The declared toolset (the HelmRelease's `toolset` value; for a bare Agent the X-Muster-Toolset header of the agent's RemoteMCPServer); absent when none is declared }
+        toolset: { $ref: "#/components/schemas/Toolset", description: "The agent's selectors as declared, also where the release has not been applied yet or turns muster off (muster.enabled false: its sessions have no gateway tools): the HelmRelease's `tools` value (`toolset` on an agent chart below 4.x), the chart's default preset:default for a 4.x release without one, else the X-Muster-Toolset header of the agent's RemoteMCPServer. `[preset:none]` is a chat-only agent. Absent under implicit full access, while Flux has not tried a chart for a release that declares none, and where nothing is declared and the agent binds no muster. toolSettings is the list as declared" }
         implicitFullAccess: { type: boolean, description: True when the agent declares no toolset but binds muster — its meta-tools see every tool the gateway exposes to the caller; such agents predate toolsets and still need one (update_agent) }
         tools: { type: array, items: { $ref: "#/components/schemas/ToolBinding" }, description: "The template's kagent MCP bindings (unchanged by tool approval)" }
         toolSettings: { $ref: "#/components/schemas/ToolList", description: "The agent's tool list as its release stores it (tools, else toolset without settings); absent without a release" }
-        defaultApproval: { type: string, enum: [Allow, Ask, Block], description: "The tool list's default (chart value default)" }
+        toolApproval: { type: string, enum: [Allow, Ask, Block], description: "Approval setting of the entries without their own (chart value toolApproval, default below 4.x)" }
+        defaultApproval: { type: string, enum: [Allow, Ask, Block], deprecated: true, description: "Deprecated: repeats toolApproval" }
         grants: { type: array, items: { $ref: "#/components/schemas/Grant" }, description: "The agent's grants that hold (written at the release's current generation)" }
-        approvalSettings: { type: boolean, description: "True where the agent chart takes tool approval settings and this installation binds them to sessions" }
+        approvalSettings: { type: boolean, description: "True where the agent's release is on an agent chart that takes toolApproval (4.x) and this installation binds settings to sessions; managed says whether agent-manager may write the release. Settings of a release on an older chart can still be enforced, see approvalEnforcement" }
         generation: { type: integer, description: "The owning HelmRelease's metadata.generation, which a PATCH (and the MCP tools update_agent, update_agent_access, set_agent_approval) takes as expectedGeneration; absent for a bare Agent. Replaced by etag; it will be removed" }
-        etag: { type: string, description: "The owning HelmRelease's opaque etag, which a PATCH (and the MCP tools update_agent, update_agent_access, set_agent_approval) takes back as etag to refuse a stale write; it changes when the release's spec changes or the release is recreated, not on a status change. Read nothing into its value. Absent for a bare Agent" }
-        approvalEnforcement: { type: string, enum: [enforced, not-enforced, pending], description: "Whether the agent's settings are bound to its sessions: enforced; not-enforced (no binding, no HelmRelease, spec.valuesFrom, or a release without tools on an older chart: a session of an agent with settings is refused); pending until the release ran its current generation" }
+        etag: { type: string, description: "The owning HelmRelease's opaque etag, which a PATCH (and the MCP tools update_agent, update_agent_access, set_agent_approval) takes back as etag to refuse a stale write; it changes when the release's spec changes or the release is recreated, not on a status change. Read nothing into its value. For a bare Agent it is the Agent object's (its uid and generation, and the display name, tags, icon and default annotations), which a DELETE and delete_agent take back" }
+        approvalEnforcement: { type: string, enum: [enforced, not-enforced, pending], description: "Whether the agent's settings are bound to its sessions: enforced; not-enforced (no binding, no HelmRelease, spec.valuesFrom, or a release without tools on a chart below 4.x: a session of an agent with settings is refused); pending until the release ran its current generation" }
         approvalEnforced: { type: boolean, description: "approvalEnforcement as a boolean: true when enforced, false when not-enforced, absent while pending" }
         ready: { type: [boolean, "null"], description: The Agent's verdict (Ready and the desired revision is the latest successful one); null while unreported }
         status: { $ref: "#/components/schemas/ObjectStatus" }

@@ -496,7 +496,7 @@ func TestAMoveInModeCommitKeepsTheValuesInGit(t *testing.T) {
 // the agent, as a create names it: the target's file in mode commit is
 // named so, and the source's file of the release's name is removed.
 func TestAMoveInModeCommitNamesTheTargetAfterTheAgent(t *testing.T) {
-	values := map[string]any{"agent": map[string]any{"name": "sre"}, "modelConfig": map[string]any{"name": "own"}, "toolset": []any{"preset:read-only"}}
+	values := map[string]any{"agent": map[string]any{"name": "sre"}, "modelConfig": map[string]any{"name": "own"}, "tools": []any{"preset:read-only"}}
 	hr := &unstructured.Unstructured{Object: map[string]any{
 		"apiVersion": "helm.toolkit.fluxcd.io/v2", "kind": "HelmRelease",
 		"metadata": map[string]any{"name": "sre-release", "namespace": orgNS},

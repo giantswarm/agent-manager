@@ -95,6 +95,7 @@ const (
 	argGitAuthSecret  = "gitAuthSecretName" // #nosec G101 -- an argument name, not a credential
 	argRefreshSkills  = "refreshSkills"
 	argToolset        = "toolset"
+	argToolApproval   = "toolApproval"
 	argTools          = "tools"
 	argSettings       = "settings"
 	argServer         = "server"
@@ -290,7 +291,8 @@ func NewMCPServer(svc *agents.Service, version string, opts ...Option) *mcpserve
 	toolsDesc := "Tool list: " + toolsShape + ". Unlisted tools are invisible; strictest setting wins"
 	toolsProp := mcp.WithArray(argTools, mcp.Description(toolsDesc), mcp.Items(toolEntry), mcp.MaxItems(agents.MaxToolEntries))
 	toolsReplaceProp := mcp.WithArray(argTools, mcp.Description("Replaces the tool list: "+toolsShape+"; [] is refused (preset:none)"), mcp.Items(toolEntry), mcp.MaxItems(agents.MaxToolEntries))
-	defaultProp := mcp.WithString(argDefault, mcp.Enum(agents.SettingAsk, agents.SettingBlock, ""), mcp.Description("Setting of every listed tool without its own. An empty string selects no default."))
+	toolApprovalProp := mcp.WithString(argToolApproval, mcp.Enum(agents.SettingAsk, agents.SettingBlock, ""), mcp.Description("Setting of every listed tool without its own; \"\": none"))
+	deprecatedDefaultProp := mcp.WithString(argDefault, mcp.Enum(agents.SettingAsk, agents.SettingBlock, ""), mcp.Description("Deprecated, use toolApproval"))
 	deprecatedToolset := "Deprecated, use tools. "
 	toolsetProp := mcp.WithArray(argToolset, slices.Concat(toolsetOptions, []mcp.PropertyOption{mcp.Description(deprecatedToolset + "Selectors without settings; preset:none: no tools")})...)
 	toolsetReplaceProp := mcp.WithArray(argToolset, slices.Concat(toolsetOptions, []mcp.PropertyOption{mcp.Description(deprecatedToolset + "Replaces the tool list with selectors without settings; [] is refused (preset:none)")})...)
@@ -398,7 +400,7 @@ func NewMCPServer(svc *agents.Service, version string, opts ...Option) *mcpserve
 
 	s.AddTool(mcp.NewTool(ToolCreateAgent,
 		tooldescmcpgo.Describe("Create an agent: a HelmRelease of the Generic agent chart. It needs a tool list; confirm its name with the person.",
-			"name is the DNS-1123 name the person chose, never derived from displayName. modelConfig must exist (list_model_configs); omitted, the namespace default is written and reported. Skills and plugins are pinned at write time (list_skills) the values pass the chart schema and the API server's dry-run of the rendered objects; a failure writes nothing. "+presetsSentence+" Poll get_agent_status until ready."),
+			"name is the one the person chose, never derived from displayName. modelConfig must exist (list_model_configs); omitted, the namespace default is written and reported. Skills and plugins are pinned at write time (list_skills); values pass the chart schema and the API server's dry-run of the rendered objects; a failure writes nothing. "+presetsSentence+" Poll get_agent_status until ready."),
 		mcp.WithString(argName, mcp.Required(), mcp.Description("DNS-1123 technical name (max 63 chars): the HelmRelease and Agent name")),
 		mcp.WithString(argModelConfig, mcp.Description("Name of an existing kagent ModelConfig in the namespace (list_model_configs); omit for the namespace default")),
 		mcp.WithString(argHarness, mcp.Description(harnessDesc)),
@@ -408,7 +410,8 @@ func NewMCPServer(svc *agents.Service, version string, opts ...Option) *mcpserve
 		mcp.WithString(argSystemMessage, mcp.Description("System prompt; omit for the chart's default prompt. "+systemMessageLimit)),
 		mcp.WithString(argIconURL, mcp.Description("Avatar URL (chart agent.iconUrl, rendered as the ui.giantswarm.io/icon-url annotation); omit unless the installation serves avatars")),
 		toolsProp,
-		defaultProp,
+		toolApprovalProp,
+		deprecatedDefaultProp,
 		toolsetProp,
 		skillsProp,
 		pluginsProp,
@@ -492,14 +495,15 @@ func NewMCPServer(svc *agents.Service, version string, opts ...Option) *mcpserve
 	), t.connecting(t.updateAgentAccess))
 
 	addStrict(s, mcp.NewTool(ToolSetAgentApproval,
-		tooldescmcpgo.Describe("Set an agent's approval settings: Allow, Ask or Block per tool list entry, and the default.",
-			"settings names entries of the agent's tools ({\"tool:x\": \"Allow\"}; \"\" removes a setting); default the list's default. The only way to let an agent skip a connector's Ask: such an Allow needs you to be its connector admin (update mcpservers in its namespace), is recorded as a grant, mode apply only. Saving drops other grants of connectors you are not admin of. An agent calling it is asked first."),
+		tooldescmcpgo.Describe("Set an agent's approval settings: Allow, Ask or Block per tool list entry, and for the entries without one.",
+			"settings names entries of the agent's tools ({\"tool:x\": \"Allow\"}; \"\" removes a setting); toolApproval is for entries without one. The only way to let an agent skip a connector's Ask: such an Allow needs you to be its connector admin (update mcpservers in its namespace), is recorded as a grant, mode apply only. Saving drops other grants of connectors you are not admin of. An agent calling it is asked first."),
 		mcp.WithString(argName, mcp.Required(), mcp.Description("Agent name")),
 		etagProp,
 		expectedGenProp,
 		mcp.WithObject(argSettings, mcp.Description("Setting per entry of the agent's tools: Allow, Ask, Block, or \"\" to remove it"),
 			mcp.AdditionalProperties(map[string]any{"type": schemaString, "enum": []string{agents.SettingAllow, agents.SettingAsk, agents.SettingBlock, ""}})),
-		mcp.WithString(argDefault, mcp.Enum(agents.SettingAllow, agents.SettingAsk, agents.SettingBlock, ""), mcp.Description("The list's default setting; \"\" removes it; omit to keep it")),
+		mcp.WithString(argToolApproval, mcp.Enum(agents.SettingAllow, agents.SettingAsk, agents.SettingBlock, ""), mcp.Description("Setting of the entries without their own; \"\" removes it; omit to keep it")),
+		mcp.WithString(argDefault, mcp.Enum(agents.SettingAllow, agents.SettingAsk, agents.SettingBlock, ""), mcp.Description("Deprecated, use toolApproval")),
 		mcp.WithBoolean(argForce, mcp.Description("Write even when the HelmRelease is suspended (default false)")),
 		nsProp,
 		orgProp,
@@ -531,6 +535,7 @@ func NewMCPServer(svc *agents.Service, version string, opts ...Option) *mcpserve
 			"The chart's shared OCIRepository goes too when nothing else in the namespace uses it; the answer says why it was kept. A bare Agent or a suspended release is refused unless force is true; a GitOps-owned one needs mode commit; a platform one (managed: platform) is refused."),
 		mcp.WithString(argName, mcp.Required(), mcp.Description("Agent name")),
 		mcp.WithBoolean(argForce, mcp.Description("Also delete bare Agent objects and suspended releases (default false). A GitOps-owned release is never deleted live: use mode commit")),
+		mcp.WithString(argETag, mcp.Description("The etag get_agent reported: refused with conflict when the agent changed since (omit to delete regardless)")),
 		nsProp,
 		orgProp,
 		publicProp,
@@ -582,7 +587,8 @@ func NewMCPServer(svc *agents.Service, version string, opts ...Option) *mcpserve
 		mcp.WithString(argSystemMessage, mcp.Description("System prompt. "+systemMessageLimit)),
 		mcp.WithString(argIconURL, mcp.Description("Avatar URL")),
 		toolsProp,
-		defaultProp,
+		toolApprovalProp,
+		deprecatedDefaultProp,
 		toolsetProp,
 		skillsProp,
 		pluginsProp,
@@ -595,10 +601,11 @@ func NewMCPServer(svc *agents.Service, version string, opts ...Option) *mcpserve
 		defaultTCProp,
 		labelsProp,
 		annotationsProp,
-		mcp.WithObject("approval", mcp.Description("Settings and default for a subsequent set_agent_approval on the proposed tool list. Require valid and approvalChecked before writing."),
+		mcp.WithObject("approval", mcp.Description("Settings and toolApproval for a subsequent set_agent_approval on the proposed tool list. Require valid and approvalChecked before writing."),
 			mcp.Properties(map[string]any{
-				argSettings: map[string]any{"type": schemaObject, "additionalProperties": map[string]any{"type": schemaString, "enum": []string{agents.SettingAllow, agents.SettingAsk, agents.SettingBlock, ""}}},
-				argDefault:  map[string]any{"type": schemaString, "enum": []string{agents.SettingAllow, agents.SettingAsk, agents.SettingBlock, ""}},
+				argSettings:     map[string]any{"type": schemaObject, "additionalProperties": map[string]any{"type": schemaString, "enum": []string{agents.SettingAllow, agents.SettingAsk, agents.SettingBlock, ""}}},
+				argToolApproval: map[string]any{"type": schemaString, "enum": []string{agents.SettingAllow, agents.SettingAsk, agents.SettingBlock, ""}},
+				argDefault:      map[string]any{"type": schemaString, "enum": []string{agents.SettingAllow, agents.SettingAsk, agents.SettingBlock, ""}, "description": "Deprecated, use toolApproval"},
 			}), mcp.AdditionalProperties(false)),
 		etagProp,
 		expectedGenProp,
@@ -877,7 +884,7 @@ func (t *tools) createAgent(ctx context.Context, req mcp.CallToolRequest) (*mcp.
 var (
 	describingArgs = []string{argDisplayName, argTags, argDescription, argSystemMessage, argModelConfig, argIconURL, argLabels, argAnnotations}
 	accessArgs     = []string{argTools, argToolset, argHarness, argSkills, argPlugins, argEgress, argEgressPolicies, argConnectors, argGitAuthSecret, argRefreshSkills, argDefaultWS, argDefaultTC}
-	approvalArgs   = []string{argDefault, argSettings}
+	approvalArgs   = []string{argToolApproval, argDefault, argSettings}
 )
 
 // addStrict registers a tool that takes only the arguments it declares: JSON binding matches field names case-insensitively, so an
@@ -1035,7 +1042,7 @@ func (t *tools) deleteAgent(ctx context.Context, req mcp.CallToolRequest) (*mcp.
 	if err != nil {
 		return errResult(err), nil
 	}
-	res, err := t.svc.Delete(ctx, loc, name, req.GetBool(argForce, false), w)
+	res, err := t.svc.Delete(ctx, loc, name, req.GetBool(argForce, false), req.GetString(argETag, ""), w)
 	if err != nil {
 		return errResult(err), nil
 	}

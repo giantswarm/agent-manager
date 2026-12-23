@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
-	"os"
 	"strings"
 	"time"
 
@@ -40,7 +39,8 @@ type migrateOptions struct {
 	chartSemver       string
 	chartSemverFilter string
 	// chartSemverFilterSet is true when the flag or its variable is given,
-	// even empty: only then does migrate change the sources' filters.
+	// even empty, or the default range brings its filter: only then does
+	// migrate change the sources' filters.
 	chartSemverFilterSet bool
 
 	skillsGitHubAPI          string
@@ -80,8 +80,10 @@ chart source:
   4.x       2.x or 3.x to 4.x: the Agent of kagent 2 (spec.template.inline,
             agent.egress as the EgressPolicy <agent>-egress), which the kagent
             2 upgrade converts in the cluster; only values move. A 2.x release
-            gets the 3.x move below; the kagent block (kagent.version) is
-            dropped. Needs the kagent 2 Agent served, except with --dry-run.
+            gets the 3.x move below. toolset becomes tools, default becomes
+            toolApproval, context and the kagent block are dropped, and an
+            agent without a tool list gets preset:default (it had implicit
+            full access). Needs the kagent 2 Agent served, except with --dry-run.
   3.x       2.x to 3.x: the same api.kagent.dev Agent; only values move.
             muster.requireApproval: true becomes default: Ask (muster asks a
             person before every tool call, where kagent's flag paused the
@@ -163,8 +165,7 @@ target line's kagent API not served, a read or write the API server refused,
 the report not writable. Every flag can also be set through the environment
 variable named next to it; flags win.`,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			_, envSet := os.LookupEnv("AGENT_CHART_SEMVER_FILTER")
-			o.chartSemverFilterSet = envSet || cmd.Flags().Changed("agent-chart-semver-filter")
+			o.chartSemverFilterSet = resolveChartSemverFilter(cmd, &o.chartSemverFilter)
 			return runMigrate(cmd.Context(), cmd.OutOrStdout(), o)
 		},
 	}
@@ -180,8 +181,8 @@ variable named next to it; flags win.`,
 	f.StringVar(&o.helmReleaseAPI, "flux-helmrelease-api-version", envOr("FLUX_HELMRELEASE_API_VERSION", "auto"), "helm.toolkit.fluxcd.io API version composed into HelmReleases; auto discovers it (FLUX_HELMRELEASE_API_VERSION)")
 	f.StringVar(&o.ociRepositoryAPI, "flux-ocirepository-api-version", envOr("FLUX_OCIREPOSITORY_API_VERSION", "auto"), "source.toolkit.fluxcd.io API version composed into OCIRepositories; auto discovers it (FLUX_OCIREPOSITORY_API_VERSION)")
 	f.StringVar(&o.chartOCIURL, "agent-chart-oci-url", envOr("AGENT_CHART_OCI_URL", agents.DefaultChartOCIURL), "OCI URL of the agent chart every agent renders from (AGENT_CHART_OCI_URL)")
-	f.StringVar(&o.chartSemver, "agent-chart-semver", envOr("AGENT_CHART_SEMVER", agents.DefaultChartSemver), "Semver range the agent-chart OCIRepositories move to; its major picks the path: 4.x migrates 2.x and 3.x releases to the Agent of kagent 2 (after the kagent 2 upgrade; muster.requireApproval to default: Ask, the kagent block dropped), 3.x migrates 2.x releases (muster.requireApproval to default: Ask), 2.x migrates 1.x releases (kagent.dev AgentTemplate) to 2.x (api.kagent.dev Agent), 1.x migrates 0.x releases to 1.x. The default follows every 4.x release of the Generic chart and never a pre-release (AGENT_CHART_SEMVER)")
-	f.StringVar(&o.chartSemverFilter, "agent-chart-semver-filter", envOr("AGENT_CHART_SEMVER_FILTER", ""), "Regular expression the agent chart's tags must match before the range is evaluated, as the OCIRepository's ref.semverFilter; empty filters nothing; unset, each source keeps its own, set empty removes it (AGENT_CHART_SEMVER_FILTER)")
+	f.StringVar(&o.chartSemver, "agent-chart-semver", envOr("AGENT_CHART_SEMVER", agents.DefaultChartSemver), "Semver range the agent-chart OCIRepositories move to; its major picks the path: 4.x migrates 2.x and 3.x releases to the Agent of kagent 2 (after the kagent 2 upgrade; toolset to tools, default to toolApproval, muster.requireApproval to toolApproval: Ask, the kagent and context blocks dropped), 3.x migrates 2.x releases (muster.requireApproval to default: Ask), 2.x migrates 1.x releases (kagent.dev AgentTemplate) to 2.x (api.kagent.dev Agent), 1.x migrates 0.x releases to 1.x. The default follows every 4.x release of the Generic chart, release candidates included (AGENT_CHART_SEMVER)")
+	f.StringVar(&o.chartSemverFilter, "agent-chart-semver-filter", envOr("AGENT_CHART_SEMVER_FILTER", ""), "Regular expression the agent chart's tags must match before the range is evaluated, as the OCIRepository's ref.semverFilter; unset, the default range takes releases and release candidates only and another range leaves each source its own; set empty removes it (AGENT_CHART_SEMVER_FILTER)")
 	f.StringVar(&o.skillsGitHubAPI, "skills-github-api", envOr("AGENT_MANAGER_SKILLS_GITHUB_API", "https://api.github.com"), "GitHub API base URL for skill discovery and for resolving a skill's branch or tag to its head commit (AGENT_MANAGER_SKILLS_GITHUB_API)")
 	f.StringVar(&o.skillsToken, "skills-github-token", envOr("GITHUB_TOKEN", ""), "GitHub token for private skill repositories and a higher rate limit; prefer the environment (GITHUB_TOKEN)")
 	f.StringVar(&o.skillsGitAuth, "skills-git-auth-secret-name", envOr("AGENT_MANAGER_SKILLS_GIT_AUTH_SECRET_NAME", ""), "The installation's skills credential Secret, as serve takes it: every release whose skillsGitAuthSecretRef names one of --skills-git-auth-previous-secret-names is moved to it (AGENT_MANAGER_SKILLS_GIT_AUTH_SECRET_NAME)")

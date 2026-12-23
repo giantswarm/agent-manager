@@ -44,6 +44,9 @@ type Member struct {
 	Role string `json:"role"`
 	// Binding is the RoleBinding that grants it.
 	Binding string `json:"binding"`
+	// ETag is the etag of Binding (bindingETag), for the etag of
+	// remove_organization_member with this role.
+	ETag string `json:"etag,omitempty"`
 	// From says where an admin comes from: the Organization, not a binding
 	// the member tools write.
 	From string `json:"from,omitempty"`
@@ -77,7 +80,7 @@ func (s *Service) ListMembers(ctx context.Context, name string) (*Members, error
 	out := &Members{Organization: org.Organization, Namespace: ns, Members: []Member{}}
 	for _, b := range bindings {
 		for _, sub := range bindingSubjects(&b.obj) {
-			m := Member{Kind: sub.Kind, Name: sub.Name, Namespace: sub.Namespace, Role: b.role, Binding: b.obj.GetName()}
+			m := Member{Kind: sub.Kind, Name: sub.Name, Namespace: sub.Namespace, Role: b.role, Binding: b.obj.GetName(), ETag: bindingETag(&b.obj)}
 			if b.role == roleAdminShort && b.obj.GetName() == adminsBinding {
 				m.From = adminsFrom
 			}
@@ -164,9 +167,13 @@ type MemberRequest struct {
 	Organization string
 	// Role is editor or user; on a remove empty means both. admin is
 	// refused: the admins are the Organization's spec.admins.
-	Role   string
-	Group  string
-	User   string
+	Role  string
+	Group string
+	User  string
+	// ETag, when set on a remove, is the etag of the member's binding the
+	// caller read (Member.ETag): one that is not the live binding's refuses
+	// the remove as a conflict. It names one binding, so it needs Role.
+	ETag   string
 	DryRun bool
 	// Mode is apply (default) or commit.
 	Mode string
@@ -307,6 +314,9 @@ func (s *Service) RemoveMember(ctx context.Context, req MemberRequest) (*MemberR
 			return nil, err
 		}
 	}
+	if req.ETag != "" && req.Role == "" {
+		return nil, invalidf("etag is the etag of one binding, a role's: give role with it (list_organization_members answers each member's role and etag)")
+	}
 	org, err := s.Resolve(ctx, organization.Owner{Organization: req.Organization})
 	if err != nil {
 		return nil, err
@@ -346,6 +356,9 @@ func (s *Service) RemoveMember(ctx context.Context, req MemberRequest) (*MemberR
 				res.Note = fmt.Sprintf("%s %s stays an admin by the RoleBinding %s, which the member tools do not change; the organization's admins are %s", sub.Kind, sub.Name, b.obj.GetName(), adminsFrom)
 			}
 			continue
+		}
+		if err := checkETag(fmt.Sprintf("RoleBinding %s/%s", ns, b.obj.GetName()), "list_organization_members", bindingETag(&b.obj), req.ETag); err != nil {
+			return nil, err
 		}
 		src, err := cw.source(ctx, &b.obj, kindRoleBinding)
 		if err != nil {

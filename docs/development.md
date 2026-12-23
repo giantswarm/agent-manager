@@ -31,9 +31,9 @@ make helm-docs          # regenerate helm/agent-manager/README.md
   challenge, tag list, a chart archive or one file out of it, the digest a tag
   resolves to) with a fake registry for tests in `ocitest`.
 - `internal/chart` — the agent chart: the resolver that tracks the latest
-  in-range version (`>=4.0.0 <5.0.0`, Masterminds semantics like Flux), its
+  in-range version (`>=4.0.0-0 <5.0.0-0`, Masterminds semantics like Flux), its
   `values.schema.json` and its in-process render (the Helm SDK), and the
-  embedded copy of the chart 4.0.0-rc.2 archive as the offline fallback.
+  embedded copy of the chart 4.0.0-rc.3 archive as the offline fallback.
 - `internal/skills` — SKILL.md discovery in GitHub repositories (the portal
   backend's `/agent-skills` semantics, each repository with the head commit it
   was read at) and the `Resolver` that pins a branch or tag to its head commit and
@@ -53,8 +53,9 @@ make helm-docs          # regenerate helm/agent-manager/README.md
   the composer's own lists and skill pinning, `values_v2.go` rewrites 1.x
   values into 2.x (sub-agent bindings, the Harness admission label),
   `values_v3.go` rewrites 2.x values into 3.x (`muster.requireApproval` to
-  `default: Ask`, the 2.x `modelConfig.name` default spelled out),
-  `values_v4.go` drops the `kagent` block of chart 2.8,
+  `default: Ask`, the 2.x `modelConfig.name` default spelled out), and
+  `values_v4.go` into 4.x (`toolset` to `tools`, `default` to `toolApproval`,
+  the `kagent` block of chart 2.8 dropped),
   `status.go` reads a kagent.dev AgentTemplate's readiness for the 1.x wait
   phase, `diff.go` renders a GitOps-owned release's rewrite as a unified
   diff, `report.go` is the per-namespace report ConfigMap, `migrate.go` the

@@ -34,7 +34,7 @@ func coderValues(toolset ...string) map[string]any {
 		"modelConfig": map[string]any{"name": "default-model-config"},
 	}
 	if len(toolset) > 0 {
-		v[ToolsetValuesKey] = toAnySlice(toolset)
+		v[ToolsValuesKey] = toAnySlice(toolset)
 	}
 	return v
 }
@@ -84,7 +84,7 @@ func TestClaudeHarnessTakesAnyToolset(t *testing.T) {
 			_, err = f.svc.Create(ctx, spec)
 			require.NoError(t, err)
 			values := mustValues(mustGet(t, f, "fresh"))
-			assert.Equal(t, toAnySlice(toolset), values[ToolsValuesKey], "tools replaces toolset")
+			assert.Equal(t, toAnySlice(toolset), values[ToolsValuesKey])
 			assert.Equal(t, []any{"https://github.com", "https://*.githubusercontent.com"}, values["agent"].(map[string]any)["egress"], "the Harness's list is written on create")
 
 			dryUpd, err := f.svc.ValidateUpdate(ctx, Update{Name: "coder", Toolset: &toolset})
@@ -92,7 +92,7 @@ func TestClaudeHarnessTakesAnyToolset(t *testing.T) {
 			assert.True(t, dryUpd.Valid, "validate update: %v", dryUpd.Errors)
 			_, err = f.svc.Update(ctx, Update{Name: "coder", Toolset: &toolset})
 			require.NoError(t, err)
-			assert.Equal(t, toAnySlice(toolset), mustValues(mustGet(t, f, "coder"))[ToolsetValuesKey], "a release on toolset keeps it")
+			assert.Equal(t, toAnySlice(toolset), mustValues(mustGet(t, f, "coder"))[ToolsValuesKey], "the list is replaced")
 		})
 	}
 }
@@ -340,6 +340,7 @@ func TestDeclarativeAgentsAreUnchanged(t *testing.T) {
 	assert.Equal(t, "Help.", agentBlock["systemMessage"])
 	assert.Equal(t, []any{"https://example.com"}, agentBlock["egress"])
 
+	onChart4(t, f, "verifier")
 	_, err = f.svc.Update(ctx, Update{Name: "verifier", Toolset: &[]string{"preset:full"}, Egress: &[]string{"https://example.com"}})
 	require.NoError(t, err)
 }

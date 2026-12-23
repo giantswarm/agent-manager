@@ -26,7 +26,7 @@ type ComposeConfig struct {
 	ChartOCIURL string
 	// ChartName is the OCIRepository's name (the chart name).
 	ChartName string
-	// ChartSemver is the OCIRepository ref.semver range (>=4.0.0 <5.0.0).
+	// ChartSemver is the OCIRepository ref.semver range (>=4.0.0-0 <5.0.0-0).
 	ChartSemver string
 	// ChartSemverFilter is the OCIRepository ref.semverFilter: the regular
 	// expression the tags must match before the range is evaluated. Empty
@@ -132,8 +132,11 @@ const (
 	DefaultChartOCIURL = "oci://gsoci.azurecr.io/charts/giantswarm/agent"
 	// DefaultChartSemver is the range the per-namespace OCIRepository tracks:
 	// every 4.x release of the Generic chart, the line that renders the Agent
-	// of kagent 2, never a pre-release build and never a next major.
-	DefaultChartSemver             = ">=4.0.0 <5.0.0"
+	// of kagent 2, with its pre-releases, and never a next major.
+	DefaultChartSemver = ">=4.0.0-0 <5.0.0-0"
+	// DefaultChartSemverFilter goes with DefaultChartSemver: releases and
+	// release candidates, not the branch builds pushed to the same repository.
+	DefaultChartSemverFilter       = `^v?[0-9]+\.[0-9]+\.[0-9]+(-rc\.[0-9]+)?$`
 	DefaultHelmReleaseInterval     = "10m"
 	DefaultOCIRepositoryInterval   = "30m"
 	DefaultHelmReleaseAPIVersion   = "helm.toolkit.fluxcd.io/v2"
@@ -282,7 +285,7 @@ func BuildValues(spec Spec, cfg ComposeConfig) map[string]any {
 	if len(spec.Toolset) > 0 {
 		// Exactly the declared list, as the chart's top-level value. Never
 		// muster.tools: that key narrows the binding, not the toolset.
-		values[ToolsetValuesKey] = toAnySlice(spec.Toolset)
+		values[ToolsValuesKey] = toAnySlice(spec.Toolset)
 	}
 	if muster := musterValues(cfg); len(muster) > 0 {
 		values["muster"] = muster

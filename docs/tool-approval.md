@@ -6,8 +6,9 @@ settings) is in [Governing tool calls](https://github.com/giantswarm/agent-platf
 ## The tool list
 
 The agent chart's `tools`: selectors (`preset:`, `server:`, `workflow:`,
-`tool:`), each optionally `Allow`, `Ask` or `Block`, plus an optional `default`
-for entries without a setting.
+`tool:`), each optionally `Allow`, `Ask` or `Block`, plus an optional
+`toolApproval` for entries without a setting. The tools take both under these names;
+`default` and, in answers, `defaultApproval` are the deprecated names of `toolApproval`.
 
 ```yaml
 tools:
@@ -15,16 +16,17 @@ tools:
   - server:github: Ask
   - tool:x_github_merge_pull_request: Allow   # holds over GitHub's Ask only with a grant
   - tool:x_github_delete_repository: Block
-default: Ask
+toolApproval: Ask
 ```
 
 - muster combines these with the connectors' settings (strictest wins). An
   `Allow` over a connector's `Ask` holds only with a grant (below).
-- `tools`/`default` are written only where the chart the release gets takes
+- `tools`/`toolApproval` are written only where the chart the release gets takes
   them (on create: the namespace's agent chart source, per its
   `status.artifact.revision`; on update: the release runs such a chart or
-  already has `tools`). Otherwise `toolset` is written and any setting is
-  refused `unsupported`.
+  already has `toolApproval`), which every 4.x chart does. Otherwise the save
+  is refused `conflict`: move the agent to chart 4.x with `migrate` first. It is
+  `unsupported` where the installation itself is configured for an older chart.
 - Settings are refused `unsupported` while this installation does not bind
   them (`muster.toolApproval.enabled` off, or no bindings endpoint or sender
   token). The chart leaves it off by default; the agent-platform chart turns
@@ -32,7 +34,7 @@ default: Ask
   ServiceAccount. A muster that refuses the sender token (403) starts no
   Session: the start fails `approval_unavailable`, naming the Role.
 - `toolset` stays accepted (a list without settings).
-- `get_agent`/`list_agents` report `toolSettings`, `defaultApproval`, `grants`,
+- `get_agent`/`list_agents` report `toolSettings`, `toolApproval`, `grants`,
   `approvalSettings` and `approvalEnforcement`: `enforced`, `not-enforced`
   (no sender, no release, `spec.valuesFrom`, or an older chart without
   `tools`: sessions of an agent with settings are refused) or `pending` (the
@@ -49,7 +51,7 @@ default: Ask
 | `create_agent` | everything | an `Allow` over a connector's `Ask`; `default: Allow` |
 | `update_agent` | display name, tags, description, prompt, model, icon, labels, annotations | every other field, naming the tool that takes it |
 | `update_agent_access` | `tools` (`toolset`), skills, plugins, egress, `egressPolicyRefs`, connectors, Harness, git credential, `refreshSkills`, default workspace, toolchains | a new or changed `Allow` over a connector's `Ask`; `default` |
-| `set_agent_approval` | `settings` of listed entries, `default` | an unlisted entry; an `Allow` over `Ask` for a caller who is no connector admin; a grant in mode commit or on a release with `valuesFrom` |
+| `set_agent_approval` | `settings` of listed entries, `toolApproval` | an unlisted entry; an `Allow` over `Ask` for a caller who is no connector admin; a grant in mode commit or on a release with `valuesFrom` |
 
 - **Allow over Ask**: agent-manager asks muster's `filter_tools` with the
   agent's list (`agentTools`) as the caller, at `--muster-mcp-url`. A muster
@@ -75,7 +77,7 @@ default: Ask
 ## Approval grants
 
 A grant is one connector admin's `Allow` over one connector's `Ask`, for one
-entry (or the `default`) of one agent. Grants are agent-manager's own records,
+entry (or the `toolApproval`) of one agent. Grants are agent-manager's own records,
 never part of the agent's values, so a value written past agent-manager
 (GitOps, a hand edit) cannot carry one.
 
@@ -100,7 +102,7 @@ never part of the agent's values, so a value written past agent-manager
   the grant at the next bind or save.
 - **Preview**: `validate_agent` with `update: true` reports existing exceptions
   the proposed save drops, including the entry, connector and reason. Pass
-  `approval` with the `settings` or `default` for a following
+  `approval` with the `settings` or `toolApproval` for a following
   `set_agent_approval` to validate it against the proposed list. A refused
   approval makes the preview invalid. The write checks the caller again.
   For either a create or an edit with a subsequent approval write, require
@@ -153,8 +155,8 @@ muster reviews. `delete_session` unbinds with the same token.
   (`get` on HelmReleases only). It reads no other kind there: the Agent and the
   RemoteMCPServer are read as the person.
 - **Release on another cluster**: `muster.toolApproval.platformAgents` carries
-  the release's `tools`, `default` and `muster.requireApproval`, bound without
-  grants. The start is refused when the Agent is unreadable, its labels name
+  the release's `tools` and `toolApproval` (from an agent chart below 4.x:
+  `toolset`, `default` and `muster.requireApproval`), bound without grants. The start is refused when the Agent is unreadable, its labels name
   another release, or its RemoteMCPServer's `X-Muster-Tool-Approval` differs.
 - **Refused** (`approval_unavailable`) rather than run without the agent's
   `Ask` and `Block`: a Flux-rendered agent has no release or one rendering

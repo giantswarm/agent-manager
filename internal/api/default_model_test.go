@@ -2,6 +2,7 @@ package api
 
 import (
 	"encoding/json"
+	"maps"
 	"net/http"
 	"testing"
 
@@ -89,11 +90,29 @@ func TestListModelConfigsReportsTheDefault(t *testing.T) {
 	require.False(t, isErr, text)
 	var listed map[string]any
 	require.NoError(t, json.Unmarshal([]byte(text), &listed))
-	assert.Equal(t, want, listed["modelConfigs"])
+	assert.Equal(t, want, withoutETags(t, listed["modelConfigs"]))
 
 	mux := http.NewServeMux()
 	NewREST(svc, nil).Register(mux)
 	code, body := do(t, mux, http.MethodGet, Prefix+"/modelconfigs", nil)
 	require.Equal(t, http.StatusOK, code, body)
-	assert.Equal(t, want, body["modelConfigs"])
+	assert.Equal(t, want, withoutETags(t, body["modelConfigs"]))
+}
+
+// withoutETags is the decoded list items with their etag removed, once each
+// item proves to carry one.
+func withoutETags(t *testing.T, items any) []any {
+	t.Helper()
+	list, ok := items.([]any)
+	require.True(t, ok, "%v is no list", items)
+	out := make([]any, 0, len(list))
+	for _, item := range list {
+		m, ok := item.(map[string]any)
+		require.True(t, ok, "%v is no object", item)
+		require.NotEmpty(t, m["etag"], "every item carries an etag")
+		rest := maps.Clone(m)
+		delete(rest, "etag")
+		out = append(out, rest)
+	}
+	return out
 }

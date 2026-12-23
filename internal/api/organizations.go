@@ -267,6 +267,7 @@ func addOrganizationTools(s *mcpserver.MCPServer, orgs *organizations.Service, e
 		mcp.WithArray(argHarnesses, mcp.Description("Curated Harnesses the organization gets"), mcp.Items(stringList)),
 		mcp.WithNumber(argWorkerReplicas, mcp.Description(updateWorkerReplicasDescription)),
 		organizationPublicProp("the Organization itself changes, which both its namespaces follow."),
+		etagArg("get_organization or list_organizations", "update"),
 		dryRun, modeProp,
 		mcp.WithReadOnlyHintAnnotation(false),
 		mcp.WithDestructiveHintAnnotation(true),
@@ -281,6 +282,7 @@ func addOrganizationTools(s *mcpserver.MCPServer, orgs *organizations.Service, e
 			Harnesses      *[]string `json:"harnesses"`
 			WorkerReplicas *int32    `json:"workerReplicas"`
 			Public         bool      `json:"public"`
+			ETag           string    `json:"etag"`
 			DryRun         bool      `json:"dryRun"`
 			Mode           string    `json:"mode"`
 		}
@@ -288,7 +290,7 @@ func addOrganizationTools(s *mcpserver.MCPServer, orgs *organizations.Service, e
 			return nil, err
 		}
 		return t.svc.Update(ctx, organizations.UpdateRequest{Name: in.Name, DisplayName: in.DisplayName,
-			AdminGroups: in.AdminGroups, AdminUsers: in.AdminUsers, Harnesses: in.Harnesses, WorkerReplicas: in.WorkerReplicas, DryRun: in.DryRun, Mode: in.Mode})
+			AdminGroups: in.AdminGroups, AdminUsers: in.AdminUsers, Harnesses: in.Harnesses, WorkerReplicas: in.WorkerReplicas, ETag: in.ETag, DryRun: in.DryRun, Mode: in.Mode})
 	}))
 
 	t.addTool(s, mcp.NewTool(ToolDeleteOrganization,
@@ -296,6 +298,7 @@ func addOrganizationTools(s *mcpserver.MCPServer, orgs *organizations.Service, e
 			"Without confirm it answers what is erased (erases.organizationNamespace: organization-operator's namespace, deleted too): show it to the person, who types the name; call again with that confirm. Sets the delete intent (kustomize.toolkit.fluxcd.io/prune: enabled), then deletes; the operator erases it. mode commit: without confirm it opens a pull request removing it from git; once merged (Pending erase), confirm erases it. Session tombstones stay. Needs agent-platform:organizations-admin."),
 		orgNameProp,
 		mcp.WithString(argConfirm, mcp.Description("The organization's name, as the person typed it")),
+		etagArg("get_organization or list_organizations", "delete"),
 		organizationPublicProp("the whole organization is deleted, its organization namespace and its public namespace both."),
 		dryRun, modeProp,
 		mcp.WithReadOnlyHintAnnotation(false),
@@ -307,7 +310,7 @@ func addOrganizationTools(s *mcpserver.MCPServer, orgs *organizations.Service, e
 			return nil, err
 		}
 		return t.svc.Delete(ctx, organizations.DeleteRequest{Name: req.GetString(argName, ""),
-			Confirm: req.GetString(argConfirm, ""), DryRun: req.GetBool(argDryRun, false), Mode: req.GetString(argMode, "")})
+			Confirm: req.GetString(argConfirm, ""), ETag: req.GetString(argETag, ""), DryRun: req.GetBool(argDryRun, false), Mode: req.GetString(argMode, "")})
 	}))
 
 	t.addTool(s, mcp.NewTool(ToolListOrganizationMembers,
@@ -361,6 +364,7 @@ func addOrganizationTools(s *mcpserver.MCPServer, orgs *organizations.Service, e
 
 	removeOpts := append(memberProps(),
 		mcp.WithString(argRole, mcp.Description("Only this role; omit for editor and user"), mcp.Enum("editor", "user")),
+		mcp.WithString(argETag, mcp.Description("The etag list_organization_members answered for this role; needs role. Refused with conflict when changed since (omit to remove regardless)")),
 		mcp.WithReadOnlyHintAnnotation(false),
 		mcp.WithDestructiveHintAnnotation(true),
 		mcp.WithIdempotentHintAnnotation(true),
@@ -585,6 +589,7 @@ func addOrganizationTools(s *mcpserver.MCPServer, orgs *organizations.Service, e
 		optionalOrgPublicProp,
 		mcp.WithString(argKind, mcp.Required(), mcp.Enum(organizations.KindModel, organizations.KindConnector, organizations.KindEgressPolicy)),
 		mcp.WithString(argName, mcp.Required(), mcp.Description("Object name")),
+		etagArg("its list", "delete"),
 		dryRun, modeProp,
 		mcp.WithReadOnlyHintAnnotation(false),
 		mcp.WithDestructiveHintAnnotation(true),
@@ -595,6 +600,7 @@ func addOrganizationTools(s *mcpserver.MCPServer, orgs *organizations.Service, e
 			organization.Owner
 			Kind   string `json:"kind"`
 			Name   string `json:"name"`
+			ETag   string `json:"etag"`
 			DryRun bool   `json:"dryRun"`
 			Mode   string `json:"mode"`
 		}
@@ -604,8 +610,14 @@ func addOrganizationTools(s *mcpserver.MCPServer, orgs *organizations.Service, e
 		if err := requireOrganizationForPublic(in.Public, in.Organization); err != nil {
 			return nil, err
 		}
-		return t.svc.DeleteResource(ctx, in.Owner, in.Kind, in.Name, in.DryRun, in.Mode)
+		return t.svc.DeleteResource(ctx, in.Owner, in.Kind, in.Name, in.ETag, in.DryRun, in.Mode)
 	}))
+}
+
+// etagArg is the optional etag of a write: the one read answered, refused
+// with conflict when the object changed since.
+func etagArg(read, verb string) mcp.ToolOption {
+	return mcp.WithString(argETag, mcp.Description("The etag "+read+" answered: refused with conflict when it changed since (omit to "+verb+" regardless)"))
 }
 
 // memberRequest binds the arguments of the member tool tool strictly: an
@@ -618,6 +630,7 @@ func memberRequest(tool string, req mcp.CallToolRequest) (organizations.MemberRe
 		Role         string `json:"role"`
 		Group        string `json:"group"`
 		User         string `json:"user"`
+		ETag         string `json:"etag"`
 		DryRun       bool   `json:"dryRun"`
 		Mode         string `json:"mode"`
 	}
@@ -627,5 +640,8 @@ func memberRequest(tool string, req mcp.CallToolRequest) (organizations.MemberRe
 	if err := refusePublic(tool, in.Public); err != nil {
 		return organizations.MemberRequest{}, err
 	}
-	return organizations.MemberRequest{Organization: in.Organization, Role: in.Role, Group: in.Group, User: in.User, DryRun: in.DryRun, Mode: in.Mode}, nil
+	if in.ETag != "" && tool != ToolRemoveOrganizationMember {
+		return organizations.MemberRequest{}, fmt.Errorf("%w: %s takes no etag", agents.ErrInvalid, tool)
+	}
+	return organizations.MemberRequest{Organization: in.Organization, Role: in.Role, Group: in.Group, User: in.User, ETag: in.ETag, DryRun: in.DryRun, Mode: in.Mode}, nil
 }

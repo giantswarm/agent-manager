@@ -80,7 +80,7 @@ func TestASessionOfAnAgentOnARemoteTargetBindsTheConfiguredSettings(t *testing.T
 // release is read (agent-manager could not).
 func TestAPlatformAgentWithoutSettingsBindsWithNone(t *testing.T) {
 	a := newApprovalFixture(t, nil)
-	a.onRemoteTarget(t, map[string]any{"toolset": []any{"preset:full"}})
+	a.onRemoteTarget(t, map[string]any{"tools": []any{"preset:full"}})
 	reads := 0
 	a.dyn.PrependReactor("get", "helmreleases", func(k8stesting.Action) (bool, runtime.Object, error) {
 		reads++

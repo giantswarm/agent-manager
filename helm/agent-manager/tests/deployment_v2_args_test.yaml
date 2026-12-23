@@ -10,7 +10,7 @@ tests:
     asserts:
       - contains:
           path: spec.template.spec.containers[0].args
-          content: --agent-chart-semver=>=4.0.0 <5.0.0
+          content: --agent-chart-semver=>=4.0.0-0 <5.0.0-0
       - contains:
           path: spec.template.spec.containers[0].args
           content: --harness-name=kagent
@@ -49,7 +49,16 @@ tests:
       - notExists:
           path: spec.template.spec.containers[0].args[?(@ =~ /^--muster-resource-identifier=/)]
 
+  - it: keeps branch builds out of the default range
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].args
+          content: --agent-chart-semver-filter=^v?[0-9]+\.[0-9]+\.[0-9]+(-rc\.[0-9]+)?$
+
   - it: filters the chart's tags only when a filter is set
+    set:
+      agentChart:
+        semverFilter: ""
     asserts:
       - notExists:
           path: spec.template.spec.containers[0].args[?(@ =~ /^--agent-chart-semver-filter=/)]

@@ -88,7 +88,8 @@ func TestMusterActorJWTIsWrittenIntoAnExisting2xRelease(t *testing.T) {
 	values := map[string]any{"agent": map[string]any{"name": "a"}, "modelConfig": map[string]any{"name": "default-model-config"}, "muster": map[string]any{"url": "http://muster/mcp"}}
 	c := newCluster(ociRepository(kagentNS, v2Target), helmRelease(kagentNS, "a", values, "2.6.1"), agentObj(kagentNS, "a", "a", kagentNS, true))
 
-	res, err := c.runnerV2(t, Options{Namespaces: []string{kagentNS}, MusterResourceIdentifier: audience}, chart.EmbeddedSchemaVersion).Run(ctx)
+	takes := chart.EmbeddedSchema()
+	res, err := c.runnerV2On(t, Options{Namespaces: []string{kagentNS}, MusterResourceIdentifier: audience}, fakeChart{latest: chart.EmbeddedSchemaVersion, schema: &takes}).Run(ctx)
 
 	require.NoError(t, err)
 	rels := byRelease(res.Reports[0])

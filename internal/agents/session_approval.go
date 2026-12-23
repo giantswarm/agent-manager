@@ -132,7 +132,7 @@ func (s *Service) sessionApproval(ctx context.Context, ref kagent.Ref, liveTools
 	}
 	if !sends {
 		if inline {
-			return nil, nil, approvalUnavailablef("agent %s carries tool approval settings (tools entries with Allow/Ask/Block, default), and this installation does not bind them to sessions (agent-manager's muster.toolApproval is off): a session would run without the agent's Ask and Block", ref.Tenant())
+			return nil, nil, approvalUnavailablef("agent %s carries tool approval settings (tools entries with Allow/Ask/Block, toolApproval), and this installation does not bind them to sessions (agent-manager's muster.toolApproval is off): a session would run without the agent's Ask and Block", ref.Tenant())
 		}
 		return liveToolset, nil, nil
 	}
@@ -453,7 +453,7 @@ func requireApprovalBinds(values map[string]any) bool {
 	}
 	list := values[ToolsValuesKey]
 	if list == nil {
-		list = values[ToolsetValuesKey]
+		list = values[LegacyToolsetValuesKey]
 	}
 	items, _ := list.([]any)
 	return len(items) != 1 || items[0] != "preset:none"

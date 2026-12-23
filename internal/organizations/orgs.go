@@ -37,6 +37,10 @@ type Condition struct {
 type Organization struct {
 	Name        string `json:"name"`
 	DisplayName string `json:"displayName,omitempty"`
+	// ETag is the Organization's etag (organizationETag), for the etag of
+	// update_organization and delete_organization. A write's after-state
+	// leaves it out: it was not read back.
+	ETag string `json:"etag,omitempty"`
 	// Namespace is the organization namespace, once the operator reported
 	// it: the agentPlatform entry of status.namespaces.
 	Namespace string `json:"namespace,omitempty"`
@@ -169,7 +173,7 @@ func organizationRef(org *orgv1alpha1.Organization) *unstructured.Unstructured {
 func (s *Service) summary(org *orgv1alpha1.Organization, flux fluxState) Organization {
 	spec, status := agentPlatformOf(org)
 	out := Organization{
-		Name: org.Name, DisplayName: org.Annotations[apov1alpha1.DisplayNameAnnotation],
+		Name: org.Name, DisplayName: org.Annotations[apov1alpha1.DisplayNameAnnotation], ETag: organizationETag(org),
 		Namespace: namespaceOf(org), PublicNamespace: status.PublicNamespace, Admins: []Subject{}, Harnesses: slices.Clone(spec.Harnesses), WorkerReplicas: spec.Workers.ReplicasOrDefault(),
 		SnapshotPrefix: status.SnapshotPrefix, Deleting: org.DeletionTimestamp != nil, ErasureStep: erasureStepOf(org),
 		GitOpsUnconfirmed: flux.unconfirmed, LastAppliedRevision: status.LastAppliedRevision,
@@ -657,7 +661,10 @@ type UpdateRequest struct {
 	// spec.admins; nil leaves them.
 	AdminGroups *[]string
 	AdminUsers  *[]string
-	DryRun      bool
+	// ETag, when set, is the etag the caller read the organization at: one
+	// that is not the live Organization's refuses the update as a conflict.
+	ETag   string
+	DryRun bool
 	// Mode is apply (default) or commit.
 	Mode string
 }
@@ -689,6 +696,9 @@ func (s *Service) Update(ctx context.Context, req UpdateRequest) (*UpdateResult,
 	if err := s.erasing(org, orDefault(namespaceOf(org), "(none yet)")); err != nil {
 		return nil, err
 	}
+	if err := checkETag("Organization "+org.Name, "get_organization", organizationETag(org), req.ETag); err != nil {
+		return nil, err
+	}
 	gate := s.organizationGate(c)
 	if mode == agents.ModeCommit {
 		return s.updateCommit(ctx, c, gate, u, org, req)
@@ -708,6 +718,7 @@ func (s *Service) Update(ctx context.Context, req UpdateRequest) (*UpdateResult,
 		return nil, err
 	}
 	res.After = s.summary(after, flux)
+	res.After.ETag = ""
 	if len(res.Changed) == 0 {
 		return res, nil
 	}
@@ -834,7 +845,10 @@ type DeleteRequest struct {
 	// Confirm must be the organization's name for the delete to happen; without it
 	// the answer is what the delete would erase.
 	Confirm string
-	DryRun  bool
+	// ETag, when set, is the etag the caller read the organization at: one
+	// that is not the live Organization's refuses the delete as a conflict.
+	ETag   string
+	DryRun bool
 	// Mode is apply (default) or commit.
 	Mode string
 }
@@ -865,6 +879,9 @@ func (s *Service) Delete(ctx context.Context, req DeleteRequest) (*DeleteResult,
 	}
 	c, u, org, err := s.get(ctx, req.Name)
 	if err != nil {
+		return nil, err
+	}
+	if err := checkETag("Organization "+org.Name, "get_organization", organizationETag(org), req.ETag); err != nil {
 		return nil, err
 	}
 	if mode == agents.ModeApply {
@@ -930,7 +947,10 @@ func (s *Service) Delete(ctx context.Context, req DeleteRequest) (*DeleteResult,
 		}
 		return nil, err
 	}
-	if err := orgs.Delete(ctx, req.Name, metav1.DeleteOptions{}); err != nil {
+	// The Organization read, by its uid: the delete intent written above
+	// moved its resourceVersion, a recreated one has another uid.
+	uid := org.UID
+	if err := orgs.Delete(ctx, req.Name, metav1.DeleteOptions{Preconditions: &metav1.Preconditions{UID: &uid}}); err != nil {
 		err = kubeErr(err, "delete "+what, way)
 		if marked {
 			if unmarkErr := s.unmarkPrune(ctx, c, req.Name); unmarkErr != nil {

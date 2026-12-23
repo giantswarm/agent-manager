@@ -143,16 +143,16 @@ agentChart:
   # registry; the embedded copy of the chart is the offline fallback).
   ociUrl: oci://gsoci.azurecr.io/charts/giantswarm/agent
   # -- Semver range the OCIRepository tracks. Every 4.x release of the Generic
-  # chart, the line that renders the Agent of kagent 2, and never a
-  # pre-release build or a next major.
-  semver: ">=4.0.0 <5.0.0"
+  # chart, the line that renders the Agent of kagent 2, with its release
+  # candidates, and never a next major.
+  semver: ">=4.0.0-0 <5.0.0-0"
   # -- Regular expression the chart's tags must match before `semver` is
   # evaluated (the OCIRepository's ref.semverFilter, and the version the
   # values schema is read from). Set it beside a range that admits
   # pre-releases (`>=1.5.0-0 <2.0.0-0`): the chart's branch builds are pushed
   # to the same repository, and `^v?[0-9]+\.[0-9]+\.[0-9]+(-rc\.[0-9]+)?$`
   # keeps them out while admitting release candidates. Empty filters nothing.
-  semverFilter: ""
+  semverFilter: '^v?[0-9]+\.[0-9]+\.[0-9]+(-rc\.[0-9]+)?$'
   # -- How often the registry is re-read for the latest version and schema.
   refresh: 10m
 
@@ -645,7 +645,7 @@ muster:
     # target. A session binds these values without reading the release and is
     # refused when the Agent's labels or `X-Muster-Tool-Approval` header
     # disagree with them.
-    platformAgents: []  # @schema item: object ; itemProperties: {namespace: {type: string, minLength: 1}, name: {type: string, minLength: 1}, release: {type: object, properties: {namespace: {type: string, minLength: 1}, name: {type: string, minLength: 1}}}, values: {type: object, properties: {tools: {type: array}, toolset: {type: array, items: {type: string}}, default: {type: string, enum: [Allow, Ask, Block]}, muster: {type: object, properties: {requireApproval: {type: boolean}, enabled: {type: boolean}}}}}}
+    platformAgents: []  # @schema item: object ; itemProperties: {namespace: {type: string, minLength: 1}, name: {type: string, minLength: 1}, release: {type: object, properties: {namespace: {type: string, minLength: 1}, name: {type: string, minLength: 1}}}, values: {type: object, properties: {tools: {type: array}, toolset: {type: array, items: {type: string}}, default: {type: string, enum: [Allow, Ask, Block]}, toolApproval: {type: string, enum: [Allow, Ask, Block]}, muster: {type: object, properties: {requireApproval: {type: boolean}, enabled: {type: boolean}}}}}}
   mcpServer:
     # -- Register this server with muster by rendering an
     # `mcpservers.muster.giantswarm.io` CR in the release namespace. Tools then

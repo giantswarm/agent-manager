@@ -124,10 +124,10 @@ func (p pinner) OCIDigest(_ context.Context, ref string) (string, error) {
 	return "", fmt.Errorf("%w: OCI skill %s could not be resolved to a digest", skills.ErrUnresolvable, ref)
 }
 
-// fakeChart is the agent chart as the registry reports it: the 1.x schema
-// compiled in, and latest the newest version in the target range ("" when
-// none is published yet).
-// fakeChart serves the embedded schema, or schema when it is set.
+// fakeChart is the agent chart as the registry reports it, with latest the
+// newest version in the target range ("" when none is published yet). It
+// serves the 3.0 schema, which takes the values of the hops below 4.x, or
+// schema when it is set.
 type fakeChart struct {
 	latest string
 	schema *chart.Schema
@@ -137,7 +137,7 @@ func (c fakeChart) Schema(context.Context) chart.Schema {
 	if c.schema != nil {
 		return *c.schema
 	}
-	return chart.EmbeddedSchema()
+	return chart.Schema{Document: chart3Schema(), Version: chart.EmbeddedSchemaVersion, Source: chart.SourceEmbedded}
 }
 func (c fakeChart) Info(context.Context) chart.Info {
 	info := chart.Info{OCIURL: agents.DefaultChartOCIURL, Semver: target, LatestVersion: c.latest, SchemaVersion: chart.EmbeddedSchemaVersion, SchemaSource: chart.SourceEmbedded}

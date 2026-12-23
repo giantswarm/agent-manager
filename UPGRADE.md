@@ -54,6 +54,48 @@ and a muster that binds a session without providers
   need and the person has not granted: a URL mode elicitation, or
   `grant_required` with `apps`. A client of `start_session` handles both.
 
+## Next — agent chart 4.x names one tool list
+
+**Breaking.** Needs an agent chart 4.x with `tools` as its only tool list and
+`toolApproval`, and an agent-platform that defines the preset `default`.
+
+- **agent-manager writes `tools` and `toolApproval`**, never `toolset` or
+  `default`, on every release of a 4.x chart. The tool arguments and
+  answers name the setting `toolApproval` too. `default` as an argument and
+  `defaultApproval` in answers are deprecated and still work, as `toolset` does;
+  `toolApproval` and `default` together are refused.
+- **Saving tools of an agent on a chart below 4.x is a `conflict` (409)**, with
+  `migrate` as the way out.
+- **The default chart range is `>=4.0.0-0 <5.0.0-0`** with a tag filter for
+  releases and release candidates (`agentChart.semver`,
+  `agentChart.semverFilter`). An installation that sets its own range sets the
+  filter with it.
+- **`migrate` to 4.x renames both** and drops `context`. An agent without a tool
+  list had implicit full access; it gets `tools: ["preset:default"]`, named in
+  the report under `changes.set`. Set `preset:full` on an agent that needs
+  everything.
+- **Approval grants do not outlive the rename.** A grant holds for the
+  release's generation it was given for, and the new values are a new one. The
+  agent's next new session drops the old grants (once muster took the change), sessions already running keep
+  them until then: a connector admin sets the `Allow` again with
+  `set_agent_approval`.
+- **A release with `spec.upgrade.preserveValues` is not moved.** Helm would
+  merge the removed keys back in: write every value it needs into
+  `spec.values`, remove the field and run `migrate` again.
+- **A GitOps-owned release gets the diff in the report.** Apply it together with
+  the move of its chart source to 4.x: charts 2.x do not know `tools`.
+- **A release can fail once on the way.** The values and the chart source are two
+  objects: a release Flux reconciles between the two renders the old chart with
+  the new values, keeps its running revision and upgrades when the 4.x chart
+  arrives.
+- **Going back to 3.x needs the old values too.** Chart 3.x refuses
+  `toolApproval`: keep each HelmRelease's `spec.values` and `spec.valuesFrom`, with the ConfigMaps and
+  Secrets it names, from before the run and
+  restore them with the chart source, once kagent is back on 1.x (agent-platform's
+  UPGRADE.md has the order): kagent 2 refuses the Agent chart 3.x renders. Keep the preset `default` in muster until
+  no agent names it and the sessions started with it have ended; muster refuses
+  every tool call of an agent whose preset does not exist.
+
 ## Next — migrate pins skills in process
 
 `migrate` no longer calls skill-manager: `--skill-manager-url`,

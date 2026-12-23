@@ -45,7 +45,7 @@ func withTenant(t *testing.T, a *approvalFixture, fake *forgetest.Remote) {
 		"status":   fluxInventory(namespaceID("tenant")),
 	}})
 	mustCreate(t, a.fixture, mcGVR, modelConfig("tenant", "default-model-config", "Anthropic", "m"))
-	mustCreate(t, a.fixture, ociGVR, ociRepository("tenant", "2.x"))
+	mustCreate(t, a.fixture, ociGVR, ociRepository("tenant", DefaultChartSemver))
 	require.NoError(t, fake.Commit(t.Context(), fleetRepo, "main", "tenants", map[string][]byte{"tenants/kustomization.yaml": []byte("resources: []\n")}))
 }
 
@@ -193,7 +193,7 @@ func TestARemovalFromAKustomizationThatSubstitutesFromConfigMapsOrSecretsIsAllow
 		remove func(ctx context.Context, svc *Service) (*CommitResult, error)
 	}{
 		{"delete_agent", func(ctx context.Context, svc *Service) (*CommitResult, error) {
-			res, err := svc.Delete(ctx, In(""), "alert-review", false, WriteOptions{Mode: ModeCommit})
+			res, err := svc.Delete(ctx, In(""), "alert-review", false, "", WriteOptions{Mode: ModeCommit})
 			if err != nil {
 				return nil, err
 			}

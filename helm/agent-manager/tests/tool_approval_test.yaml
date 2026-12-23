@@ -260,11 +260,12 @@ tests:
           name: default-agent
           release: {namespace: flux-giantswarm, name: wc1-default-agent}
           values:
-            toolset: ["preset:full"]
+            tools: ["preset:full"]
+            toolApproval: Ask
     asserts:
       - contains:
           path: spec.template.spec.containers[0].args
-          content: '--approval-platform-agents=[{"name":"default-agent","namespace":"kagent","release":{"name":"wc1-default-agent","namespace":"flux-giantswarm"},"values":{"toolset":["preset:full"]}}]'
+          content: '--approval-platform-agents=[{"name":"default-agent","namespace":"kagent","release":{"name":"wc1-default-agent","namespace":"flux-giantswarm"},"values":{"toolApproval":"Ask","tools":["preset:full"]}}]'
 
   - it: passes no platform agents by default
     template: templates/deployment.yaml

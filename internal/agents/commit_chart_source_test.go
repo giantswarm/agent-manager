@@ -50,7 +50,7 @@ func TestCommitDeleteKeepsAChartSourceFileThatHoldsMore(t *testing.T) {
 			}
 			require.NoError(t, fake.Commit(ctx, fleetRepo, "main", "hand-made", files))
 
-			res, err := f.svc.Delete(ctx, In(""), "gitops", false, WriteOptions{Mode: ModeCommit})
+			res, err := f.svc.Delete(ctx, In(""), "gitops", false, "", WriteOptions{Mode: ModeCommit})
 			require.NoError(t, err)
 			require.Len(t, fake.PullRequests(), 1)
 			head := fake.Files(fleetRepo, fake.PullRequests()[0].Head)
@@ -230,7 +230,7 @@ func TestCommitDeleteOfAnAgentNamedLikeTheChartSource(t *testing.T) {
 	for _, name := range []string{"verifier", "gitops"} {
 		require.NoError(t, f.dyn.Resource(hrGVR).Namespace("kagent").Delete(ctx, name, metav1.DeleteOptions{}))
 	}
-	values := map[string]any{"agent": map[string]any{"name": "agent"}, "modelConfig": map[string]any{"name": "default-model-config"}, ToolsetValuesKey: []any{"preset:read-only"}}
+	values := map[string]any{"agent": map[string]any{"name": "agent"}, "modelConfig": map[string]any{"name": "default-model-config"}, ToolsValuesKey: []any{"preset:read-only"}}
 	mustCreate(t, f, hrGVR, helmRelease("kagent", "agent", values, true, map[string]any{KustomizationNameLabel: "agents", KustomizationNamespaceLabel: "flux-system"}))
 	listIn(t, f, "flux-system", "agents", releaseID("kagent", "agent"))
 	require.NoError(t, fake.Commit(ctx, fleetRepo, "main", "hand-made", map[string][]byte{
@@ -239,7 +239,7 @@ func TestCommitDeleteOfAnAgentNamedLikeTheChartSource(t *testing.T) {
 		file:                                      []byte(ToYAML(BuildHelmRelease("agent", "kagent", values, f.svc.cfg.Compose))),
 	}))
 
-	res, err := f.svc.Delete(ctx, In(""), "agent", false, WriteOptions{Mode: ModeCommit})
+	res, err := f.svc.Delete(ctx, In(""), "agent", false, "", WriteOptions{Mode: ModeCommit})
 	require.NoError(t, err)
 	require.Len(t, fake.PullRequests(), 1)
 	assert.NotContains(t, fake.Files(fleetRepo, fake.PullRequests()[0].Head), file, "the release's file goes")

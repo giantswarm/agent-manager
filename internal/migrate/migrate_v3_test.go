@@ -40,7 +40,11 @@ const (
 // schema of the 3.0 chart itself (testdata/agent-3.0-values.schema.json,
 // copied from giantswarm/agent's helm/agent at the commit that removed
 // muster.requireApproval).
-type fakeChart3 struct{ latest string }
+type fakeChart3 struct {
+	latest string
+	// bundled serves the bundled chart's 4.x schema.
+	bundled bool
+}
 
 var chart3Schema = sync.OnceValue(func() map[string]any {
 	raw, err := os.ReadFile(filepath.Join("testdata", "agent-3.0-values.schema.json"))
@@ -54,7 +58,10 @@ var chart3Schema = sync.OnceValue(func() map[string]any {
 	return doc
 })
 
-func (fakeChart3) Schema(context.Context) chart.Schema {
+func (c fakeChart3) Schema(context.Context) chart.Schema {
+	if c.bundled {
+		return chart.EmbeddedSchema()
+	}
 	return chart.Schema{Document: chart3Schema(), Version: v3Latest, Source: chart.SourceRegistry}
 }
 
@@ -71,12 +78,15 @@ func (fakeChart3) SemverRange() string { return v3Target }
 
 func (c *cluster) runnerV3(t *testing.T, opts Options, latest string) *Runner {
 	t.Helper()
-	ch := fakeChart3{latest: latest}
+	ch := fakeChart3{latest: latest, bundled: latest == "" || opts.TargetSemver != ""}
 	p := agents.InProcessPinner(pinner{git: skills.NewResolver(fakeGitHub(t).URL, skills.StaticToken(""), nil, nil)})
 	svc := agents.New(kube.NewServiceAccountProvider(c.client), ch, nil, p, agents.Config{
 		DefaultNamespace: opts.Namespaces[0], ManagedNamespaces: opts.Namespaces, Compose: agents.ComposeConfig{HarnessName: kagentNS}, KagentAPIVersion: "v1alpha3",
 	}, nil)
-	opts.Version, opts.TargetSemver = "test", v3Target
+	opts.Version = "test"
+	if opts.TargetSemver == "" {
+		opts.TargetSemver = v3Target
+	}
 	r, err := New(c.client, ch, p, svc, opts, nil)
 	require.NoError(t, err)
 	return r
@@ -372,6 +382,27 @@ func TestV3ReleaseWithValuesFromIsReportedNeverWritten(t *testing.T) {
 			require.Equal(t, tc.values, c.values(t, kagentNS, "vf"), "never written")
 			require.Equal(t, ActionPending, byRelease(rep)["kagent/sibling"].Action, "its siblings are held")
 			require.Equal(t, approvalValues(), c.values(t, kagentNS, "sibling"))
+			require.Equal(t, v2Range, c.semver(t, kagentNS, "agent"))
+		})
+	}
+}
+
+// Helm merges the previous revision's values, muster.requireApproval with
+// them, into a release that keeps them: no rewrite of spec.values helps.
+func TestV3ReleaseThatPreservesValuesIsHeld(t *testing.T) {
+	for name, values := range map[string]map[string]any{
+		"values to rewrite": approvalValues(), "inline values already fit": approvalRewritten(),
+	} {
+		t.Run(name, func(t *testing.T) {
+			hr := helmRelease(kagentNS, "keeps", values, "2.6.1")
+			require.NoError(t, unstructured.SetNestedField(hr.Object, true, "spec", "upgrade", "preserveValues"))
+			c := newCluster(ociRepository(kagentNS, v2Range), hr)
+			res, err := c.runnerV3(t, Options{Namespaces: []string{kagentNS}}, v3Latest).Run(t.Context())
+			require.NoError(t, err)
+			rel := byRelease(res.Reports[0])["kagent/keeps"]
+			require.Equal(t, ActionFailed, rel.Action)
+			require.Contains(t, rel.Reason, "spec.upgrade.preserveValues")
+			require.Equal(t, values, c.values(t, kagentNS, "keeps"))
 			require.Equal(t, v2Range, c.semver(t, kagentNS, "agent"))
 		})
 	}

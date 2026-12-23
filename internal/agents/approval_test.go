@@ -44,7 +44,21 @@ func (noToolsChart) Schema(context.Context) chart.Schema {
 	doc := runtime.DeepCopyJSONValue(s.Document).(map[string]any)
 	props := doc["properties"].(map[string]any)
 	delete(props, ToolsValuesKey)
-	delete(props, DefaultValuesKey)
+	delete(props, ToolApprovalValuesKey)
+	props[LegacyToolsetValuesKey] = map[string]any{"type": "array"}
+	s.Document = doc
+	return s
+}
+
+// chart3 is a chart of the 3.x line: `tools` with `default`.
+type chart3 struct{ embeddedChart }
+
+func (chart3) Schema(context.Context) chart.Schema {
+	s := chart.EmbeddedSchema()
+	doc := runtime.DeepCopyJSONValue(s.Document).(map[string]any)
+	props := doc["properties"].(map[string]any)
+	props[LegacyDefaultValuesKey] = props[ToolApprovalValuesKey]
+	delete(props, ToolApprovalValuesKey)
 	s.Document = doc
 	return s
 }
@@ -54,7 +68,7 @@ func (toolsChart) Schema(context.Context) chart.Schema {
 	doc := runtime.DeepCopyJSONValue(s.Document).(map[string]any)
 	props := doc["properties"].(map[string]any)
 	props[ToolsValuesKey] = map[string]any{"type": "array", "maxItems": float64(MaxToolEntries)}
-	props[DefaultValuesKey] = map[string]any{"type": "string", "enum": []any{"Allow", "Ask", "Block"}}
+	props[ToolApprovalValuesKey] = map[string]any{"type": "string", "enum": []any{"Allow", "Ask", "Block"}}
 	s.Document = doc
 	return s
 }
@@ -258,14 +272,15 @@ func dana(t *testing.T) context.Context { return asPerson(t.Context(), "dana@exa
 func TestCreateWritesToolsAndDefaultWhereTheChartTakesThem(t *testing.T) {
 	a := newApprovalFixture(t, nil)
 	res, err := a.svc.Create(dana(t), Spec{Name: "fresh", ModelConfig: "default-model-config",
-		Tools: ToolList{{Selector: "server:github", Setting: "Ask"}, {Selector: "tool:x_github_delete_repository", Setting: "Block"}}, Default: "Ask"})
+		Tools: ToolList{{Selector: "server:github", Setting: "Ask"}, {Selector: "tool:x_github_delete_repository", Setting: "Block"}}, ToolApproval: "Ask"})
 	require.NoError(t, err)
 	hr, err := a.dyn.Resource(hrGVR).Namespace("kagent").Get(t.Context(), "fresh", metav1.GetOptions{})
 	require.NoError(t, err)
 	values := mustValues(hr)
 	assert.Equal(t, []any{map[string]any{"server:github": "Ask"}, map[string]any{"tool:x_github_delete_repository": "Block"}}, values[ToolsValuesKey])
-	assert.Equal(t, "Ask", values[DefaultValuesKey])
-	assert.NotContains(t, values, ToolsetValuesKey, "tools replaces toolset")
+	assert.Equal(t, "Ask", values[ToolApprovalValuesKey])
+	assert.NotContains(t, values, LegacyDefaultValuesKey)
+	assert.NotContains(t, values, LegacyToolsetValuesKey, "tools replaces toolset")
 	assert.Equal(t, ToolList{{Selector: "server:github", Setting: "Ask"}, {Selector: "tool:x_github_delete_repository", Setting: "Block"}}, res.Agent.ToolSettings)
 	assert.Contains(t, a.logs.String(), `"msg":"agent tools changed"`)
 	assert.Contains(t, a.logs.String(), `"savedBy":"dana@example.com"`)
@@ -281,16 +296,18 @@ func TestTheDeprecatedToolsetIsAToolListWithoutSettings(t *testing.T) {
 	require.ErrorIs(t, err, ErrInvalid)
 }
 
-func TestAChartWithoutToolsKeepsToolsetAndRefusesSettings(t *testing.T) {
-	f := seeded(t)
-	f.svc.chart = noToolsChart{}
-	_, err := f.svc.Create(dana(t), Spec{Name: "fresh", ModelConfig: "default-model-config", Tools: ToolList{{Selector: "server:github", Setting: "Ask"}}})
-	require.ErrorIs(t, err, ErrUnsupported)
-	assert.Contains(t, err.Error(), "no tool approval settings")
-	_, err = f.svc.Create(dana(t), Spec{Name: "fresh", ModelConfig: "default-model-config", Tools: ToolList{{Selector: "server:github"}}})
-	require.NoError(t, err)
-	hr, _ := f.dyn.Resource(hrGVR).Namespace("kagent").Get(t.Context(), "fresh", metav1.GetOptions{})
-	assert.Equal(t, []any{"server:github"}, mustValues(hr)[ToolsetValuesKey])
+func TestAChartBelow4IsRefused(t *testing.T) {
+	for name, older := range map[string]ChartSource{"2.x": noToolsChart{}, "3.x": chart3{}} {
+		t.Run(name, func(t *testing.T) {
+			f := seeded(t)
+			f.svc.chart = older
+			_, err := f.svc.Create(dana(t), Spec{Name: "fresh", ModelConfig: "default-model-config", Tools: ToolList{{Selector: "server:github", Setting: "Ask"}}})
+			require.ErrorIs(t, err, ErrUnsupported)
+			assert.Contains(t, err.Error(), "does not take tools and toolApproval")
+			_, err = f.svc.Create(dana(t), Spec{Name: "fresh", ModelConfig: "default-model-config", Tools: ToolList{{Selector: "server:github"}}})
+			require.ErrorIs(t, err, ErrUnsupported)
+		})
+	}
 }
 
 func TestToolListRules(t *testing.T) {
@@ -314,7 +331,7 @@ func TestCreateAndUpdateAccessNeverGrant(t *testing.T) {
 	_, err := a.svc.Create(dana(t), Spec{Name: "fresh", ModelConfig: "default-model-config", Tools: ToolList{{Selector: "tool:x_github_merge_pull_request", Setting: "Allow"}}})
 	require.ErrorIs(t, err, ErrInvalid)
 	assert.Contains(t, err.Error(), "create_agent does not grant exceptions: tool:x_github_merge_pull_request: Allow")
-	_, err = a.svc.Create(dana(t), Spec{Name: "fresh", ModelConfig: "default-model-config", Tools: ToolList{{Selector: "server:github"}}, Default: "Allow"})
+	_, err = a.svc.Create(dana(t), Spec{Name: "fresh", ModelConfig: "default-model-config", Tools: ToolList{{Selector: "server:github"}}, ToolApproval: "Allow"})
 	require.ErrorIs(t, err, ErrInvalid)
 	assert.Contains(t, err.Error(), "default: Allow")
 
@@ -461,9 +478,9 @@ func TestSetAgentApprovalRefusesWhoIsNoConnectorAdmin(t *testing.T) {
 	_, err = a.svc.SetApproval(dana(t), SetApproval{Name: "alert-review"})
 	require.ErrorIs(t, err, ErrInvalid)
 	// Tightening needs no admin.
-	_, err = a.svc.SetApproval(dana(t), SetApproval{Name: "alert-review", Settings: map[string]string{"server:github": "Ask"}, Default: new("Block")})
+	_, err = a.svc.SetApproval(dana(t), SetApproval{Name: "alert-review", Settings: map[string]string{"server:github": "Ask"}, ToolApproval: new("Block")})
 	require.NoError(t, err)
-	assert.Equal(t, "Block", a.values(t)[DefaultValuesKey])
+	assert.Equal(t, "Block", a.values(t)[ToolApprovalValuesKey])
 }
 
 func TestSetAgentApprovalRecordsNoGrantInGitOrOnValuesFrom(t *testing.T) {
@@ -588,7 +605,7 @@ func TestACommitDropsEveryGrant(t *testing.T) {
 func TestDeleteRemovesTheGrants(t *testing.T) {
 	a := newApprovalFixture(t, nil)
 	a.grantMerge()
-	_, err := a.svc.Delete(dana(t), Location{}, "alert-review", false, WriteOptions{})
+	_, err := a.svc.Delete(dana(t), Location{}, "alert-review", false, "", WriteOptions{})
 	require.NoError(t, err)
 	assert.Empty(t, a.stored(t))
 }

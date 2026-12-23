@@ -790,9 +790,13 @@ func (s *Service) toolsetBound() bool {
 
 // markToolsetBound marks an agent of the installation's own cluster whose
 // toolset its sessions are bound to: a declared one or no tools. Implicit
-// full access binds none and stays labelled as such.
+// full access binds none and stays labelled as such, also while the
+// release declares a toolset that is not applied yet; a session of a release
+// with approval settings takes its toolset from the release.
 func (s *Service) markToolsetBound(a *Agent) {
-	a.ToolsetBound = s.toolsetBound() && !a.IsSet() && !a.ImplicitFullAccess
+	fromRelease := s.sendsApproval() && (a.ToolSettings.HasSettings() || a.ToolApproval != "")
+	a.ToolsetBound = s.toolsetBound() && !a.IsSet() && !a.ImplicitFullAccess && !a.toolsetUnknown &&
+		(!a.rendersFullAccess || fromRelease)
 }
 
 // agentObjects reads an agent's Agent object and its owning HelmRelease
@@ -928,6 +932,9 @@ func withholdRelease(a *Agent, withheld string) {
 		a.Managed = ManagedUnknown
 	}
 	a.ReleaseWithheld = withheld
+	// The agent may have a release the caller cannot read: neither its etag
+	// nor the Agent object's is one a write could check.
+	a.ETag = ""
 }
 
 // agentChartSources returns the names of the OCIRepositories in ns that point
@@ -1018,7 +1025,7 @@ func (s *Service) readModelConfigs(ctx context.Context, st *site) (namespaceMode
 	}
 	models := namespaceModels{namespace: ns, configs: make([]ModelConfig, 0, len(list.Items)), marked: markedModelConfigs(list.Items)}
 	for _, item := range list.Items {
-		mc := ModelConfig{Name: item.GetName(), Namespace: item.GetNamespace()}
+		mc := ModelConfig{Name: item.GetName(), Namespace: item.GetNamespace(), ETag: ModelConfigETag(&item)}
 		mc.Provider, _, _ = unstructured.NestedString(item.Object, "spec", "provider")
 		mc.Model, _, _ = unstructured.NestedString(item.Object, "spec", "model")
 		if mc.CredentialSecret, _, _ = unstructured.NestedString(item.Object, "spec", "apiKeySecret"); mc.CredentialSecret != "" {
@@ -1161,7 +1168,7 @@ func skillsTagged(list []skills.Skill, filter tags.Filter) []skills.Skill {
 // ToolsetMaxItems returns the inline count the resolved chart schema accepts.
 func (s *Service) ToolsetMaxItems(ctx context.Context) int {
 	document, _ := s.chart.Schema(ctx).Document.(map[string]any)
-	maximum, _, _ := unstructured.NestedFloat64(document, "properties", ToolsetValuesKey, "maxItems")
+	maximum, _, _ := unstructured.NestedFloat64(document, "properties", ToolsValuesKey, "maxItems")
 	return int(maximum)
 }
 
@@ -1184,7 +1191,7 @@ func checkSpec(spec Spec) []error {
 	if err := ValidateToolList(spec.Tools, true); err != nil {
 		errs = append(errs, err)
 	}
-	if err := ValidateDefault(spec.Default); err != nil {
+	if err := ValidateDefault(spec.ToolApproval); err != nil {
 		errs = append(errs, err)
 	}
 	if err := ValidateSkills(spec.Skills); err != nil {
@@ -1336,6 +1343,9 @@ func (s *Service) ValidateCreateWithApproval(ctx context.Context, spec Spec, app
 	if err := spec.normalizeTools(); err != nil {
 		return nil, err
 	}
+	if err := approval.normalize(); err != nil {
+		return nil, err
+	}
 	mode, err := s.checkMode(spec.WriteOptions)
 	if err != nil {
 		return nil, err
@@ -1363,7 +1373,7 @@ func (s *Service) ValidateCreateWithApproval(ctx context.Context, spec Spec, app
 	for _, e := range checkSpec(spec) {
 		res.addError(e)
 	}
-	if err := s.refuseAllowOverAsk(ctx, "create_agent", nil, spec.Tools, spec.Default, true); err != nil {
+	if err := s.refuseAllowOverAsk(ctx, "create_agent", nil, spec.Tools, spec.ToolApproval, true); err != nil {
 		if !isDomainError(err) {
 			return nil, err
 		}
@@ -1430,8 +1440,8 @@ func (s *Service) ValidateCreateWithApproval(ctx context.Context, spec Spec, app
 	if err := s.prepareSharedSources(ctx, st, values, "create", spec.Name, nil); err != nil {
 		res.addError(err)
 	}
-	takes, version := s.sourceTakesTools(ctx, st)
-	if err := setToolListValues(values, spec.Tools, spec.Default, takes, version, s.sendsApproval()); err != nil {
+	olderChart := s.requireSourceToolApproval(ctx, st)
+	if err := setToolListValues(values, spec.Tools, spec.ToolApproval, olderChart, s.sendsApproval()); err != nil {
 		res.addError(err)
 	}
 	setCreator(values, RequestedBy(ctx), UserName(ctx))
@@ -1506,8 +1516,8 @@ func (s *Service) ValidateCreateWithApproval(ctx context.Context, spec Spec, app
 
 func (s *Service) validateApprovalForProposedAgent(ctx context.Context, st *site, spec Spec, change ApprovalChange, values map[string]any, mode string) error {
 	hr := st.helmRelease(spec.Name, values)
-	input := SetApproval{Location: spec.Location, Name: spec.Name, Settings: change.Settings, Default: change.Default, WriteOptions: spec.WriteOptions}
-	proposed, err := s.prepareApprovalUpdate(ctx, input, hr, spec.Tools, spec.Default, mode)
+	input := SetApproval{Location: spec.Location, Name: spec.Name, Settings: change.Settings, ToolApproval: change.ToolApproval, WriteOptions: spec.WriteOptions}
+	proposed, err := s.prepareApprovalUpdate(ctx, input, hr, spec.Tools, spec.ToolApproval, mode)
 	if err != nil {
 		return err
 	}
@@ -1517,8 +1527,8 @@ func (s *Service) validateApprovalForProposedAgent(ctx context.Context, st *site
 		}
 	}
 	after := runtime.DeepCopyJSON(values)
-	takes, version := s.sourceTakesTools(ctx, st)
-	if err := setToolListValues(after, *proposed.Tools, *proposed.Default, takes, version, s.sendsApproval()); err != nil {
+	olderChart := s.requireSourceToolApproval(ctx, st)
+	if err := setToolListValues(after, *proposed.Tools, *proposed.ToolApproval, olderChart, s.sendsApproval()); err != nil {
 		return err
 	}
 	return s.requireValidValues(ctx, st, spec.Name, after)
@@ -1695,6 +1705,9 @@ func (s *Service) validateUpdate(ctx context.Context, upd Update, approval *Appr
 	if err := upd.normalizeTools(); err != nil {
 		return nil, err
 	}
+	if err := approval.normalize(); err != nil {
+		return nil, err
+	}
 	if upd.tool == "" {
 		upd.tool = "update_agent"
 	}
@@ -1738,10 +1751,10 @@ func (s *Service) validateUpdate(ctx context.Context, upd Update, approval *Appr
 		}
 		res.addError(err)
 	}
-	if values != nil && (upd.Tools != nil || upd.Default != nil) {
+	if values != nil && (upd.Tools != nil || upd.ToolApproval != nil) {
 		beforeList, _ := toolListFromValues(before)
 		afterList, afterDef := toolListFromValues(values)
-		if err := s.refuseAllowOverAsk(ctx, upd.tool, beforeList, afterList, afterDef, upd.Default != nil); err != nil {
+		if err := s.refuseAllowOverAsk(ctx, upd.tool, beforeList, afterList, afterDef, upd.ToolApproval != nil); err != nil {
 			if !isDomainError(err) {
 				return nil, err
 			}
@@ -1764,14 +1777,14 @@ func (s *Service) validateUpdate(ctx context.Context, upd Update, approval *Appr
 			updateSave = &save
 		}
 		list, def := toolListFromValues(values)
-		change := SetApproval{Location: upd.Location, Name: upd.Name, Settings: approval.Settings, Default: approval.Default, WriteOptions: upd.WriteOptions}
+		change := SetApproval{Location: upd.Location, Name: upd.Name, Settings: approval.Settings, ToolApproval: approval.ToolApproval, WriteOptions: upd.WriteOptions}
 		proposed, err := s.prepareApprovalUpdate(ctx, change, hr, list, def, upd.Mode)
 		if err == nil && upd.Mode == ModeApply {
 			err = s.requireHelmReleaseUpdate(ctx, st, hr)
 		}
 		if err == nil {
-			takes, version := s.releaseTakesTools(ctx, hr, values)
-			err = setToolListValues(values, *proposed.Tools, *proposed.Default, takes, version, s.sendsApproval())
+			olderChart := s.requireReleaseToolApproval(ctx, st, hr, values)
+			err = setToolListValues(values, *proposed.Tools, *proposed.ToolApproval, olderChart, s.sendsApproval())
 		}
 		if err != nil {
 			if !isDomainError(err) && !errorsIs(err, ErrForbidden) {
@@ -1894,7 +1907,7 @@ func (s *Service) Create(ctx context.Context, spec Spec) (*CreateResult, error) 
 	if errs := checkSpec(spec); len(errs) > 0 {
 		return nil, errs[0]
 	}
-	if err := s.refuseAllowOverAsk(ctx, "create_agent", nil, spec.Tools, spec.Default, true); err != nil {
+	if err := s.refuseAllowOverAsk(ctx, "create_agent", nil, spec.Tools, spec.ToolApproval, true); err != nil {
 		return nil, err
 	}
 	st, err := s.site(ctx, spec.Location)
@@ -1942,8 +1955,8 @@ func (s *Service) Create(ctx context.Context, spec Spec) (*CreateResult, error) 
 	if err := s.prepareSharedSources(ctx, st, values, "create", spec.Name, nil); err != nil {
 		return nil, err
 	}
-	takes, version := s.sourceTakesTools(ctx, st)
-	if err := setToolListValues(values, spec.Tools, spec.Default, takes, version, s.sendsApproval()); err != nil {
+	olderChart := s.requireSourceToolApproval(ctx, st)
+	if err := setToolListValues(values, spec.Tools, spec.ToolApproval, olderChart, s.sendsApproval()); err != nil {
 		return nil, err
 	}
 	setCreator(values, RequestedBy(ctx), UserName(ctx))
@@ -2267,6 +2280,41 @@ func releaseETag(hr *unstructured.Unstructured) string {
 	return toolkitk8s.ETag(hr)
 }
 
+// bareAgentETag is the etag of an Agent object without a release, as
+// get_agent and list_agents answer it and delete_agent checks it: its uid and
+// generation, which track the spec, and the values get_agent serves from its
+// annotations, which do not raise its generation: display name, tags, icon,
+// default workspace and default toolchains. An Agent with none of them has
+// k8s.ETag's etag of its uid and generation alone; one without a uid
+// (composed, not read) has none.
+func bareAgentETag(obj *unstructured.Unstructured) string {
+	if obj == nil || obj.GetUID() == "" {
+		return ""
+	}
+	annotations := obj.GetAnnotations()
+	values := []string{
+		toolkitk8s.DisplayName(obj),
+		strings.Join(toolkitk8s.Tags(obj), ","),
+		annotations[IconURLAnnotation],
+		annotations[DefaultWorkspaceAnnotation],
+		strings.Join(splitList(annotations[DefaultToolchainsAnnotation]), ","),
+	}
+	if strings.Join(values, "") == "" {
+		return toolkitk8s.ETag(obj)
+	}
+	return toolkitk8s.ETag(obj, values...)
+}
+
+// checkAgentETag refuses a write whose etag is not current, the etag of the
+// object the write acts on (releaseETag, or bareAgentETag for an Agent
+// without a release), as a conflict. An empty etag is no check.
+func checkAgentETag(current, ns, name, etag string) error {
+	if etag == "" || etag == current {
+		return nil
+	}
+	return conflictf("agent %s/%s changed since it was read (etag %s is stale): read it again with get_agent and apply the change to what it holds now", ns, name, etag)
+}
+
 // checkReleaseRead refuses an Update whose caller read the agent's release
 // before its last change: an etag other than the live release's (k8s.ETag,
 // from its uid and generation, so a status write leaves it), or, without an
@@ -2444,7 +2492,7 @@ func (s *Service) mergedValues(ctx context.Context, st *site, upd Update, hr *un
 			}
 		}
 	}
-	if upd.Tools != nil || upd.Default != nil {
+	if upd.Tools != nil || upd.ToolApproval != nil {
 		// Tools replaces the whole list; an empty list is refused (preset:none
 		// is the way to say "no tools"), so a tool list can never be cleared
 		// back to implicit full access.
@@ -2460,14 +2508,14 @@ func (s *Service) mergedValues(ctx context.Context, st *site, upd Update, hr *un
 				return after, before, err
 			}
 		}
-		if upd.Default != nil {
-			def = *upd.Default
+		if upd.ToolApproval != nil {
+			def = *upd.ToolApproval
 			if err := ValidateDefault(def); err != nil {
 				return after, before, err
 			}
 		}
-		takes, version := s.releaseTakesTools(ctx, hr, before)
-		if err := setToolListValues(after, list, def, takes, version, s.sendsApproval()); err != nil {
+		olderChart := s.requireReleaseToolApproval(ctx, st, hr, before)
+		if err := setToolListValues(after, list, def, olderChart, s.sendsApproval()); err != nil {
 			return after, before, err
 		}
 	}
@@ -2611,10 +2659,10 @@ func (s *Service) update(ctx context.Context, st *site, upd Update) (*UpdateResu
 	if err != nil {
 		return nil, err
 	}
-	if !upd.approval && (upd.Tools != nil || upd.Default != nil) {
+	if !upd.approval && (upd.Tools != nil || upd.ToolApproval != nil) {
 		beforeList, _ := toolListFromValues(before)
 		afterList, afterDef := toolListFromValues(after)
-		if err := s.refuseAllowOverAsk(ctx, upd.tool, beforeList, afterList, afterDef, upd.Default != nil); err != nil {
+		if err := s.refuseAllowOverAsk(ctx, upd.tool, beforeList, afterList, afterDef, upd.ToolApproval != nil); err != nil {
 			return nil, err
 		}
 	}
@@ -2984,7 +3032,11 @@ func changedPaths(prefix string, before, after map[string]any) []string {
 // other release references it. A bare Agent object is only deleted with
 // force. A dry run reports what would go and deletes nothing; in commit
 // mode the files are removed with a pull request instead.
-func (s *Service) Delete(ctx context.Context, loc Location, name string, force bool, w WriteOptions) (*DeleteResult, error) {
+// A nonempty etag that is not the etag of what it deletes (releaseETag, or
+// bareAgentETag for a bare Agent) refuses the delete as a conflict, and the
+// live delete of a release then also requires the release's uid and
+// resourceVersion of that read.
+func (s *Service) Delete(ctx context.Context, loc Location, name string, force bool, etag string, w WriteOptions) (*DeleteResult, error) {
 	if err := ValidateName(name); err != nil {
 		return nil, err
 	}
@@ -3001,6 +3053,9 @@ func (s *Service) Delete(ctx context.Context, loc Location, name string, force b
 	hr, obj, err := s.writableHelmRelease(ctx, st, name, force, mode == ModeCommit)
 	if err != nil {
 		if mode == ModeApply && hr == nil && obj != nil && force && errorsIs(err, ErrConflict) && !PlatformOwned(obj) {
+			if err := checkAgentETag(bareAgentETag(obj), ns, name, etag); err != nil {
+				return nil, err
+			}
 			// A bare Agent, forced: delete the object itself (also the
 			// leftover of a deleted release). One the platform ships —
 			// labelled on the Agent too — never goes this way.
@@ -3012,10 +3067,19 @@ func (s *Service) Delete(ctx context.Context, loc Location, name string, force b
 		}
 		return nil, err
 	}
+	if err := checkAgentETag(releaseETag(hr), ns, name, etag); err != nil {
+		return nil, err
+	}
 	if mode == ModeCommit {
 		return s.deleteCommit(ctx, st, hr, w, res)
 	}
-	if err := s.deleteLive(ctx, st, hr, obj, name, liveDelete{tool: "delete_agent", force: force, dryRun: w.DryRun}, res); err != nil {
+	uid := hr.GetUID()
+	precondition := &metav1.Preconditions{UID: &uid}
+	if etag != "" {
+		version := hr.GetResourceVersion()
+		precondition.ResourceVersion = &version
+	}
+	if err := s.deleteLive(ctx, st, hr, obj, name, liveDelete{tool: "delete_agent", force: force, dryRun: w.DryRun, precondition: precondition}, res); err != nil {
 		return nil, err
 	}
 	return res, nil
@@ -3302,6 +3366,7 @@ func agentFromObject(obj, server, ownEgress *unstructured.Unstructured, rule *ta
 	a.IconURL = obj.GetAnnotations()[IconURLAnnotation]
 	a.CreatedBy = obj.GetAnnotations()[CreatedByAnnotation]
 	a.CreatedByName = obj.GetAnnotations()[CreatedByNameAnnotation]
+	a.ETag = bareAgentETag(obj)
 	a.DefaultWorkspace = obj.GetAnnotations()[DefaultWorkspaceAnnotation]
 	a.DefaultToolchains = splitList(obj.GetAnnotations()[DefaultToolchainsAnnotation])
 	a.Harness, _, _ = unstructured.NestedString(obj.Object, "spec", "harnessRef", "name")
@@ -3315,6 +3380,11 @@ func agentFromObject(obj, server, ownEgress *unstructured.Unstructured, rule *ta
 	a.EgressPolicyRefs = egressPolicyRefsFromObject(obj)
 	a.Tools = toolBindingsOf(obj)
 	a.Toolset, a.ImplicitFullAccess = toolsetOf(obj, server)
+	if a.ImplicitFullAccess && server == nil {
+		// The server it binds is not there: the toolset is unknown, never
+		// full access.
+		a.ImplicitFullAccess, a.toolsetUnknown = false, true
+	}
 	a.Status = objectStatusOf(obj)
 	a.Ready = objectReady(a.Status)
 	return a
@@ -3446,13 +3516,30 @@ func applyHelmRelease(a *Agent, hr *unstructured.Unstructured, own releaseOwners
 	a.DefaultWorkspace = defaultWorkspaceOf(values)
 	a.DefaultToolchains = defaultToolchainsOf(values)
 	a.Connectors = connectorsFromValues(values)
-	// The HelmRelease values are the declaration: a declared toolset is
-	// reported as such, a release without one is implicit full access — even
-	// while the Agent has not been rendered yet.
-	if values != nil {
-		a.ToolSettings, a.DefaultSetting = toolListFromValues(values)
+	// The HelmRelease values are the declaration: a declared tool list is
+	// reported as such, even while the Agent has not been rendered yet. A
+	// release without one has its chart's default: the preset default from
+	// toolApprovalChartMajor on, implicit full access before.
+	a.rendersFullAccess = a.Exists && a.ImplicitFullAccess
+	if values != nil || versionTakesToolApproval(ref.ChartVersion) {
+		a.ToolSettings, a.ToolApproval = toolListFromValues(values)
+		a.DeprecatedDefaultApproval = a.ToolApproval
 		if a.ToolSettings != nil {
 			a.Toolset, a.ImplicitFullAccess = a.ToolSettings.Selectors(), false
+		} else if versionTakesToolApproval(ref.ChartVersion) {
+			// A rendered Agent says itself what its sessions are bound to.
+			if !a.Exists {
+				a.Toolset, a.ImplicitFullAccess = []string{PresetDefault}, false
+				_, nullList := values[ToolsValuesKey] // refused by the chart
+				on, set, _ := unstructured.NestedFieldNoCopy(values, "muster", "enabled")
+				if nullList || a.releaseValuesFrom || (set && on != true) {
+					a.Toolset = nil
+				}
+				a.toolsetUnknown = nullList || a.releaseValuesFrom
+			}
+		} else if ref.ChartVersion == "" && !a.Exists {
+			// Flux has not tried a chart yet, and the default is the chart's.
+			a.Toolset, a.ImplicitFullAccess, a.toolsetUnknown = nil, false, true
 		} else {
 			a.Toolset, a.ImplicitFullAccess = nil, true
 		}

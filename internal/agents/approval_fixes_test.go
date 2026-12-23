@@ -15,6 +15,7 @@ import (
 	toolkitk8s "github.com/giantswarm/mcp-toolkit/k8s"
 
 	"github.com/giantswarm/agent-manager/internal/approvalgrants"
+	"github.com/giantswarm/agent-manager/internal/chart"
 	"github.com/giantswarm/agent-manager/internal/idtoken"
 	"github.com/giantswarm/agent-manager/internal/kube"
 	"github.com/giantswarm/agent-manager/internal/muster"
@@ -175,7 +176,7 @@ func TestDeleteTellsMusterAndKeepsAPendingRecordOnFailure(t *testing.T) {
 	a := newApprovalFixture(t, nil)
 	a.grantMerge()
 	a.bindings.dropFails = 100
-	res, err := a.svc.Delete(dana(t), Location{}, "alert-review", false, WriteOptions{})
+	res, err := a.svc.Delete(dana(t), Location{}, "alert-review", false, "", WriteOptions{})
 	require.NoError(t, err)
 	require.NotNil(t, res.SessionsUpdated)
 	assert.False(t, *res.SessionsUpdated)
@@ -300,9 +301,9 @@ func TestNoConnectorAdminWithoutTheCallersIdentity(t *testing.T) {
 	require.ErrorIs(t, err, ErrForbidden)
 }
 
-// a release still running a chart without `tools` keeps `toolset`, and
-// settings wait until it runs one that takes them.
-func TestAReleaseOnAnOlderChartKeepsItsToolset(t *testing.T) {
+// The tool list of a release still running a chart without `tools` waits
+// for migrate: the release keeps the `toolset` it has.
+func TestAReleaseOnAnOlderChartWaitsForMigrate(t *testing.T) {
 	a := newApprovalFixture(t, map[string]any{
 		"agent": map[string]any{"name": "alert-review"}, "modelConfig": map[string]any{"name": "default-model-config"},
 		"toolset": []any{"server:github"},
@@ -312,16 +313,76 @@ func TestAReleaseOnAnOlderChartKeepsItsToolset(t *testing.T) {
 	require.NoError(t, unstructured.SetNestedSlice(hr.Object, []any{map[string]any{"chartVersion": "0.0.1-old"}}, "status", "history"))
 	_, err = a.dyn.Resource(hrGVR).Namespace("kagent").UpdateStatus(t.Context(), hr, metav1.UpdateOptions{})
 	require.NoError(t, err)
+	prompt := "Triage the alert."
+	_, err = a.svc.UpdateAs(dana(t), "update_agent", Update{Name: "alert-review", SystemMessage: &prompt})
+	require.ErrorIs(t, err, ErrInvalid)
+	assert.Contains(t, err.Error(), "with migrate first")
 	tools := ToolList{{Selector: "server:github"}, {Selector: "server:pagerduty"}}
 	_, err = a.svc.UpdateAs(dana(t), "update_agent_access", Update{Name: "alert-review", Tools: &tools})
-	require.NoError(t, err)
+	require.ErrorIs(t, err, ErrConflict)
+	assert.Contains(t, err.Error(), "with migrate first")
 	values := a.values(t)
-	assert.Equal(t, []any{"server:github", "server:pagerduty"}, values[ToolsetValuesKey])
+	assert.Equal(t, []any{"server:github"}, values[LegacyToolsetValuesKey])
 	assert.NotContains(t, values, ToolsValuesKey)
 	withSetting := ToolList{{Selector: "server:github", Setting: "Ask"}}
 	_, err = a.svc.UpdateAs(dana(t), "update_agent_access", Update{Name: "alert-review", Tools: &withSetting})
-	require.ErrorIs(t, err, ErrUnsupported)
+	require.ErrorIs(t, err, ErrConflict)
 	assert.Contains(t, err.Error(), "0.0.1-old")
+}
+
+// Chart 3.x takes `tools` but refuses `toolApproval`, so a release that
+// already has `tools` waits for migrate too, unless its values are 4.x ones.
+func TestAReleaseOnChart3WithToolsWaitsForMigrate(t *testing.T) {
+	for name, tc := range map[string]struct {
+		approvalKey string
+		notRunYet   bool
+		refused     bool
+	}{
+		"3.x values, not installed, on a 3.x source": {approvalKey: LegacyDefaultValuesKey, notRunYet: true, refused: true},
+		"3.x values":                           {approvalKey: LegacyDefaultValuesKey, refused: true},
+		"4.x values its chart source moves to": {approvalKey: ToolApprovalValuesKey},
+	} {
+		t.Run(name, func(t *testing.T) {
+			a := newApprovalFixture(t, map[string]any{
+				"agent": map[string]any{"name": "alert-review"}, "modelConfig": map[string]any{"name": "default-model-config"},
+				"tools": []any{"server:github"}, tc.approvalKey: "Ask",
+			})
+			hr, err := a.dyn.Resource(hrGVR).Namespace("kagent").Get(t.Context(), "alert-review", metav1.GetOptions{})
+			require.NoError(t, err)
+			history := []any{map[string]any{"chartVersion": "3.1.0"}}
+			if tc.notRunYet {
+				history = nil
+			}
+			require.NoError(t, unstructured.SetNestedSlice(hr.Object, history, "status", "history"))
+			require.NoError(t, unstructured.SetNestedField(hr.Object, "own-source", "spec", "chartRef", "name"))
+			_, err = a.dyn.Resource(hrGVR).Namespace("kagent").Update(t.Context(), hr, metav1.UpdateOptions{})
+			require.NoError(t, err)
+			serveChart(t, a, "agent", chart.EmbeddedSchemaVersion)
+			serveChart(t, a, "own-source", "3.1.0")
+			tools := ToolList{{Selector: "server:github"}, {Selector: "server:pagerduty"}}
+			_, err = a.svc.UpdateAs(dana(t), "update_agent_access", Update{Name: "alert-review", Tools: &tools})
+			if tc.refused {
+				require.ErrorIs(t, err, ErrConflict)
+				assert.Contains(t, err.Error(), "3.1.0")
+				assert.NotContains(t, a.values(t), ToolApprovalValuesKey)
+				return
+			}
+			require.NoError(t, err)
+			assert.Equal(t, []any{"server:github", "server:pagerduty"}, a.values(t)[ToolsValuesKey])
+		})
+	}
+}
+
+// serveChart has the chart source name of namespace kagent serve version.
+func serveChart(t *testing.T, a *approvalFixture, name, version string) {
+	t.Helper()
+	sources := a.dyn.Resource(ociGVR).Namespace("kagent")
+	src := BuildOCIRepository("kagent", a.svc.cfg.Compose)
+	src.SetName(name)
+	require.NoError(t, unstructured.SetNestedField(src.Object, version+"@sha256:0000", "status", "artifact", "revision"))
+	_ = sources.Delete(t.Context(), src.GetName(), metav1.DeleteOptions{})
+	_, err := sources.Create(t.Context(), src, metav1.CreateOptions{})
+	require.NoError(t, err)
 }
 
 // get_agent reads the one agent's grants record, not the namespace's.
@@ -404,7 +465,7 @@ func TestExpectedGenerationRefusesAStaleWrite(t *testing.T) {
 	assert.Contains(t, err.Error(), "agent kagent/alert-review changed since it was read (generation 7 now, expectedGeneration 6): read it again with get_agent")
 	_, err = a.svc.SetApproval(dana(t), SetApproval{Name: "alert-review", Settings: map[string]string{"server:github": "Ask"}, ExpectedGeneration: &stale})
 	require.ErrorIs(t, err, ErrConflict)
-	assert.NotContains(t, a.values(t), DefaultValuesKey)
+	assert.NotContains(t, a.values(t), LegacyDefaultValuesKey)
 	assert.Equal(t, []any{"server:github", map[string]any{"tool:x_github_merge_pull_request": "Allow"}}, a.values(t)[ToolsValuesKey], "nothing written")
 
 	current := int64(7)

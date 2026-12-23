@@ -312,16 +312,18 @@ type Spec struct {
 	// selects the installation's (ComposeConfig.SkillsGitAuthSecretName).
 	GitAuthSecretName string `json:"gitAuthSecretName,omitempty"`
 	// Toolset is the list of selectors that bounds which of the gateway's
-	// tools the agent can use (chart value `toolset`). Deprecated: Tools
+	// tools the agent can use (written as the chart value `tools`). Deprecated: Tools
 	// with entries without settings; one of the two is required on create.
 	Toolset []string `json:"toolset,omitempty"`
 	// Tools is the agent's tool list (chart value `tools`): selectors, each
 	// optionally with an approval setting.
 	Tools ToolList `json:"tools,omitempty"`
-	// Default is the list's default approval setting (chart value
-	// `default`): Ask or Block on a create; an allowing default is granted
+	// ToolApproval is the setting of the entries without their own (chart
+	// value `toolApproval`): Ask or Block on a create; an allowing default is granted
 	// only through set_agent_approval.
-	Default string `json:"default,omitempty"`
+	ToolApproval string `json:"toolApproval,omitempty"`
+	// DeprecatedDefault is ToolApproval under its former name.
+	DeprecatedDefault string `json:"default,omitempty"`
 	// DefaultWorkspace is the workspace, <namespace>/<name> in the agent's
 	// namespace, a start_session that names none starts in
 	// (DefaultWorkspaceAnnotation). Empty: no default.
@@ -389,8 +391,10 @@ type Update struct {
 	Toolset *[]string `json:"toolset,omitempty"`
 	// Tools replaces the whole tool list.
 	Tools *ToolList `json:"tools,omitempty"`
-	// Default replaces the list's default; "" removes it.
-	Default *string `json:"default,omitempty"`
+	// ToolApproval replaces the setting of the entries without their own; "" removes it.
+	ToolApproval *string `json:"toolApproval,omitempty"`
+	// DeprecatedDefault is ToolApproval under its former name.
+	DeprecatedDefault *string `json:"default,omitempty"`
 	// DefaultWorkspace replaces the agent's default workspace; empty
 	// removes it.
 	DefaultWorkspace *string `json:"defaultWorkspace,omitempty"`
@@ -455,7 +459,7 @@ func (u Update) hasValueFields() bool {
 	return u.DisplayName != nil || u.Description != nil || u.SystemMessage != nil || u.ModelConfig != nil ||
 		u.Tags != nil || u.Harness != nil || u.IconURL != nil || u.Skills != nil || u.Plugins != nil ||
 		u.Egress != nil || u.EgressPolicyRefs != nil || u.Connectors != nil || u.GitAuthSecretName != nil ||
-		u.Toolset != nil || u.Tools != nil || u.Default != nil || u.DefaultWorkspace != nil ||
+		u.Toolset != nil || u.Tools != nil || u.ToolApproval != nil || u.DefaultWorkspace != nil ||
 		u.DefaultToolchains != nil || u.Labels != nil || u.Annotations != nil || u.RefreshSkills
 }
 
@@ -628,13 +632,17 @@ type Agent struct {
 	// (`tools`, else `toolset` without settings), each entry optionally with
 	// its approval setting; absent without a release.
 	ToolSettings ToolList `json:"toolSettings,omitempty"`
-	// DefaultSetting is the list's default approval setting.
-	DefaultSetting string `json:"defaultApproval,omitempty"`
+	// ToolApproval is the approval setting of the entries without their own.
+	ToolApproval string `json:"toolApproval,omitempty"`
+	// DeprecatedDefaultApproval repeats ToolApproval under its former name.
+	DeprecatedDefaultApproval string `json:"defaultApproval,omitempty"`
 	// Grants are the agent's approval grants that hold: a connector admin's
 	// Allow over that connector's Ask, per entry.
 	Grants []GrantView `json:"grants,omitempty"`
-	// ApprovalSettings is true when the agent chart takes tool approval
-	// settings (tools, default).
+	// ApprovalSettings is true when the release's chart takes toolApproval and
+	// the installation binds settings to sessions; Managed says whether
+	// agent-manager may write the release. Settings of an older release may still be enforced
+	// (ApprovalEnforcement).
 	ApprovalSettings bool `json:"approvalSettings,omitempty"`
 	// ApprovalEnforcement says whether the agent's settings are bound to its
 	// sessions: enforced (this agent-manager binds approval settings and the
@@ -651,9 +659,10 @@ type Agent struct {
 	// update_agent, update_agent_access and set_agent_approval take as
 	// expectedGeneration; absent for a bare Agent.
 	Generation int64 `json:"generation,omitempty"`
-	// ETag is the owning HelmRelease's opaque etag (k8s.ETag), which
-	// update_agent, update_agent_access and set_agent_approval take back as
-	// etag to refuse a stale write; absent for a bare Agent.
+	// ETag is the owning HelmRelease's opaque etag (releaseETag), which
+	// update_agent, update_agent_access, set_agent_approval and delete_agent
+	// take back as etag to refuse a stale write; for a bare Agent, the Agent
+	// object's (bareAgentETag), which delete_agent takes.
 	ETag string `json:"etag,omitempty"`
 	// release is the owning HelmRelease's uid and generation, which the
 	// grants are keyed and checked by, and whether it takes valuesFrom.
@@ -664,8 +673,14 @@ type Agent struct {
 	// chart version it last ran; releaseRan: it ran its current generation.
 	releaseFound    bool
 	releaseHasTools bool
-	releaseChart    string
-	releaseRan      bool
+	// toolsetUnknown: the Agent binds its RemoteMCPServer, which is not there,
+	// or is not rendered and its values do not say.
+	toolsetUnknown bool
+	// rendersFullAccess: the rendered server has no toolset header, whatever
+	// the values declare.
+	rendersFullAccess bool
+	releaseChart      string
+	releaseRan        bool
 	// Ready is the Agent object's verdict (Ready and the desired revision is
 	// the latest successful one); nil while the object is absent or its
 	// Harness has not reported.
@@ -706,7 +721,8 @@ type AgentSummary struct {
 	Harness                   string      `json:"harness,omitempty"`
 	Toolset                   []string    `json:"toolset,omitempty"`
 	ToolSettings              ToolList    `json:"toolSettings,omitempty"`
-	DefaultSetting            string      `json:"defaultApproval,omitempty"`
+	ToolApproval              string      `json:"toolApproval,omitempty"`
+	DeprecatedDefaultApproval string      `json:"defaultApproval,omitempty"`
 	Grants                    []GrantView `json:"grants,omitempty"`
 	ApprovalSettings          bool        `json:"approvalSettings,omitempty"`
 	ApprovalEnforcement       string      `json:"approvalEnforcement,omitempty"`
@@ -749,7 +765,8 @@ func (a Agent) Summary() AgentSummary {
 		Harness:                   a.Harness,
 		Toolset:                   a.Toolset,
 		ToolSettings:              a.ToolSettings,
-		DefaultSetting:            a.DefaultSetting,
+		ToolApproval:              a.ToolApproval,
+		DeprecatedDefaultApproval: a.DeprecatedDefaultApproval,
 		Grants:                    a.Grants,
 		ApprovalSettings:          a.ApprovalSettings,
 		ApprovalEnforcement:       a.ApprovalEnforcement,
@@ -816,6 +833,9 @@ type ModelConfig struct {
 	// only: the Secret is never read.
 	CredentialSecret string `json:"credentialSecret,omitempty"`
 	CredentialKey    string `json:"credentialKey,omitempty"`
+	// ETag is the ModelConfig's etag (ModelConfigETag), for the etag of
+	// delete_organization_object.
+	ETag string `json:"etag,omitempty"`
 }
 
 // EgressPolicy is a kagent EgressPolicy as list_egress_policies reports it:
@@ -830,6 +850,9 @@ type EgressPolicy struct {
 	// to every agent-manager write, and the only kind an agent on a coding
 	// Harness may pick.
 	Curated bool `json:"curated,omitempty"`
+	// ETag is the EgressPolicy's etag (k8s.ETag), for the etag of
+	// delete_organization_object.
+	ETag string `json:"etag,omitempty"`
 }
 
 // EgressDestination is one origin of an EgressPolicy. CredentialHeader names
