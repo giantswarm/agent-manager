@@ -397,7 +397,7 @@
                 },
                 "bindingsCA": {
                     "type": "object",
-                    "description": "CA trusted beside the system's for an https `bindingsUrl`: a ConfigMap of the release namespace (`configMapName`, key `key`), passed as",
+                    "description": "CA trusted beside the system's for an https `bindingsUrl`: a ConfigMap of the release namespace (`configMapName`, key `key`), passed as `--muster-bindings-ca-file`. The default is plain http to muster's Service.",
                     "additionalProperties": false,
                     "properties": {
                         "configMapName": {
@@ -873,7 +873,7 @@
                     "properties": {
                         "enabled": {
                             "type": "boolean",
-                            "description": "Call the Kubernetes API as the caller: everything a request does (HelmReleases and OCIRepositories, the Agents, RemoteMCPServers, Harnesses, ModelConfigs and events it reads) presents the caller's IdP token, so the caller's RBAC governs — the apiserver must trust the IdP and the token's audience (a Dex install lists that audience in `muster.mcpServer.auth.requiredAudiences`; a Google install's client id permissions: the chart renders none of its Roles (`rbac.create` is moot) and the token stays mounted only for the in-cluster API address and CA plus API discovery at startup, which every authenticated principal may read. Requests have no other identity: a request without a token is refused with 401 instead of running as the ServiceAccount. Background work keeps its own RBAC (`skills.mintGitAuthSecret`), and `tenants.enabled` lets the ServiceAccount read namespaces to find the organization namespaces. Presenting the forwarded token is token passthrough, which MCP forbids: a deviation until per-backend tokens (ID-JAG, giantswarm/giantswarm#39102)."
+                            "description": "Call the Kubernetes API as the caller: everything a request does (HelmReleases and OCIRepositories, the Agents, RemoteMCPServers, Harnesses, ModelConfigs and events it reads) presents the caller's IdP token, so the caller's RBAC governs — the apiserver must trust the IdP and the token's audience (a Dex install lists that audience in `muster.mcpServer.auth.requiredAudiences`; a Google install's client id is the apiserver's `--oidc-client-id`). The ServiceAccount then holds no permissions: the chart renders none of its Roles (`rbac.create` is moot) and the token stays mounted only for the in-cluster API address and CA plus API discovery at startup, which every authenticated principal may read. Requests have no other identity: a request without a token is refused with 401 instead of running as the ServiceAccount. Background work keeps its own RBAC (`skills.mintGitAuthSecret`), and `tenants.enabled` lets the ServiceAccount read namespaces to find the organization namespaces. Presenting the forwarded token is token passthrough, which MCP forbids: a deviation until per-backend tokens (ID-JAG, giantswarm/giantswarm#39102)."
                         }
                     }
                 },
@@ -1567,7 +1567,7 @@
                     "properties": {
                         "secretName": {
                             "type": "string",
-                            "description": "A `kubernetes.io/dockerconfigjson` Secret in the release namespace: agent-manager reads the toolchains of a registry host its `.dockerconfigjson` has credentials for with them, a private source's with its own pull secret. Optional: until the Secret exists, and when empty (the default), every registry is read anonymously. Read when the pod starts. Rendered with `repository`."
+                            "description": "A `kubernetes.io/dockerconfigjson` Secret in the release namespace: agent-manager reads the toolchains of a registry host its `.dockerconfigjson` has credentials for with them, a private source's (`--toolchain-registry-config`). The kagent controller pulls the images with its own pull secret. Optional: until the Secret exists, and when empty (the default), every registry is read anonymously. Read when the pod starts. Rendered with `repository`."
                         }
                     }
                 },
