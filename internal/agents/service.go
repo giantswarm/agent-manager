@@ -3445,9 +3445,8 @@ func applyHelmRelease(a *Agent, hr *unstructured.Unstructured, own releaseOwners
 		if a.ToolSettings != nil {
 			a.Toolset, a.ImplicitFullAccess = a.ToolSettings.Selectors(), false
 		} else if versionTakesTools(ref.ChartVersion) {
-			// The rendered Agent says it better: its list may come from
-			// spec.valuesFrom, and muster may be off.
-			if !a.Exists || a.ImplicitFullAccess {
+			// A rendered Agent says itself what its sessions are bound to.
+			if !a.Exists {
 				a.Toolset, a.ImplicitFullAccess = []string{presetDefault}, false
 				_, nullList := values[ToolsValuesKey] // refused by the chart
 				on, set, _ := unstructured.NestedFieldNoCopy(values, "muster", "enabled")

@@ -822,20 +822,11 @@ func onChart4(t *testing.T, f *fixture, name string) {
 	require.NoError(t, err)
 }
 
-// A release without a tool list has its chart's default: everything below
-// 4.x, the preset default from 4.x on.
-func TestAReleaseWithoutAToolListReportsItsChartsDefault(t *testing.T) {
-	f := seeded(t)
-	a, err := f.svc.Get(t.Context(), Location{}, "verifier")
+func TestAReleaseWithoutAToolListReportsFullAccessBelowChart4(t *testing.T) {
+	a, err := seeded(t).svc.Get(t.Context(), Location{}, "verifier")
 	require.NoError(t, err)
 	assert.True(t, a.ImplicitFullAccess)
 	assert.Empty(t, a.Toolset)
-
-	onChart4(t, f, "verifier")
-	a, err = f.svc.Get(t.Context(), Location{}, "verifier")
-	require.NoError(t, err)
-	assert.False(t, a.ImplicitFullAccess)
-	assert.Equal(t, []string{"preset:default"}, a.Toolset)
 }
 
 func TestUpdateMergesIntoValuesAndHonorsOwnership(t *testing.T) {

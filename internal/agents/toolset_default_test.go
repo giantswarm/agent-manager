@@ -13,6 +13,7 @@ func TestA4xReleaseWithoutAListReportsWhatItsAgentRuns(t *testing.T) {
 		muster     map[string]any
 		nullList   bool
 		valuesFrom bool
+		full       bool
 		want       []string
 	}{
 		"not rendered yet":                     {want: []string{presetDefault}},
@@ -21,6 +22,7 @@ func TestA4xReleaseWithoutAListReportsWhatItsAgentRuns(t *testing.T) {
 		"not rendered yet, values elsewhere":   {valuesFrom: true},
 		"a null list, which the chart refuses": {nullList: true},
 		"rendered with a list of valuesFrom":   {rendered: &Agent{Exists: true, Toolset: []string{"server:github"}}, want: []string{"server:github"}},
+		"rendered without the header":          {rendered: &Agent{Exists: true, ImplicitFullAccess: true}, full: true},
 		"rendered without the muster binding":  {rendered: &Agent{Exists: true}},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -44,7 +46,7 @@ func TestA4xReleaseWithoutAListReportsWhatItsAgentRuns(t *testing.T) {
 			}
 			applyHelmRelease(a, hr, releaseOwnership{}, nil)
 			require.Equal(t, tc.want, a.Toolset)
-			require.False(t, a.ImplicitFullAccess)
+			require.Equal(t, tc.full, a.ImplicitFullAccess)
 		})
 	}
 }
