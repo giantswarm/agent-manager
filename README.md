@@ -431,7 +431,7 @@ so).
   full access.
 - `update_agent_access` replaces the whole list — the edit path, and the way agents
   that predate toolsets get one. `get_agent` / `list_agents` report the
-  declared `toolset`. A release without one reports `preset:default` on agent
+  declared `toolset`. A release without one that binds muster reports `preset:default` on agent
   chart 4.x, and `implicitFullAccess: true` on an older chart
   (a bare Agent's toolset is read from its RemoteMCPServer's header).
 

@@ -128,6 +128,9 @@ func (s *Service) checkValues(ctx context.Context, st *site, name string, values
 		st.sources.chartSource = sch.Source
 	}
 	if len(violations) > 0 {
+		if versionTakesTools(sch.Version) && hasOldToolValues(values) {
+			c.violations = append(c.violations, fmt.Sprintf("the release still has the values of an agent chart below %d.x: move it with migrate first", toolsChartMajor))
+		}
 		return c, nil
 	}
 	c.rendered = true
@@ -156,6 +159,17 @@ func (s *Service) checkValues(ctx context.Context, st *site, name string, values
 		}
 	}
 	return c, nil
+}
+
+// hasOldToolValues reports whether values carry a key that charts from
+// toolsChartMajor on refuse and older ones take.
+func hasOldToolValues(values map[string]any) bool {
+	for _, path := range [][]string{{ToolsetValuesKey}, {DefaultValuesKey}, {"context"}, {"kagent"}, {"muster", "requireApproval"}} {
+		if _, found, _ := unstructured.NestedFieldNoCopy(values, path...); found {
+			return true
+		}
+	}
+	return false
 }
 
 // requireValidValues is checkValues for a write: the first refusal fails it,

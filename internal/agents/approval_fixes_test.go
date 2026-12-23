@@ -313,6 +313,10 @@ func TestAReleaseOnAnOlderChartWaitsForMigrate(t *testing.T) {
 	require.NoError(t, unstructured.SetNestedSlice(hr.Object, []any{map[string]any{"chartVersion": "0.0.1-old"}}, "status", "history"))
 	_, err = a.dyn.Resource(hrGVR).Namespace("kagent").UpdateStatus(t.Context(), hr, metav1.UpdateOptions{})
 	require.NoError(t, err)
+	prompt := "Triage the alert."
+	_, err = a.svc.UpdateAs(dana(t), "update_agent", Update{Name: "alert-review", SystemMessage: &prompt})
+	require.ErrorIs(t, err, ErrInvalid)
+	assert.Contains(t, err.Error(), "with migrate first")
 	tools := ToolList{{Selector: "server:github"}, {Selector: "server:pagerduty"}}
 	_, err = a.svc.UpdateAs(dana(t), "update_agent_access", Update{Name: "alert-review", Tools: &tools})
 	require.ErrorIs(t, err, ErrUnsupported)
