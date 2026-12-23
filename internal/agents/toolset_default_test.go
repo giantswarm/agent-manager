@@ -11,17 +11,22 @@ func TestA4xReleaseWithoutAListReportsWhatItsAgentRuns(t *testing.T) {
 	for name, tc := range map[string]struct {
 		rendered *Agent
 		muster   map[string]any
+		nullList bool
 		want     []string
 	}{
-		"not rendered yet":                    {want: []string{presetDefault}},
-		"not rendered yet, muster off":        {muster: map[string]any{"enabled": false}},
-		"rendered with a list of valuesFrom":  {rendered: &Agent{Exists: true, Toolset: []string{"server:github"}}, want: []string{"server:github"}},
-		"rendered without the muster binding": {rendered: &Agent{Exists: true}},
+		"not rendered yet":                     {want: []string{presetDefault}},
+		"not rendered yet, muster off":         {muster: map[string]any{"enabled": false}},
+		"a null list, which the chart refuses": {nullList: true},
+		"rendered with a list of valuesFrom":   {rendered: &Agent{Exists: true, Toolset: []string{"server:github"}}, want: []string{"server:github"}},
+		"rendered without the muster binding":  {rendered: &Agent{Exists: true}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			values := map[string]any{"agent": map[string]any{"name": "a"}}
 			if tc.muster != nil {
 				values["muster"] = tc.muster
+			}
+			if tc.nullList {
+				values[ToolsValuesKey] = nil
 			}
 			hr := &unstructured.Unstructured{Object: map[string]any{
 				"spec":   map[string]any{"values": values},

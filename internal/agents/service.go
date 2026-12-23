@@ -3449,7 +3449,8 @@ func applyHelmRelease(a *Agent, hr *unstructured.Unstructured, own releaseOwners
 			// spec.valuesFrom, and muster may be off.
 			if !a.Exists || a.ImplicitFullAccess {
 				a.Toolset, a.ImplicitFullAccess = []string{presetDefault}, false
-				if on, found, _ := unstructured.NestedBool(values, "muster", "enabled"); found && !on {
+				_, nullList := values[ToolsValuesKey] // refused by the chart
+				if on, found, _ := unstructured.NestedBool(values, "muster", "enabled"); nullList || (found && !on) {
 					a.Toolset = nil
 				}
 			}
