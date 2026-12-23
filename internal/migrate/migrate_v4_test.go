@@ -24,3 +24,19 @@ func TestV4ReleaseOnTheTargetKeepsTheChartsToolDefault(t *testing.T) {
 		})
 	}
 }
+
+func TestV4MovesTheValuesAndTheSource(t *testing.T) {
+	c := newCluster(ociRepository(kagentNS, v2Range), helmRelease(kagentNS, "triage", approvalValues(), "2.6.1"))
+	const target = ">=4.0.0 <5.0.0"
+	res, err := c.runnerV3(t, Options{Namespaces: []string{kagentNS}, TargetSemver: target}, "4.0.0").Run(t.Context())
+	require.NoError(t, err)
+	rel := byRelease(res.Reports[0])["kagent/triage"]
+	require.Equal(t, ActionRewritten, rel.Action, rel.Reason)
+	require.Equal(t, map[string]any{
+		"agent":        map[string]any{"name": "triage"},
+		"modelConfig":  map[string]any{"name": "default-model-config"},
+		"tools":        []any{"server:github"},
+		"toolApproval": "Ask",
+	}, c.values(t, kagentNS, "triage"))
+	require.Equal(t, target, c.semver(t, kagentNS, "agent"))
+}

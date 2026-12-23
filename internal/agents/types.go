@@ -633,9 +633,9 @@ type Agent struct {
 	// Grants are the agent's approval grants that hold: a connector admin's
 	// Allow over that connector's Ask, per entry.
 	Grants []GrantView `json:"grants,omitempty"`
-	// ApprovalSettings is true when approval settings can be saved on the
-	// agent: its release's chart takes toolApproval and the installation binds
-	// settings to sessions. Settings of an older release may still be enforced
+	// ApprovalSettings is true when the release's chart takes toolApproval and
+	// the installation binds settings to sessions; Managed says whether
+	// agent-manager may write the release. Settings of an older release may still be enforced
 	// (ApprovalEnforcement).
 	ApprovalSettings bool `json:"approvalSettings,omitempty"`
 	// ApprovalEnforcement says whether the agent's settings are bound to its

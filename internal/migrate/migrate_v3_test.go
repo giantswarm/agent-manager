@@ -42,8 +42,8 @@ const (
 // muster.requireApproval).
 type fakeChart3 struct {
 	latest string
-	// offline serves the bundled chart's schema, as without a registry.
-	offline bool
+	// bundled serves the bundled chart's 4.x schema.
+	bundled bool
 }
 
 var chart3Schema = sync.OnceValue(func() map[string]any {
@@ -59,7 +59,7 @@ var chart3Schema = sync.OnceValue(func() map[string]any {
 })
 
 func (c fakeChart3) Schema(context.Context) chart.Schema {
-	if c.offline {
+	if c.bundled {
 		return chart.EmbeddedSchema()
 	}
 	return chart.Schema{Document: chart3Schema(), Version: v3Latest, Source: chart.SourceRegistry}
@@ -78,7 +78,7 @@ func (fakeChart3) SemverRange() string { return v3Target }
 
 func (c *cluster) runnerV3(t *testing.T, opts Options, latest string) *Runner {
 	t.Helper()
-	ch := fakeChart3{latest: latest, offline: latest == ""}
+	ch := fakeChart3{latest: latest, bundled: latest == "" || opts.TargetSemver != ""}
 	p := agents.InProcessPinner(pinner{git: skills.NewResolver(fakeGitHub(t).URL, skills.StaticToken(""), nil, nil)})
 	svc := agents.New(kube.NewServiceAccountProvider(c.client), ch, nil, p, agents.Config{
 		DefaultNamespace: opts.Namespaces[0], ManagedNamespaces: opts.Namespaces, Compose: agents.ComposeConfig{HarnessName: kagentNS}, KagentAPIVersion: "v1alpha3",
