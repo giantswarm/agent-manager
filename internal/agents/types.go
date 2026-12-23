@@ -129,6 +129,11 @@ const (
 	// object. The operator declares it in its internal controller package,
 	// which is not importable.
 	OperatorObjectLabel = "agent-platform.giantswarm.io/organization-object"
+	// CuratedLabel ("true") marks an object of the platform namespace the
+	// platform curates, such as the platform chart's EgressPolicies, which
+	// agent-platform-operator copies into the organizations' namespaces:
+	// agent-manager never rewrites or deletes such an object.
+	CuratedLabel = "agent-platform.giantswarm.io/curated"
 )
 
 // The kinds an agent renders to.
@@ -284,14 +289,15 @@ type Spec struct {
 	// Plugins the agent loads; every entry is pinned before it is written.
 	Plugins Plugins `json:"plugins,omitempty"`
 	// Egress lists the origins the agent may reach besides what its revision
-	// compiles (chart value agent.egress, the Agent's spec.egress): HTTP(S)
+	// compiles (chart value agent.egress, the EgressPolicy <agent>-egress): HTTP(S)
 	// origins such as https://github.com:443 or https://*.githubusercontent.com,
 	// and TLS passthrough destinations such as tls://db.example.com:5432.
 	Egress []string `json:"egress,omitempty"`
 	// EgressPolicyRefs names EgressPolicies of the agent's namespace whose
 	// origins the agent may also reach (chart value agent.egressPolicyRefs,
 	// the Agent's spec.egressPolicyRefs). Each must exist, read as the
-	// caller (list_egress_policies); an agent on a coding Harness takes none.
+	// caller (list_egress_policies); an agent on a coding Harness takes
+	// curated ones only (EgressPolicy.Curated).
 	EgressPolicyRefs []string `json:"egressPolicyRefs,omitempty"`
 	// Connectors names RemoteMCPServers of the agent's organization namespace
 	// the agent binds beside muster (chart value extraTools, one
@@ -306,16 +312,18 @@ type Spec struct {
 	// selects the installation's (ComposeConfig.SkillsGitAuthSecretName).
 	GitAuthSecretName string `json:"gitAuthSecretName,omitempty"`
 	// Toolset is the list of selectors that bounds which of the gateway's
-	// tools the agent can use (chart value `toolset`). Deprecated: Tools
+	// tools the agent can use (written as the chart value `tools`). Deprecated: Tools
 	// with entries without settings; one of the two is required on create.
 	Toolset []string `json:"toolset,omitempty"`
 	// Tools is the agent's tool list (chart value `tools`): selectors, each
 	// optionally with an approval setting.
 	Tools ToolList `json:"tools,omitempty"`
-	// Default is the list's default approval setting (chart value
-	// `default`): Ask or Block on a create; an allowing default is granted
+	// ToolApproval is the setting of the entries without their own (chart
+	// value `toolApproval`): Ask or Block on a create; an allowing default is granted
 	// only through set_agent_approval.
-	Default string `json:"default,omitempty"`
+	ToolApproval string `json:"toolApproval,omitempty"`
+	// DeprecatedDefault is ToolApproval under its former name.
+	DeprecatedDefault string `json:"default,omitempty"`
 	// DefaultWorkspace is the workspace, <namespace>/<name> in the agent's
 	// namespace, a start_session that names none starts in
 	// (DefaultWorkspaceAnnotation). Empty: no default.
@@ -383,8 +391,10 @@ type Update struct {
 	Toolset *[]string `json:"toolset,omitempty"`
 	// Tools replaces the whole tool list.
 	Tools *ToolList `json:"tools,omitempty"`
-	// Default replaces the list's default; "" removes it.
-	Default *string `json:"default,omitempty"`
+	// ToolApproval replaces the setting of the entries without their own; "" removes it.
+	ToolApproval *string `json:"toolApproval,omitempty"`
+	// DeprecatedDefault is ToolApproval under its former name.
+	DeprecatedDefault *string `json:"default,omitempty"`
 	// DefaultWorkspace replaces the agent's default workspace; empty
 	// removes it.
 	DefaultWorkspace *string `json:"defaultWorkspace,omitempty"`
@@ -437,11 +447,11 @@ type Update struct {
 	granted map[string][]Connector
 	// approval marks set_agent_approval's save.
 	approval bool
-	// expectTools and expectDefault are the list and default
+	// expectTools and expectToolApproval are the list and toolApproval
 	// set_agent_approval checked: the save is refused as a conflict when the
 	// release holds another list by the time it is written.
-	expectTools   *ToolList
-	expectDefault string
+	expectTools        *ToolList
+	expectToolApproval string
 }
 
 // An explicit assignment still counts as a save when its value is unchanged.
@@ -449,7 +459,7 @@ func (u Update) hasValueFields() bool {
 	return u.DisplayName != nil || u.Description != nil || u.SystemMessage != nil || u.ModelConfig != nil ||
 		u.Tags != nil || u.Harness != nil || u.IconURL != nil || u.Skills != nil || u.Plugins != nil ||
 		u.Egress != nil || u.EgressPolicyRefs != nil || u.Connectors != nil || u.GitAuthSecretName != nil ||
-		u.Toolset != nil || u.Tools != nil || u.Default != nil || u.DefaultWorkspace != nil ||
+		u.Toolset != nil || u.Tools != nil || u.ToolApproval != nil || u.DefaultWorkspace != nil ||
 		u.DefaultToolchains != nil || u.Labels != nil || u.Annotations != nil || u.RefreshSkills
 }
 
@@ -592,8 +602,8 @@ type Agent struct {
 	Skills Skills `json:"skills,omitempty"`
 	// Plugins as pinned.
 	Plugins Plugins `json:"plugins,omitempty"`
-	// Egress is the Agent's spec.egress (the chart value agent.egress while
-	// nothing is rendered).
+	// Egress is the origins of the EgressPolicy <agent>-egress, spec.egress on
+	// kagent 1 (the chart value agent.egress while nothing is rendered).
 	Egress []string `json:"egress,omitempty"`
 	// EgressPolicyRefs are the names of the Agent's spec.egressPolicyRefs (the
 	// chart value agent.egressPolicyRefs while nothing is rendered).
@@ -622,13 +632,17 @@ type Agent struct {
 	// (`tools`, else `toolset` without settings), each entry optionally with
 	// its approval setting; absent without a release.
 	ToolSettings ToolList `json:"toolSettings,omitempty"`
-	// DefaultSetting is the list's default approval setting.
-	DefaultSetting string `json:"defaultApproval,omitempty"`
+	// ToolApproval is the approval setting of the entries without their own.
+	ToolApproval string `json:"toolApproval,omitempty"`
+	// DeprecatedDefaultApproval repeats ToolApproval under its former name.
+	DeprecatedDefaultApproval string `json:"defaultApproval,omitempty"`
 	// Grants are the agent's approval grants that hold: a connector admin's
 	// Allow over that connector's Ask, per entry.
 	Grants []GrantView `json:"grants,omitempty"`
-	// ApprovalSettings is true when the agent chart takes tool approval
-	// settings (tools, default).
+	// ApprovalSettings is true when the release's chart takes toolApproval and
+	// the installation binds settings to sessions; Managed says whether
+	// agent-manager may write the release. Settings of an older release may still be enforced
+	// (ApprovalEnforcement).
 	ApprovalSettings bool `json:"approvalSettings,omitempty"`
 	// ApprovalEnforcement says whether the agent's settings are bound to its
 	// sessions: enforced (this agent-manager binds approval settings and the
@@ -659,8 +673,14 @@ type Agent struct {
 	// chart version it last ran; releaseRan: it ran its current generation.
 	releaseFound    bool
 	releaseHasTools bool
-	releaseChart    string
-	releaseRan      bool
+	// toolsetUnknown: the Agent binds its RemoteMCPServer, which is not there,
+	// or is not rendered and its values do not say.
+	toolsetUnknown bool
+	// rendersFullAccess: the rendered server has no toolset header, whatever
+	// the values declare.
+	rendersFullAccess bool
+	releaseChart      string
+	releaseRan        bool
 	// Ready is the Agent object's verdict (Ready and the desired revision is
 	// the latest successful one); nil while the object is absent or its
 	// Harness has not reported.
@@ -701,7 +721,8 @@ type AgentSummary struct {
 	Harness                   string      `json:"harness,omitempty"`
 	Toolset                   []string    `json:"toolset,omitempty"`
 	ToolSettings              ToolList    `json:"toolSettings,omitempty"`
-	DefaultSetting            string      `json:"defaultApproval,omitempty"`
+	ToolApproval              string      `json:"toolApproval,omitempty"`
+	DeprecatedDefaultApproval string      `json:"defaultApproval,omitempty"`
 	Grants                    []GrantView `json:"grants,omitempty"`
 	ApprovalSettings          bool        `json:"approvalSettings,omitempty"`
 	ApprovalEnforcement       string      `json:"approvalEnforcement,omitempty"`
@@ -744,7 +765,8 @@ func (a Agent) Summary() AgentSummary {
 		Harness:                   a.Harness,
 		Toolset:                   a.Toolset,
 		ToolSettings:              a.ToolSettings,
-		DefaultSetting:            a.DefaultSetting,
+		ToolApproval:              a.ToolApproval,
+		DeprecatedDefaultApproval: a.DeprecatedDefaultApproval,
 		Grants:                    a.Grants,
 		ApprovalSettings:          a.ApprovalSettings,
 		ApprovalEnforcement:       a.ApprovalEnforcement,
@@ -823,6 +845,11 @@ type EgressPolicy struct {
 	Namespace    string              `json:"namespace"`
 	Destinations []EgressDestination `json:"destinations"`
 	ManagedBy    string              `json:"managedBy,omitempty"`
+	// Curated marks a policy the platform curates (CuratedLabel "true") or
+	// agent-platform-operator's copy of one (OperatorObjectLabel): read-only
+	// to every agent-manager write, and the only kind an agent on a coding
+	// Harness may pick.
+	Curated bool `json:"curated,omitempty"`
 	// ETag is the EgressPolicy's etag (k8s.ETag), for the etag of
 	// delete_organization_object.
 	ETag string `json:"etag,omitempty"`
@@ -830,14 +857,36 @@ type EgressPolicy struct {
 
 // EgressDestination is one origin of an EgressPolicy. CredentialHeader names
 // the request header the egress gateway fills with a credential, when the
-// origin carries one; CredentialSecret and CredentialKey name the Secret and
-// its key the value comes from; the key only with the Secret's name, as on a
-// ModelConfig. The names only: the Secret is never read.
+// origin carries one; the value comes from the Secret and key
+// CredentialSecret and CredentialKey name (the key only with the Secret's
+// name, as on a ModelConfig), or from CredentialProvider. The names only:
+// the Secret is never read. Overrides replace that credential on the
+// requests under their path prefix.
 type EgressDestination struct {
-	Origin           string `json:"origin"`
-	CredentialHeader string `json:"credentialHeader,omitempty"`
-	CredentialSecret string `json:"credentialSecret,omitempty"`
-	CredentialKey    string `json:"credentialKey,omitempty"`
+	Origin             string                    `json:"origin"`
+	CredentialHeader   string                    `json:"credentialHeader,omitempty"`
+	CredentialSecret   string                    `json:"credentialSecret,omitempty"`
+	CredentialKey      string                    `json:"credentialKey,omitempty"`
+	CredentialProvider *EgressCredentialProvider `json:"credentialProvider,omitempty"`
+	Overrides          []EgressOverride          `json:"overrides,omitempty"`
+}
+
+// EgressCredentialProvider is an authentication's credentialProvider: the
+// external credential provider registered with the egress gateway by Name,
+// which serves the credential Path names for the Session's actor.
+type EgressCredentialProvider struct {
+	Name string `json:"name"`
+	Path string `json:"path"`
+}
+
+// EgressOverride is one of a destination's overrides: the credential of the
+// requests whose path starts with PathPrefix, named as on the destination.
+type EgressOverride struct {
+	PathPrefix         string                    `json:"pathPrefix"`
+	CredentialHeader   string                    `json:"credentialHeader,omitempty"`
+	CredentialSecret   string                    `json:"credentialSecret,omitempty"`
+	CredentialKey      string                    `json:"credentialKey,omitempty"`
+	CredentialProvider *EgressCredentialProvider `json:"credentialProvider,omitempty"`
 }
 
 // Manifests are the objects a create/update applies, as YAML, plus the values.
@@ -1054,12 +1103,12 @@ func gitOpsOwnedf(format string, args ...any) error {
 }
 
 // GrantRequiredError is a missing provider App grant, 403 grant_required:
-// the call needs the person's grant of App, which muster keeps, and they have
-// not given it. The MCP answer names App so muster turns it into the App's
+// the call needs the person's grant of Apps, which muster keeps, and they have
+// not given it. The MCP answer names Apps so muster turns it into their
 // sign-in.
 type GrantRequiredError struct {
-	// App is the provider App, by muster's name for it.
-	App string
+	// Apps are the provider Apps, by muster's name for them; never empty.
+	Apps []string
 	// Reason says what the grant is for.
 	Reason string
 	// ConnectURL, when set, is where the person connects GitHub to the

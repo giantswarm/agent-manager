@@ -35,7 +35,7 @@ import (
 	"google.golang.org/grpc/metadata"
 	"google.golang.org/protobuf/types/known/structpb"
 
-	apiv1alpha1 "github.com/giantswarm/agent-manager/internal/kagent/gen/kagent/api/v1alpha1"
+	apiv1 "github.com/giantswarm/agent-manager/internal/kagent/gen/kagent/api/v1"
 )
 
 // Target schemes: plaintext h2c (the in-cluster agentgateway Service) and TLS
@@ -84,7 +84,7 @@ func (r Ref) Tenant() string { return r.Namespace + "/" + r.Name }
 
 // Client speaks to one kagent controller. It is safe for concurrent use.
 type Client struct {
-	sessions  apiv1alpha1.SessionServiceClient
+	sessions  apiv1.SessionServiceClient
 	a2a       a2apb.A2AServiceClient
 	closeConn func() error
 }
@@ -143,7 +143,7 @@ func Dial(target string) (*Client, error) {
 // NewClient builds a Client on an existing connection (tests use bufconn).
 func NewClient(conn grpc.ClientConnInterface) *Client {
 	return &Client{
-		sessions:  apiv1alpha1.NewSessionServiceClient(conn),
+		sessions:  apiv1.NewSessionServiceClient(conn),
 		a2a:       a2apb.NewA2AServiceClient(a2aConn{conn}),
 		closeConn: func() error { return nil },
 	}
@@ -186,7 +186,7 @@ func asCaller(ctx context.Context, token string) (context.Context, error) {
 // (ascending session id). NextPageToken is empty when the listing is complete;
 // otherwise it is kagent's opaque token to continue from.
 type SessionPage struct {
-	Sessions      []*apiv1alpha1.Session
+	Sessions      []*apiv1.Session
 	NextPageToken string
 }
 
@@ -201,10 +201,10 @@ func (c *Client) ListSessions(ctx context.Context, token string, agent Ref, allC
 	}
 	out := &SessionPage{}
 	for range maxSessionPages {
-		resp, err := c.sessions.ListSessions(ctx, &apiv1alpha1.ListSessionsRequest{
-			Agent:       &apiv1alpha1.ResourceReference{Namespace: agent.Namespace, Name: agent.Name},
+		resp, err := c.sessions.ListSessions(ctx, &apiv1.ListSessionsRequest{
+			Agent:       &apiv1.ResourceReference{Namespace: agent.Namespace, Name: agent.Name},
 			AllCreators: allCreators,
-			Page:        &apiv1alpha1.PageRequest{Limit: pageSize, PageToken: pageToken},
+			Page:        &apiv1.PageRequest{Limit: pageSize, PageToken: pageToken},
 		})
 		if err != nil {
 			return nil, err
@@ -224,12 +224,12 @@ func (c *Client) ListSessions(ctx context.Context, token string, agent Ref, allC
 }
 
 // GetSession is SessionService/GetSession.
-func (c *Client) GetSession(ctx context.Context, token, sessionID string) (*apiv1alpha1.Session, error) {
+func (c *Client) GetSession(ctx context.Context, token, sessionID string) (*apiv1.Session, error) {
 	ctx, err := asCaller(ctx, token)
 	if err != nil {
 		return nil, err
 	}
-	resp, err := c.sessions.GetSession(ctx, &apiv1alpha1.GetSessionRequest{SessionId: sessionID})
+	resp, err := c.sessions.GetSession(ctx, &apiv1.GetSessionRequest{SessionId: sessionID})
 	if err != nil {
 		return nil, err
 	}
@@ -238,12 +238,12 @@ func (c *Client) GetSession(ctx context.Context, token, sessionID string) (*apiv
 
 // DeleteSession is SessionService/DeleteSession: the controller ends the
 // session's runtime and answers the session in its final state.
-func (c *Client) DeleteSession(ctx context.Context, token, sessionID string) (*apiv1alpha1.Session, error) {
+func (c *Client) DeleteSession(ctx context.Context, token, sessionID string) (*apiv1.Session, error) {
 	ctx, err := asCaller(ctx, token)
 	if err != nil {
 		return nil, err
 	}
-	resp, err := c.sessions.DeleteSession(ctx, &apiv1alpha1.DeleteSessionRequest{SessionId: sessionID})
+	resp, err := c.sessions.DeleteSession(ctx, &apiv1.DeleteSessionRequest{SessionId: sessionID})
 	if err != nil {
 		return nil, err
 	}
@@ -251,12 +251,12 @@ func (c *Client) DeleteSession(ctx context.Context, token, sessionID string) (*a
 }
 
 // UpdateSessionName is SessionService/UpdateSessionName.
-func (c *Client) UpdateSessionName(ctx context.Context, token, sessionID, name string) (*apiv1alpha1.Session, error) {
+func (c *Client) UpdateSessionName(ctx context.Context, token, sessionID, name string) (*apiv1.Session, error) {
 	ctx, err := asCaller(ctx, token)
 	if err != nil {
 		return nil, err
 	}
-	resp, err := c.sessions.UpdateSessionName(ctx, &apiv1alpha1.UpdateSessionNameRequest{SessionId: sessionID, Name: name})
+	resp, err := c.sessions.UpdateSessionName(ctx, &apiv1.UpdateSessionNameRequest{SessionId: sessionID, Name: name})
 	if err != nil {
 		return nil, err
 	}
@@ -334,35 +334,29 @@ type SessionCreate struct {
 	// VolumeSource is the workspace volume the session works in and how its
 	// actor mounts it; nil for a session without one, which leaves the
 	// request as it always was.
-	VolumeSource *apiv1alpha1.SessionVolumeSource
+	VolumeSource *apiv1.SessionVolumeSource
 	// AdmissionToken is the proof the controller's admission verifies for
 	// VolumeSource. The controller stores and shows it nowhere.
 	AdmissionToken string
-	// BindActor tells the controller the caller binds the session's actor in
-	// muster once it exists: only then does a session without VolumeSource
-	// list muster as a provider, where the egress gateway hands the actor its
-	// own JWT in place of the caller's credential.
-	BindActor bool
 	// ToolImages are the digest-pinned tool images the session's actor
 	// mounts read-only at /opt/kagent/tools/<name>, each with the egress
 	// origins its tools need; nil for none. A controller without session
 	// tool images ignores them: the created session then lists none.
-	ToolImages []*apiv1alpha1.SessionToolImage
+	ToolImages []*apiv1.SessionToolImage
 }
 
 // CreateSession is SessionService/CreateSession.
-func (c *Client) CreateSession(ctx context.Context, token string, in SessionCreate) (*apiv1alpha1.Session, error) {
+func (c *Client) CreateSession(ctx context.Context, token string, in SessionCreate) (*apiv1.Session, error) {
 	ctx, err := asCaller(ctx, token)
 	if err != nil {
 		return nil, err
 	}
-	resp, err := c.sessions.CreateSession(ctx, &apiv1alpha1.CreateSessionRequest{
-		Agent:          &apiv1alpha1.ResourceReference{Namespace: in.Agent.Namespace, Name: in.Agent.Name},
+	resp, err := c.sessions.CreateSession(ctx, &apiv1.CreateSessionRequest{
+		Agent:          &apiv1.ResourceReference{Namespace: in.Agent.Namespace, Name: in.Agent.Name},
 		RequestId:      in.RequestID,
 		Name:           in.Name,
 		VolumeSource:   in.VolumeSource,
 		AdmissionToken: in.AdmissionToken,
-		BindActor:      in.BindActor,
 		ToolImages:     in.ToolImages,
 	})
 	if err != nil {

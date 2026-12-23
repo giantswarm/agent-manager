@@ -101,11 +101,10 @@ func pluginsFromValues(values map[string]any) Plugins {
 	return out
 }
 
-// pluginsFromObject reads the Agent object's spec.template.plugins[]
-// ({source: {git: {url, commit}, oci, path}, skills}).
-
+// pluginsFromObject reads the plugins[] of the Agent object's template
+// (agentTemplate) ({source: {git: {url, commit}, oci, path}, skills}).
 func pluginsFromObject(obj *unstructured.Unstructured) Plugins {
-	raw, _, _ := unstructured.NestedSlice(obj.Object, "spec", "template", "plugins")
+	raw, _ := agentTemplate(obj)["plugins"].([]any)
 	var out Plugins
 	for _, item := range raw {
 		m, ok := item.(map[string]any)

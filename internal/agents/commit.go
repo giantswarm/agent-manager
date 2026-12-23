@@ -668,7 +668,7 @@ func GitHubRefusal(gh *GitHubUserAccessToken, auth *forge.AuthError) error {
 	case auth.Status == http.StatusForbidden && slices.Contains(readOps, auth.Op):
 		return fmt.Errorf("%w: GitHub refused the step %q (status %d) for the permissions of the GitHub App %s: the App lacks the permission for this read or is not installed on the repository, which a new sign-in does not change", ErrForbidden, auth.Op, auth.Status, gh.App)
 	case auth.Status == http.StatusUnauthorized:
-		return &GrantRequiredError{App: gh.App, Reason: fmt.Sprintf("GitHub refused your grant of the GitHub App %s on %s: grant it again in muster (core_auth_login app=%s), then call again", gh.App, auth.Op, gh.App)}
+		return &GrantRequiredError{Apps: []string{gh.App}, Reason: fmt.Sprintf("GitHub refused your grant of the GitHub App %s on %s: grant it again in muster (core_auth_login app=%s), then call again", gh.App, auth.Op, gh.App)}
 	}
 	return fmt.Errorf("%w: GitHub refused %s (status %d) with your grant of the GitHub App %s: the App must be installed on the repository and your account allowed to push to it", ErrForbidden, auth.Op, auth.Status, gh.App)
 }

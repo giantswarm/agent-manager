@@ -22,7 +22,7 @@ import (
 	"github.com/giantswarm/agent-manager/internal/approvalgrants"
 	"github.com/giantswarm/agent-manager/internal/idtoken"
 	"github.com/giantswarm/agent-manager/internal/kagent"
-	apiv1alpha1 "github.com/giantswarm/agent-manager/internal/kagent/gen/kagent/api/v1alpha1"
+	apiv1 "github.com/giantswarm/agent-manager/internal/kagent/gen/kagent/api/v1"
 	"github.com/giantswarm/agent-manager/internal/kagent/kagenttest"
 	"github.com/giantswarm/agent-manager/internal/tags/tagstest"
 )
@@ -104,8 +104,8 @@ func TestAnAgentMovesToThePublicNamespaceAndBack(t *testing.T) {
 }
 
 // The dry run states what the move ends and what works only in part, and
-// writes nothing: the agent's Sessions (kagent deletes the Sessions of a
-// deleted Agent), the caller's by name and every other person's counted,
+// writes nothing: the agent's Sessions (they end when the agent leaves the
+// namespace), the caller's by name and every other person's counted,
 // where kagent lets the caller list them; the selectors of its tool list that
 // name an MCP server outside the public namespaces and muster's own
 // namespace; and its approval grants, which do not move.
@@ -121,7 +121,7 @@ func TestTheMoveDryRunNamesWhatGoesAndWhatStaysBehind(t *testing.T) {
 	grants.Put(approvalgrants.Agent{UID: "uid-sre", Namespace: orgNS, Name: "sre"}, approvalgrants.Grant{Entry: "server:" + orgNS + "/jira", Server: orgNS + "/jira", Generation: hr.GetGeneration()})
 	mine := ctrl.AddSession(orgNS, "sre")
 	ctrl.AddSessionOf("bob@example.com", orgNS, "sre")
-	ctrl.AddSessionOf("carol@example.com", orgNS, "sre").State = apiv1alpha1.RuntimeState_RUNTIME_STATE_SUSPENDED
+	ctrl.AddSessionOf("carol@example.com", orgNS, "sre").State = apiv1.RuntimeState_RUNTIME_STATE_SUSPENDED
 	ctrl.AddSessionOf("bob@example.com", pubNS, "sre")
 	clearActions(f)
 
@@ -176,7 +176,7 @@ func TestTheMoveDryRunStatesOtherPeoplesSessionsItMayNotCount(t *testing.T) {
 			assert.Equal(t, []any{map[string]any{"id": mine.GetId(), "state": "READY"}}, sessions["yours"])
 			assert.Nil(t, sessions["others"])
 			assert.Equal(t, "the Sessions of every other person who ran the agent go too, and are not counted: kagent answered PermissionDenied: listing the Sessions of every creator is not allowed", sessions["othersUnavailable"])
-			assert.Equal(t, "kagent deletes every Session of the agent's Agent in "+tc.from+" with it, running and stopped ones: yours, and those of every other person who ran the agent", sessions["note"])
+			assert.Equal(t, "these conversations end when the agent leaves "+tc.from+", running and stopped ones: yours, and those of every other person who ran the agent", sessions["note"])
 		})
 	}
 }
@@ -496,7 +496,7 @@ func TestAMoveInModeCommitKeepsTheValuesInGit(t *testing.T) {
 // the agent, as a create names it: the target's file in mode commit is
 // named so, and the source's file of the release's name is removed.
 func TestAMoveInModeCommitNamesTheTargetAfterTheAgent(t *testing.T) {
-	values := map[string]any{"agent": map[string]any{"name": "sre"}, "modelConfig": map[string]any{"name": "own"}, "toolset": []any{"preset:read-only"}}
+	values := map[string]any{"agent": map[string]any{"name": "sre"}, "modelConfig": map[string]any{"name": "own"}, "tools": []any{"preset:read-only"}}
 	hr := &unstructured.Unstructured{Object: map[string]any{
 		"apiVersion": "helm.toolkit.fluxcd.io/v2", "kind": "HelmRelease",
 		"metadata": map[string]any{"name": "sre-release", "namespace": orgNS},

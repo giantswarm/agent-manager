@@ -5,11 +5,11 @@ info:
   description: |
     Agent lifecycle for the Giant Swarm Agent Platform on kagent API v2.
 
-    An agent is a Flux `HelmRelease` of the Generic `agent` chart (2.x: one
+    An agent is a Flux `HelmRelease` of the Generic `agent` chart (4.x: one
     release renders one `api.kagent.dev/v1alpha3` `Agent`, its template inline
-    under `spec.template` and its Harness by name in `spec.harnessRef`, plus
+    under `spec.template.inline` and its Harness by name in `spec.harnessRef`, plus
     the agent's own muster `RemoteMCPServer`) that renders from the shared
-    per-namespace `OCIRepository` of that chart, tracking it at `2.x`.
+    per-namespace `OCIRepository` of that chart, tracking it at `agentChart.semver`.
     agent-manager composes those two objects exactly like the portal's create
     flow, pins every skill to a commit or a digest, validates the values
     against the chart's `values.schema.json` before anything is applied, and
@@ -227,7 +227,7 @@ paths:
       tags: [agents]
       summary: Create an agent
       description: |
-        Composes the OCIRepository (created when missing, tracking `2.x`) and
+        Composes the OCIRepository (created when missing, tracking `agentChart.semver`) and
         the HelmRelease, pins every skill (a branch or tag to its head commit,
         an image tag to its digest), validates the values against the chart
         schema and the modelConfig against the namespace (omitted, the
@@ -299,7 +299,8 @@ paths:
                     settings:
                       type: object
                       additionalProperties: { type: string, enum: [Allow, Ask, Block, ""] }
-                    default: { type: string, enum: [Allow, Ask, Block, ""] }
+                    toolApproval: { type: string, enum: [Allow, Ask, Block, ""], description: "Setting of the entries without their own" }
+                    default: { type: string, enum: [Allow, Ask, Block, ""], deprecated: true, description: "Deprecated: toolApproval" }
               oneOf:
                 - $ref: "#/components/schemas/Spec"
                   properties:
@@ -367,11 +368,11 @@ paths:
         Tool approval: REST keeps one PATCH for what the MCP tools
         `update_agent` and `update_agent_access` change (`tools` replaces the
         whole tool list); it never grants: an `Allow` that selects a tool
-        whose connector asks, new or changed, and `default: Allow` are `400`,
+        whose connector asks, new or changed, and `toolApproval: Allow` are `400`,
         and settings are `501 unsupported` where the installation does not
         bind them. Approval settings with grants are the MCP tool
         `set_agent_approval` (its answer names the list `toolSettings` and
-        `defaultApproval`, as an Agent does), grants are read with
+        `toolApproval`, as an Agent does), grants are read with
         `list_approval_grants` (MCP only: `{grants, unreadable,
         unreadableCount}`; without `namespace` every managed namespace,
         organizations included, the caller may list HelmReleases in; a
@@ -610,10 +611,8 @@ paths:
         running and its answer is read with `GET /api/v1/sessions/{id}`. An
         Agent without a ready revision is `409 conflict`. `requestId` makes a
         retry idempotent: the controller answers the session the first
-        attempt created. A session kagent gives providers (a
-        `workspaceGrant`'s, and muster itself where muster verifies the
-        sandbox's own JWT, with or without a workspace) has its sandbox actor
-        bound to the caller at muster's session bindings, as the caller,
+        attempt created. Every session with a Substrate actor has its sandbox
+        actor bound to the caller at muster's session bindings, as the caller,
         before the first message: muster releases the caller's provider
         tokens and tools to that sandbox alone. A bind muster refuses deletes
         the session again and is answered with muster's reason; a
@@ -922,7 +921,7 @@ components:
           type: object
           properties:
             ociUrl: { type: string }
-            semver: { type: string, description: The range the OCIRepository tracks (2.x) }
+            semver: { type: string, description: The range the OCIRepository tracks }
             latestVersion: { type: string, description: Newest published version in range ("" when the registry is unreachable) }
             schemaVersion: { type: string, description: Chart version whose values.schema.json validates right now }
             schemaSource: { type: string, enum: [registry, embedded] }
@@ -1013,12 +1012,13 @@ components:
       description: |
         The selectors that bound which of the gateway's tools the agent's
         meta-tools can see and call — composed as the agent chart's top-level
-        `toolset` value, rendered as the `X-Muster-Toolset` header on the
+        `tools` value, rendered as the `X-Muster-Toolset` header on the
         agent's own RemoteMCPServer, resolved by muster per caller. Each selector
         is `preset:<name>`, `server:<name>`, `workflow:<name>` or `tool:<name>`
         (exact names; inline count and UTF-8 byte limits, including commas, are validated by the resolved agent chart; define a preset for more). This schema states no count: the chart's count is the `maxItems` of `toolset` in the MCP `create_agent` and `update_agent` input schemas. Shipped presets:
         `read-only`, `none` (a chat-only agent without tools), `infrastructure`,
-        `agent-platform`, `full` (every tool the gateway exposes). `toolset:` is
+        `agent-platform`, `default` (what an agent on chart 4.x without a list
+        gets), `full` (every tool the gateway exposes). `toolset:` is
         reserved, `label:` exists inside presets only, an empty list is refused
         (use `preset:none`). The former `toolNames` never narrowed anything
         against muster (kagent filters muster's meta-tools only) and is refused
@@ -1044,13 +1044,13 @@ components:
       type: array
       maxItems: 64
       uniqueItems: true
-      description: "Origins the agent may reach besides what its revision compiles (chart agent.egress, the Agent's spec.egress): http(s)://<host>[:<port>], such as https://github.com:443 or https://*.githubusercontent.com, or tls://<host>:<port> with a required port, such as tls://db.example.com:5432, TLS the egress gateway forwards without decrypting it (a wildcard replaces the leftmost label and needs two labels under it; a host pattern and port take one protocol); nothing allows every host"
+      description: "Origins the agent may reach besides what its revision compiles (chart agent.egress, the EgressPolicy <agent>-egress): http(s)://<host>[:<port>], such as https://github.com:443 or https://*.githubusercontent.com, or tls://<host>:<port> with a required port, such as tls://db.example.com:5432, TLS the egress gateway forwards without decrypting it (a wildcard replaces the leftmost label and needs two labels under it; a host pattern and port take one protocol); nothing allows every host"
       items: { type: string, maxLength: 270, pattern: "^(https?://(\\*\\.([a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?\\.)+|([a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?\\.)*)[a-z]([-a-z0-9]{0,61}[a-z0-9])?(:([1-9][0-9]{0,3}|[1-5][0-9]{4}|6[0-4][0-9]{3}|65[0-4][0-9]{2}|655[0-2][0-9]|6553[0-5]))?|tls://(\\*\\.([a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?\\.)+|([a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?\\.)*)[a-z]([-a-z0-9]{0,61}[a-z0-9])?:([1-9][0-9]{0,3}|[1-5][0-9]{4}|6[0-4][0-9]{3}|65[0-4][0-9]{2}|655[0-2][0-9]|6553[0-5]))$" }
     EgressPolicyRefs:
       type: array
       maxItems: 16
       uniqueItems: true
-      description: "Names of EgressPolicies in the agent's namespace whose origins the agent may also reach (chart agent.egressPolicyRefs, the Agent's spec.egressPolicyRefs); each must exist, read as the caller (GET /egresspolicies); an agent on a coding Harness takes none"
+      description: "Names of EgressPolicies in the agent's namespace whose origins the agent may also reach (chart agent.egressPolicyRefs, the Agent's spec.egressPolicyRefs); each must exist, read as the caller (GET /egresspolicies); an agent on a coding Harness takes only those the platform curates (curated)"
       items: { type: string, minLength: 1 }
     Connectors:
       type: array
@@ -1063,7 +1063,7 @@ components:
       items: { type: string }
     ToolList:
       type: array
-      maxItems: 32
+      maxItems: 128
       description: "The agent's tool list (agent chart `tools`): each item a toolset selector, or a one-key object {selector: Allow|Ask|Block} with its approval setting. Each selector once. An Allow over a connector's Ask holds only with a grant (set_agent_approval)"
       items:
         oneOf:
@@ -1120,7 +1120,8 @@ components:
         connectors: { $ref: "#/components/schemas/Connectors" }
         gitAuthSecretName: { type: string, description: "Secret (key token) in the agent's namespace its git skills and plugins are fetched with (chart skillsGitAuthSecretRef.name); omitted, the installation's (GET /info skillsGitAuthSecretName)" }
         tools: { $ref: "#/components/schemas/ToolList", description: "The agent's tool list (tools or the deprecated toolset is required, not both); an Allow that selects a tool whose connector asks is refused (granted only with set_agent_approval)" }
-        default: { type: string, enum: [Ask, Block, ""], description: "Approval setting of every listed tool without its own. An empty string selects no default. Use set_agent_approval for Allow." }
+        toolApproval: { type: string, enum: [Ask, Block, ""], description: "Approval setting of every listed tool without its own (agent chart `toolApproval`); an empty string sets none. Use set_agent_approval for Allow." }
+        default: { type: string, enum: [Ask, Block, ""], deprecated: true, description: "Deprecated: toolApproval; both together are refused" }
         toolset: { $ref: "#/components/schemas/Toolset", description: "Deprecated: tools without settings" }
         labels: { type: object, additionalProperties: { type: string } }
         annotations: { type: object, additionalProperties: { type: string } }
@@ -1148,7 +1149,8 @@ components:
         gitAuthSecretName: { type: string, description: "Replaces the skills credential Secret; an empty string goes back to the installation's" }
         refreshSkills: { type: boolean, description: "Re-resolve every git skill to the head of its repository's default branch (a skill in skills with a ref goes to that ref's head; with skill-manager, one with none to its skill source's ref); nothing else changes" }
         tools: { $ref: "#/components/schemas/ToolList", description: "Replaces the whole tool list; an entry carried over unchanged keeps its setting (its grant follows the save rules), a new or changed Allow over a connector's Ask is refused" }
-        default: { type: string, enum: [Ask, Block, ""], description: "The list's default; \"\" removes it; Allow is refused here" }
+        toolApproval: { type: string, enum: [Ask, Block, ""], description: "Approval setting of the entries without their own; \"\" removes it; Allow is refused here" }
+        default: { type: string, enum: [Ask, Block, ""], deprecated: true, description: "Deprecated: toolApproval; both together are refused" }
         toolset: { $ref: "#/components/schemas/Toolset", description: "Deprecated: tools without settings" }
         labels: { type: object, additionalProperties: { type: string } }
         annotations: { type: object, additionalProperties: { type: string } }
@@ -1192,7 +1194,7 @@ components:
         warnings: { type: array, items: { type: string } }
         gitSources:
           type: array
-          description: The git sources of the rendered Agent's skills and plugins (spec.template.skills and spec.template.plugins), with the Secret each reads with
+          description: The git sources of the rendered Agent's skills and plugins (spec.template.inline.skills and spec.template.inline.plugins), with the Secret each reads with
           items:
             type: object
             properties:
@@ -1205,7 +1207,7 @@ components:
               credentialKey: { type: string, description: The key of that Secret }
     ToolBinding:
       type: object
-      description: One MCP binding of the Agent (spec.template.tools[].mcp)
+      description: One MCP binding of the Agent (spec.template.inline.tools[].mcp)
       properties:
         server: { type: string, description: The RemoteMCPServer bound, same namespace }
         tools: { type: array, items: { type: string }, description: The binding narrowed to these tools; empty is every tool }
@@ -1276,19 +1278,20 @@ components:
         harness: { type: string, description: The Harness that runs the agent (spec.harnessRef.name, else the chart value agent.harness while nothing is rendered) }
         skills: { $ref: "#/components/schemas/Skills", description: As pinned, git skills by commit, OCI skills by digest }
         plugins: { $ref: "#/components/schemas/Plugins" }
-        egress: { $ref: "#/components/schemas/Egress", description: "The Agent's spec.egress (the chart value agent.egress while nothing is rendered)" }
+        egress: { $ref: "#/components/schemas/Egress", description: "The origins of the EgressPolicy <agent>-egress (the chart value agent.egress while nothing is rendered)" }
         egressPolicyRefs: { $ref: "#/components/schemas/EgressPolicyRefs", description: "The names of the Agent's spec.egressPolicyRefs (the chart value agent.egressPolicyRefs while nothing is rendered)" }
         connectors: { $ref: "#/components/schemas/Connectors", description: "The connectors the HelmRelease values bind: the extraTools entries of the mcp shape on a RemoteMCPServer" }
-        toolset: { $ref: "#/components/schemas/Toolset", description: The declared toolset (the HelmRelease's `toolset` value; for a bare Agent the X-Muster-Toolset header of the agent's RemoteMCPServer); absent when none is declared }
+        toolset: { $ref: "#/components/schemas/Toolset", description: "The agent's selectors as declared, also where the release has not been applied yet or turns muster off (muster.enabled false: its sessions have no gateway tools): the HelmRelease's `tools` value (`toolset` on an agent chart below 4.x), the chart's default preset:default for a 4.x release without one, else the X-Muster-Toolset header of the agent's RemoteMCPServer. `[preset:none]` is a chat-only agent. Absent under implicit full access, while Flux has not tried a chart for a release that declares none, and where nothing is declared and the agent binds no muster. toolSettings is the list as declared" }
         implicitFullAccess: { type: boolean, description: True when the agent declares no toolset but binds muster — its meta-tools see every tool the gateway exposes to the caller; such agents predate toolsets and still need one (update_agent) }
         tools: { type: array, items: { $ref: "#/components/schemas/ToolBinding" }, description: "The template's kagent MCP bindings (unchanged by tool approval)" }
         toolSettings: { $ref: "#/components/schemas/ToolList", description: "The agent's tool list as its release stores it (tools, else toolset without settings); absent without a release" }
-        defaultApproval: { type: string, enum: [Allow, Ask, Block], description: "The tool list's default (chart value default)" }
+        toolApproval: { type: string, enum: [Allow, Ask, Block], description: "Approval setting of the entries without their own (chart value toolApproval, default below 4.x)" }
+        defaultApproval: { type: string, enum: [Allow, Ask, Block], deprecated: true, description: "Deprecated: repeats toolApproval" }
         grants: { type: array, items: { $ref: "#/components/schemas/Grant" }, description: "The agent's grants that hold (written at the release's current generation)" }
-        approvalSettings: { type: boolean, description: "True where the agent chart takes tool approval settings and this installation binds them to sessions" }
+        approvalSettings: { type: boolean, description: "True where the agent's release is on an agent chart that takes toolApproval (4.x) and this installation binds settings to sessions; managed says whether agent-manager may write the release. Settings of a release on an older chart can still be enforced, see approvalEnforcement" }
         generation: { type: integer, description: "The owning HelmRelease's metadata.generation, which a PATCH (and the MCP tools update_agent, update_agent_access, set_agent_approval) takes as expectedGeneration; absent for a bare Agent. Replaced by etag; it will be removed" }
         etag: { type: string, description: "The owning HelmRelease's opaque etag, which a PATCH (and the MCP tools update_agent, update_agent_access, set_agent_approval) takes back as etag to refuse a stale write; it changes when the release's spec changes or the release is recreated, not on a status change. Read nothing into its value. For a bare Agent it is the Agent object's (its uid and generation, and the display name, tags, icon and default annotations), which a DELETE and delete_agent take back" }
-        approvalEnforcement: { type: string, enum: [enforced, not-enforced, pending], description: "Whether the agent's settings are bound to its sessions: enforced; not-enforced (no binding, no HelmRelease, spec.valuesFrom, or a release without tools on an older chart: a session of an agent with settings is refused); pending until the release ran its current generation" }
+        approvalEnforcement: { type: string, enum: [enforced, not-enforced, pending], description: "Whether the agent's settings are bound to its sessions: enforced; not-enforced (no binding, no HelmRelease, spec.valuesFrom, or a release without tools on a chart below 4.x: a session of an agent with settings is refused); pending until the release ran its current generation" }
         approvalEnforced: { type: boolean, description: "approvalEnforcement as a boolean: true when enforced, false when not-enforced, absent while pending" }
         ready: { type: [boolean, "null"], description: The Agent's verdict (Ready and the desired revision is the latest successful one); null while unreported }
         status: { $ref: "#/components/schemas/ObjectStatus" }
@@ -1484,9 +1487,30 @@ components:
             properties:
               origin: { type: string }
               credentialHeader: { type: string, description: The request header the egress gateway fills with the policy's credential; absent without one }
-              credentialSecret: { type: string, description: "The Secret the credential comes from, by name; absent without a credential. The Secret is never read" }
-              credentialKey: { type: string, description: The key in credentialSecret that holds the credential; absent without a credential }
+              credentialSecret: { type: string, description: "The Secret the credential comes from, by name; absent without a credential or with credentialProvider. The Secret is never read" }
+              credentialKey: { type: string, description: The key in credentialSecret that holds the credential }
+              credentialProvider: { $ref: "#/components/schemas/EgressCredentialProvider" }
+              overrides:
+                type: array
+                description: The credentials that replace the destination's on the requests under a path prefix
+                items:
+                  type: object
+                  required: [pathPrefix]
+                  properties:
+                    pathPrefix: { type: string }
+                    credentialHeader: { type: string }
+                    credentialSecret: { type: string }
+                    credentialKey: { type: string }
+                    credentialProvider: { $ref: "#/components/schemas/EgressCredentialProvider" }
         managedBy: { type: string }
+        curated: { type: boolean, description: "True for a policy the platform curates, or agent-platform-operator's copy of one: read-only here, and the only kind an agent on a coding Harness may reference; absent otherwise" }
+    EgressCredentialProvider:
+      type: object
+      required: [name, path]
+      description: The credential provider the egress gateway asks for the credential of the Session's person
+      properties:
+        name: { type: string, description: "The name the provider is registered under with the egress gateway, such as muster.giantswarm.io" }
+        path: { type: string, description: "The credential at that provider, such as <provider App>/api" }
     DiscoveredSkill:
       type: object
       description: A SKILL.md found in a repository; the repository carries the commit an agent pins it at
@@ -1516,7 +1540,7 @@ components:
               fetchedAt: { type: string, format: date-time }
     Session:
       type: object
-      description: A kagent.api.v1alpha1.Session in proto3 JSON, as the controller answers it
+      description: A kagent.api.v1.Session in proto3 JSON, as the controller answers it
       additionalProperties: true
       properties:
         id: { type: string }
@@ -1525,9 +1549,14 @@ components:
         name: { type: string }
         agent:
           type: object
+          description: The Agent the session runs, as its pinned revision recorded it
           properties:
-            namespace: { type: string }
-            name: { type: string }
+            ref:
+              type: object
+              properties:
+                namespace: { type: string }
+                name: { type: string }
+            uid: { type: string, description: The Agent object's uid; a re-created Agent of the same name has another }
         state:
           type: string
           enum: [RUNTIME_STATE_UNSPECIFIED, RUNTIME_STATE_CREATING, RUNTIME_STATE_READY, RUNTIME_STATE_SUSPENDED, RUNTIME_STATE_FAILED, RUNTIME_STATE_DELETING, RUNTIME_STATE_DELETED]

@@ -24,6 +24,77 @@ code, also at the start of an MCP tool error, has to follow these changes:
 
 klaus-gateway must read `invalid_token` first (giantswarm/klaus-gateway#748).
 
+## Next — kagent 2.0 sessions
+
+**Breaking.** Take it only with the agent-platform chart that runs kagent 2.0,
+not through a version range.
+
+- **The session tools call `kagent.api.v1`.** A kagent 1.x controller, which
+  serves only `kagent.api.v1alpha1`, answers every session tool
+  `unimplemented`.
+- **A session's `agent` is `{"ref": {"namespace", "name"}, "uid"}`** in every
+  session tool and REST answer, the kagent 2.0 Session as the controller
+  answers it, and its `providers` is gone. Clients that read `agent.namespace`
+  and `agent.name` read `agent.ref.namespace` and `agent.ref.name`.
+- **A session's muster binding lists no providers.** The agent's EgressPolicies
+  select them. It needs a muster that takes such a binding
+  (giantswarm/muster#2174 on 5.x, giantswarm/muster#2175 on 6.x); an earlier
+  one refuses every `start_session`. Who may write an EgressPolicy with a
+  `credentialProvider` decides where a person's credential goes: hold it by
+  admission, as the agent-platform chart does.
+- **`start_session` does not ask for a missing provider App grant.** The
+  sandbox's request to such an origin is answered 403 (`actor egress policy
+  denied`) until the person signs in through muster (`core_auth_login` with the
+  App). The answer does not say so; the gateway's and muster's logs do.
+- **Agents render from the Generic chart 4.x**, the line that renders the Agent
+  of kagent 2; the next section has its range and values.
+- **Run `agent-manager migrate` after kagent 2.0 is serving**, with `--dry-run`
+  first: it moves the values of 2.x and 3.x releases to 4.x and refuses to
+  start while the cluster serves the Agent of kagent 1. For a release applied
+  from Git it reports the diff to commit.
+
+## Next — agent chart 4.x names one tool list
+
+**Breaking.** Needs an agent chart 4.x with `tools` as its only tool list and
+`toolApproval`, and an agent-platform that defines the preset `default`.
+
+- **agent-manager writes `tools` and `toolApproval`**, never `toolset` or
+  `default`, on every release of a 4.x chart. The tool arguments and
+  answers name the setting `toolApproval` too. `default` as an argument and
+  `defaultApproval` in answers are deprecated and still work, as `toolset` does;
+  `toolApproval` and `default` together are refused.
+- **Saving tools of an agent on a chart below 4.x is a `conflict` (409)**, with
+  `migrate` as the way out.
+- **The default chart range is `>=4.0.0-0 <5.0.0-0`** with a tag filter for
+  releases and release candidates (`agentChart.semver`,
+  `agentChart.semverFilter`). An installation that sets its own range sets the
+  filter with it.
+- **`migrate` to 4.x renames both** and drops `context`. An agent without a tool
+  list had implicit full access; it gets `tools: ["preset:default"]`, named in
+  the report under `changes.set`. Set `preset:full` on an agent that needs
+  everything.
+- **Approval grants do not outlive the rename.** A grant holds for the
+  release's generation it was given for, and the new values are a new one. The
+  agent's next new session drops the old grants (once muster took the change), sessions already running keep
+  them until then: a connector admin sets the `Allow` again with
+  `set_agent_approval`.
+- **A release with `spec.upgrade.preserveValues` is not moved.** Helm would
+  merge the removed keys back in: write every value it needs into
+  `spec.values`, remove the field and run `migrate` again.
+- **A GitOps-owned release gets the diff in the report.** Apply it together with
+  the move of its chart source to 4.x: charts 2.x do not know `tools`.
+- **A release can fail once on the way.** The values and the chart source are two
+  objects: a release Flux reconciles between the two renders the old chart with
+  the new values, keeps its running revision and upgrades when the 4.x chart
+  arrives.
+- **Going back to 3.x needs the old values too.** Chart 3.x refuses
+  `toolApproval`: keep each HelmRelease's `spec.values` and `spec.valuesFrom`, with the ConfigMaps and
+  Secrets it names, from before the run and
+  restore them with the chart source, once kagent is back on 1.x (agent-platform's
+  UPGRADE.md has the order): kagent 2 refuses the Agent chart 3.x renders. Keep the preset `default` in muster until
+  no agent names it and the sessions started with it have ended; muster refuses
+  every tool call of an agent whose preset does not exist.
+
 ## Next — migrate pins skills in process
 
 `migrate` no longer calls skill-manager: `--skill-manager-url`,

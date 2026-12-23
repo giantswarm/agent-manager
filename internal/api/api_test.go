@@ -196,7 +196,7 @@ func TestRESTLifecycle(t *testing.T) {
 	code, body = do(t, mux, http.MethodPost, Prefix+"/agents/validate", map[string]any{"name": "sre", "modelConfig": "default-model-config", "toolset": readOnly})
 	assert.Equal(t, http.StatusOK, code)
 	assert.Equal(t, true, body["valid"], body["errors"])
-	assert.Equal(t, []any{"preset:read-only"}, body["manifests"].(map[string]any)["values"].(map[string]any)["toolset"])
+	assert.Equal(t, []any{"preset:read-only"}, body["manifests"].(map[string]any)["values"].(map[string]any)["tools"])
 
 	code, body = do(t, mux, http.MethodPost, Prefix+"/agents", map[string]any{"name": "sre", "modelConfig": "default-model-config", "displayName": "SRE", "toolset": readOnly, "tags": []string{"ops", "triage"},
 		"skills": []map[string]any{{"git": map[string]any{"url": skillsRepo, "ref": "main"}, "path": "runbooks"}}})
@@ -251,8 +251,8 @@ func TestRESTLifecycle(t *testing.T) {
 
 	code, body = do(t, mux, http.MethodPatch, Prefix+"/agents/kagent/sre", map[string]any{"description": "helps", "toolset": []string{"preset:read-only", "server:github"}})
 	assert.Equal(t, http.StatusOK, code, body)
-	assert.Equal(t, []any{"agent.description", "toolset"}, body["changed"])
-	assert.Equal(t, []any{"preset:read-only", "server:github"}, body["after"].(map[string]any)["toolset"])
+	assert.Equal(t, []any{"agent.description", "tools"}, body["changed"])
+	assert.Equal(t, []any{"preset:read-only", "server:github"}, body["after"].(map[string]any)["tools"])
 	code, body = do(t, mux, http.MethodPatch, Prefix+"/agents/kagent/sre", map[string]any{"refreshSkills": true})
 	assert.Equal(t, http.StatusOK, code, body)
 	assert.Empty(t, body["changed"], "already at the default-branch head")
@@ -520,7 +520,7 @@ func TestMCPToolsMirrorREST(t *testing.T) {
 	assert.NotContains(t, text, "\n", "tool results are compact JSON")
 	assert.Contains(t, text, `"identity":"serviceAccount"`)
 	assert.Contains(t, text, `"agent":"api.kagent.dev/v1alpha3"`)
-	assert.Contains(t, text, `"semver":"2.x"`)
+	assert.Contains(t, text, `"semver":"\u003e=4.0.0-0 \u003c5.0.0-0"`)
 
 	text, isErr = callTool(t, srv, ToolCreateAgent, map[string]any{"name": "sre", "modelConfig": "nope", "toolset": []string{"preset:read-only"}})
 	assert.True(t, isErr)
@@ -561,7 +561,7 @@ func TestMCPToolsMirrorREST(t *testing.T) {
 	require.NoError(t, err)
 	values, _, _ := unstructured.NestedMap(hr.Object, "spec", "values")
 	assert.Equal(t, []any{map[string]any{"name": "runbooks", "path": "runbooks", "git": map[string]any{"url": skillsRepo, "commit": mainHead}}}, values["skills"], "the chart's skills list, pinned")
-	assert.Equal(t, []any{"preset:read-only", "workflow:incident-triage"}, values["toolset"])
+	assert.Equal(t, []any{"preset:read-only", "workflow:incident-triage"}, values["tools"])
 	_, hasMuster := values["muster"]
 	assert.False(t, hasMuster, "no muster.url configured: nothing composed, the chart default applies")
 
@@ -583,7 +583,7 @@ func TestMCPToolsMirrorREST(t *testing.T) {
 	assert.Contains(t, text, "update_agent_access does not take default: use set_agent_approval")
 	text, isErr = callTool(t, srv, ToolUpdateAgentAccess, map[string]any{"name": "sre", "toolset": []string{"preset:none"}})
 	require.False(t, isErr, text)
-	assert.Contains(t, text, `"changed":["toolset"]`)
+	assert.Contains(t, text, `"changed":["tools"]`)
 	text, isErr = callTool(t, srv, ToolUpdateAgentAccess, map[string]any{"name": "sre", "toolset": []string{}})
 	assert.True(t, isErr)
 	assert.Contains(t, text, "preset:none")
@@ -678,7 +678,7 @@ func TestClassifyMapsEverySentinel(t *testing.T) {
 		{agents.ErrUnsupported, http.StatusNotImplemented, "unsupported"},
 		{agents.ErrGitOpsOwned, http.StatusConflict, "gitops_owned"},
 		{agents.ErrAuthRequired, http.StatusForbidden, "auth_required"},
-		{&agents.GrantRequiredError{App: "github"}, http.StatusForbidden, "grant_required"},
+		{&agents.GrantRequiredError{Apps: []string{"github"}}, http.StatusForbidden, "grant_required"},
 		{errors.New("boom"), http.StatusBadGateway, "backend_error"},
 	} {
 		answer, _ := classify(fmt.Errorf("%w: detail", tc.err))
@@ -714,7 +714,7 @@ func TestMCPErrorsCarryTheCodeOnce(t *testing.T) {
 }
 
 func TestErrResultNamesTheMissingGrant(t *testing.T) {
-	res := errResult(fmt.Errorf("create: %w", &agents.GrantRequiredError{App: "github", Reason: "grant it"}))
+	res := errResult(fmt.Errorf("create: %w", &agents.GrantRequiredError{Apps: []string{"github"}, Reason: "grant it"}))
 	require.True(t, res.IsError)
 	require.Equal(t, "grant_required: grant it", res.Content[0].(mcp.TextContent).Text)
 	raw, err := json.Marshal(res)
@@ -743,7 +743,7 @@ func TestRESTErrorsAreProblems(t *testing.T) {
 				"error": {"code": "not_found", "message": "not found: no agent sre"}}`,
 		},
 		"a missing grant": {
-			err: fmt.Errorf("create: %w", &agents.GrantRequiredError{App: "github", Reason: "grant it", ConnectURL: "https://skills.example.test/connect"}),
+			err: fmt.Errorf("create: %w", &agents.GrantRequiredError{Apps: []string{"github"}, Reason: "grant it", ConnectURL: "https://skills.example.test/connect"}),
 			want: `{"type": "https://github.com/giantswarm/mcp-toolkit/blob/main/docs/problems.md#grant_required", "title": "Provider App grant required",
 				"status": 403, "detail": "grant it", "code": "grant_required", "apps": ["github"], "connectUrl": "https://skills.example.test/connect",
 				"error": {"code": "grant_required", "message": "create: grant_required: grant it", "grant": {"app": "github", "connectUrl": "https://skills.example.test/connect"}}}`,
@@ -845,7 +845,7 @@ func TestValidateClearsToolDefaultWithoutSaving(t *testing.T) {
 	releases := cluster.Resource(hrGVR).Namespace("kagent")
 	release, err := releases.Get(t.Context(), "sre", metav1.GetOptions{})
 	require.NoError(t, err)
-	require.NoError(t, unstructured.SetNestedField(release.Object, "Ask", "spec", "values", "default"))
+	require.NoError(t, unstructured.SetNestedField(release.Object, "Ask", "spec", "values", agents.ToolApprovalValuesKey))
 	release, err = releases.Update(t.Context(), release, metav1.UpdateOptions{})
 	require.NoError(t, err)
 
@@ -853,13 +853,13 @@ func TestValidateClearsToolDefaultWithoutSaving(t *testing.T) {
 	code, result = do(t, router, http.MethodPost, Prefix+"/agents/validate", proposal)
 	require.Equal(t, http.StatusOK, code, result)
 	require.Equal(t, true, result["valid"], result["errors"])
-	require.NotContains(t, result["manifests"].(map[string]any)["values"], "default")
+	require.NotContains(t, result["manifests"].(map[string]any)["values"], agents.ToolApprovalValuesKey)
 	text, isError := callTool(t, NewMCPServer(service, "test"), ToolValidateAgent, proposal)
 	require.False(t, isError, text)
 	var preview agents.ValidateResult
 	require.NoError(t, json.Unmarshal([]byte(text), &preview))
 	require.True(t, preview.Valid, preview.Errors)
-	require.NotContains(t, preview.Manifests.Values, "default")
+	require.NotContains(t, preview.Manifests.Values, agents.ToolApprovalValuesKey)
 	stored, err := releases.Get(t.Context(), "sre", metav1.GetOptions{})
 	require.NoError(t, err)
 	require.Equal(t, release.Object, stored.Object)
@@ -867,14 +867,14 @@ func TestValidateClearsToolDefaultWithoutSaving(t *testing.T) {
 
 func TestValidateRequestPreservesUpdateFields(t *testing.T) {
 	var request validateRequest
-	require.NoError(t, json.Unmarshal([]byte(`{"name":"sre","update":true,"tags":[],"tools":["server:github"],"default":"","approval":{"settings":{"server:github":"Ask"}}}`), &request))
+	require.NoError(t, json.Unmarshal([]byte(`{"name":"sre","update":true,"tags":[],"tools":["server:github"],"toolApproval":"","approval":{"settings":{"server:github":"Ask"}}}`), &request))
 	require.NotNil(t, request.update)
 	require.Nil(t, request.update.Egress)
 	require.NotNil(t, request.update.Tags)
 	require.Empty(t, *request.update.Tags)
 	require.Equal(t, &agents.ToolList{{Selector: "server:github"}}, request.update.Tools)
-	require.NotNil(t, request.update.Default)
-	require.Empty(t, *request.update.Default)
+	require.NotNil(t, request.update.ToolApproval)
+	require.Empty(t, *request.update.ToolApproval)
 	require.Equal(t, &agents.ApprovalChange{Settings: map[string]string{"server:github": "Ask"}}, request.approval)
 }
 

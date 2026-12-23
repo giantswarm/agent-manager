@@ -19,7 +19,7 @@ import (
 	"github.com/giantswarm/agent-manager/internal/approvalgrants"
 	"github.com/giantswarm/agent-manager/internal/idtoken"
 	"github.com/giantswarm/agent-manager/internal/kagent"
-	apiv1alpha1 "github.com/giantswarm/agent-manager/internal/kagent/gen/kagent/api/v1alpha1"
+	apiv1 "github.com/giantswarm/agent-manager/internal/kagent/gen/kagent/api/v1"
 )
 
 // An organization's agent moves between its two namespaces, the organization
@@ -100,9 +100,8 @@ type ModelChange struct {
 	Reason string `json:"reason"`
 }
 
-// MoveSessions are the Sessions of the agent that the move ends: kagent
-// deletes the Sessions of a deleted Agent, running and stopped ones, so they
-// go when the source's release does.
+// MoveSessions are the Sessions of the agent that the move ends: they end
+// when the agent leaves the source namespace, running and stopped ones.
 type MoveSessions struct {
 	// Yours are the caller's own Sessions of the agent, as kagent lists them
 	// to the caller. Null when they could not be listed (Unavailable).
@@ -199,6 +198,15 @@ func (s *Service) Move(ctx context.Context, m Move) (*MoveResult, error) {
 	change, err := s.moveModel(ctx, to, values)
 	if err != nil {
 		return nil, err
+	}
+	if change != nil {
+		previous, err := s.keylessModelOrigin(ctx, from, map[string]any{"modelConfig": map[string]any{"name": change.From}})
+		if err != nil {
+			return nil, err
+		}
+		if err := s.referModel(ctx, to, values, previous, nil); err != nil {
+			return nil, err
+		}
 	}
 	if err := s.requireTargetFits(ctx, to, m.Name, values, change); err != nil {
 		return nil, err
@@ -533,7 +541,7 @@ func (s *Service) moveCommit(ctx context.Context, m Move, from, to *site, hr *un
 		}
 	}
 	title := fmt.Sprintf("feat(agents): move agent %s from %s to %s", m.Name, from.ns(), to.ns())
-	body := fmt.Sprintf("Moves the agent `%s` of organization `%s` from namespace `%s` to `%s`: its HelmRelease, with the values of its file, from `%s` to `%s`. After the merge Flux installs it in `%s` and uninstalls it from `%s`, and kagent deletes the Sessions of the agent there.",
+	body := fmt.Sprintf("Moves the agent `%s` of organization `%s` from namespace `%s` to `%s`: its HelmRelease, with the values of its file, from `%s` to `%s`. After the merge Flux installs it in `%s` and uninstalls it from `%s`; the agent's Sessions there end with it.",
 		m.Name, m.Organization, from.ns(), to.ns(), drop.loc.directory().Path(), add.loc.directory().Path(), to.ns(), from.ns())
 	if change := res.ModelChange; change != nil {
 		body += fmt.Sprintf("\n\nNamespace `%s` has no ModelConfig `%s`, the agent's model: the moved release names `%s`, the default model of `%s`.", to.ns(), change.From, change.To, to.ns())
@@ -556,7 +564,7 @@ func (s *Service) moveCommit(ctx context.Context, m Move, from, to *site, hr *un
 // cluster-wide list of Sessions, which no role of an organization grants:
 // an organization's admin gets the refusal as the reason for no count.
 func (s *Service) movedSessions(ctx context.Context, ns, name string) MoveSessions {
-	out := MoveSessions{Note: fmt.Sprintf("kagent deletes every Session of the agent's Agent in %s with it, running and stopped ones: yours, and those of every other person who ran the agent", ns)}
+	out := MoveSessions{Note: fmt.Sprintf("these conversations end when the agent leaves %s, running and stopped ones: yours, and those of every other person who ran the agent", ns)}
 	if !s.SessionsAvailable() {
 		out.Unavailable = "agent-manager has no agent runtime target (--kagent-target), so it lists no sessions"
 		return out
@@ -597,9 +605,9 @@ func (s *Service) movedSessions(ctx context.Context, ns, name string) MoveSessio
 				continue
 			}
 			switch session.GetState() {
-			case apiv1alpha1.RuntimeState_RUNTIME_STATE_CREATING, apiv1alpha1.RuntimeState_RUNTIME_STATE_READY:
+			case apiv1.RuntimeState_RUNTIME_STATE_CREATING, apiv1.RuntimeState_RUNTIME_STATE_READY:
 				count.Running++
-			case apiv1alpha1.RuntimeState_RUNTIME_STATE_SUSPENDED, apiv1alpha1.RuntimeState_RUNTIME_STATE_FAILED:
+			case apiv1.RuntimeState_RUNTIME_STATE_SUSPENDED, apiv1.RuntimeState_RUNTIME_STATE_FAILED:
 				count.Stopped++
 			}
 		}

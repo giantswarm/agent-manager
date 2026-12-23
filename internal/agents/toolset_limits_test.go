@@ -21,7 +21,7 @@ type toolsetChart struct {
 func (c toolsetChart) Schema(context.Context) chart.Schema {
 	schema := chart.EmbeddedSchema()
 	document := runtime.DeepCopyJSON(schema.Document.(map[string]any))
-	if err := unstructured.SetNestedField(document, c.maximum, "properties", ToolsetValuesKey, "maxItems"); err != nil {
+	if err := unstructured.SetNestedField(document, c.maximum, "properties", ToolsValuesKey, "maxItems"); err != nil {
 		panic(err)
 	}
 	schema.Document = document
@@ -38,15 +38,17 @@ func TestToolsetCountComesFromChartSchema(t *testing.T) {
 			for index := range selectors {
 				selectors[index] = "tool:x"
 			}
-			_, violations := ValidateValues(t.Context(), source, map[string]any{"toolset": selectors[:maximum]})
+			_, violations := ValidateValues(t.Context(), source, map[string]any{"tools": selectors[:maximum]})
 			require.Empty(t, violations)
-			_, violations = ValidateValues(t.Context(), source, map[string]any{"toolset": selectors})
+			_, violations = ValidateValues(t.Context(), source, map[string]any{"tools": selectors})
 			require.NotEmpty(t, violations)
 			require.Contains(t, strings.Join(violations, "\n"), "maxItems")
 		})
 	}
 }
 
+// The deprecated toolset argument is written as `tools`, up to the chart's
+// maxItems and bytes.
 func TestValidateCreateToolsetLimits(t *testing.T) {
 	selectors := func(count int) []string {
 		values := make([]string, count)

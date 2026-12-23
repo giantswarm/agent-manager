@@ -20,7 +20,7 @@ import (
 	"google.golang.org/protobuf/proto"
 
 	"github.com/giantswarm/agent-manager/internal/idtoken"
-	apiv1alpha1 "github.com/giantswarm/agent-manager/internal/kagent/gen/kagent/api/v1alpha1"
+	apiv1 "github.com/giantswarm/agent-manager/internal/kagent/gen/kagent/api/v1"
 	"github.com/giantswarm/agent-manager/internal/kagent/kagenttest"
 )
 
@@ -33,20 +33,20 @@ func asPerson(ctx context.Context, email string) context.Context {
 // platformVolume is the volume source the workspace grant of
 // kagenttest.WorkspaceGrant composes: its volume, the session's own directory
 // read-write at /workspace and the mirrors read-only at /mirrors.
-func platformVolume() *apiv1alpha1.SessionVolumeSource {
-	return &apiv1alpha1.SessionVolumeSource{
-		Volume: &apiv1alpha1.SessionVolume{CsiDriver: "nfs.csi.k8s.io", VolumeHandle: "nfs-server.agentlab.svc.cluster.local#export#workspace-platform#"},
-		Mounts: []*apiv1alpha1.SessionVolumeMount{
+func platformVolume() *apiv1.SessionVolumeSource {
+	return &apiv1.SessionVolumeSource{
+		Volume: &apiv1.SessionVolume{CsiDriver: "nfs.csi.k8s.io", VolumeHandle: "nfs-server.agentlab.svc.cluster.local#export#workspace-platform#"},
+		Mounts: []*apiv1.SessionVolumeMount{
 			{SubPath: "sessions/${SESSION_ID}", MountPath: "/workspace"},
 			{SubPath: "mirrors", MountPath: "/mirrors", ReadOnly: true},
 		},
 	}
 }
 
-func createRequests(ctrl *kagenttest.Controller) []*apiv1alpha1.CreateSessionRequest {
-	var out []*apiv1alpha1.CreateSessionRequest
+func createRequests(ctrl *kagenttest.Controller) []*apiv1.CreateSessionRequest {
+	var out []*apiv1.CreateSessionRequest
 	for _, call := range ctrl.Calls() {
-		if req, ok := call.Request.(*apiv1alpha1.CreateSessionRequest); ok {
+		if req, ok := call.Request.(*apiv1.CreateSessionRequest); ok {
 			out = append(out, req)
 		}
 	}
@@ -62,11 +62,10 @@ func TestStartSessionWithoutAGrantIsTodaysRequest(t *testing.T) {
 	assert.Empty(t, started.Workspace)
 	reqs := createRequests(ctrl)
 	require.Len(t, reqs, 1)
-	want := &apiv1alpha1.CreateSessionRequest{
-		Agent:     &apiv1alpha1.ResourceReference{Namespace: "kagent", Name: "sre"},
+	want := &apiv1.CreateSessionRequest{
+		Agent:     &apiv1.ResourceReference{Namespace: "kagent", Name: "sre"},
 		RequestId: "req-1",
 		Name:      "triage",
-		BindActor: true,
 	}
 	assert.True(t, proto.Equal(want, reqs[0]), "the request is the one the surfaces send today, its actor bound in muster: %v", reqs[0])
 	assert.Nil(t, reqs[0].GetVolumeSource())
@@ -83,13 +82,12 @@ func TestStartSessionWithAGrantCarriesTheAdmissionTokenAndVolumeSource(t *testin
 	assert.Equal(t, "kagent/platform", started.Workspace)
 	reqs := createRequests(ctrl)
 	require.Len(t, reqs, 1)
-	want := &apiv1alpha1.CreateSessionRequest{
-		Agent:          &apiv1alpha1.ResourceReference{Namespace: "kagent", Name: "sre"},
+	want := &apiv1.CreateSessionRequest{
+		Agent:          &apiv1.ResourceReference{Namespace: "kagent", Name: "sre"},
 		RequestId:      "req-1",
 		Name:           "triage",
 		VolumeSource:   platformVolume(),
 		AdmissionToken: grant,
-		BindActor:      true,
 	}
 	assert.True(t, proto.Equal(want, reqs[0]), "the request carries the grant as the admission token and the volume source it names: %v", reqs[0])
 
@@ -188,7 +186,7 @@ func TestStartSessionReturnsTheAdmissionsRefusal(t *testing.T) {
 	svc, ctrl := newSessionFixture(t)
 	ctx := asPerson(t.Context(), "admin@lab.local")
 	grant := kagenttest.NewSigner(t).Sign(t, "admin@lab.local", 5*time.Minute, kagenttest.WorkspaceGrant())
-	ctrl.Admission = func(*apiv1alpha1.CreateSessionRequest) error {
+	ctrl.Admission = func(*apiv1.CreateSessionRequest) error {
 		return status.Error(codes.PermissionDenied, "admission grant names another volume")
 	}
 
@@ -237,7 +235,7 @@ func TestTheGrantReachesNoLogLineOrError(t *testing.T) {
 	_, err = svc.StartSession(ctx, StartSession{Name: "sre", Message: "hello", WorkspaceGrant: expired})
 	require.Error(t, err)
 	errs = append(errs, err.Error())
-	ctrl.Admission = func(*apiv1alpha1.CreateSessionRequest) error {
+	ctrl.Admission = func(*apiv1.CreateSessionRequest) error {
 		return status.Error(codes.PermissionDenied, "admission grant has expired")
 	}
 	_, err = svc.StartSession(ctx, StartSession{Name: "sre", Message: "hello", WorkspaceGrant: grant})

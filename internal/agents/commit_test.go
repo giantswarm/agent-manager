@@ -47,7 +47,7 @@ func gitOpsFixture(t *testing.T, prune bool) (*fixture, *forgetest.Remote, conte
 	src.SetLabels(map[string]string{KustomizationNameLabel: "agents", KustomizationNamespaceLabel: "flux-system"})
 	_, err = f.dyn.Resource(ociGVR).Namespace("kagent").Update(context.Background(), src, metav1.UpdateOptions{})
 	require.NoError(t, err)
-	values := map[string]any{"agent": map[string]any{"name": "gitops"}, "modelConfig": map[string]any{"name": "default-model-config"}, ToolsetValuesKey: []any{"preset:read-only"}}
+	values := map[string]any{"agent": map[string]any{"name": "gitops"}, "modelConfig": map[string]any{"name": "default-model-config"}, ToolsValuesKey: []any{"preset:read-only"}}
 	mustCreate(t, f, hrGVR, helmRelease("kagent", "gitops", values, true, flux))
 	fake.AddBranch(fleetRepo, "main", map[string][]byte{
 		"agents/kustomization.yaml":               []byte("resources:\n  - agent-manager\n"),
@@ -197,7 +197,7 @@ func TestCommitNeedsTheGitHubGrantAndATarget(t *testing.T) {
 
 	granted := f.svc.cfg.GitHubUser
 	f.svc.cfg.GitHubUser = func(context.Context) (*GitHubUserAccessToken, error) {
-		return nil, &GrantRequiredError{App: "agent-manager", Reason: "grant it (core_auth_login app=agent-manager)"}
+		return nil, &GrantRequiredError{Apps: []string{"agent-manager"}, Reason: "grant it (core_auth_login app=agent-manager)"}
 	}
 	_, err := f.svc.Create(ctx, spec)
 	_, isGrant := errors.AsType[*GrantRequiredError](err)
@@ -272,7 +272,7 @@ func TestCommitCreatePutsAnOrganizationsFirstAgentInItsContentPath(t *testing.T)
 	_, err := f.svc.Create(ctx, spec)
 	require.ErrorIs(t, err, ErrConflict, "no chart source of agent-platform-operator yet")
 	assert.Contains(t, err.Error(), "agent-platform-operator")
-	mustCreate(t, f, ociGVR, ociRepository(orgNS, "2.x"))
+	mustCreate(t, f, ociGVR, ociRepository(orgNS, DefaultChartSemver))
 
 	dry, err := f.svc.Create(ctx, spec)
 	require.NoError(t, err)
@@ -334,14 +334,14 @@ func TestCommitInAnOrganizationGoesToItsContentPathWhenItsKustomizationCannotBeR
 	f, fake, ctx := organizationFixture(t)
 	const dir = orgContent + "/agent-manager"
 	values := func(name string) map[string]any {
-		return map[string]any{"agent": map[string]any{"name": name}, "modelConfig": map[string]any{"name": "own"}, ToolsetValuesKey: []any{"preset:read-only"}}
+		return map[string]any{"agent": map[string]any{"name": name}, "modelConfig": map[string]any{"name": "own"}, ToolsValuesKey: []any{"preset:read-only"}}
 	}
 	fake.AddBranch(orgRepo, "main", map[string][]byte{
 		orgContent + "/kustomization.yaml": []byte("resources:\n  - agent-manager\n"),
 		dir + "/kustomization.yaml":        []byte("resources:\n  - first.yaml\n"),
 		dir + "/first.yaml":                []byte(ToYAML(BuildHelmRelease("first", orgNS, values("first"), f.svc.cfg.Compose))),
 	})
-	mustCreate(t, f, ociGVR, ociRepository(orgNS, "2.x"))
+	mustCreate(t, f, ociGVR, ociRepository(orgNS, DefaultChartSemver))
 	mustCreate(t, f, hrGVR, helmRelease(orgNS, "first", values("first"), true, map[string]any{KustomizationNameLabel: orgNS, KustomizationNamespaceLabel: "flux-giantswarm"}))
 	mustCreate(t, f, ksGVR, &unstructured.Unstructured{Object: map[string]any{
 		"apiVersion": "kustomize.toolkit.fluxcd.io/v1", "kind": "Kustomization",
@@ -423,7 +423,7 @@ func publicFixture(t *testing.T) (*fixture, *forgetest.Remote, context.Context) 
 		return OrganizationNamespace{}, false, nil
 	}
 	mustCreate(t, f, mcGVR, modelConfig(pubNS, "own", "Anthropic", "claude-sonnet-4-6"))
-	mustCreate(t, f, ociGVR, ociRepository(pubNS, "2.x"))
+	mustCreate(t, f, ociGVR, ociRepository(pubNS, DefaultChartSemver))
 	fake.AddBranch(orgRepo, "main", map[string][]byte{
 		orgContent + "/kustomization.yaml": []byte("resources: []\n"),
 		pubPath + "/kustomization.yaml":    []byte("resources: []\n"),
@@ -479,7 +479,7 @@ func testCommitInAPublicNamespace(t *testing.T, configured bool) {
 	_, err = f.svc.Create(ctx, named)
 	require.ErrorIs(t, err, ErrConflict, "no chart source of agent-platform-operator yet")
 	assert.Contains(t, err.Error(), "agent-platform-operator")
-	mustCreate(t, f, ociGVR, ociRepository(pubNS, "2.x"))
+	mustCreate(t, f, ociGVR, ociRepository(pubNS, DefaultChartSemver))
 	for _, elsewhere := range []WriteOptions{
 		{Repository: orgRepo.String(), Branch: "main", Path: orgContent},
 		{Repository: orgRepo.String(), Branch: "staging", Path: pubPath},
@@ -493,7 +493,7 @@ func testCommitInAPublicNamespace(t *testing.T, configured bool) {
 
 	// A merged public agent's release carries the labels of the Kustomization
 	// named after the public namespace.
-	values := map[string]any{"agent": map[string]any{"name": "first"}, "modelConfig": map[string]any{"name": "own"}, ToolsetValuesKey: []any{"preset:read-only"}}
+	values := map[string]any{"agent": map[string]any{"name": "first"}, "modelConfig": map[string]any{"name": "own"}, ToolsValuesKey: []any{"preset:read-only"}}
 	require.NoError(t, fake.Commit(ctx, orgRepo, "main", "first public agent", map[string][]byte{
 		pubPath + "/kustomization.yaml":               []byte("resources:\n  - agent-manager\n"),
 		pubPath + "/agent-manager/kustomization.yaml": []byte("resources:\n  - first.yaml\n"),
@@ -609,14 +609,14 @@ func TestCommitDeleteOfTheLastAgentKeepsItsTargetPath(t *testing.T) {
 			}
 			dir, marker := path.Join(target, "agent-manager"), path.Join(target, ".gitkeep")
 			f, fake, ctx := organizationFixture(t)
-			values := map[string]any{"agent": map[string]any{"name": "first"}, "modelConfig": map[string]any{"name": "own"}, ToolsetValuesKey: []any{"preset:read-only"}}
+			values := map[string]any{"agent": map[string]any{"name": "first"}, "modelConfig": map[string]any{"name": "own"}, ToolsValuesKey: []any{"preset:read-only"}}
 			base := map[string][]byte{
 				dir + "/kustomization.yaml": []byte("resources:\n  - first.yaml\n"),
 				dir + "/first.yaml":         []byte(ToYAML(BuildHelmRelease("first", orgNS, values, f.svc.cfg.Compose))),
 			}
 			maps.Copy(base, tc.more)
 			fake.AddBranch(orgRepo, "main", base)
-			mustCreate(t, f, ociGVR, ociRepository(orgNS, "2.x"))
+			mustCreate(t, f, ociGVR, ociRepository(orgNS, DefaultChartSemver))
 			labels := map[string]any{KustomizationNameLabel: ks, KustomizationNamespaceLabel: "flux-giantswarm"}
 			if tc.target == "named" {
 				// agent-manager takes the caller's target where it finds
@@ -770,7 +770,7 @@ func TestApplyRefusesAGitOpsOwnedReleaseNamingTheTarget(t *testing.T) {
 
 func TestCommitRefusesAPlatformOwnedRelease(t *testing.T) {
 	f, fake, ctx := gitOpsFixture(t, true)
-	values := map[string]any{"agent": map[string]any{"name": "agent-manager-assistant"}, "modelConfig": map[string]any{"name": "default-model-config"}, ToolsetValuesKey: []any{"preset:agent-platform"}}
+	values := map[string]any{"agent": map[string]any{"name": "agent-manager-assistant"}, "modelConfig": map[string]any{"name": "default-model-config"}, ToolsValuesKey: []any{"preset:agent-platform"}}
 	mustCreate(t, f, hrGVR, helmRelease("kagent", "agent-manager-assistant", values, true, map[string]any{PlatformManagedByLabel: PlatformManagedByValue, KustomizationNameLabel: "agents", KustomizationNamespaceLabel: "flux-system"}))
 	commit := WriteOptions{Mode: ModeCommit}
 
@@ -1161,12 +1161,12 @@ func str(s string) *string { return &s }
 func TestCommitKeepsTheGrantRequiredApp(t *testing.T) {
 	fixture, forge, _ := gitOpsFixture(t, true)
 	fixture.svc.cfg.GitHubUser = func(context.Context) (*GitHubUserAccessToken, error) {
-		return nil, &GrantRequiredError{App: "github", Reason: "grant it"}
+		return nil, &GrantRequiredError{Apps: []string{"github"}, Reason: "grant it"}
 	}
 	_, err := fixture.svc.Create(t.Context(), Spec{Name: "sre", ModelConfig: "default-model-config", Toolset: []string{"preset:read-only"}, WriteOptions: WriteOptions{Mode: ModeCommit}})
 	grant, ok := errors.AsType[*GrantRequiredError](err)
 	require.True(t, ok, "%v", err)
-	require.Equal(t, "github", grant.App)
+	require.Equal(t, []string{"github"}, grant.Apps)
 	require.NotErrorIs(t, err, ErrInvalidToken)
 	require.Empty(t, forge.PullRequests())
 }
@@ -1177,7 +1177,7 @@ func TestGitHubRefusalNamesWhatRenewsTheToken(t *testing.T) {
 	err := GitHubRefusal(granted, &forge.AuthError{Op: "create branch", Status: 401})
 	grant, isGrant := errors.AsType[*GrantRequiredError](err)
 	require.True(t, isGrant)
-	require.Equal(t, "manager-app", grant.App)
+	require.Equal(t, []string{"manager-app"}, grant.Apps)
 	require.Contains(t, grant.Reason, "core_auth_login app=manager-app")
 	require.NotContains(t, err.Error(), "server=agent-manager")
 

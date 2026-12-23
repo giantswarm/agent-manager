@@ -568,11 +568,11 @@ func (h *REST) writeError(w http.ResponseWriter, err error) {
 	answer := t.New(detail)
 	deprecated := errorDetail{Code: t.Code, Message: err.Error()}
 	if grant, ok := errors.AsType[*agents.GrantRequiredError](err); ok {
-		answer.Extensions["apps"] = []string{grant.App}
+		answer.Extensions["apps"] = grant.Apps
 		if grant.ConnectURL != "" {
 			answer.Extensions["connectUrl"] = grant.ConnectURL
 		}
-		deprecated.Grant = &grantDetail{App: grant.App, ConnectURL: grant.ConnectURL}
+		deprecated.Grant = &grantDetail{App: grant.Apps[0], ConnectURL: grant.ConnectURL}
 	}
 	answer.Extensions["error"] = deprecated
 	httpx.WriteProblem(w, answer)

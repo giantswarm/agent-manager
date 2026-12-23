@@ -151,7 +151,7 @@ func TestAReleaseFromANonGitSourceIsRefusedNamingTheSource(t *testing.T) {
 		"spec":     map[string]any{"path": "./", "prune": true, "sourceRef": map[string]any{"kind": "OCIRepository", "name": "apps"}},
 		"status":   fluxInventory(releaseID("kagent", "packaged")),
 	}})
-	values := map[string]any{"agent": map[string]any{"name": "packaged"}, "modelConfig": map[string]any{"name": "default-model-config"}, ToolsetValuesKey: []any{"preset:read-only"}}
+	values := map[string]any{"agent": map[string]any{"name": "packaged"}, "modelConfig": map[string]any{"name": "default-model-config"}, ToolsValuesKey: []any{"preset:read-only"}}
 	mustCreate(t, f, hrGVR, helmRelease("kagent", "packaged", values, true, map[string]any{KustomizationNameLabel: "apps", KustomizationNamespaceLabel: "flux-system"}))
 	const source = "HelmRelease kagent/packaged is applied by the Flux Kustomization flux-system/apps from the OCIRepository flux-system/apps, which is not a git source"
 
@@ -173,7 +173,7 @@ func TestAReleaseFromANonGitSourceIsRefusedNamingTheSource(t *testing.T) {
 	// namespace's chart source comes from that source, agent-manager finds no
 	// target for it, and the caller's target is taken.
 	mustCreate(t, f, mcGVR, modelConfig("tenant", "default-model-config", "Anthropic", "m"))
-	chart := ociRepository("tenant", "2.x")
+	chart := ociRepository("tenant", DefaultChartSemver)
 	chart.SetLabels(map[string]string{KustomizationNameLabel: "apps", KustomizationNamespaceLabel: "flux-system"})
 	mustCreate(t, f, ociGVR, chart)
 	listIn(t, f, "flux-system", "apps", sourceID("tenant"))
@@ -196,7 +196,7 @@ func TestAReleaseFromANonGitSourceIsRefusedNamingTheSource(t *testing.T) {
 func editorFixture(t *testing.T, own *unstructured.Unstructured, more map[string][]byte, refused []schema.GroupVersionResource, objs ...runtime.Object) (*fixture, *forgetest.Remote, context.Context) {
 	t.Helper()
 	f, fake, ctx := organizationFixture(t)
-	values := map[string]any{"agent": map[string]any{"name": "first"}, "modelConfig": map[string]any{"name": "own"}, ToolsetValuesKey: []any{"preset:read-only"}}
+	values := map[string]any{"agent": map[string]any{"name": "first"}, "modelConfig": map[string]any{"name": "own"}, ToolsValuesKey: []any{"preset:read-only"}}
 	file := []byte(ToYAML(BuildHelmRelease("first", orgNS, values, f.svc.cfg.Compose)))
 	files := map[string][]byte{
 		orgContent + "/kustomization.yaml":               []byte("resources:\n  - agent-manager\n"),
@@ -210,7 +210,7 @@ func editorFixture(t *testing.T, own *unstructured.Unstructured, more map[string
 		}
 	}
 	fake.AddBranch(orgRepo, "main", files)
-	mustCreate(t, f, ociGVR, ociRepository(orgNS, "2.x"))
+	mustCreate(t, f, ociGVR, ociRepository(orgNS, DefaultChartSemver))
 	mustCreate(t, f, hrGVR, helmRelease(orgNS, "first", values, true, map[string]any{KustomizationNameLabel: orgNS, KustomizationNamespaceLabel: "flux-giantswarm"}))
 	refuse(f, "get", ksGVR)
 	sa := kubetest.NewDynamicClient(append([]runtime.Object{own}, objs...)...)
@@ -373,7 +373,7 @@ func TestAServiceAccountThatResolvesTheOrganizationsKustomizationGivesItsTarget(
 func unfoundReleaseFixture(t *testing.T, labels map[string]any) (*fixture, *forgetest.Remote, context.Context) {
 	t.Helper()
 	f, fake, ctx := organizationFixture(t)
-	values := map[string]any{"agent": map[string]any{"name": "first"}, "modelConfig": map[string]any{"name": "own"}, ToolsetValuesKey: []any{"preset:read-only"}}
+	values := map[string]any{"agent": map[string]any{"name": "first"}, "modelConfig": map[string]any{"name": "own"}, ToolsValuesKey: []any{"preset:read-only"}}
 	file := []byte(ToYAML(BuildHelmRelease("first", orgNS, values, f.svc.cfg.Compose)))
 	fake.AddBranch(orgRepo, "main", map[string][]byte{
 		orgContent + "/kustomization.yaml":               []byte("resources:\n  - agent-manager\n"),
@@ -384,7 +384,7 @@ func unfoundReleaseFixture(t *testing.T, labels map[string]any) (*fixture, *forg
 		"other/agent-manager/kustomization.yaml": []byte("resources:\n  - first.yaml\n"),
 		"other/agent-manager/first.yaml":         file,
 	})
-	mustCreate(t, f, ociGVR, ociRepository(orgNS, "2.x"))
+	mustCreate(t, f, ociGVR, ociRepository(orgNS, DefaultChartSemver))
 	mustCreate(t, f, hrGVR, helmRelease(orgNS, "first", values, true, labels))
 	return f, fake, ctx
 }
@@ -755,7 +755,7 @@ func TestAnOrganizationsPathDoesNotClearASourceRefusalForANewAgent(t *testing.T)
 				"spec":     map[string]any{"path": "./", "prune": true, "sourceRef": map[string]any{"kind": "OCIRepository", "name": "apps"}},
 				"status":   fluxInventory(sourceID(orgNS)),
 			}})
-			chart := ociRepository(orgNS, "2.x")
+			chart := ociRepository(orgNS, DefaultChartSemver)
 			chart.SetLabels(map[string]string{KustomizationNameLabel: "apps", KustomizationNamespaceLabel: "flux-system"})
 			mustCreate(t, f, ociGVR, chart)
 			// The caller may not read the organization's own Kustomization; the
@@ -842,7 +842,7 @@ func TestANewAgentsTargetSearchGoesOnPastASourceThatGivesNoCommitTarget(t *testi
 		"spec":     map[string]any{"path": "./", "prune": true, "sourceRef": map[string]any{"kind": "OCIRepository", "name": "apps"}},
 		"status":   fluxInventory(sourceID("tenant")),
 	}})
-	chart := ociRepository("tenant", "2.x")
+	chart := ociRepository("tenant", DefaultChartSemver)
 	chart.SetLabels(map[string]string{KustomizationNameLabel: "apps", KustomizationNamespaceLabel: "flux-system"})
 	mustCreate(t, f, ociGVR, chart)
 	mustCreate(t, f, ksGVR, &unstructured.Unstructured{Object: map[string]any{

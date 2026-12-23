@@ -15,7 +15,7 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
 
-	apiv1alpha1 "github.com/giantswarm/agent-manager/internal/kagent/gen/kagent/api/v1alpha1"
+	apiv1 "github.com/giantswarm/agent-manager/internal/kagent/gen/kagent/api/v1"
 	"github.com/giantswarm/agent-manager/internal/kagent/kagenttest"
 	"github.com/giantswarm/agent-manager/internal/oci"
 	"github.com/giantswarm/agent-manager/internal/toolchainmanager"
@@ -183,7 +183,7 @@ func TestASessionNamingNoneGetsTheAgentsDefaultsAtLatest(t *testing.T) {
 	require.NoError(t, err)
 	reqs := createRequests(ctrl)
 	require.Len(t, reqs, 1)
-	want := []*apiv1alpha1.SessionToolImage{
+	want := []*apiv1.SessionToolImage{
 		{Name: "go", Oci: toolchainImage("go", "latest"), EgressDestinations: []string{"https://proxy.golang.org", "https://sum.golang.org"}},
 		{Name: "github", Oci: toolchainImage("github", "latest")},
 	}
@@ -469,7 +469,7 @@ func TestCreateAndUpdateKeepTheDefaultToolchainsAsAnAnnotation(t *testing.T) {
 func TestTheAgentObjectReportsItsDefaultToolchains(t *testing.T) {
 	obj := agentObject("kagent", "bare", "", "", true, true)
 	obj.SetAnnotations(map[string]string{DefaultToolchainsAnnotation: "go,node@1.0.0"})
-	assert.Equal(t, []string{"go", "node@1.0.0"}, agentFromObject(obj, nil, nil).DefaultToolchains)
+	assert.Equal(t, []string{"go", "node@1.0.0"}, agentFromObject(obj, nil, nil, nil).DefaultToolchains)
 }
 
 func TestDefaultToolchainsOnAWorkloadClusterAreRefused(t *testing.T) {

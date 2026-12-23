@@ -56,7 +56,7 @@ func TestSharedMigrationUpdateAddsOnlyTheReference(t *testing.T) {
 		t.Run(mode, func(t *testing.T) {
 			f, remote, ctx := organizationFixture(t)
 			sharedSourcesFixture(t, f)
-			mustCreate(t, f, ociGVR, ociRepository(orgNS, "2.x"))
+			mustCreate(t, f, ociGVR, ociRepository(orgNS, DefaultChartSemver))
 			values := migrationValues(f)
 			seedSharedAgent(t, f, remote, mode, values)
 			live, err := f.dyn.Resource(hrGVR).Namespace(orgNS).Get(ctx, "existing", metav1.GetOptions{})
@@ -140,7 +140,7 @@ func TestSharedMigrationRefusesChangesBeyondTheReference(t *testing.T) {
 		t.Run(mode, func(t *testing.T) {
 			f, remote, ctx := organizationFixture(t)
 			sharedSourcesFixture(t, f)
-			mustCreate(t, f, ociGVR, ociRepository(orgNS, "2.x"))
+			mustCreate(t, f, ociGVR, ociRepository(orgNS, DefaultChartSemver))
 			values := migrationValues(f)
 			values["agent"].(map[string]any)["platformPrompt"] = map[string]any{"egressNote": true}
 			seedSharedAgent(t, f, remote, mode, values)
@@ -163,7 +163,7 @@ func TestSharedMigrationKeepsAnOmittedAgentName(t *testing.T) {
 		t.Run(mode, func(t *testing.T) {
 			f, remote, ctx := organizationFixture(t)
 			sharedSourcesFixture(t, f)
-			mustCreate(t, f, ociGVR, ociRepository(orgNS, "2.x"))
+			mustCreate(t, f, ociGVR, ociRepository(orgNS, DefaultChartSemver))
 			values := migrationValues(f)
 			delete(values["agent"].(map[string]any), "name")
 			seedSharedAgent(t, f, remote, mode, values)
@@ -185,7 +185,7 @@ func TestSharedMigrationKeepsAnOmittedAgentName(t *testing.T) {
 // so the chart renders the new pin rather than the override's old one.
 func TestSharedMigrationThenSharedModeOffEditTakesEffect(t *testing.T) {
 	f, remote, ctx := organizationFixture(t)
-	mustCreate(t, f, ociGVR, ociRepository(orgNS, "2.x"))
+	mustCreate(t, f, ociGVR, ociRepository(orgNS, DefaultChartSemver))
 	values := migratedValues(migrationValues(f))
 	delete(values, skillsValuesKey)
 	seedSharedAgent(t, f, remote, ModeApply, values)
@@ -202,7 +202,7 @@ func TestSharedMigrationThenSharedModeOffEditTakesEffect(t *testing.T) {
 func TestSharedMigrationRefusesAConcurrentEdit(t *testing.T) {
 	f, remote, ctx := organizationFixture(t)
 	sharedSourcesFixture(t, f)
-	mustCreate(t, f, ociGVR, ociRepository(orgNS, "2.x"))
+	mustCreate(t, f, ociGVR, ociRepository(orgNS, DefaultChartSemver))
 	values := migrationValues(f)
 	seedSharedAgent(t, f, remote, ModeApply, values)
 	stale := int64(41)
@@ -220,7 +220,7 @@ func TestSharedMigrationRefusesAConcurrentEdit(t *testing.T) {
 func TestSharedMigrationKeepsTheReleaseFile(t *testing.T) {
 	f, remote, ctx := organizationFixture(t)
 	sharedSourcesFixture(t, f)
-	mustCreate(t, f, ociGVR, ociRepository(orgNS, "2.x"))
+	mustCreate(t, f, ociGVR, ociRepository(orgNS, DefaultChartSemver))
 	values := migrationValues(f)
 	seedSharedAgent(t, f, remote, ModeCommit, values)
 	file := orgContent + "/agent-manager/existing.yaml"
@@ -252,7 +252,7 @@ func TestSharedMigrationKeepsTheReleaseFile(t *testing.T) {
 func TestSharedMigrationRefusesAnOpenPullRequest(t *testing.T) {
 	f, remote, ctx := organizationFixture(t)
 	sharedSourcesFixture(t, f)
-	mustCreate(t, f, ociGVR, ociRepository(orgNS, "2.x"))
+	mustCreate(t, f, ociGVR, ociRepository(orgNS, DefaultChartSemver))
 	seedSharedAgent(t, f, remote, ModeCommit, migrationValues(f))
 	desc := "a person's pending change"
 	_, err := f.svc.Update(ctx, Update{Location: In(orgNS), Name: "existing", Description: &desc, WriteOptions: WriteOptions{Mode: ModeCommit}})
@@ -286,7 +286,7 @@ func TestSharedMigrationRefusesAChangeMergedMeanwhile(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			f, remote, ctx := organizationFixture(t)
 			sharedSourcesFixture(t, f)
-			mustCreate(t, f, ociGVR, ociRepository(orgNS, "2.x"))
+			mustCreate(t, f, ociGVR, ociRepository(orgNS, DefaultChartSemver))
 			seedSharedAgent(t, f, remote, ModeCommit, migrationValues(f))
 			file := orgContent + "/agent-manager/existing.yaml"
 			moving := &baseMovingForge{Remote: remote, object: commitBranch("update", orgNS, "existing"), change: func(base map[string][]byte) map[string][]byte {
@@ -313,7 +313,7 @@ func TestSharedMigrationRefusesAChangeMergedMeanwhile(t *testing.T) {
 func TestSharedMigrationKeepsTheServiceAccountUnset(t *testing.T) {
 	f, remote, ctx := organizationFixture(t)
 	sharedSourcesFixture(t, f)
-	mustCreate(t, f, ociGVR, ociRepository(orgNS, "2.x"))
+	mustCreate(t, f, ociGVR, ociRepository(orgNS, DefaultChartSemver))
 	seedSharedAgent(t, f, remote, ModeCommit, migrationValues(f))
 	file := orgContent + "/agent-manager/existing.yaml"
 	obj := &unstructured.Unstructured{}
@@ -337,7 +337,7 @@ func TestSharedMigrationKeepsTheServiceAccountUnset(t *testing.T) {
 func TestSharedMigrationRefusesAChartSelector(t *testing.T) {
 	f, remote, ctx := organizationFixture(t)
 	sharedSourcesFixture(t, f)
-	mustCreate(t, f, ociGVR, ociRepository(orgNS, "2.x"))
+	mustCreate(t, f, ociGVR, ociRepository(orgNS, DefaultChartSemver))
 	seedSharedAgent(t, f, remote, ModeCommit, migrationValues(f))
 	file := orgContent + "/agent-manager/existing.yaml"
 	obj := &unstructured.Unstructured{}
@@ -384,7 +384,7 @@ func TestSharedMigrationKeepsOwnCredentials(t *testing.T) {
 			t.Run(name+"/"+mode, func(t *testing.T) {
 				f, remote, ctx := organizationFixture(t)
 				sharedSourcesFixture(t, f)
-				mustCreate(t, f, ociGVR, ociRepository(orgNS, "2.x"))
+				mustCreate(t, f, ociGVR, ociRepository(orgNS, DefaultChartSemver))
 				values := seed(f)
 				seedSharedAgent(t, f, remote, mode, values)
 				base := remote.Files(orgRepo, "main")
@@ -406,7 +406,7 @@ func TestSharedMigrationKeepsOwnCredentials(t *testing.T) {
 	t.Run("an agent reference reaching only shared sources", func(t *testing.T) {
 		f, remote, ctx := organizationFixture(t)
 		sharedSourcesFixture(t, f)
-		mustCreate(t, f, ociGVR, ociRepository(orgNS, "2.x"))
+		mustCreate(t, f, ociGVR, ociRepository(orgNS, DefaultChartSemver))
 		values := migrationValues(f)
 		values[SkillsGitAuthValuesKey] = map[string]any{"name": "own-token"}
 		seedSharedAgent(t, f, remote, ModeApply, values)
@@ -555,7 +555,7 @@ func TestSharedMigrationRerunSettlesGrantsOfAnInterruptedWrite(t *testing.T) {
 func TestSharedMigrationInGitKeepsGrantsUntilTheMergeApplies(t *testing.T) {
 	f, remote, ctx := organizationFixture(t)
 	sharedSourcesFixture(t, f)
-	mustCreate(t, f, ociGVR, ociRepository(orgNS, "2.x"))
+	mustCreate(t, f, ociGVR, ociRepository(orgNS, DefaultChartSemver))
 	values := migrationValues(f)
 	seedSharedAgent(t, f, remote, ModeCommit, values)
 	live, err := f.dyn.Resource(hrGVR).Namespace(orgNS).Get(ctx, "existing", metav1.GetOptions{})
@@ -636,7 +636,7 @@ func TestSharedMigrationMergedMeanwhileCommitsNothing(t *testing.T) {
 	t.Run(ModeCommit, func(t *testing.T) {
 		f, remote, ctx := organizationFixture(t)
 		sharedSourcesFixture(t, f)
-		mustCreate(t, f, ociGVR, ociRepository(orgNS, "2.x"))
+		mustCreate(t, f, ociGVR, ociRepository(orgNS, DefaultChartSemver))
 		values := migrationValues(f)
 		seedSharedAgent(t, f, remote, ModeCommit, values)
 		file := orgContent + "/agent-manager/existing.yaml"
@@ -665,7 +665,7 @@ func TestSharedMigrationMergedMeanwhileCommitsNothing(t *testing.T) {
 	t.Run(ModeApply, func(t *testing.T) {
 		f, remote, ctx := organizationFixture(t)
 		sharedSourcesFixture(t, f)
-		mustCreate(t, f, ociGVR, ociRepository(orgNS, "2.x"))
+		mustCreate(t, f, ociGVR, ociRepository(orgNS, DefaultChartSemver))
 		values := migratedValues(migrationValues(f))
 		values["plugins"] = plugin
 		seedSharedAgent(t, f, remote, ModeApply, values)
@@ -704,7 +704,7 @@ func (r *readMovingForge) ReadFile(ctx context.Context, repo forge.Repository, r
 func TestSharedMigrationPreviewNamesTheRevisionItRead(t *testing.T) {
 	f, remote, ctx := organizationFixture(t)
 	sharedSourcesFixture(t, f)
-	mustCreate(t, f, ociGVR, ociRepository(orgNS, "2.x"))
+	mustCreate(t, f, ociGVR, ociRepository(orgNS, DefaultChartSemver))
 	values := migrationValues(f)
 	seedSharedAgent(t, f, remote, ModeCommit, values)
 	file := orgContent + "/agent-manager/existing.yaml"
@@ -741,7 +741,7 @@ func TestSharedMigrationPreviewNamesTheRevisionItRead(t *testing.T) {
 func TestSharedMigrationPreviewAtAFileRevision(t *testing.T) {
 	f, remote, ctx := organizationFixture(t)
 	sharedSourcesFixture(t, f)
-	mustCreate(t, f, ociGVR, ociRepository(orgNS, "2.x"))
+	mustCreate(t, f, ociGVR, ociRepository(orgNS, DefaultChartSemver))
 	values := migrationValues(f)
 	seedSharedAgent(t, f, remote, ModeCommit, values)
 	file := orgContent + "/agent-manager/existing.yaml"
@@ -776,7 +776,7 @@ func TestSharedMigrationPreviewAtAFileRevision(t *testing.T) {
 func TestSharedMigrationRefusesValuesFromInGit(t *testing.T) {
 	f, remote, ctx := organizationFixture(t)
 	sharedSourcesFixture(t, f)
-	mustCreate(t, f, ociGVR, ociRepository(orgNS, "2.x"))
+	mustCreate(t, f, ociGVR, ociRepository(orgNS, DefaultChartSemver))
 	seedSharedAgent(t, f, remote, ModeCommit, migrationValues(f))
 	file := orgContent + "/agent-manager/existing.yaml"
 	obj := &unstructured.Unstructured{}

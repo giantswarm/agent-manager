@@ -8,7 +8,6 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 
-	apiv1alpha1 "github.com/giantswarm/agent-manager/internal/kagent/gen/kagent/api/v1alpha1"
 	"github.com/giantswarm/agent-manager/internal/muster"
 )
 
@@ -95,7 +94,7 @@ func TestAnAgentWhoseReleaseHasNoSettingsBindsWithNone(t *testing.T) {
 	a := newApprovalFixture(t, nil)
 	a.renderedBy(t, "agent-platform", "alert-review", map[string]any{
 		"modelConfig": map[string]any{"name": "default-model-config"},
-		"toolset":     []any{"server:github"},
+		"tools":       []any{"server:github"},
 	}, func(hr *unstructured.Unstructured) {
 		_ = unstructured.SetNestedField(hr.Object, "kagent", "spec", "targetNamespace")
 		_ = unstructured.SetNestedField(hr.Object, "alert-review", "spec", "releaseName")
@@ -149,9 +148,8 @@ func TestAStartIsRefusedWhenTheRendererIsUnknown(t *testing.T) {
 func TestARetryOfARefusedStartNeedsANewRequestID(t *testing.T) {
 	a := newApprovalFixture(t, nil)
 	a.relabel(t, "agent-platform", "default-agent")
-	svc, ctrl, _ := newBoundSessionFixtureWithService(t, a.fixture)
-	svc.cfg.Bindings = a.bindings
-	ctrl.ActorJWTProviders = []*apiv1alpha1.SessionProvider{musterProvider()}
+	svc, _, _ := newBoundSessionFixtureWithService(t, a.fixture)
+	svc.cfg.Bindings, svc.cfg.ToolsetBound = a.bindings, true
 
 	_, err := svc.StartSession(dana(t), StartSession{Name: "alert-review", RequestID: "req-1"})
 	require.ErrorIs(t, err, ErrApprovalUnavailable)
@@ -285,7 +283,7 @@ func TestATrustedReleaseNamespaceCarriesTheSettingsOfTheAgentsItRenders(t *testi
 	})
 	t.Run("a release there without settings binds with none", func(t *testing.T) {
 		a := newApprovalFixture(t, nil)
-		a.renderedBy(t, "flux-gitops", "alert-review", map[string]any{"modelConfig": map[string]any{"name": "default-model-config"}, "toolset": []any{"server:github"}}, targetingKagent)
+		a.renderedBy(t, "flux-gitops", "alert-review", map[string]any{"modelConfig": map[string]any{"name": "default-model-config"}, "tools": []any{"server:github"}}, targetingKagent)
 		a.svc.cfg.ReleaseNamespaces = []string{"flux-gitops"}
 		b := a.start(t)
 		require.NotNil(t, b.Approval)

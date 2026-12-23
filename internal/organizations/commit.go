@@ -981,6 +981,9 @@ func (w *contentWriter) owned(ctx context.Context, obj *unstructured.Unstructure
 	if scope, ok := obj.GetLabels()[agents.OperatorObjectLabel]; ok {
 		return fmt.Errorf("%w: %s %s/%s is agent-platform-operator's (%s: %s), a copy of what the platform curates: it is changed where the platform curates it, not here", agents.ErrConflict, kind, obj.GetNamespace(), obj.GetName(), agents.OperatorObjectLabel, scope)
 	}
+	if agents.IsCurated(obj) {
+		return fmt.Errorf("%w: %s %s/%s is curated by the platform (%s: true): it is changed where the platform curates it, not here", agents.ErrConflict, kind, obj.GetNamespace(), obj.GetName(), agents.CuratedLabel)
+	}
 	what := kind + " " + obj.GetNamespace() + "/" + obj.GetName()
 	if w.mode == agents.ModeCommit {
 		return w.flux.commitRefusal(ctx, obj, what)

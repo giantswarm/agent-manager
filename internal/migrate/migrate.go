@@ -1,6 +1,6 @@
 // Package migrate is the `agent-manager migrate` command: the expand–contract
 // migration of an installation's agents from one Generic chart major to the
-// next. Three hops exist, and the target range (Options.TargetSemver) picks
+// next. Four hops exist, and the target range (Options.TargetSemver) picks
 // one, because a cluster serves one kagent line at a time and a namespace's
 // releases share one chart source:
 //
@@ -16,7 +16,14 @@
 //     only while it holds no object.
 //   - 2.x -> 3.x: the same api.kagent.dev Agent; muster.requireApproval
 //     (removed in 3.0) becomes `default: Ask`, an unset modelConfig.name is
-//     written as the 2.x default. Nothing of the old line is left to delete.
+//     written as the 2.x default; an agent.egress origin a curated
+//     EgressPolicy of the namespace carries (a forge, ChatGPT) moves onto that
+//     policy in agent.egressPolicyRefs, so kagent 2.0 reaches it with the
+//     Session person's credential. Nothing of the old line is left to delete.
+//   - 2.x or 3.x -> 4.x: the Agent of kagent 2; `toolset` becomes `tools` and
+//     `default` becomes `toolApproval`. An agent on a ModelConfig without a
+//     credential of its own also references the curated EgressPolicy that
+//     carries the model's origin. Nothing of the old line is left to delete.
 //
 // A release deployed from a chart older than the hop's source major is
 // reported, never rewritten. The command runs once per installation as a Job
@@ -68,6 +75,7 @@ import (
 	"k8s.io/client-go/util/retry"
 
 	"github.com/giantswarm/agent-manager/internal/agents"
+	"github.com/giantswarm/agent-manager/internal/chart"
 	"github.com/giantswarm/agent-manager/internal/kube"
 	"github.com/giantswarm/agent-manager/internal/skills"
 )
@@ -374,6 +382,13 @@ type nsState struct {
 	// templates are the names a sub-agent templateRef resolves to in ns;
 	// nil when the hop has none or they cannot be listed.
 	templates map[string]bool
+	// curated maps each origin of ns's curated EgressPolicies to them, on
+	// the 2.x -> 3.x and the 4.x hop (curatedEgress); nil otherwise.
+	curated map[string][]string
+	// modelOrigins maps each ModelConfig of ns without a credential of its
+	// own to its provider's origin, on the 4.x hop (keylessModelOrigins);
+	// nil otherwise.
+	modelOrigins map[string]string
 	// expandDone: every release rendering into ns is on target values and
 	// every writable source on the target range.
 	expandDone bool
@@ -437,6 +452,17 @@ type leftover struct {
 }
 
 func (st *nsState) fail(err error) { st.errs = append(st.errs, err) }
+
+// rendersMajor reports whether the release's chart is of major: the deployed
+// one, or before a first install the one its source serves.
+func (rel *release) rendersMajor(deployed string, major uint64) bool {
+	if deployed == "" && rel.source != nil {
+		m, err := TargetMajor(rel.source.semver)
+		return err == nil && m == major
+	}
+	m, ok := chartMajor(deployed)
+	return ok && m == major
+}
 
 // renderedName is the object a release renders: agent.name, else the Helm
 // release name, else the object's name.
@@ -568,6 +594,17 @@ func (r *Runner) discoverIn(ctx context.Context, ns string, org bool) (*nsState,
 			st.templates = map[string]bool{}
 			for _, tpl := range templates {
 				st.templates[tpl.GetName()] = true
+			}
+		}
+	}
+
+	if r.hop.toolListValues {
+		if st.curated, err = r.curatedEgress(ctx, ns); err != nil {
+			return nil, err
+		}
+		if r.hop.to == agents.Kagent2ChartMajor && len(st.curated) > 0 {
+			if st.modelOrigins, err = r.keylessModelOrigins(ctx, ns); err != nil {
+				return nil, err
 			}
 		}
 	}
@@ -771,12 +808,12 @@ func (r *Runner) planRelease(ctx context.Context, st *nsState, rel *release, cha
 	values, _, _ := unstructured.NestedMap(rel.obj.Object, "spec", "values")
 	values = orEmpty(values)
 	from, _, _ := unstructured.NestedSlice(rel.obj.Object, "spec", "valuesFrom")
-	if w := movedToolsUnread(r.opts.MovedConnectors, r.hop.to != 3, keepsToolNames(r.opts.PlatformNamespaces)); len(from) > 0 && w != "" {
+	if w := movedToolsUnread(r.opts.MovedConnectors, !r.hop.toolListValues, keepsToolNames(r.opts.PlatformNamespaces)); len(from) > 0 && w != "" {
 		// The 2.x -> 3.x path writes no such release; the other paths
 		// rename its spec.values.
 		rep.Warnings = append(rep.Warnings, w)
 	}
-	if len(from) > 0 && r.hop.to == 3 {
+	if len(from) > 0 && r.hop.toolListValues {
 		if r.versionOnTarget(rep.ChartVersion) {
 			// The 3.x chart refuses muster.requireApproval in schema and
 			// template, so a release it renders carries none in its merged
@@ -788,7 +825,14 @@ func (r *Runner) planRelease(ctx context.Context, st *nsState, rel *release, cha
 		}
 		return r.planValuesFrom(rel, rep, values)
 	}
-	rewritten, changes, err := r.hop.rewrite(ctx, values, r.opts.HarnessName, r.pinner)
+	rewrite := func() (map[string]any, *ValueChanges, error) {
+		if to == agents.Kagent2ChartMajor && rel.rendersMajor(rep.ChartVersion, to) {
+			// The release's chart already applies its own defaults.
+			return r.hop.rewriteSpecValues(values)
+		}
+		return r.hop.rewrite(ctx, values, r.opts.HarnessName, r.pinner)
+	}
+	rewritten, changes, err := rewrite()
 	if err != nil {
 		rep.Action, rep.Reason = ActionFailed, err.Error()
 		if errors.Is(err, skills.ErrUnresolvable) {
@@ -798,6 +842,10 @@ func (r *Runner) planRelease(ctx context.Context, st *nsState, rel *release, cha
 	}
 	renameWarning := r.renameSkillsGitAuth(ctx, rel, rewritten, changes)
 	setMusterActorJWTAudience(rewritten, r.opts.MusterResourceIdentifier, changes)
+	referCuratedEgress(rewritten, st.curated, changes)
+	if rel.renderNamespace() == st.ns {
+		referModelEgress(rewritten, st.curated, st.modelOrigins, changes)
+	}
 	onTargetValues := changes.Empty() && reflect.DeepEqual(values, rewritten)
 	if err := renameMovedTools(rewritten, r.opts.MovedConnectors, keepsToolNames(r.opts.PlatformNamespaces), changes); err != nil {
 		rep.Action, rep.Reason = ActionFailed, err.Error()
@@ -811,6 +859,12 @@ func (r *Runner) planRelease(ctx context.Context, st *nsState, rel *release, cha
 	}
 	rel.toolsOnly = onTargetValues && len(changes.DriftIgnoreRemoved) == 0 && len(changes.ToolSelectors) > 0
 	sch, violations := agents.ValidateValues(ctx, r.chart, rewritten)
+	if major, ok := chartMajor(sch.Version); ok && major != to && !chartAvailable && sch.Source == chart.SourceEmbedded {
+		// Offline, only the bundled chart's schema is at hand: it judges its
+		// own major alone.
+		violations = nil
+		rep.Warnings = append(rep.Warnings, fmt.Sprintf("the registry is unreachable, so the values were not checked against the schema of agent chart %d.x", to))
+	}
 	if len(violations) > 0 {
 		rep.Changes = nilIfEmpty(changes)
 		rep.Action, rep.Reason = ActionFailed, fmt.Sprintf("the %d.x values do not satisfy the agent chart schema %s (%s): %s; the release is left as it is", to, sch.Version, sch.Source, strings.Join(violations, "; "))
@@ -819,6 +873,11 @@ func (r *Runner) planRelease(ctx context.Context, st *nsState, rel *release, cha
 	rep.Warnings = append(rep.Warnings, r.subAgentWarnings(st, rel, rewritten)...)
 	if renameWarning != "" {
 		rep.Warnings = append(rep.Warnings, renameWarning)
+	}
+	if keep, _, _ := unstructured.NestedBool(rel.obj.Object, "spec", "upgrade", "preserveValues"); keep && r.hop.toolListValues && !r.versionOnTarget(rep.ChartVersion) {
+		rep.Changes = nilIfEmpty(changes)
+		rep.Action, rep.Reason = ActionFailed, fmt.Sprintf("sets spec.upgrade.preserveValues, with which Helm merges the previous revision's values and chart defaults, with the keys chart %d.x refuses, back in: write every value the release needs into spec.values and remove preserveValues, then run migrate again", to)
+		return rep
 	}
 	if changes.Empty() && reflect.DeepEqual(values, rewritten) {
 		rep.Action, rep.Reason = ActionUnchanged, fmt.Sprintf("already on the %d.x values", to)
@@ -831,7 +890,7 @@ func (r *Runner) planRelease(ctx context.Context, st *nsState, rel *release, cha
 		rep.Diff = manifestDiff(rel.obj, rewrittenHR)
 		rep.Reason = "never written by this command: its desired state lives in git — apply the diff in the owning repository"
 		if rel.org && rel.gitops {
-			rep.Reason = fmt.Sprintf("in an organization namespace and %s, never written by this command: apply the diff in the organization's repository (replace muster.requireApproval: true with default: Ask, never just delete it), then run migrate again; the agent-platform-operator keeps the namespace's chart source on its major until a run finds every release there on %d.x values", rel.gitopsVia, to)
+			rep.Reason = fmt.Sprintf("in an organization namespace and %s, never written by this command: apply the diff in the organization's repository (replace muster.requireApproval: true with %s, never just delete it), then run migrate again; the agent-platform-operator keeps the namespace's chart source on its major until a run finds every release there on %d.x values", rel.gitopsVia, r.hop.askValue(), to)
 		} else if rel.platform {
 			rep.Reason = "ships with the Agent Platform, never written by this command: it moves with the platform release"
 		} else if rel.gitops {
@@ -866,21 +925,25 @@ func (r *Runner) planRelease(ctx context.Context, st *nsState, rel *release, cha
 // spec.valuesFrom on the 2.x -> 3.x path, never writing it: migrate reads
 // spec.values only, so a model set in valuesFrom would be overwritten by the
 // spelled-out 2.x default, a muster.requireApproval there is not seen, and a
-// default: Ask written into spec.values would make agent-manager refuse every
+// the setting written into spec.values would make agent-manager refuse every
 // Session of the agent (it binds settings only from spec.values). The diff
 // shows what spec.values needs; the release fails, holding its source.
 func (r *Runner) planValuesFrom(rel *release, rep *ReleaseReport, values map[string]any) *ReleaseReport {
+	line := "the current line"
+	if major, ok := chartMajor(rep.ChartVersion); ok {
+		line = fmt.Sprintf("%d.x", major)
+	}
 	rep.Action = ActionFailed
-	rep.Reason = "takes values from spec.valuesFrom, which this command does not read: replace muster.requireApproval: true there with default: Ask (never just delete it), set modelConfig.name where 2.x rendered its default (default-model-config), and move the release's settings into spec.values: agent-manager binds tool approval settings only from spec.values"
+	rep.Reason = "takes values from spec.valuesFrom, which this command does not read: replace muster.requireApproval: true there with " + r.hop.askValue() + " (never just delete it), " + r.hop.renamedValues() + "set modelConfig.name where 2.x rendered its default (default-model-config), and move the release's settings into spec.values: agent-manager binds tool approval settings only from spec.values"
 	switch {
 	case rel.org:
-		rep.Reason += ". The agent-platform-operator keeps the namespace's chart source on 2.x until it is fixed and a run finds every release there on 3.x values"
+		rep.Reason += fmt.Sprintf(". The agent-platform-operator keeps the namespace's chart source on %s until it is fixed and a run finds every release there on %d.x values", line, r.hop.to)
 	case rel.gitops || rel.external || rel.platform:
 		rep.Reason += ". Apply it in the owning repository together with the move of its chart source"
 	default:
-		rep.Reason += ". The release and its chart source stay on 2.x until it is fixed"
+		rep.Reason += ". The release and its chart source stay on " + line + " until it is fixed"
 	}
-	rewritten, changes, err := rewriteV3(values, false)
+	rewritten, changes, err := r.hop.rewriteSpecValues(values)
 	if err != nil {
 		rep.Reason += "; spec.values: " + err.Error()
 		return rep
@@ -928,7 +991,7 @@ func (r *Runner) holdSiblings(st *nsState) {
 			switch a := rel.report.Action; {
 			case a == ActionFailed || a == ActionPending:
 				blockers = append(blockers, fmt.Sprintf("%s (%s)", rel.id(), a))
-			case a == ActionDiff && r.hop.to == 3 && !rel.toolsOnly:
+			case a == ActionDiff && r.hop.toolListValues && !rel.toolsOnly:
 				// On 2.x -> 3.x a sibling waiting for its diff keeps the
 				// source on 2.x, where no released chart takes `default`:
 				// its siblings' 3.x values would fail every upgrade. One
@@ -943,7 +1006,7 @@ func (r *Runner) holdSiblings(st *nsState) {
 		}
 		held := heldWrites(src)
 		holdReleases(src, fmt.Sprintf("held: chart source %s/%s also serves %s, and its releases move together; nothing of it is written until every one of them can", src.ns, src.name, join(blockers)))
-		if r.hop.to == 3 {
+		if r.hop.toolListValues {
 			for _, rel := range held {
 				after := &unstructured.Unstructured{Object: runtime.DeepCopyJSON(rel.obj.Object)}
 				_ = unstructured.SetNestedMap(after.Object, rel.rewritten, "spec", "values")
@@ -967,15 +1030,15 @@ func heldWrites(src *source) []*release {
 
 // holdUnmovable keeps, on the 2.x -> 3.x path, the releases of a source this
 // run cannot move (pinned by tag or digest, GitOps-owned, external or the
-// platform's) on their values: no released 2.x chart takes `default`, so 3.x
-// values under a source left on 2.x would fail every render until someone
+// platform's) on their values: the chart it serves refuses the new ones, so new
+// values under a source left where it is would fail every render until someone
 // moved it. They are reported pending with the diff. An organization's
 // source is not held: the agent-platform-operator moves it once the report
 // marks the namespace ready (OrganizationReadyAnnotation), so its releases
 // are written first. Until the operator follows, their upgrade on the 2.x
 // chart fails and each keeps its deployed revision, which still asks.
 func (r *Runner) holdUnmovable(st *nsState) {
-	if r.hop.to != 3 {
+	if !r.hop.toolListValues {
 		return
 	}
 	for _, src := range st.sources {
@@ -999,7 +1062,7 @@ func (r *Runner) holdUnmovable(st *nsState) {
 			}
 			rel.write, rel.onTarget = false, false
 			rel.report.Action = ActionPending
-			rel.report.Reason = fmt.Sprintf("held: this run cannot move its chart source %s/%s (%s), and no released 2.x chart takes default: apply the diff together with the move of the source to %s", src.ns, src.name, why, r.opts.TargetSemver)
+			rel.report.Reason = fmt.Sprintf("held: this run cannot move its chart source %s/%s (%s), and the chart it serves refuses the new values: apply the diff together with the move of the source to %s", src.ns, src.name, why, r.opts.TargetSemver)
 			after := &unstructured.Unstructured{Object: runtime.DeepCopyJSON(rel.obj.Object)}
 			_ = unstructured.SetNestedMap(after.Object, rel.rewritten, "spec", "values")
 			rel.report.Diff = manifestDiff(rel.obj, after)

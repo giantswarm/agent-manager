@@ -146,7 +146,7 @@ func TestGitHubExchange(t *testing.T) {
 			case "no grant", "GitHub refuses":
 				grant, ok := errors.AsType[*agents.GrantRequiredError](err)
 				require.True(t, ok)
-				require.Equal(t, "manager-app", grant.App)
+				require.Equal(t, []string{"manager-app"}, grant.Apps)
 				require.Contains(t, grant.Reason, "core_auth_login app=manager-app")
 			case "delegated actor", "act claim":
 				require.ErrorIs(t, err, agents.ErrForbidden)

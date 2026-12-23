@@ -8,7 +8,7 @@ import (
 )
 
 // A toolset is the list of selectors an agent declares — the chart's top-level
-// `toolset` value, rendered by the agent chart as the X-Muster-Toolset header
+// `tools` value, rendered by the agent chart as the X-Muster-Toolset header
 // on the agent's own muster RemoteMCPServer — that bounds which of the
 // gateway's tools the agent's meta-tools can see and call. agent-manager
 // validates the inline grammar and composes the list exactly as given;
@@ -17,9 +17,10 @@ import (
 // authorization stay the boundary.
 
 const (
-	// ToolsetValuesKey is the agent chart's top-level value carrying the
-	// toolset (never `muster.tools`, which narrows the MCP binding).
-	ToolsetValuesKey = "toolset"
+	// LegacyToolsetValuesKey is the tool list of agent charts below 4.x, which
+	// remove it for ToolsValuesKey. Read from releases not on 4.x values,
+	// never written.
+	LegacyToolsetValuesKey = "toolset"
 	// ToolsetHeader is the header the chart renders on the agent's
 	// RemoteMCPServer (spec.headersFrom[]).
 	ToolsetHeader = "X-Muster-Toolset"
@@ -29,9 +30,9 @@ const (
 )
 
 // ShippedPresets are the presets every installation has: muster's built-ins
-// (read-only, none, full) and the two the platform charts ship
-// (infrastructure, agent-platform).
-var ShippedPresets = []string{"read-only", "none", "infrastructure", "agent-platform", "full"}
+// (read-only, none, full) and the ones the platform charts ship
+// (infrastructure, agent-platform, default).
+var ShippedPresets = []string{"read-only", "none", "infrastructure", "agent-platform", "default", "full"}
 
 // selectorPattern is the inline selector grammar: exact, case-sensitive names,
 // no whitespace or commas (the header joins selectors with commas).
@@ -42,8 +43,12 @@ const (
 	selectorPrefixPresetOnly = "label:"
 )
 
-// presetNone is the toolset of an agent without tools.
-const presetNone = "preset:none"
+// PresetNone is the toolset of an agent without tools.
+const PresetNone = "preset:none"
+
+// PresetDefault is the agent chart's default tool list, a preset the
+// agent-platform chart defines.
+const PresetDefault = "preset:default"
 
 // BoundToolset is the toolset a Session binding carries for an agent as
 // get_agent reports it: the declared selectors, preset:none for an agent
@@ -56,7 +61,7 @@ func BoundToolset(a *Agent) []string {
 	case a.ImplicitFullAccess:
 		return nil
 	}
-	return []string{presetNone}
+	return []string{PresetNone}
 }
 
 // sessionToolset is the toolset a Session of agent namespace/name is bound

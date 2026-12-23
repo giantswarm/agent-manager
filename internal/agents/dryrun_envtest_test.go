@@ -23,10 +23,10 @@ import (
 
 // TestEnvtestDryRunAgainstTheAgentCRD runs create, update and their
 // validations against a kube-apiserver serving kagent's own Agent,
-// RemoteMCPServer and ModelConfig CRDs (testdata/crds, from giantswarm/kagent-upstream's
-// helm/kagent-crds): what the CRD accepts passes, what it refuses comes back
-// as the API server's field error, and a dry-run writes nothing. Skipped
-// without envtest binaries: run via `make test-envtest`.
+// RemoteMCPServer, ModelConfig and EgressPolicy CRDs (testdata/crds, from
+// giantswarm/kagent-upstream's helm/kagent-crds): what the CRD accepts passes,
+// what it refuses comes back as the API server's field error, and a dry-run
+// writes nothing. Skipped without envtest binaries: run via `make test-envtest`.
 func TestEnvtestDryRunAgainstTheAgentCRD(t *testing.T) {
 	if os.Getenv("KUBEBUILDER_ASSETS") == "" {
 		t.Skip("KUBEBUILDER_ASSETS not set; run via `make test-envtest`")
@@ -91,18 +91,18 @@ func TestEnvtestDryRunAgainstTheAgentCRD(t *testing.T) {
 		assert.True(t, apierrors.IsNotFound(err), "the dry-run wrote no Agent: %v", err)
 	})
 
-	want := `Agent kagent/%s is invalid: spec.egress[0]: Too long: may not be more than 270 bytes`
-	t.Run("a CRD-invalid agent returns the API server's field error", func(t *testing.T) {
+	want := `EgressPolicy kagent/%s is invalid: spec.destinations[0].origin: Too long: may not be more than 270 bytes`
+	t.Run("a CRD-invalid egress policy returns the API server's field error", func(t *testing.T) {
 		spec := spec
 		spec.Name, spec.Egress = "too-long", []string{longOrigin}
 		dry, err := svc.ValidateCreate(ctx, spec)
 		require.NoError(t, err)
 		assert.False(t, dry.Valid)
 		require.Len(t, dry.Errors, 1)
-		assert.Equal(t, strings.Replace(want, "%s", "too-long", 1), dry.Errors[0])
+		assert.Equal(t, strings.Replace(want, "%s", "too-long-egress", 1), dry.Errors[0])
 		_, err = svc.Create(ctx, spec)
 		require.ErrorIs(t, err, ErrInvalid)
-		assert.ErrorContains(t, err, strings.Replace(want, "%s", "too-long", 1))
+		assert.ErrorContains(t, err, strings.Replace(want, "%s", "too-long-egress", 1))
 		_, err = dyn.Resource(hrGVR).Namespace("kagent").Get(ctx, "too-long", metav1.GetOptions{})
 		assert.True(t, apierrors.IsNotFound(err), "nothing is written: %v", err)
 	})
@@ -116,8 +116,11 @@ func TestEnvtestDryRunAgainstTheAgentCRD(t *testing.T) {
 		require.NoError(t, err)
 		for _, obj := range objs {
 			gvr := agentGVR
-			if obj.GetKind() == "RemoteMCPServer" {
+			switch obj.GetKind() {
+			case "RemoteMCPServer":
 				gvr = serverGVR
+			case "EgressPolicy":
+				gvr = egressGVR
 			}
 			_, err := dyn.Resource(gvr).Namespace("kagent").Create(ctx, obj, metav1.CreateOptions{FieldManager: "helm-controller"})
 			require.NoError(t, err)
@@ -127,7 +130,7 @@ func TestEnvtestDryRunAgainstTheAgentCRD(t *testing.T) {
 
 		_, err = svc.Update(ctx, Update{Name: "dba", Egress: &[]string{longOrigin}})
 		require.ErrorIs(t, err, ErrInvalid)
-		assert.ErrorContains(t, err, strings.Replace(want, "%s", "dba", 1))
+		assert.ErrorContains(t, err, strings.Replace(want, "%s", "dba-egress", 1))
 		_, err = svc.Update(ctx, Update{Name: "dba", Egress: &[]string{"tls://*.kafka.example.com:9093"}})
 		require.NoError(t, err)
 		after, err := agents.Get(ctx, "dba", metav1.GetOptions{})

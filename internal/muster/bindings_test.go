@@ -24,18 +24,20 @@ func TestBindPutsTheBindingAsTheCaller(t *testing.T) {
 	var got struct {
 		method, path, auth, contentType string
 		body                            Binding
+		fields                          map[string]json.RawMessage
 	}
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		got.method, got.path, got.auth, got.contentType = r.Method, r.URL.Path, r.Header.Get("Authorization"), r.Header.Get("Content-Type")
 		raw, _ := io.ReadAll(r.Body)
 		require.NoError(t, json.Unmarshal(raw, &got.body))
+		require.NoError(t, json.Unmarshal(raw, &got.fields))
 		w.WriteHeader(http.StatusNoContent)
 	}))
 	t.Cleanup(srv.Close)
 	c, err := New(srv.URL+"/session-bindings", nil)
 	require.NoError(t, err)
 
-	b := Binding{Actor: actor, Session: "kagent/0199", Providers: []string{"github"}}
+	b := Binding{Actor: actor, Session: "kagent/0199"}
 	_, err = c.Bind(t.Context(), "id-token", b)
 	require.NoError(t, err)
 	assert.Equal(t, http.MethodPut, got.method)
@@ -43,6 +45,7 @@ func TestBindPutsTheBindingAsTheCaller(t *testing.T) {
 	assert.Equal(t, "Bearer id-token", got.auth)
 	assert.Equal(t, "application/json", got.contentType)
 	assert.Equal(t, b, got.body)
+	assert.NotContains(t, got.fields, "providers", "muster allows the actor every provider its egress policy asks for")
 }
 
 func TestUnbindDeletesTheActorsBinding(t *testing.T) {
@@ -73,7 +76,7 @@ func TestRefusalsAreSentinelsInMustersWords(t *testing.T) {
 		}))
 		c, err := New(srv.URL+"/session-bindings", nil)
 		require.NoError(t, err)
-		_, err = c.Bind(t.Context(), "id-token", Binding{Actor: actor, Providers: []string{"github"}})
+		_, err = c.Bind(t.Context(), "id-token", Binding{Actor: actor})
 		require.ErrorIs(t, err, sentinel, code)
 		assert.Contains(t, err.Error(), "muster")
 		assert.Contains(t, err.Error(), "the reason")
@@ -116,7 +119,7 @@ func TestBindEncodedBodyLimit(t *testing.T) {
 			t.Cleanup(server.Close)
 			client, err := New(server.URL+"/session-bindings", nil)
 			require.NoError(t, err)
-			_, err = client.Bind(t.Context(), "id-token", Binding{Actor: actor, Session: "kagent/0199", Providers: []string{"muster"}, Toolset: []string{testCase.tool}})
+			_, err = client.Bind(t.Context(), "id-token", Binding{Actor: actor, Session: "kagent/0199", Toolset: []string{testCase.tool}})
 			require.ErrorIs(t, err, ErrInvalid)
 			require.ErrorContains(t, err, "65536 allowed")
 			require.False(t, called.Load())
@@ -135,7 +138,7 @@ func TestBindSerializedBodyBoundary(t *testing.T) {
 			t.Cleanup(server.Close)
 			client, err := New(server.URL+"/session-bindings", nil)
 			require.NoError(t, err)
-			binding := Binding{Actor: actor, Providers: []string{"muster"}}
+			binding := Binding{Actor: actor}
 			encoded, err := json.Marshal(binding)
 			require.NoError(t, err)
 			binding.Session = strings.Repeat("s", size-len(encoded))

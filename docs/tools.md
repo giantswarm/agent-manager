@@ -103,7 +103,7 @@ Writes the RoleBinding organization-<role>s, dry run first; a member already hol
 ```text
 Create an agent: a HelmRelease of the Generic agent chart. It needs a tool list; confirm its name with the person.
 
-name is the DNS-1123 name the person chose, never derived from displayName. modelConfig must exist (list_model_configs); omitted, the namespace default is written and reported. Skills and plugins are pinned at write time (list_skills) the values pass the chart schema and the API server's dry-run of the rendered objects; a failure writes nothing. Presets: preset:read-only, preset:none, preset:infrastructure, preset:agent-platform, preset:full. Poll get_agent_status until ready.
+name is the one the person chose, never derived from displayName. modelConfig must exist (list_model_configs); omitted, the namespace default is written and reported. Skills and plugins are pinned at write time (list_skills); values pass the chart schema and the API server's dry-run of the rendered objects; a failure writes nothing. Presets: preset:read-only, preset:none, preset:infrastructure, preset:agent-platform, preset:default, preset:full. Poll get_agent_status until ready.
 ```
 
 ```json
@@ -133,7 +133,7 @@ name is the DNS-1123 name the person chose, never derived from displayName. mode
       "type": "array"
     },
     "default": {
-      "description": "Setting of every listed tool without its own. An empty string selects no default.",
+      "description": "Deprecated, use toolApproval",
       "enum": [
         "Ask",
         "Block",
@@ -172,7 +172,7 @@ name is the DNS-1123 name the person chose, never derived from displayName. mode
       "type": "array"
     },
     "egressPolicyRefs": {
-      "description": "EgressPolicies the agent may also reach: names in the agent's namespace (list_egress_policies), at most 16; none on a coding Harness.",
+      "description": "EgressPolicies the agent may also reach: names in its namespace (list_egress_policies), at most 16; curated ones only on a coding Harness.",
       "items": {
         "type": "string"
       },
@@ -330,8 +330,17 @@ name is the DNS-1123 name the person chose, never derived from displayName. mode
       },
       "type": "array"
     },
+    "toolApproval": {
+      "description": "Setting of every listed tool without its own; \"\": none",
+      "enum": [
+        "Ask",
+        "Block",
+        ""
+      ],
+      "type": "string"
+    },
     "tools": {
-      "description": "Tool list: at most 32 selectors, each once, or {selector: Allow|Ask|Block}. Unlisted tools are invisible; strictest setting wins",
+      "description": "Tool list: at most 128 selectors, each once, or {selector: Allow|Ask|Block}. Unlisted tools are invisible; strictest setting wins",
       "items": {
         "oneOf": [
           {
@@ -354,7 +363,7 @@ name is the DNS-1123 name the person chose, never derived from displayName. mode
           }
         ]
       },
-      "maxItems": 32,
+      "maxItems": 128,
       "type": "array"
     },
     "toolset": {
@@ -928,7 +937,7 @@ Each grant names the agent and its display name, the entry (or default), the con
 ```text
 List the EgressPolicies of a namespace: the names create_agent and update_agent accept for egressPolicyRefs.
 
-Each with its origins and, where the egress gateway adds a credential, credentialHeader, credentialSecret and credentialKey: names only, never a value. Read as you; organization admins write them with set_organization_egress_policy. A change to a policy reaches every agent that picks it from its next Session on.
+Each origin with, where the egress gateway adds a credential, credentialHeader and credentialSecret, credentialKey or credentialProvider {name, path} (the Session person's own): names only, never a value. overrides: the credential under a pathPrefix. curated: the platform's policy or agent-platform-operator's copy, read-only. Read as you; organization admins write the rest with set_organization_egress_policy. A change reaches each agent that picks it from its next Session.
 ```
 
 ```json
@@ -1362,9 +1371,9 @@ With message it starts the next turn and answers once the agent accepted it: pol
 ## `set_agent_approval`
 
 ```text
-Set an agent's approval settings: Allow, Ask or Block per tool list entry, and the default.
+Set an agent's approval settings: Allow, Ask or Block per tool list entry, and for the entries without one.
 
-settings names entries of the agent's tools ({"tool:x": "Allow"}; "" removes a setting); default the list's default. The only way to let an agent skip a connector's Ask: such an Allow needs you to be its connector admin (update mcpservers in its namespace), is recorded as a grant, mode apply only. Saving drops other grants of connectors you are not admin of. An agent calling it is asked first.
+settings names entries of the agent's tools ({"tool:x": "Allow"}; "" removes a setting); toolApproval is for entries without one. The only way to let an agent skip a connector's Ask: such an Allow needs you to be its connector admin (update mcpservers in its namespace), is recorded as a grant, mode apply only. Saving drops other grants of connectors you are not admin of. An agent calling it is asked first.
 ```
 
 ```json
@@ -1380,7 +1389,7 @@ settings names entries of the agent's tools ({"tool:x": "Allow"}; "" removes a s
       "type": "string"
     },
     "default": {
-      "description": "The list's default setting; \"\" removes it; omit to keep it",
+      "description": "Deprecated, use toolApproval",
       "enum": [
         "Allow",
         "Ask",
@@ -1450,6 +1459,16 @@ settings names entries of the agent's tools ({"tool:x": "Allow"}; "" removes a s
       "description": "Setting per entry of the agent's tools: Allow, Ask, Block, or \"\" to remove it",
       "properties": {},
       "type": "object"
+    },
+    "toolApproval": {
+      "description": "Setting of the entries without their own; \"\" removes it; omit to keep it",
+      "enum": [
+        "Allow",
+        "Ask",
+        "Block",
+        ""
+      ],
+      "type": "string"
     }
   },
   "required": [
@@ -1540,7 +1559,7 @@ A credential field sets the Secret-backed header it names (default: the only one
 ```text
 Create or replace an organization's egress policy as you: origins its agents may reach, credentials by Secret name.
 
-destinations replaces the whole list. A credentialHeader makes the egress gateway add that header from the Secret (default: the origin's current one, else a new one credential-api names tenant-credential-egresspolicy-<policy>-<suffix>; key token). Never pass a value: a credential to enter is a URL elicitation of credential-api's page. list_egress_policies lists them. Needs agent-platform:admin.
+destinations replaces the whole list. A credentialHeader makes the egress gateway add that header from the Secret (default: the origin's current one, else a new one credential-api names tenant-credential-egresspolicy-<policy>-<suffix>; key token). Never pass a value: a credential to enter is a URL elicitation of credential-api's page. Refused for a curated policy and one with overrides, credentialProvider or actorJwt, which it would drop. Needs agent-platform:admin.
 ```
 
 ```json
@@ -1976,7 +1995,7 @@ Change what an agent is: name, description, prompt, model, tags, labels, annotat
 ```text
 Change what an agent can reach: tool list, skills, plugins, egress, connectors, Harness, workspace, toolchains.
 
-Only fields passed change; a list replaces the whole value. Presets: preset:read-only, preset:none, preset:infrastructure, preset:agent-platform, preset:full. refreshSkills re-pins git skills and plugins. tools keeps carried-over settings; a new Allow over a connector's Ask is refused (set_agent_approval grants it). Saving drops grants of connectors you are not connector admin of. Returns values before and after, grants kept and dropped.
+Only fields passed change; a list replaces the whole value. Presets: preset:read-only, preset:none, preset:infrastructure, preset:agent-platform, preset:default, preset:full. refreshSkills re-pins git skills and plugins. tools keeps carried-over settings; a new Allow over a connector's Ask is refused (set_agent_approval grants it). Saving drops grants of connectors you are not connector admin of. Returns values before and after, grants kept and dropped.
 ```
 
 ```json
@@ -2021,7 +2040,7 @@ Only fields passed change; a list replaces the whole value. Presets: preset:read
       "type": "array"
     },
     "egressPolicyRefs": {
-      "description": "Replaces the EgressPolicy list ([] clears it): names in the agent's namespace (list_egress_policies), at most 16; none on a coding Harness.",
+      "description": "Replaces the EgressPolicy list ([] clears it): names in its namespace (list_egress_policies), at most 16; curated ones only on a coding Harness.",
       "items": {
         "type": "string"
       },
@@ -2169,7 +2188,7 @@ Only fields passed change; a list replaces the whole value. Presets: preset:read
       "type": "array"
     },
     "tools": {
-      "description": "Replaces the tool list: at most 32 selectors, each once, or {selector: Allow|Ask|Block}; [] is refused (preset:none)",
+      "description": "Replaces the tool list: at most 128 selectors, each once, or {selector: Allow|Ask|Block}; [] is refused (preset:none)",
       "items": {
         "oneOf": [
           {
@@ -2192,7 +2211,7 @@ Only fields passed change; a list replaces the whole value. Presets: preset:read
           }
         ]
       },
-      "maxItems": 32,
+      "maxItems": 128,
       "type": "array"
     },
     "toolset": {
@@ -2305,9 +2324,10 @@ Checks the name, modelConfig (omitted: the default), egressPolicyRefs, connector
     },
     "approval": {
       "additionalProperties": false,
-      "description": "Settings and default for a subsequent set_agent_approval on the proposed tool list. Require valid and approvalChecked before writing.",
+      "description": "Settings and toolApproval for a subsequent set_agent_approval on the proposed tool list. Require valid and approvalChecked before writing.",
       "properties": {
         "default": {
+          "description": "Deprecated, use toolApproval",
           "enum": [
             "Allow",
             "Ask",
@@ -2327,6 +2347,15 @@ Checks the name, modelConfig (omitted: the default), egressPolicyRefs, connector
             "type": "string"
           },
           "type": "object"
+        },
+        "toolApproval": {
+          "enum": [
+            "Allow",
+            "Ask",
+            "Block",
+            ""
+          ],
+          "type": "string"
         }
       },
       "type": "object"
@@ -2343,7 +2372,7 @@ Checks the name, modelConfig (omitted: the default), egressPolicyRefs, connector
       "type": "array"
     },
     "default": {
-      "description": "Setting of every listed tool without its own. An empty string selects no default.",
+      "description": "Deprecated, use toolApproval",
       "enum": [
         "Ask",
         "Block",
@@ -2378,7 +2407,7 @@ Checks the name, modelConfig (omitted: the default), egressPolicyRefs, connector
       "type": "array"
     },
     "egressPolicyRefs": {
-      "description": "EgressPolicies the agent may also reach: names in the agent's namespace (list_egress_policies), at most 16; none on a coding Harness.",
+      "description": "EgressPolicies the agent may also reach: names in its namespace (list_egress_policies), at most 16; curated ones only on a coding Harness.",
       "items": {
         "type": "string"
       },
@@ -2544,8 +2573,17 @@ Checks the name, modelConfig (omitted: the default), egressPolicyRefs, connector
       },
       "type": "array"
     },
+    "toolApproval": {
+      "description": "Setting of every listed tool without its own; \"\": none",
+      "enum": [
+        "Ask",
+        "Block",
+        ""
+      ],
+      "type": "string"
+    },
     "tools": {
-      "description": "Tool list: at most 32 selectors, each once, or {selector: Allow|Ask|Block}. Unlisted tools are invisible; strictest setting wins",
+      "description": "Tool list: at most 128 selectors, each once, or {selector: Allow|Ask|Block}. Unlisted tools are invisible; strictest setting wins",
       "items": {
         "oneOf": [
           {
@@ -2568,7 +2606,7 @@ Checks the name, modelConfig (omitted: the default), egressPolicyRefs, connector
           }
         ]
       },
-      "maxItems": 32,
+      "maxItems": 128,
       "type": "array"
     },
     "toolset": {

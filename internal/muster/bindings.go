@@ -1,11 +1,13 @@
 // Package muster calls muster's session bindings as the caller: the binding
-// of a workspace Session's sandbox actor to the person who started it, which
-// muster checks before it answers the egress gateway a person's provider
-// token for that actor. Every call carries the caller's IdP token as
+// of a Session's sandbox actor to the person who started it, which muster
+// checks before it answers the egress gateway a person's provider token for
+// that actor. Every call carries the caller's IdP token as
 // `Authorization: Bearer` and nothing else that identifies anyone; muster
 // files the binding under that token's subject and refuses a binding of
 // another person's actor. agent-manager holds no token: the binding names
-// the actor, the Session and the provider instances, never a credential.
+// the actor and the Session, never a credential. A binding lists no
+// providers: muster allows the actor every provider the egress policy kagent
+// compiles for it asks for.
 package muster
 
 import (
@@ -43,12 +45,6 @@ type Binding struct {
 	// Session is the Session as muster logs it: <namespace>/<id>, its
 	// Agent's namespace and the Session's id.
 	Session string `json:"session"`
-	// Providers are the provider instances whose grants muster may release
-	// to the actor: the first path segment of the Session's
-	// ate-secret://muster.giantswarm.io/<provider>/<git|api> references,
-	// and the reserved provider muster when kagent admitted the Session to
-	// muster's actor bearer.
-	Providers []string `json:"providers"`
 	// Toolset is the agent's toolset at the Session's start, the selectors
 	// muster resolves every request of the actor within when it calls muster
 	// with its own JWT (a header narrows it, never widens it). nil binds none:
@@ -134,16 +130,11 @@ const SenderHeader = "X-Muster-Approval-Sender"
 // marks from an agent's running Sessions.
 const GrantsPath = "/grants"
 
-// Provider is the reserved provider instance a binding lists when kagent
-// admitted the Session to muster's actor bearer: the sandbox calls muster
-// itself as the person, and the binding's Toolset bounds those calls.
-const Provider = "muster"
-
 // Sentinel errors of a refused call; every error names muster.
 var (
 	// ErrForbidden: the actor is bound to another person.
 	ErrForbidden = errors.New("muster refused the binding: the actor is bound to another person")
-	// ErrInvalid: muster does not know a provider, or the binding is malformed.
+	// ErrInvalid: the binding is malformed.
 	ErrInvalid = errors.New("muster refused the binding as invalid")
 	// ErrUnauthenticated: muster did not accept the caller's token.
 	ErrUnauthenticated = errors.New("muster did not accept the caller's token")

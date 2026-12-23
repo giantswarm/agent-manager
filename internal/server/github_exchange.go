@@ -103,7 +103,7 @@ func newGitHubExchange(configuration GitHubExchangeConfig, client *http.Client) 
 	// refuses an IP-literal private endpoint.
 	exchanger := oidc.NewTokenExchangeClientWithOptions(oidc.TokenExchangeClientOptions{HTTPClient: client, Logger: logger})
 	grantRequired := func(reason string) error {
-		return &agents.GrantRequiredError{App: configuration.Audience, Reason: fmt.Sprintf(reason, configuration.Audience, configuration.Audience)}
+		return &agents.GrantRequiredError{Apps: []string{configuration.Audience}, Reason: fmt.Sprintf(reason, configuration.Audience, configuration.Audience)}
 	}
 	return func(ctx context.Context) (*agents.GitHubUserAccessToken, error) {
 		person := agents.User(ctx)

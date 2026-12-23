@@ -11,7 +11,7 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 
 	"github.com/giantswarm/agent-manager/internal/kagent"
-	apiv1alpha1 "github.com/giantswarm/agent-manager/internal/kagent/gen/kagent/api/v1alpha1"
+	apiv1 "github.com/giantswarm/agent-manager/internal/kagent/gen/kagent/api/v1"
 	"github.com/giantswarm/agent-manager/internal/oci"
 	"github.com/giantswarm/agent-manager/internal/toolchainmanager"
 )
@@ -484,13 +484,13 @@ func (s *Service) agentHarness(ctx context.Context, ref kagent.Ref) (string, str
 }
 
 // toolImages is the toolchains as kagent's CreateSession takes them.
-func toolImages(toolchains []Toolchain) []*apiv1alpha1.SessionToolImage {
+func toolImages(toolchains []Toolchain) []*apiv1.SessionToolImage {
 	if len(toolchains) == 0 {
 		return nil
 	}
-	out := make([]*apiv1alpha1.SessionToolImage, 0, len(toolchains))
+	out := make([]*apiv1.SessionToolImage, 0, len(toolchains))
 	for _, t := range toolchains {
-		out = append(out, &apiv1alpha1.SessionToolImage{Name: t.Name, Oci: t.Image, EgressDestinations: t.Egress})
+		out = append(out, &apiv1.SessionToolImage{Name: t.Name, Oci: t.Image, EgressDestinations: t.Egress})
 	}
 	return out
 }
@@ -500,7 +500,7 @@ func toolImages(toolchains []Toolchain) []*apiv1alpha1.SessionToolImage {
 // attempt created, whose digests stand even when a version moved since.
 // False when the controller recorded none of the requested ones, the answer
 // of one without session tool images, which creates the session without.
-func mountedToolchains(session *apiv1alpha1.Session, requested []Toolchain) ([]Toolchain, bool) {
+func mountedToolchains(session *apiv1.Session, requested []Toolchain) ([]Toolchain, bool) {
 	if len(requested) == 0 {
 		return nil, true
 	}

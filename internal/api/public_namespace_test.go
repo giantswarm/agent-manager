@@ -27,7 +27,7 @@ import (
 	"github.com/giantswarm/agent-manager/internal/chart"
 	"github.com/giantswarm/agent-manager/internal/idtoken"
 	"github.com/giantswarm/agent-manager/internal/kagent"
-	apiv1alpha1 "github.com/giantswarm/agent-manager/internal/kagent/gen/kagent/api/v1alpha1"
+	apiv1 "github.com/giantswarm/agent-manager/internal/kagent/gen/kagent/api/v1"
 	"github.com/giantswarm/agent-manager/internal/kagent/kagenttest"
 	"github.com/giantswarm/agent-manager/internal/muster"
 	"github.com/giantswarm/agent-manager/internal/organizations"
@@ -158,7 +158,7 @@ func (approvalChart) Schema(context.Context) chart.Schema {
 	doc := runtime.DeepCopyJSONValue(s.Document).(map[string]any)
 	props := doc["properties"].(map[string]any)
 	props[agents.ToolsValuesKey] = map[string]any{"type": "array", "maxItems": float64(agents.MaxToolEntries)}
-	props[agents.DefaultValuesKey] = map[string]any{"type": "string", "enum": []any{"Allow", "Ask", "Block"}}
+	props[agents.LegacyDefaultValuesKey] = map[string]any{"type": "string", "enum": []any{"Allow", "Ask", "Block"}}
 	s.Document = doc
 	return s
 }
@@ -223,6 +223,9 @@ func TestPublicReachesThePublicNamespaceOnEveryTool(t *testing.T) {
 			f := newPublicFixture(t, model("claude", false), in(model("claude", false), pubNS), gh, in(gh, pubNS), claudeSecret.DeepCopy())
 			ctrl := withSessionTools(t, f)
 			createSRE(t, f)
+			if tool == ToolStartSession {
+				renderAgent(t, f.dyn, pubNS, "sre")
+			}
 			clearActions(f)
 			args := map[string]any{"organization": "payments", "public": true}
 			for k, v := range publicCallArgs[tool] {
@@ -256,7 +259,7 @@ func TestPublicReachesThePublicNamespaceOnEveryTool(t *testing.T) {
 				var agentsCalled []string
 				for _, call := range ctrl.Calls() {
 					if r, ok := call.Request.(interface {
-						GetAgent() *apiv1alpha1.ResourceReference
+						GetAgent() *apiv1.ResourceReference
 					}); ok {
 						agentsCalled = append(agentsCalled, r.GetAgent().GetNamespace()+"/"+r.GetAgent().GetName())
 					}
@@ -275,7 +278,7 @@ func TestPublicReachesThePublicNamespaceOnEveryTool(t *testing.T) {
 				assert.NotNil(t, f.get(t, hrGVR, orgNS, "sre"), "the organization namespace's agent of the same name stays")
 			case ToolSetAgentApproval:
 				def := func(ns string) any {
-					v, _, _ := unstructured.NestedFieldCopy(f.get(t, hrGVR, ns, "sre").Object, "spec", "values", agents.DefaultValuesKey)
+					v, _, _ := unstructured.NestedFieldCopy(f.get(t, hrGVR, ns, "sre").Object, "spec", "values", agents.ToolApprovalValuesKey)
 					return v
 				}
 				assert.Equal(t, "Ask", def(pubNS), "the public agent's approval default is written")

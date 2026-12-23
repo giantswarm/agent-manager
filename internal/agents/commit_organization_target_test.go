@@ -52,7 +52,7 @@ func TestANewAgentGoesWhereTheOrganizationsKustomizationAppliesIntoItsNamespace(
 			}
 			f, fake, ctx := organizationFixture(t)
 			fake.AddBranch(orgRepo, "main", map[string][]byte{orgContent + "/kustomization.yaml": []byte("resources: []\n")})
-			mustCreate(t, f, ociGVR, ociRepository(orgNS, "2.x"))
+			mustCreate(t, f, ociGVR, ociRepository(orgNS, DefaultChartSemver))
 			sa := dynamicfake.NewSimpleDynamicClientWithCustomListKinds(runtime.NewScheme(), map[schema.GroupVersionResource]string{
 				ksGVR: "KustomizationList", gitRepoGVR: "GitRepositoryList", namespaceGVR: "NamespaceList",
 			}, objs...)

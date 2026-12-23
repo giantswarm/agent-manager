@@ -12,11 +12,11 @@ for **agents themselves**, the sibling of [model-manager](https://github.com/gia
 (models) next to muster's own management tools (MCP servers, workflows).
 
 On the platform an agent is a Flux `HelmRelease` of the Generic
-[`agent` chart](https://github.com/giantswarm/agent) (2.x). One release
-renders one `api.kagent.dev/v1alpha3` `Agent` (the template inline under
-`spec.template`, the Harness by name in `spec.harnessRef`) plus the agent's
-own muster `RemoteMCPServer`, from the shared per-namespace `OCIRepository` of
-that chart, tracking it at `2.x`. That is exactly what the portal's create
+[`agent` chart](https://github.com/giantswarm/agent) (4.x). One release
+renders one `api.kagent.dev/v1alpha3` `Agent` of kagent 2 (the template under
+`spec.template.inline`, the Harness by name in `spec.harnessRef`) plus the
+agent's own muster `RemoteMCPServer`, from the shared per-namespace
+`OCIRepository` of that chart, tracking it at `>=4.0.0-0 <5.0.0-0`. That is exactly what the portal's create
 flow composes; agent-manager composes the same two objects from a small,
 curated argument set, pins every skill to an immutable source, validates the
 values against the chart's `values.schema.json` and has the API server dry-run
@@ -50,7 +50,7 @@ MCP-server-writer half.
 
 | Operation | REST | MCP tool | Writes |
 |---|---|---|---|
-| Version, chart (OCI URL, `2.x` range, latest version, schema in use), managed namespaces, capabilities, API versions, platform Harness, muster URL, identity | `GET /api/v1/info` | `get_info` | no |
+| Version, chart (OCI URL, `>=4.0.0-0 <5.0.0-0` range, latest version, schema in use), managed namespaces, capabilities, API versions, platform Harness, muster URL, identity | `GET /api/v1/info` | `get_info` | no |
 | Agents of a namespace (Agent objects + HelmReleases of the chart not rendered yet), one summary each: display name, description, model config, Harness, toolset, readiness, management mode, and a suspended, deleting or failing release; `details` reports each in full; `tags` keeps those with any of them | `GET /api/v1/agents?namespace=[&details=true&tags=]` | `list_agents` | no |
 | One agent with its HelmRelease values, Harness, pinned skills and plugins, toolset and the Agent's status | `GET /api/v1/agents/{ns}/{name}` | `get_agent` | no |
 | Create: OCIRepository (when missing) + HelmRelease, after skill pinning, schema, ModelConfig and Harness validation | `POST /api/v1/agents` | `create_agent` | HelmRelease, OCIRepository |
@@ -61,7 +61,7 @@ MCP-server-writer half.
 | Status verdict: the Agent's conditions, HelmRelease conditions/history, Warning events | `GET /api/v1/agents/{ns}/{name}/status` | `get_agent_status` | no |
 | Dry run of create/update: pinned skills, composed manifests + every violation | `POST /api/v1/agents/validate` | `validate_agent` | no |
 | kagent ModelConfigs of a namespace, with the namespace default (`default`), their `accepted` and `resolvedRefs` conditions and their `displayName`, `maxTokens`, `promptCaching` and `cacheTTL`, and the `credentialSecret` and `credentialKey` of their API key (names only) | `GET /api/v1/modelconfigs?namespace=` | `list_model_configs` | no |
-| kagent EgressPolicies of a namespace, read as the caller: each origin and, with a credential, its `credentialHeader`, `credentialSecret` and `credentialKey` (names only, never a value) | `GET /api/v1/egresspolicies?namespace=` | `list_egress_policies` | no |
+| kagent EgressPolicies of a namespace, read as the caller: each origin and, with a credential, its `credentialHeader` with `credentialSecret` and `credentialKey` or `credentialProvider` (`name`, `path`; names only, never a value), its `overrides` (`pathPrefix` with a credential named the same way), and `curated` for a policy the platform curates (label `agent-platform.giantswarm.io/curated: "true"`) or agent-platform-operator's copy of one (label `agent-platform.giantswarm.io/organization-object`): read-only, no agent-manager write changes or deletes it, and an agent whose own origins would render as one is refused | `GET /api/v1/egresspolicies?namespace=` | `list_egress_policies` | no |
 | Skills (`SKILL.md`) of the configured GitHub repositories, grouped by repository with its head commit, tags from `metadata.tags`; `tags` keeps those with any of them | `GET /api/v1/skills[?repository=&ref=&refresh=&tags=]` | `list_skills` | no |
 | Sessions of an agent, as the caller (`SessionService/ListSessions`; `allCreators` when the controller grants it) | `GET /api/v1/agents/{ns}/{name}/sessions[?allCreators=true][&pageToken=…]` | `list_sessions` | no |
 | Start a session: create it (in a workspace with `workspaceGrant`), send the first message when one is given and answer once the turn is accepted; without `message` only create it | `POST /api/v1/agents/{ns}/{name}/sessions` | `start_session` | a kagent Session |
@@ -99,9 +99,9 @@ credential;
 Agent", the cases `force` overrides where documented;
 `gitops_owned` (409) is an apply-mode write to a release, or an
 organization's object, applied from git,
-`grant_required` (403) a call without the caller's grant of the GitHub App in
-`apps`, such as a commit; `auth_required` (403) one that needs their sign-in to
-another server; `invalid_token` (401) the caller's own token, and no other
+`grant_required` (403) a call without the caller's grant of the provider App in
+`apps`, such as a commit;
+`auth_required` (403) one that needs their sign-in to another server; `invalid_token` (401) the caller's own token, and no other
 credential.
 
 ## What an agent is made of
@@ -116,13 +116,15 @@ agent may reach besides what its revision compiles: HTTP(S) origins such as
 `https://github.com:443` or `https://*.githubusercontent.com`, and
 `tls://<host>:<port>` with a required port, such as `tls://db.example.com:5432`,
 TLS the egress gateway forwards without decrypting it; a host pattern and port
-take one protocol; chart `agent.egress` from 2.2.0, the Agent's `spec.egress`,
-kagent 1.21.0 or later), `egressPolicyRefs` (names of the namespace's
+take one protocol; chart `agent.egress`, the EgressPolicy `<agent>-egress`
+the Agent references), `egressPolicyRefs` (names of the namespace's
 EgressPolicies whose origins, and credential headers, the agent may also
 reach; each must exist, read as the caller, and `list_egress_policies` lists
-them; chart `agent.egressPolicyRefs` from 2.3.0, the Agent's
-`spec.egressPolicyRefs`; a change to a policy reaches the agent from its next
-Session without an update), `connectors` (names of the organization's own
+them; anyone who may write the agent may pick a curated platform policy; chart `agent.egressPolicyRefs` from 2.3.0, the Agent's
+`spec.egressPolicyRefs`; a change to a policy reaches the agent's sessions, running
+ones too, without an update; see [The person's
+credentials in a session](#the-persons-credentials-in-a-session) for a policy
+that takes one from a credential provider), `connectors` (names of the organization's own
 connectors, the RemoteMCPServers of the agent's organization namespace that
 `list_organization_connectors` lists; each must exist, read as the caller,
 and becomes one `extraTools` entry `{mcp: {server: {kind: RemoteMCPServer,
@@ -151,7 +153,7 @@ and composes:
 apiVersion: source.toolkit.fluxcd.io/v1
 kind: OCIRepository
 metadata: {name: agent, namespace: kagent}
-spec: {interval: 30m, url: oci://gsoci.azurecr.io/charts/giantswarm/agent, ref: {semver: 2.x}}
+spec: {interval: 30m, url: oci://gsoci.azurecr.io/charts/giantswarm/agent, ref: {semver: '>=4.0.0-0 <5.0.0-0'}}
 ---
 apiVersion: helm.toolkit.fluxcd.io/v2
 kind: HelmRelease
@@ -173,14 +175,14 @@ spec:
       - {name: kubectl, oci: ghcr.io/giantswarm/skills/kubectl@sha256:5b0b…1270}
     plugins:
       - {git: {url: https://github.com/giantswarm/agent-skills, commit: fedcba9876543210fedcba9876543210fedcba98}, path: bundles/sre, skills: [triage, postmortem]}
-    toolset: [preset:read-only, workflow:incident-triage]
+    tools: [preset:read-only, workflow:incident-triage]
     muster: {url: http://muster.agent-platform.svc.cluster.local:8090/mcp}
 ```
 
-The chart renders the `Agent` (`spec.harnessRef.name: <agent.harness>`,
-`spec.egress: <agent.egress>`, `spec.egressPolicyRefs: [{name: …}]` from
-`agent.egressPolicyRefs`; under
-`spec.template` the `description`, `systemPrompt`, `modelConfig`,
+The chart renders the `Agent` (`spec.harnessRef.name: <agent.harness>`, `spec.egressPolicyRefs:
+[{name: …}]` from `agent.egressPolicyRefs`, then `<agent>-egress`, the
+EgressPolicy it renders from `agent.egress`; under `spec.template.inline` the
+`description`, `systemPrompt`, `modelConfig`,
 `skills[]`, `plugins[]` and the muster binding; the annotations
 `ui.giantswarm.io/display-name`, `ui.giantswarm.io/icon-url` and
 `ui.giantswarm.io/tags`) and the
@@ -225,7 +227,8 @@ must be a Harness that exists there (the refusal lists the ones that do).
 its namespace after the checks a create on that Harness runs (model protocol,
 plugins, egress, bindings); nothing is written when one fails, and
 `validate_agent` with `update: true` lists them. Moving from a coding Harness
-to a `kagent` one drops the coding Harness's egress list and prompt note.
+to a `kagent` one drops the coding Harness's egress list, the curated
+EgressPolicies that carry its origins and the prompt note.
 Sessions that exist keep the revision they started on; new Sessions start on
 the new Harness once its revision is Ready. A Harness's runtime is the one key of its spec:
 `kagent` (the Go ADK), `claude` (Claude Code), `codex` (Codex) or `byo` (an
@@ -252,10 +255,16 @@ person.
 - **The platform's egress.** `--harness-egress` (chart `harness.egress`)
   lists the origins per coding Harness, the installation's forge and git hosts
   and the toolchain's registries. agent-manager writes that list into
-  `agent.egress` (the Agent's `spec.egress`) on every write and refuses any
+  `agent.egress` (the EgressPolicy `<agent>-egress`) on every write and refuses any
   other origin. A coding Harness without an entry is refused with a message
   naming the missing entry; an empty list is how it reaches no origin. A
-  coding agent picks no EgressPolicy: `egressPolicyRefs` is refused.
+  coding agent picks only EgressPolicies the platform curates (`curated` in
+  `list_egress_policies`), such as a forge or ChatGPT reached with the
+  Session person's own credential; any other `egressPolicyRefs` entry is
+  refused. A Harness origin a curated EgressPolicy carries is reached through
+  that policy: agent-manager writes it into `egressPolicyRefs` instead of
+  `agent.egress`, and `agent-manager migrate` (to 3.x or 4.x) moves an existing
+  agent's such origins the same way.
 - **The egress note.** agent-manager sets `agent.platformPrompt.egressNote`,
   and the agent chart appends a short section to the system prompt, headed
   `## Network access (set by the platform)`, naming those origins and saying
@@ -275,6 +284,29 @@ person.
   binds none but muster's.
 
 The guards are write-time: a HelmRelease applied directly bypasses them.
+
+### A model without a key of its own
+
+A ModelConfig that carries no credential (a ChatGPT subscription) is reached
+through the curated EgressPolicy that holds its origin, with the Session
+person's credential. On every Harness, `create_agent`, `update_agent` and a
+move to a public agent that switches the model write that policy into
+`egressPolicyRefs`, and take it out when the agent changes to a model with a
+key, unless the update names it. `agent-manager migrate` to 4.x adds it to
+existing agents. A caller who may not list the namespace's EgressPolicies
+changes no reference.
+
+### The person's credentials in a session
+
+An EgressPolicy names where a credential comes from
+(`credentialProvider`, registered with the egress gateway) and which origin
+receives it. `start_session` binds the session's sandbox to the person in
+muster, with the agent's toolset and approval settings, and names no provider:
+the policies alone select them, and a changed policy reaches running sessions.
+agent-manager does not check whether the person has granted a provider App: the
+credential provider refuses the sandbox's request while they have not. The
+sandbox sees the egress gateway's 403 (`actor egress policy denied`); the
+reason, with the sign-in to call, is in the gateway's and muster's logs only.
 
 - `plugins` is a list of plugins, `{git: {url, ref | commit}, path, skills}`
   or `{oci: <reference>, path, skills}` (chart `plugins[]`,
@@ -389,8 +421,10 @@ public repositories only.
 ## The toolset
 
 The toolset is now the agent's **tool list** (`tools`, per-entry settings,
-`default`): see [docs/tool-approval.md](docs/tool-approval.md). `toolset` stays
-accepted without settings; a chart without `tools` keeps getting `toolset`.
+`toolApproval`): see
+[docs/tool-approval.md](docs/tool-approval.md). The `toolset` argument stays
+accepted without settings and is written as the chart's `tools`; only a release
+still on a chart below 4.x keeps the `toolset` value.
 
 Muster owns the runtime limits. The resolved chart supplies the declaration's
 count through `values.schema.json` and checks aggregate UTF-8 bytes during render.
@@ -400,7 +434,7 @@ bindings also check their complete serialized JSON against Muster's 16 KiB budge
 
 Every agent declares a **toolset**: the list of selectors that bounds which of
 the gateway's tools its meta-tools can see and call. It is the agent chart's
-top-level `toolset` value, which the chart renders as the `X-Muster-Toolset`
+top-level `tools` value, which the chart renders as the `X-Muster-Toolset`
 header on the agent's own `RemoteMCPServer`; muster resolves it per request
 and per caller. agent-manager validates the inline grammar and composes the
 list exactly as given — it never resolves a toolset, and it never writes
@@ -413,14 +447,15 @@ so).
   preset for more). `toolset:<name>` is reserved; `label:` selectors exist
   inside presets only.
 - Presets every installation has: `read-only`, `none`, `infrastructure`,
-  `agent-platform`, `full`. `create_agent` refuses a request without a
+  `agent-platform`, `default`, `full`. `create_agent` refuses a request without a
   toolset and names them: `preset:none` for a chat-only agent without tools,
   `preset:full` for the deliberate choice of every tool the gateway exposes.
   An empty list is refused too, so "no tools" is never confused with implicit
   full access.
 - `update_agent_access` replaces the whole list — the edit path, and the way agents
   that predate toolsets get one. `get_agent` / `list_agents` report the
-  declared `toolset`, or `implicitFullAccess: true` for a release without one
+  declared `toolset`. A release without one that binds muster reports `preset:default` on agent
+  chart 4.x, and `implicitFullAccess: true` on an older chart
   (a bare Agent's toolset is read from its RemoteMCPServer's header).
 
 It is composition, not authorization: the invoking human's identity and the
@@ -560,16 +595,14 @@ caller: a create where none exists, else an update over the live object. The
 API server's answer is the validation — the CRD schema, its CEL rules
 (`x-kubernetes-validations`), ValidatingAdmissionPolicies and admission
 webhooks — and a refusal is returned with its field errors, for example
-`Agent kagent/dba is invalid: spec.egress[0]: Too long: may not be more than
-270 bytes`. agent-manager copies none of these rules. An object the caller may
+`EgressPolicy kagent/dba-egress is invalid: spec.destinations[0].origin: Too
+long: may not be more than 270 bytes`. agent-manager copies none of these rules. An object the caller may
 not write, or a kind the cluster does not serve, is not dry-run: it is left to
 Flux's install and named in `validate_agent`'s `notes`. The chart comes from the
-
 registry (`agentChart.ociUrl`, the newest version in `agentChart.semver`,
-`2.x`, the same resolution Flux's OCIRepository performs, so a pre-release
-build never counts) and is re-read every `agentChart.refresh`; when the
-registry cannot be reached the copy compiled into the binary (the chart 2.x
-contract) validates and renders, and `get_info` reports `chart.schemaSource: embedded` with
+`>=4.0.0-0 <5.0.0-0`, the same resolution Flux's OCIRepository performs; of the pre-releases only release
+candidates count, `agentChart.semverFilter`) and is re-read every `agentChart.refresh`; when the
+registry cannot be reached the copy compiled into the binary (chart 4.0.0-rc.3) validates and renders, and `get_info` reports `chart.schemaSource: embedded` with
 the error. The schema refuses every 0.x key the contract removed
 (`agent.runtime`, `replicas`, `resources`, `nodeSelector`, `tolerations`,
 `muster.serverRef`, `muster.allowedHeaders`, `muster.stsWellKnownUri`,
@@ -1039,7 +1072,7 @@ namespaces in which the caller may create a HelmRelease.
 `list_sessions`, `get_session`, `get_session_turn`, `start_session`,
 `send_session_message` and `delete_session` let a caller, a meta agent working through muster for
 instance, talk to an agent, read what it did and remove the conversation. A
-conversation is a kagent `Session` of the `Agent` (kagent 1.3, `SessionService`),
+conversation is a kagent `Session` of the `Agent` (kagent 2.0, `kagent.api.v1.SessionService`),
 held in the controller's database. agent-manager calls the controller's gRPC
 API through agentgateway at `--kagent-target` (`AGENT_MANAGER_KAGENT_TARGET`,
 chart `kagent.controllerTarget`, default the in-cluster
@@ -1228,15 +1261,15 @@ still propagates.
 chart major. Helm upgrades a release to the new chart, but nothing else moves
 existing agents: the namespace's shared `OCIRepository` keeps tracking the old
 range, and values the new chart or kagent API refuses are never rewritten.
-`create_agent` reuses a namespace's `OCIRepository` and only warns when its
-range differs. The connectivity chart of the
+`create_agent` reuses a namespace's `OCIRepository`: it warns when the range
+differs and refuses when the source serves a chart below 4.x, so migrate first. The connectivity chart of the
 [`agent-platform`](https://github.com/giantswarm/agent-platform) meta chart
 runs `migrate` once per installation as a Job under a ServiceAccount of its
 own, and it runs by hand with a kubeconfig the same way. Every phase is
 idempotent and gated on the previous one; re-running is always safe, and a
 second run on a migrated installation changes nothing and says so.
 
-The target range (`--agent-chart-semver`, default `2.x`) picks the path by its
+The target range (`--agent-chart-semver`, default `>=4.0.0-0 <5.0.0-0`) picks the path by its
 major. A cluster serves one kagent line at a time and a namespace's releases
 share one chart source, so the path belongs to the installation, not to a
 release. Each release's deployed chart is checked against it: a release on a
@@ -1245,6 +1278,7 @@ rewritten. A range that admits two majors (`>=1.0.0`) is refused.
 
 | Target | Path | Old line → new line | Precondition |
 |---|---|---|---|
+| `>=4.0.0-0 <5.0.0-0` | 2.x or 3.x → 4.x | the same `api.kagent.dev/v1alpha3` `Agent`, in kagent 2's shape (the kagent 2 upgrade converts the live Agents); the 2.x → 3.x values move; `toolset` becomes `tools` (duplicates, and `preset:none` beside others, dropped), `default` becomes `toolApproval`, `context` and the `kagent` block (`kagent.version` of chart 2.8) are dropped, and an agent without a tool list gets `tools: ["preset:default"]`, reported in `changes.set` (it had implicit full access: `preset:full` keeps it) | the served `Agent` schema has `spec.template.inline` (kagent 2), read from the apiserver's OpenAPI v3 document; `--dry-run` runs before it |
 | `>=3.0.0 <4.0.0` | 2.x → 3.x | the same `api.kagent.dev/v1alpha3` `Agent`; values only (below) | `agents.api.kagent.dev` served |
 | `2.x` | 1.x → 2.x | `kagent.dev/v1alpha3` `AgentTemplate` → `api.kagent.dev/v1alpha3` `Agent` | `agents.api.kagent.dev` served (kagent 1.3 line); `--dry-run` runs before it |
 | `1.x` | 0.x → 1.x | `kagent.dev/v1alpha2` `Agent` → `kagent.dev/v1alpha3` `AgentTemplate` | `agenttemplates.kagent.dev` served (kagent 1.0 to 1.2 line) |
@@ -1465,8 +1499,8 @@ Run it as a dry run before the move, for the diffs the move change applies in
 git, and as a writing run after it; a second run changes nothing. Without the
 flag no selector is renamed. Give it the installation's own target range and
 namespace flags, as its Job has them: `--organization-namespaces auto` reads
-the organization namespaces on the 2.x → 3.x path only, and the default
-`--agent-chart-semver 2.x` picks the 1.x → 2.x path.
+the organization namespaces on the paths to 3.x and 4.x only, and the default
+`--agent-chart-semver` picks the path to 4.x.
 
 ### The phases
 
@@ -1482,7 +1516,8 @@ the organization namespaces on the 2.x → 3.x path only, and the default
    OCIRepository's range move too, for the pull request in the owning
    repository. Last, the namespace's agent-chart `OCIRepository` moves to the
    target range (`--agent-chart-semver`, and `--agent-chart-semver-filter`
-   when given), only when every release it serves is on target values and
+   when given; the default range brings a filter for releases and release
+   candidates), only when every release it serves is on target values and
    the registry has a version in that range. Nothing is written while the
    registry has no version in the target range.
 2. **Wait.** The contract runs only when the cluster serves the target line's

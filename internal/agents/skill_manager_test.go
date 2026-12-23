@@ -233,7 +233,7 @@ func TestSkillManagerConnectURLSurvivesTheMapping(t *testing.T) {
 	for call, err := range map[string]error{"list": listErr, "create": createErr, "update": updateErr} {
 		grant, ok := errors.AsType[*GrantRequiredError](err)
 		require.True(t, ok, "%s: %v", call, err)
-		assert.Equal(t, "skill-manager-app", grant.App, call)
+		assert.Equal(t, []string{"skill-manager-app"}, grant.Apps, call)
 		assert.Equal(t, connectURL, grant.ConnectURL, call)
 		assert.NotContains(t, err.Error(), connectURL, call)
 		require.NotErrorIs(t, err, ErrInvalidToken, call)

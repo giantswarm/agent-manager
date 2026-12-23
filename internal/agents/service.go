@@ -83,9 +83,9 @@ type Config struct {
 	// Sessions is the kagent controller the session operations call through
 	// agentgateway as the caller. Nil: they are refused as unsupported.
 	Sessions SessionClient
-	// Bindings is muster's session bindings, which bind a workspace
-	// Session's sandbox to the person who started it. Nil: a Session is
-	// started in no workspace.
+	// Bindings is muster's session bindings, which bind a Session's sandbox
+	// actor to the person who started it. Nil: no Session is bound in muster
+	// and start_session refuses a workspace grant.
 	Bindings SessionBinder
 	// Workspaces is the workspace-manager behind muster, which start_session
 	// asks as the caller for a grant of an agent's default workspace. Nil:
@@ -95,7 +95,8 @@ type Config struct {
 	// every Session start_session binds carries the agent's toolset, which
 	// muster resolves every request of the sandbox within. get_agent,
 	// list_agents and get_info then report a toolset as bound to each
-	// session at its start.
+	// session at its start. It also has every binding list muster itself
+	// among the providers.
 	ToolsetBound bool
 	// HarnessEgress is the platform's origin list per coding Harness (any
 	// runtime but kagent), by Harness name: written into a coding agent's
@@ -162,7 +163,8 @@ type Config struct {
 	Grants approvalgrants.Store
 	// ApprovalReader is the first reader of each object a Session start
 	// checks for its agent's approval settings (the Agent, the release, the
-	// agent's RemoteMCPServer): agent-manager's own ServiceAccount client,
+	// agent's RemoteMCPServer) and of the EgressPolicies that say which
+	// provider Apps it binds: agent-manager's own ServiceAccount client,
 	// granted get on helmreleases where it binds approval settings; the
 	// caller's client reads what it may not. Nil: the caller's own read.
 	ApprovalReader kube.Client
@@ -644,6 +646,10 @@ func (s *Service) list(ctx context.Context, loc Location, filter tags.Filter, re
 	for i := range servers.Items {
 		serverByName[servers.Items[i].GetName()] = &servers.Items[i]
 	}
+	policyByName, err := s.egressPoliciesByName(ctx, st)
+	if err != nil {
+		return nil, err
+	}
 	hrs, err := s.agentHelmReleases(ctx, st)
 	fluxReadDenied := errors.Is(err, ErrForbidden)
 	if fluxReadDenied {
@@ -656,7 +662,7 @@ func (s *Service) list(ctx context.Context, loc Location, filter tags.Filter, re
 	hasReleaseProvenance := make(map[string]bool, len(objects.Items))
 	for i := range objects.Items {
 		obj := &objects.Items[i]
-		a := agentFromObject(obj, serverByName[obj.GetName()], s.cfg.Tags)
+		a := agentFromObject(obj, serverByName[obj.GetName()], policyByName[ownEgressPolicyName(obj)], s.cfg.Tags)
 		a.Target = st.loc.Target
 		hrName, releaseNamespace := ownerOf(obj)
 		if hrName == "" {
@@ -741,7 +747,11 @@ func (s *Service) agentOf(ctx context.Context, st *site, name string, obj, hr *u
 		if err != nil {
 			return nil, err
 		}
-		a = agentFromObject(obj, server, s.cfg.Tags)
+		ownEgress, err := s.getOwnEgressPolicy(ctx, st, obj)
+		if err != nil {
+			return nil, err
+		}
+		a = agentFromObject(obj, server, ownEgress, s.cfg.Tags)
 	} else {
 		a = Agent{Name: name, Namespace: st.ns(), Managed: ManagedNone}
 	}
@@ -772,9 +782,13 @@ func (s *Service) toolsetBound() bool {
 
 // markToolsetBound marks an agent of the installation's own cluster whose
 // toolset its sessions are bound to: a declared one or no tools. Implicit
-// full access binds none and stays labelled as such.
+// full access binds none and stays labelled as such, also while the
+// release declares a toolset that is not applied yet; a session of a release
+// with approval settings takes its toolset from the release.
 func (s *Service) markToolsetBound(a *Agent) {
-	a.ToolsetBound = s.toolsetBound() && !a.IsSet() && !a.ImplicitFullAccess
+	fromRelease := s.sendsApproval() && (a.ToolSettings.HasSettings() || a.ToolApproval != "")
+	a.ToolsetBound = s.toolsetBound() && !a.IsSet() && !a.ImplicitFullAccess && !a.toolsetUnknown &&
+		(!a.rendersFullAccess || fromRelease)
 }
 
 // agentObjects reads an agent's Agent object and its owning HelmRelease
@@ -1146,7 +1160,7 @@ func skillsTagged(list []skills.Skill, filter tags.Filter) []skills.Skill {
 // ToolsetMaxItems returns the inline count the resolved chart schema accepts.
 func (s *Service) ToolsetMaxItems(ctx context.Context) int {
 	document, _ := s.chart.Schema(ctx).Document.(map[string]any)
-	maximum, _, _ := unstructured.NestedFloat64(document, "properties", ToolsetValuesKey, "maxItems")
+	maximum, _, _ := unstructured.NestedFloat64(document, "properties", ToolsValuesKey, "maxItems")
 	return int(maximum)
 }
 
@@ -1169,7 +1183,7 @@ func checkSpec(spec Spec) []error {
 	if err := ValidateToolList(spec.Tools, true); err != nil {
 		errs = append(errs, err)
 	}
-	if err := ValidateDefault(spec.Default); err != nil {
+	if err := ValidateToolApproval(spec.ToolApproval); err != nil {
 		errs = append(errs, err)
 	}
 	if err := ValidateSkills(spec.Skills); err != nil {
@@ -1238,7 +1252,9 @@ func (s *Service) releaseHarnessName(values map[string]any) string {
 // none for an agent on a kagent Harness, and the plugin check to a Harness
 // change or a plugin pin the update adds or changes. An agent on a kagent
 // Harness carries no egress note, however its Harness came to be one, and an
-// agent that leaves a coding Harness leaves its platform-set egress behind.
+// agent that leaves a coding Harness leaves its platform-set egress behind. Its
+// model's curated EgressPolicy follows the model as on a coding Harness
+// (referModel).
 func (s *Service) guardUpdate(ctx context.Context, st *site, upd Update, before, after map[string]any) ([]error, error) {
 	harness, h, err := s.releaseHarness(ctx, st, after)
 	runtime := harnessRuntime(h)
@@ -1254,13 +1270,26 @@ func (s *Service) guardUpdate(ctx context.Context, st *site, upd Update, before,
 		if upd.Egress != nil {
 			requested = *upd.Egress
 		}
-		if errs, err = s.guardCoding(ctx, st, harness, runtime, after, requested); err != nil {
+		if errs, err = s.guardCoding(ctx, st, harness, runtime, before, after, requested); err != nil {
 			return nil, err
 		}
 	} else {
 		dropEgressNote(after)
 		if upd.Harness != nil {
 			if err := s.leaveCoding(ctx, st, upd, before, after); err != nil {
+				return nil, err
+			}
+		}
+		if upd.ModelConfig != nil || upd.EgressPolicyRefs != nil || upd.Harness != nil {
+			previous, err := s.keylessModelOrigin(ctx, st, before)
+			if err != nil {
+				return nil, err
+			}
+			var named []string
+			if upd.EgressPolicyRefs != nil {
+				named = *upd.EgressPolicyRefs
+			}
+			if err := s.referModel(ctx, st, after, previous, named); err != nil {
 				return nil, err
 			}
 		}
@@ -1275,6 +1304,12 @@ func (s *Service) guardUpdate(ctx context.Context, st *site, upd Update, before,
 		})
 	}
 	errs = append(errs, s.checkPlugins(ctx, harness, h, after, accepted)...)
+	if err := s.refuseCuratedOwnEgress(ctx, st, upd.Name, after); err != nil {
+		if !isDomainError(err) {
+			return nil, err
+		}
+		errs = append(errs, err)
+	}
 	if upd.DefaultToolchains != nil || !sameHarness {
 		if err := s.checkDefaultToolchains(ctx, harness, runtime, after); err != nil {
 			if !isDomainError(err) {
@@ -1286,17 +1321,37 @@ func (s *Service) guardUpdate(ctx context.Context, st *site, upd Update, before,
 	return errs, nil
 }
 
-// leaveCoding drops the Harness's origin list from an agent that moves from a
-// coding Harness to a kagent one, unless the update passes egress of its own.
+// leaveCoding drops what the platform set for the coding Harness from an agent
+// that moves to a kagent one: the Harness's origin list, unless the update
+// passes egress of its own, and the curated EgressPolicies that carry those
+// origins, unless the update passes egressPolicyRefs of its own.
 func (s *Service) leaveCoding(ctx context.Context, st *site, upd Update, before, after map[string]any) error {
-	_, fromHarness, err := s.releaseHarness(ctx, st, before)
+	harness, fromHarness, err := s.releaseHarness(ctx, st, before)
 	from := harnessRuntime(fromHarness)
 	if err != nil && !isDomainError(err) {
 		return err
 	}
 	agentBlock, _ := after["agent"].(map[string]any)
-	if isCodingRuntime(from) && upd.Egress == nil {
+	if !isCodingRuntime(from) {
+		return nil
+	}
+	if upd.Egress == nil {
 		delete(agentBlock, "egress")
+	}
+	origins, _ := s.harnessEgress(harness)
+	if upd.EgressPolicyRefs != nil || len(origins) == 0 || len(egressPolicyRefsFromValues(after)) == 0 {
+		return nil
+	}
+	policies, err := s.listEgressPolicies(ctx, st)
+	if errors.Is(err, ErrForbidden) {
+		return fmt.Errorf("%w: which EgressPolicies the Harness %s brought the agent cannot be read, so they cannot be dropped: pass egressPolicyRefs", err, harness)
+	}
+	if err != nil {
+		return err
+	}
+	curated := CuratedEgressOrigins(policies)
+	for _, origin := range origins {
+		ReferModelEgress(agentBlock, curated, "", canonicalOrigin(origin), nil)
 	}
 	return nil
 }
@@ -1313,6 +1368,9 @@ func (s *Service) ValidateCreateWithApproval(ctx context.Context, spec Spec, app
 		return nil, err
 	}
 	if err := spec.normalizeTools(); err != nil {
+		return nil, err
+	}
+	if err := approval.normalize(); err != nil {
 		return nil, err
 	}
 	mode, err := s.checkMode(spec.WriteOptions)
@@ -1342,7 +1400,7 @@ func (s *Service) ValidateCreateWithApproval(ctx context.Context, spec Spec, app
 	for _, e := range checkSpec(spec) {
 		res.addError(e)
 	}
-	if err := s.refuseAllowOverAsk(ctx, "create_agent", nil, spec.Tools, spec.Default, true); err != nil {
+	if err := s.refuseAllowOverAsk(ctx, "create_agent", nil, spec.Tools, spec.ToolApproval, true); err != nil {
 		if !isDomainError(err) {
 			return nil, err
 		}
@@ -1409,22 +1467,31 @@ func (s *Service) ValidateCreateWithApproval(ctx context.Context, spec Spec, app
 	if err := s.prepareSharedSources(ctx, st, values, "create", spec.Name, nil); err != nil {
 		res.addError(err)
 	}
-	takes, version := s.sourceTakesTools(ctx, st)
-	if err := setToolListValues(values, spec.Tools, spec.Default, takes, version, s.sendsApproval()); err != nil {
+	olderChart := s.requireSourceToolApproval(ctx, st)
+	if err := setToolListValues(values, spec.Tools, spec.ToolApproval, olderChart, s.sendsApproval()); err != nil {
 		res.addError(err)
 	}
 	setCreator(values, RequestedBy(ctx), UserName(ctx))
 	if !isCodingRuntime(runtime) {
 		dropEgressNote(values)
+		if err := s.referModel(ctx, st, values, "", nil); err != nil {
+			return nil, err
+		}
 	}
 	if isCodingRuntime(runtime) {
-		errs, err := s.guardCoding(ctx, st, harness, runtime, values, spec.Egress)
+		errs, err := s.guardCoding(ctx, st, harness, runtime, nil, values, spec.Egress)
 		if err != nil {
 			return nil, err
 		}
 		for _, e := range errs {
 			res.addError(e)
 		}
+	}
+	if err := s.refuseCuratedOwnEgress(ctx, st, spec.Name, values); err != nil {
+		if !isDomainError(err) {
+			return nil, err
+		}
+		res.addError(err)
 	}
 	for _, e := range s.checkPlugins(ctx, harness, h, values, nil) {
 		res.addError(e)
@@ -1479,8 +1546,8 @@ func (s *Service) ValidateCreateWithApproval(ctx context.Context, spec Spec, app
 
 func (s *Service) validateApprovalForProposedAgent(ctx context.Context, st *site, spec Spec, change ApprovalChange, values map[string]any, mode string) error {
 	hr := st.helmRelease(spec.Name, values)
-	input := SetApproval{Location: spec.Location, Name: spec.Name, Settings: change.Settings, Default: change.Default, WriteOptions: spec.WriteOptions}
-	proposed, err := s.prepareApprovalUpdate(ctx, input, hr, spec.Tools, spec.Default, mode)
+	input := SetApproval{Location: spec.Location, Name: spec.Name, Settings: change.Settings, ToolApproval: change.ToolApproval, WriteOptions: spec.WriteOptions}
+	proposed, err := s.prepareApprovalUpdate(ctx, input, hr, spec.Tools, spec.ToolApproval, mode)
 	if err != nil {
 		return err
 	}
@@ -1490,8 +1557,8 @@ func (s *Service) validateApprovalForProposedAgent(ctx context.Context, st *site
 		}
 	}
 	after := runtime.DeepCopyJSON(values)
-	takes, version := s.sourceTakesTools(ctx, st)
-	if err := setToolListValues(after, *proposed.Tools, *proposed.Default, takes, version, s.sendsApproval()); err != nil {
+	olderChart := s.requireSourceToolApproval(ctx, st)
+	if err := setToolListValues(after, *proposed.Tools, *proposed.ToolApproval, olderChart, s.sendsApproval()); err != nil {
 		return err
 	}
 	return s.requireValidValues(ctx, st, spec.Name, after)
@@ -1668,6 +1735,9 @@ func (s *Service) validateUpdate(ctx context.Context, upd Update, approval *Appr
 	if err := upd.normalizeTools(); err != nil {
 		return nil, err
 	}
+	if err := approval.normalize(); err != nil {
+		return nil, err
+	}
 	if upd.tool == "" {
 		upd.tool = "update_agent"
 	}
@@ -1711,10 +1781,10 @@ func (s *Service) validateUpdate(ctx context.Context, upd Update, approval *Appr
 		}
 		res.addError(err)
 	}
-	if values != nil && (upd.Tools != nil || upd.Default != nil) {
+	if values != nil && (upd.Tools != nil || upd.ToolApproval != nil) {
 		beforeList, _ := toolListFromValues(before)
-		afterList, afterDef := toolListFromValues(values)
-		if err := s.refuseAllowOverAsk(ctx, upd.tool, beforeList, afterList, afterDef, upd.Default != nil); err != nil {
+		afterList, afterToolApproval := toolListFromValues(values)
+		if err := s.refuseAllowOverAsk(ctx, upd.tool, beforeList, afterList, afterToolApproval, upd.ToolApproval != nil); err != nil {
 			if !isDomainError(err) {
 				return nil, err
 			}
@@ -1737,14 +1807,14 @@ func (s *Service) validateUpdate(ctx context.Context, upd Update, approval *Appr
 			updateSave = &save
 		}
 		list, def := toolListFromValues(values)
-		change := SetApproval{Location: upd.Location, Name: upd.Name, Settings: approval.Settings, Default: approval.Default, WriteOptions: upd.WriteOptions}
+		change := SetApproval{Location: upd.Location, Name: upd.Name, Settings: approval.Settings, ToolApproval: approval.ToolApproval, WriteOptions: upd.WriteOptions}
 		proposed, err := s.prepareApprovalUpdate(ctx, change, hr, list, def, upd.Mode)
 		if err == nil && upd.Mode == ModeApply {
 			err = s.requireHelmReleaseUpdate(ctx, st, hr)
 		}
 		if err == nil {
-			takes, version := s.releaseTakesTools(ctx, hr, values)
-			err = setToolListValues(values, *proposed.Tools, *proposed.Default, takes, version, s.sendsApproval())
+			olderChart := s.requireReleaseToolApproval(ctx, st, hr, values)
+			err = setToolListValues(values, *proposed.Tools, *proposed.ToolApproval, olderChart, s.sendsApproval())
 		}
 		if err != nil {
 			if !isDomainError(err) && !errorsIs(err, ErrForbidden) {
@@ -1867,7 +1937,7 @@ func (s *Service) Create(ctx context.Context, spec Spec) (*CreateResult, error) 
 	if errs := checkSpec(spec); len(errs) > 0 {
 		return nil, errs[0]
 	}
-	if err := s.refuseAllowOverAsk(ctx, "create_agent", nil, spec.Tools, spec.Default, true); err != nil {
+	if err := s.refuseAllowOverAsk(ctx, "create_agent", nil, spec.Tools, spec.ToolApproval, true); err != nil {
 		return nil, err
 	}
 	st, err := s.site(ctx, spec.Location)
@@ -1915,22 +1985,28 @@ func (s *Service) Create(ctx context.Context, spec Spec) (*CreateResult, error) 
 	if err := s.prepareSharedSources(ctx, st, values, "create", spec.Name, nil); err != nil {
 		return nil, err
 	}
-	takes, version := s.sourceTakesTools(ctx, st)
-	if err := setToolListValues(values, spec.Tools, spec.Default, takes, version, s.sendsApproval()); err != nil {
+	olderChart := s.requireSourceToolApproval(ctx, st)
+	if err := setToolListValues(values, spec.Tools, spec.ToolApproval, olderChart, s.sendsApproval()); err != nil {
 		return nil, err
 	}
 	setCreator(values, RequestedBy(ctx), UserName(ctx))
 	if !isCodingRuntime(runtime) {
 		dropEgressNote(values)
+		if err := s.referModel(ctx, st, values, "", nil); err != nil {
+			return nil, err
+		}
 	}
 	if isCodingRuntime(runtime) {
-		errs, err := s.guardCoding(ctx, st, harness, runtime, values, spec.Egress)
+		errs, err := s.guardCoding(ctx, st, harness, runtime, nil, values, spec.Egress)
 		if err != nil {
 			return nil, err
 		}
 		if len(errs) > 0 {
 			return nil, errs[0]
 		}
+	}
+	if err := s.refuseCuratedOwnEgress(ctx, st, spec.Name, values); err != nil {
+		return nil, err
 	}
 	if errs := s.checkPlugins(ctx, harness, h, values, nil); len(errs) > 0 {
 		return nil, firstRefusal(errs)
@@ -2449,12 +2525,12 @@ func (s *Service) mergedValues(ctx context.Context, st *site, upd Update, hr *un
 			}
 		}
 	}
-	if upd.Tools != nil || upd.Default != nil {
+	if upd.Tools != nil || upd.ToolApproval != nil {
 		// Tools replaces the whole list; an empty list is refused (preset:none
 		// is the way to say "no tools"), so a tool list can never be cleared
 		// back to implicit full access.
 		list, def := toolListFromValues(before)
-		if upd.expectTools != nil && (!slices.Equal(list, *upd.expectTools) || def != upd.expectDefault) {
+		if upd.expectTools != nil && (!slices.Equal(list, *upd.expectTools) || def != upd.expectToolApproval) {
 			// set_agent_approval read the list before its checks; another
 			// save changed it since.
 			return after, before, conflictf("agent %s's tool list changed while set_agent_approval checked it; read it again and repeat the call", st.describe(upd.Name))
@@ -2465,14 +2541,14 @@ func (s *Service) mergedValues(ctx context.Context, st *site, upd Update, hr *un
 				return after, before, err
 			}
 		}
-		if upd.Default != nil {
-			def = *upd.Default
-			if err := ValidateDefault(def); err != nil {
+		if upd.ToolApproval != nil {
+			def = *upd.ToolApproval
+			if err := ValidateToolApproval(def); err != nil {
 				return after, before, err
 			}
 		}
-		takes, version := s.releaseTakesTools(ctx, hr, before)
-		if err := setToolListValues(after, list, def, takes, version, s.sendsApproval()); err != nil {
+		olderChart := s.requireReleaseToolApproval(ctx, st, hr, before)
+		if err := setToolListValues(after, list, def, olderChart, s.sendsApproval()); err != nil {
 			return after, before, err
 		}
 	}
@@ -2616,10 +2692,10 @@ func (s *Service) update(ctx context.Context, st *site, upd Update) (*UpdateResu
 	if err != nil {
 		return nil, err
 	}
-	if !upd.approval && (upd.Tools != nil || upd.Default != nil) {
+	if !upd.approval && (upd.Tools != nil || upd.ToolApproval != nil) {
 		beforeList, _ := toolListFromValues(before)
-		afterList, afterDef := toolListFromValues(after)
-		if err := s.refuseAllowOverAsk(ctx, upd.tool, beforeList, afterList, afterDef, upd.Default != nil); err != nil {
+		afterList, afterToolApproval := toolListFromValues(after)
+		if err := s.refuseAllowOverAsk(ctx, upd.tool, beforeList, afterList, afterToolApproval, upd.ToolApproval != nil); err != nil {
 			return nil, err
 		}
 	}
@@ -3289,10 +3365,31 @@ func chartRefOf(hr *unstructured.Unstructured) *ChartRef {
 	return out
 }
 
+// agentTemplate is an Agent object's template: spec.template.inline on
+// kagent 2, spec.template on kagent 1. Nil for a kagent 2 Agent that names an
+// AgentTemplate in spec.template.ref.
+func agentTemplate(obj *unstructured.Unstructured) map[string]any {
+	template, _, _ := unstructured.NestedMap(obj.Object, "spec", "template")
+	if !kagent2Template(template) {
+		return template
+	}
+	inline, _ := template["inline"].(map[string]any)
+	return inline
+}
+
+// kagent2Template reports whether an Agent's spec.template has the kagent 2
+// shape: exactly one of inline and ref.
+func kagent2Template(template map[string]any) bool {
+	_, inline := template["inline"]
+	_, ref := template["ref"]
+	return inline || ref
+}
+
 // agentFromObject reads the Agent object (its inline template, its Harness
-// reference and its status) and the agent's RemoteMCPServer (nil when absent)
-// into the view.
-func agentFromObject(obj, server *unstructured.Unstructured, rule *tags.Rule) Agent {
+// reference and its status), the agent's RemoteMCPServer and, on kagent 2,
+// the EgressPolicy of its own origins (ownEgressPolicyName) into the view;
+// server and ownEgress are nil when absent.
+func agentFromObject(obj, server, ownEgress *unstructured.Unstructured, rule *tags.Rule) Agent {
 	a := Agent{Name: obj.GetName(), Namespace: obj.GetNamespace(), Exists: true, Managed: ManagedNone}
 	if PlatformOwned(obj) {
 		a.Managed = ManagedPlatform
@@ -3306,23 +3403,30 @@ func agentFromObject(obj, server *unstructured.Unstructured, rule *tags.Rule) Ag
 	a.DefaultWorkspace = obj.GetAnnotations()[DefaultWorkspaceAnnotation]
 	a.DefaultToolchains = splitList(obj.GetAnnotations()[DefaultToolchainsAnnotation])
 	a.Harness, _, _ = unstructured.NestedString(obj.Object, "spec", "harnessRef", "name")
-	a.Description, _, _ = unstructured.NestedString(obj.Object, "spec", "template", "description")
-	a.ModelConfig, _, _ = unstructured.NestedString(obj.Object, "spec", "template", "modelConfig", "name")
-	a.SystemMessage, _, _ = unstructured.NestedString(obj.Object, "spec", "template", "systemPrompt")
+	template := agentTemplate(obj)
+	a.Description, _, _ = unstructured.NestedString(template, "description")
+	a.ModelConfig, _, _ = unstructured.NestedString(template, "modelConfig", "name")
+	a.SystemMessage, _, _ = unstructured.NestedString(template, "systemPrompt")
 	a.Skills = skillsFromObject(obj)
 	a.Plugins = pluginsFromObject(obj)
-	a.Egress = egressFromObject(obj)
+	a.Egress = egressFromObject(obj, ownEgress)
 	a.EgressPolicyRefs = egressPolicyRefsFromObject(obj)
 	a.Tools = toolBindingsOf(obj)
 	a.Toolset, a.ImplicitFullAccess = toolsetOf(obj, server)
+	if a.ImplicitFullAccess && server == nil {
+		// The server it binds is not there: the toolset is unknown, never
+		// full access.
+		a.ImplicitFullAccess, a.toolsetUnknown = false, true
+	}
 	a.Status = objectStatusOf(obj)
 	a.Ready = objectReady(a.Status)
 	return a
 }
 
-// toolBindingsOf reads spec.template.tools[].mcp.
+// toolBindingsOf reads tools[].mcp of the Agent object's template
+// (agentTemplate).
 func toolBindingsOf(obj *unstructured.Unstructured) []ToolBinding {
-	tools, _, _ := unstructured.NestedSlice(obj.Object, "spec", "template", "tools")
+	tools, _ := agentTemplate(obj)["tools"].([]any)
 	var out []ToolBinding
 	for _, t := range tools {
 		m, _ := t.(map[string]any)
@@ -3445,13 +3549,30 @@ func applyHelmRelease(a *Agent, hr *unstructured.Unstructured, own releaseOwners
 	a.DefaultWorkspace = defaultWorkspaceOf(values)
 	a.DefaultToolchains = defaultToolchainsOf(values)
 	a.Connectors = connectorsFromValues(values)
-	// The HelmRelease values are the declaration: a declared toolset is
-	// reported as such, a release without one is implicit full access — even
-	// while the Agent has not been rendered yet.
-	if values != nil {
-		a.ToolSettings, a.DefaultSetting = toolListFromValues(values)
+	// The HelmRelease values are the declaration: a declared tool list is
+	// reported as such, even while the Agent has not been rendered yet. A
+	// release without one has its chart's default: the preset default from
+	// Kagent2ChartMajor on, implicit full access before.
+	a.rendersFullAccess = a.Exists && a.ImplicitFullAccess
+	if values != nil || versionTakesToolApproval(ref.ChartVersion) {
+		a.ToolSettings, a.ToolApproval = toolListFromValues(values)
+		a.DeprecatedDefaultApproval = a.ToolApproval
 		if a.ToolSettings != nil {
 			a.Toolset, a.ImplicitFullAccess = a.ToolSettings.Selectors(), false
+		} else if versionTakesToolApproval(ref.ChartVersion) {
+			// A rendered Agent says itself what its sessions are bound to.
+			if !a.Exists {
+				a.Toolset, a.ImplicitFullAccess = []string{PresetDefault}, false
+				_, nullList := values[ToolsValuesKey] // refused by the chart
+				on, set, _ := unstructured.NestedFieldNoCopy(values, "muster", "enabled")
+				if nullList || a.releaseValuesFrom || (set && on != true) {
+					a.Toolset = nil
+				}
+				a.toolsetUnknown = nullList || a.releaseValuesFrom
+			}
+		} else if ref.ChartVersion == "" && !a.Exists {
+			// Flux has not tried a chart yet, and the default is the chart's.
+			a.Toolset, a.ImplicitFullAccess, a.toolsetUnknown = nil, false, true
 		} else {
 			a.Toolset, a.ImplicitFullAccess = nil, true
 		}

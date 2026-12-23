@@ -16,61 +16,85 @@ import (
 // Regression tests of the lab integration of tool approval.
 
 // a create in an organization namespace whose agent chart source
-// serves an older chart (the operator's copy) writes `toolset`, and refuses
-// settings naming the source, instead of an install that fails on `tools`.
+// serves an older chart (the operator's copy) is refused naming the source,
+// instead of an install that fails on `tools`.
 func TestACreateFollowsTheNamespacesChartSource(t *testing.T) {
 	old := ociRepository("org-acme", "2.x")
 	_ = unstructured.SetNestedField(old.Object, "0.9.0@sha256:0123", "status", "artifact", "revision")
 	f := newFixture(t, []runtime.Object{modelConfig("org-acme", "default-model-config", "Anthropic", "claude-sonnet-4-6"), harness("org-acme", "kagent", "kagent"), old})
 	withTenants(f, &fakeTenants{namespaces: []string{"org-acme"}})
 	f.svc.chart = toolsChart{}
-	f.svc.cfg.Bindings = &approvalBindings{}
+	f.svc.cfg.Bindings, f.svc.cfg.ToolsetBound = &approvalBindings{}, true
 
 	_, err := f.svc.Create(dana(t), Spec{Location: In("org-acme"), Name: "bot", ModelConfig: "default-model-config", Tools: ToolList{{Selector: "server:github", Setting: "Ask"}}})
-	require.ErrorIs(t, err, ErrUnsupported)
-	assert.Contains(t, err.Error(), "0.9.0 that OCIRepository org-acme/agent, the namespace's agent chart source, serves")
+	require.ErrorIs(t, err, ErrConflict)
+	assert.Contains(t, err.Error(), "0.9.0 that OCIRepository org-acme/agent, the agent's chart source, serves")
 
 	_, err = f.svc.Create(dana(t), Spec{Location: In("org-acme"), Name: "bot", ModelConfig: "default-model-config", Tools: ToolList{{Selector: "server:github"}}})
-	require.NoError(t, err)
-	hr, err := f.dyn.Resource(hrGVR).Namespace("org-acme").Get(t.Context(), "bot", metav1.GetOptions{})
-	require.NoError(t, err)
-	values := mustValues(hr)
-	assert.Equal(t, []any{"server:github"}, values[ToolsetValuesKey], "the older chart takes toolset")
-	assert.NotContains(t, values, ToolsValuesKey)
+	require.ErrorIs(t, err, ErrConflict)
+}
 
-	// Its release on the older chart reports the settings as not enforced.
-	_ = unstructured.SetNestedSlice(hr.Object, []any{map[string]any{"chartVersion": "0.9.0"}}, "status", "history")
-	_, err = f.dyn.Resource(hrGVR).Namespace("org-acme").UpdateStatus(t.Context(), hr, metav1.UpdateOptions{})
+// Flux names no version for a source pinned by digest.
+func TestACreateOnASourcePinnedByDigestFollowsTheResolvedChart(t *testing.T) {
+	src := ociRepository("org-acme", "")
+	require.NoError(t, unstructured.SetNestedField(src.Object, map[string]any{"digest": "sha256:0123"}, "spec", "ref"))
+	require.NoError(t, unstructured.SetNestedField(src.Object, "sha256:0123", "status", "artifact", "revision"))
+	f := newFixture(t, []runtime.Object{modelConfig("org-acme", "default-model-config", "Anthropic", "claude-sonnet-4-6"), harness("org-acme", "kagent", "kagent"), src})
+	withTenants(f, &fakeTenants{namespaces: []string{"org-acme"}})
+	f.svc.chart = toolsChart{}
+	f.svc.cfg.Bindings, f.svc.cfg.ToolsetBound = &approvalBindings{}, true
+	_, err := f.svc.Create(dana(t), Spec{Location: In("org-acme"), Name: "bot", ModelConfig: "default-model-config", Tools: ToolList{{Selector: "server:github"}}})
 	require.NoError(t, err)
-	agent, err := f.svc.Get(dana(t), In("org-acme"), "bot")
-	require.NoError(t, err)
-	assert.Equal(t, EnforcementNotEnforced, agent.ApprovalEnforcement)
-	require.NotNil(t, agent.ApprovalEnforced)
-	assert.False(t, *agent.ApprovalEnforced)
+}
+
+// A source Flux has not fetched yet is judged by the version its ref names.
+func TestACreateOnASourceNotFetchedYetFollowsItsRef(t *testing.T) {
+	for ref, refused := range map[string]bool{"3.1.0": true, ">=2.6.0 <4.0.0": true, ">=4.0.0 <5.0.0": false, "4.x": false, "~4.1": false, "4.3.1": false, "!=4.0.0": false} {
+		t.Run(ref, func(t *testing.T) {
+			f := newFixture(t, []runtime.Object{modelConfig("org-acme", "default-model-config", "Anthropic", "claude-sonnet-4-6"), harness("org-acme", "kagent", "kagent"), ociRepository("org-acme", ref)})
+			withTenants(f, &fakeTenants{namespaces: []string{"org-acme"}})
+			f.svc.chart = toolsChart{}
+			f.svc.cfg.Bindings, f.svc.cfg.ToolsetBound = &approvalBindings{}, true
+			_, err := f.svc.Create(dana(t), Spec{Location: In("org-acme"), Name: "bot", ModelConfig: "default-model-config", Tools: ToolList{{Selector: "server:github", Setting: "Ask"}}})
+			if !refused {
+				require.NoError(t, err)
+				return
+			}
+			require.ErrorIs(t, err, ErrConflict)
+			require.ErrorContains(t, err, ref+" that OCIRepository org-acme/agent")
+		})
+	}
 }
 
 // A namespace's source on another chart URL (another registry or chart) is
-// taken not to take `tools`, whatever it serves: settings are refused and the
-// release gets `toolset` (D-GO-13).
-func TestACreateOnASourceOfAnotherURLTakesNoTools(t *testing.T) {
+// taken not to take `tools` unless it serves the 4.x line: the create is
+// refused naming the source (D-GO-13).
+func TestACreateOnASourceOfAnotherURLNeedsTheChart4Line(t *testing.T) {
 	other := ociRepository("org-acme", "2.x")
 	_ = unstructured.SetNestedField(other.Object, "oci://mirror.example.com/charts/agent", "spec", "url")
 	f := newFixture(t, []runtime.Object{modelConfig("org-acme", "default-model-config", "Anthropic", "claude-sonnet-4-6"), harness("org-acme", "kagent", "kagent"), other})
 	withTenants(f, &fakeTenants{namespaces: []string{"org-acme"}})
 	f.svc.chart = toolsChart{}
-	f.svc.cfg.Bindings = &approvalBindings{}
+	f.svc.cfg.Bindings, f.svc.cfg.ToolsetBound = &approvalBindings{}, true
 
 	_, err := f.svc.Create(dana(t), Spec{Location: In("org-acme"), Name: "bot", ModelConfig: "default-model-config", Tools: ToolList{{Selector: "server:github", Setting: "Ask"}}})
-	require.ErrorIs(t, err, ErrUnsupported)
-	assert.Contains(t, err.Error(), "oci://mirror.example.com/charts/agent that OCIRepository org-acme/agent, the namespace's agent chart source, serves")
+	require.ErrorIs(t, err, ErrConflict)
+	assert.Contains(t, err.Error(), "oci://mirror.example.com/charts/agent that OCIRepository org-acme/agent, the agent's chart source, serves")
 
+	_, err = f.svc.Create(dana(t), Spec{Location: In("org-acme"), Name: "bot", ModelConfig: "default-model-config", Tools: ToolList{{Selector: "server:github"}}})
+	require.ErrorIs(t, err, ErrConflict)
+
+	// A mirror that serves the 4.x line takes them.
+	src, err := f.dyn.Resource(ociGVR).Namespace("org-acme").Get(t.Context(), "agent", metav1.GetOptions{})
+	require.NoError(t, err)
+	require.NoError(t, unstructured.SetNestedField(src.Object, "4.1.0@sha256:0123", "status", "artifact", "revision"))
+	_, err = f.dyn.Resource(ociGVR).Namespace("org-acme").Update(t.Context(), src, metav1.UpdateOptions{})
+	require.NoError(t, err)
 	_, err = f.svc.Create(dana(t), Spec{Location: In("org-acme"), Name: "bot", ModelConfig: "default-model-config", Tools: ToolList{{Selector: "server:github"}}})
 	require.NoError(t, err)
 	hr, err := f.dyn.Resource(hrGVR).Namespace("org-acme").Get(t.Context(), "bot", metav1.GetOptions{})
 	require.NoError(t, err)
-	values := mustValues(hr)
-	assert.Equal(t, []any{"server:github"}, values[ToolsetValuesKey])
-	assert.NotContains(t, values, ToolsValuesKey)
+	assert.Equal(t, []any{"server:github"}, mustValues(hr)[ToolsValuesKey])
 }
 
 // delete_agent's result names the grants it dropped.

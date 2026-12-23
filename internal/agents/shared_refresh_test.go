@@ -62,7 +62,7 @@ func TestSharedRefreshPreservesEffectiveOverrides(t *testing.T) {
 					}
 				}
 				seedSharedAgent(t, f, remote, mode, values)
-				mustCreate(t, f, ociGVR, ociRepository(orgNS, "2.x"))
+				mustCreate(t, f, ociGVR, ociRepository(orgNS, DefaultChartSemver))
 				result, err := f.svc.Update(ctx, Update{Location: In(orgNS), Name: "existing", Description: str("updated"), RefreshSkills: true, WriteOptions: WriteOptions{Mode: mode}})
 				require.NoError(t, err)
 				assert.Equal(t, expected, result.After["extraAgentSpec"], "only effective git pins may change")
@@ -93,7 +93,7 @@ func TestSharedRefreshRefusesUnsupportedOverridesBeforeWrites(t *testing.T) {
 				"source": map[string]any{"git": map[string]any{"url": skillsRepo, "commit": tagHead}},
 			}}}
 			seedSharedAgent(t, f, remote, mode, values)
-			mustCreate(t, f, ociGVR, ociRepository(orgNS, "2.x"))
+			mustCreate(t, f, ociGVR, ociRepository(orgNS, DefaultChartSemver))
 			beforeGit := remote.Files(orgRepo, "main")
 			f.dyn.ClearActions()
 			f.typed.ClearActions()
@@ -121,7 +121,7 @@ func TestSharedRequestIsPendingUntilReplacementPublication(t *testing.T) {
 			t.Run(mode+"/"+operation, func(t *testing.T) {
 				f, remote, ctx := organizationFixture(t)
 				sharedSourcesFixture(t, f)
-				mustCreate(t, f, ociGVR, ociRepository(orgNS, "2.x"))
+				mustCreate(t, f, ociGVR, ociRepository(orgNS, DefaultChartSemver))
 				values := BuildValues(Spec{Name: "existing", ModelConfig: "own", Toolset: []string{"preset:read-only"}}, f.svc.cfg.Compose)
 				if operation == "update" {
 					seedSharedAgent(t, f, remote, mode, values)

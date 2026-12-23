@@ -12,7 +12,7 @@ import (
 	"google.golang.org/grpc/status"
 
 	"github.com/giantswarm/agent-manager/internal/idtoken"
-	apiv1alpha1 "github.com/giantswarm/agent-manager/internal/kagent/gen/kagent/api/v1alpha1"
+	apiv1 "github.com/giantswarm/agent-manager/internal/kagent/gen/kagent/api/v1"
 )
 
 // shortSessionCreate shortens createSession's bounds for the test.
@@ -47,7 +47,7 @@ func TestStartSessionWaitsForAColdToolset(t *testing.T) {
 	// kagent prepares the toolset: it answers Unavailable twice, each after
 	// longer than a heartbeat, then creates the session.
 	unprepared := 2
-	ctrl.Prepare = func(_ context.Context, _ *apiv1alpha1.CreateSessionRequest) error {
+	ctrl.Prepare = func(_ context.Context, _ *apiv1.CreateSessionRequest) error {
 		time.Sleep(30 * time.Millisecond)
 		if unprepared > 0 {
 			unprepared--
@@ -65,7 +65,7 @@ func TestStartSessionWaitsForAColdToolset(t *testing.T) {
 	creates := methodCalls(ctrl, "CreateSession")
 	require.Len(t, creates, 3, "two Unavailable answers were retried")
 	for _, c := range creates {
-		assert.Equal(t, "req-1", c.(*apiv1alpha1.CreateSessionRequest).GetRequestId(), "every attempt carries the start's request id")
+		assert.Equal(t, "req-1", c.(*apiv1.CreateSessionRequest).GetRequestId(), "every attempt carries the start's request id")
 	}
 	assert.Positive(t, progress.len(), "the caller heard progress while kagent prepared")
 	assert.Contains(t, progress.messages[0], "preparing the session's toolchains")
@@ -77,7 +77,7 @@ func TestStartSessionGivesUpOnAColdToolsetAtItsBudget(t *testing.T) {
 	// kagent answers Unavailable once, then holds the retry until the budget
 	// cuts it short.
 	var attempts int
-	ctrl.Prepare = func(ctx context.Context, _ *apiv1alpha1.CreateSessionRequest) error {
+	ctrl.Prepare = func(ctx context.Context, _ *apiv1.CreateSessionRequest) error {
 		if attempts++; attempts > 1 {
 			<-ctx.Done()
 			return status.FromContextError(ctx.Err()).Err()
@@ -106,7 +106,7 @@ func TestStartSessionStopsWithItsCaller(t *testing.T) {
 	shortSessionCreate(t, 5*time.Second)
 	svc, ctrl := newSessionFixture(t)
 	ctx, cancel := context.WithCancel(idtoken.ContextWith(t.Context(), callerToken))
-	ctrl.Prepare = func(context.Context, *apiv1alpha1.CreateSessionRequest) error {
+	ctrl.Prepare = func(context.Context, *apiv1.CreateSessionRequest) error {
 		cancel()
 		return status.Error(codes.Unavailable, "the toolset's golden snapshot is not ready")
 	}

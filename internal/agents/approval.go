@@ -54,7 +54,7 @@ type AgentToolsQuery struct {
 type ReportedTool struct {
 	Name string
 	// Entry is the agent entry that decides the tool's agent setting
-	// (DefaultEntry for the default); "" for none.
+	// (DefaultEntry for toolApproval); "" for none.
 	Entry string
 	// Admin is the connector's own setting (allow, ask, block); "" when no
 	// entry decides.
@@ -125,17 +125,17 @@ const (
 	EnforcementPending     = "pending"
 )
 
-// enforcement says whether an agent's settings are bound to its sessions: not without the sender, a release, or with spec.valuesFrom, nor on
-// a release without `tools` that runs another chart than the one judged by
-// (an older chart); pending until the release ran its current
-// generation; enforced otherwise.
-func enforcement(a *Agent, sends bool, schemaVersion string) string {
+// enforcement says whether an agent's settings are bound to its sessions: not
+// without the sender, a release, or with spec.valuesFrom, nor on a release
+// without `tools` on a chart below Kagent2ChartMajor; pending until the
+// release ran its current generation; enforced otherwise.
+func enforcement(a *Agent, sends bool) string {
 	switch {
 	case !sends || !a.releaseFound || a.releaseValuesFrom:
 		return EnforcementNotEnforced
 	case !a.releaseRan:
 		return EnforcementPending
-	case !a.releaseHasTools && schemaVersion != "" && strings.TrimPrefix(a.releaseChart, "v") != strings.TrimPrefix(schemaVersion, "v"):
+	case !a.releaseHasTools && !versionTakesToolApproval(a.releaseChart):
 		return EnforcementNotEnforced
 	}
 	return EnforcementEnforced
@@ -503,18 +503,18 @@ func (s *Service) liveGrants(ctx context.Context, tool string, agent approvalgra
 }
 
 // attachGrants reports each agent's live grants (those written at its
-// release's current generation) and whether the chart takes approval
+// release's current generation) and whether its chart takes approval
 // settings. A store that cannot be read leaves the grants out, logged: the
 // listing is not refused for it.
 func (s *Service) attachGrants(ctx context.Context, namespace string, list []Agent, resendPendingSessionSync bool) {
 	// Settings are reported as taken only where the chart takes them and
 	// this installation binds them to sessions.
 	sends := s.sendsApproval()
-	takes := s.chartTakesTools(ctx) && sends
-	schemaVersion := s.chart.Info(ctx).SchemaVersion
+	takes := s.chartTakesToolApproval(ctx) && sends
 	for i := range list {
-		list[i].ApprovalSettings = takes
-		list[i].ApprovalEnforcement = enforcement(&list[i], sends, schemaVersion)
+		// A release still on an older chart takes none until migrate moved it.
+		list[i].ApprovalSettings = takes && (list[i].releaseChart == "" || versionTakesToolApproval(list[i].releaseChart))
+		list[i].ApprovalEnforcement = enforcement(&list[i], sends)
 		if list[i].ApprovalEnforcement != EnforcementPending {
 			enforced := list[i].ApprovalEnforcement == EnforcementEnforced
 			list[i].ApprovalEnforced = &enforced
@@ -639,9 +639,9 @@ func accessValues(values map[string]any) map[string]any {
 // each access field, with who saved it; before is nil on a create.
 func (s *Service) logAccessChanges(ctx context.Context, tool, agent string, before, after map[string]any) {
 	attrs := s.approvalLogAttrs(ctx, tool, agent)
-	beforeList, beforeDef := toolListFromValues(before)
-	afterList, afterDef := toolListFromValues(after)
-	beforeTools, afterTools := toolListLog(beforeList, beforeDef), toolListLog(afterList, afterDef)
+	beforeList, beforeToolApproval := toolListFromValues(before)
+	afterList, afterToolApproval := toolListFromValues(after)
+	beforeTools, afterTools := toolListLog(beforeList, beforeToolApproval), toolListLog(afterList, afterToolApproval)
 	if before == nil || !reflect.DeepEqual(beforeTools, afterTools) {
 		if before == nil {
 			beforeTools = nil

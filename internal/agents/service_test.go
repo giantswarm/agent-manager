@@ -143,6 +143,11 @@ func helmRelease(ns, name string, values map[string]any, ready bool, labels map[
 	if labels == nil {
 		labels = map[string]any{}
 	}
+	// A release with `tools` runs the bundled chart, one without an older one.
+	version := "1.0.0"
+	if _, ok := values[ToolsValuesKey]; ok {
+		version = chart.EmbeddedSchemaVersion
+	}
 	return &unstructured.Unstructured{Object: map[string]any{
 		"apiVersion": "helm.toolkit.fluxcd.io/v2", "kind": "HelmRelease",
 		"metadata": map[string]any{"name": name, "namespace": ns, "labels": labels},
@@ -153,8 +158,8 @@ func helmRelease(ns, name string, values map[string]any, ready bool, labels map[
 		},
 		"status": map[string]any{
 			"conditions":            []any{map[string]any{"type": "Ready", "status": status, "reason": reason, "message": "Helm install " + reason}},
-			"history":               []any{map[string]any{"version": int64(1), "chartVersion": "1.0.0", "status": "deployed", "lastDeployed": "2026-09-11T10:00:00Z"}},
-			"lastAttemptedRevision": "1.0.0",
+			"history":               []any{map[string]any{"version": int64(1), "chartVersion": version, "status": "deployed", "lastDeployed": "2026-09-11T10:00:00Z"}},
+			"lastAttemptedRevision": version,
 		},
 	}}
 }
@@ -242,7 +247,7 @@ func seeded(t *testing.T, typedObjs ...runtime.Object) *fixture {
 		modelConfig("kagent", "default-model-config", "Anthropic", "claude-sonnet-4-6"),
 		modelConfig("kagent", "qwen3-8-27b", "OpenAI", "qwen3-8-27b"),
 		harness("kagent", "kagent", "kagent"),
-		ociRepository("kagent", "2.x"),
+		ociRepository("kagent", DefaultChartSemver),
 		helmRelease("kagent", "verifier", verifierValues, true, nil),
 		agentObject("kagent", "verifier", "verifier", "kagent", true, true),
 		remoteMCPServer("kagent", "verifier"),
@@ -266,7 +271,7 @@ func loadFixture(t *testing.T, name string) *unstructured.Unstructured {
 
 func TestReadModelFromTheRenderedObjects(t *testing.T) {
 	obj, server := loadFixture(t, "agent-full.yaml"), loadFixture(t, "remotemcpserver.yaml")
-	a := agentFromObject(obj, server, nil)
+	a := agentFromObject(obj, server, nil, nil)
 	assert.Equal(t, "SRE Assistant", a.DisplayName, "display name from the annotation")
 	assert.Equal(t, "https://avatars.example/v1/sre.png", a.IconURL, "icon URL from the annotation")
 	assert.Equal(t, "helps", a.Description)
@@ -294,19 +299,19 @@ func TestReadModelFromTheRenderedObjects(t *testing.T) {
 
 	// A carrier without the header is implicit full access; no carrier bound
 	// at all (preset:none) is neither.
-	implicit := agentFromObject(obj, remoteMCPServer("kagent", "sre"), nil)
+	implicit := agentFromObject(obj, remoteMCPServer("kagent", "sre"), nil, nil)
 	assert.Nil(t, implicit.Toolset)
 	assert.True(t, implicit.ImplicitFullAccess)
-	none := agentFromObject(agentObject("kagent", "quiet", "quiet", "kagent", true, false), nil, nil)
+	none := agentFromObject(agentObject("kagent", "quiet", "quiet", "kagent", true, false), nil, nil, nil)
 	assert.Nil(t, none.Toolset)
 	assert.False(t, none.ImplicitFullAccess)
 
 	// The owning release wins on the declaration and folds in the ownership.
-	hr := helmRelease("kagent", "sre", map[string]any{"agent": map[string]any{"name": "sre"}, "modelConfig": map[string]any{"name": "default-model-config"}, ToolsetValuesKey: []any{"preset:read-only"}}, true, nil)
+	hr := helmRelease("kagent", "sre", map[string]any{"agent": map[string]any{"name": "sre"}, "modelConfig": map[string]any{"name": "default-model-config"}, ToolsValuesKey: []any{"preset:read-only"}}, true, nil)
 	applyHelmRelease(&a, hr, releaseOwnership{gitOps: true}, nil)
 	assert.Equal(t, ManagedGitOps, a.Managed)
 	assert.Equal(t, []string{"preset:read-only"}, a.Toolset)
-	assert.Equal(t, "1.0.0", a.HelmRelease.ChartVersion)
+	assert.Equal(t, chart.EmbeddedSchemaVersion, a.HelmRelease.ChartVersion)
 }
 
 // A release that selects the agent chart with spec.chart rather than
@@ -387,7 +392,7 @@ func TestListMergesTemplatesAndHelmReleases(t *testing.T) {
 	mustCreate(t, f, hrGVR, helmRelease("kagent", "pending", pending, false, map[string]any{KustomizationNameLabel: "flux-system"}))
 	mustCreate(t, f, agentGVR, agentObject("kagent", "bare", "", "", true, true))
 	mustCreate(t, f, serverGVR, remoteMCPServer("kagent", "bare", "preset:read-only", "workflow:incident-triage"))
-	scoped := map[string]any{"agent": map[string]any{"name": "scoped"}, "modelConfig": map[string]any{"name": "qwen3-8-27b"}, ToolsetValuesKey: []any{"preset:infrastructure"}}
+	scoped := map[string]any{"agent": map[string]any{"name": "scoped"}, "modelConfig": map[string]any{"name": "qwen3-8-27b"}, ToolsValuesKey: []any{"preset:infrastructure"}}
 	mustCreate(t, f, hrGVR, helmRelease("kagent", "scoped", scoped, true, nil))
 	mustCreate(t, f, agentGVR, agentObject("kagent", "scoped", "scoped", "kagent", true, true))
 	mustCreate(t, f, serverGVR, remoteMCPServer("kagent", "scoped", "preset:infrastructure"))
@@ -436,7 +441,7 @@ func TestListMergesTemplatesAndHelmReleases(t *testing.T) {
 	sc := byName["scoped"]
 	assert.Equal(t, []string{"preset:infrastructure"}, sc.Toolset)
 	assert.False(t, sc.ImplicitFullAccess)
-	assert.Equal(t, []any{"preset:infrastructure"}, sc.Values[ToolsetValuesKey])
+	assert.Equal(t, []any{"preset:infrastructure"}, sc.Values[ToolsValuesKey])
 
 	got, err := f.svc.Get(ctx, In(""), "scoped")
 	require.NoError(t, err)
@@ -456,7 +461,7 @@ func TestListMergesTemplatesAndHelmReleases(t *testing.T) {
 func TestGitOpsOwnedReleaseInAnotherNamespace(t *testing.T) {
 	f := seeded(t)
 	ctx := context.Background()
-	values := map[string]any{"agent": map[string]any{"name": "sre-agent"}, "modelConfig": map[string]any{"name": "default-model-config"}, ToolsetValuesKey: []any{"preset:infrastructure"}}
+	values := map[string]any{"agent": map[string]any{"name": "sre-agent"}, "modelConfig": map[string]any{"name": "default-model-config"}, ToolsValuesKey: []any{"preset:infrastructure"}}
 	hr := helmRelease("flux-giantswarm", "sre-agent", values, true, map[string]any{KustomizationNameLabel: "flux-giantswarm", KustomizationNamespaceLabel: "flux-giantswarm"})
 	require.NoError(t, unstructured.SetNestedField(hr.Object, "kagent", "spec", "targetNamespace"))
 	mustCreate(t, f, hrGVR, hr)
@@ -516,7 +521,7 @@ func TestGitOpsOwnedReleaseInAnotherNamespace(t *testing.T) {
 func TestPlatformOwnedAgentIsReadOnly(t *testing.T) {
 	f := seeded(t)
 	ctx := context.Background()
-	values := map[string]any{"agent": map[string]any{"name": "agent-manager-assistant"}, "modelConfig": map[string]any{"name": "default-model-config"}, ToolsetValuesKey: []any{"preset:agent-platform"}}
+	values := map[string]any{"agent": map[string]any{"name": "agent-manager-assistant"}, "modelConfig": map[string]any{"name": "default-model-config"}, ToolsValuesKey: []any{"preset:agent-platform"}}
 	hr := helmRelease("kagent", "agent-manager-assistant", values, true, map[string]any{"agent-platform.giantswarm.io/managed-by": "agent-platform", KustomizationNameLabel: "flux-giantswarm"})
 	mustCreate(t, f, hrGVR, hr)
 	mustCreate(t, f, agentGVR, agentObject("kagent", "agent-manager-assistant", "agent-manager-assistant", "kagent", true, true))
@@ -620,7 +625,7 @@ func TestCreateValidatesPinsThenAppliesBothObjects(t *testing.T) {
 	assert.False(t, res.Agent.ImplicitFullAccess)
 	assert.Equal(t, ManagedHelmRelease, res.Agent.Managed)
 	assert.Contains(t, res.Manifests.HelmRelease, "kind: HelmRelease")
-	assert.Contains(t, res.Manifests.OCIRepository, "semver: 2.x")
+	assert.Contains(t, res.Manifests.OCIRepository, "semver: '>=4.0.0-0 <5.0.0-0'")
 	require.NotNil(t, res.Status)
 	assert.Equal(t, VerdictProgressing, res.Status.Verdict)
 
@@ -635,9 +640,9 @@ func TestCreateValidatesPinsThenAppliesBothObjects(t *testing.T) {
 			map[string]any{"name": "kube", "path": "nested/kube", "git": map[string]any{"url": skillsRepo, "commit": tagHead}},
 			map[string]any{"name": "kubectl", "oci": kubectlRef + "@" + kubectlSum},
 		},
-		"toolset": []any{"preset:read-only", "workflow:incident-triage"},
-		"muster":  map[string]any{"url": "http://muster.agent-platform.svc.cluster.local:8090/mcp"},
-	}, values, "branches and tags are written as pins; the toolset is the chart's top-level value; muster.url is composed when configured")
+		"tools":  []any{"preset:read-only", "workflow:incident-triage"},
+		"muster": map[string]any{"url": "http://muster.agent-platform.svc.cluster.local:8090/mcp"},
+	}, values, "branches and tags are written as pins; the tool list is the chart's top-level tools; muster.url is composed when configured")
 	assert.Equal(t, ManagedByValue, hr.GetLabels()[ManagedByLabel])
 	// get_agent reports the pins before the Agent exists, too.
 	got, err := f.svc.Get(ctx, In(""), "sre")
@@ -656,7 +661,7 @@ func TestCreateValidatesPinsThenAppliesBothObjects(t *testing.T) {
 	url, _, _ := unstructured.NestedString(repo.Object, "spec", "url")
 	assert.Equal(t, DefaultChartOCIURL, url)
 	semver, _, _ := unstructured.NestedString(repo.Object, "spec", "ref", "semver")
-	assert.Equal(t, "2.x", semver)
+	assert.Equal(t, DefaultChartSemver, semver)
 }
 
 func TestValidateCreateIsADryRun(t *testing.T) {
@@ -700,7 +705,7 @@ func TestValidateCreateIsADryRun(t *testing.T) {
 	ok, err := f.svc.ValidateCreate(ctx, Spec{Name: "fresh", ModelConfig: "default-model-config", Toolset: []string{"preset:read-only"}, Skills: Skills{{Git: &GitSkill{URL: skillsRepo, Ref: "feature"}, Path: "runbooks"}}})
 	require.NoError(t, err)
 	assert.True(t, ok.Valid, ok.Errors)
-	assert.Equal(t, []any{"preset:read-only"}, ok.Manifests.Values[ToolsetValuesKey])
+	assert.Equal(t, []any{"preset:read-only"}, ok.Manifests.Values[ToolsValuesKey])
 	assert.Equal(t, []any{map[string]any{"name": "runbooks", "path": "runbooks", "git": map[string]any{"url": skillsRepo, "commit": featureHead}}}, ok.Manifests.Values["skills"], "the dry run shows the pin that would be written")
 	assert.Contains(t, ok.Manifests.OCIRepository, "kind: OCIRepository")
 	hrs, _ := f.dyn.Resource(hrGVR).Namespace("kagent").List(ctx, metav1.ListOptions{})
@@ -807,18 +812,37 @@ func TestCreateAndUpdateRefuseATooLongSystemMessage(t *testing.T) {
 	require.NoError(t, err)
 }
 
+// onChart4 has Flux run the release on the bundled 4.x chart.
+func onChart4(t *testing.T, f *fixture, name string) {
+	t.Helper()
+	hr, err := f.dyn.Resource(hrGVR).Namespace("kagent").Get(t.Context(), name, metav1.GetOptions{})
+	require.NoError(t, err)
+	require.NoError(t, unstructured.SetNestedSlice(hr.Object, []any{map[string]any{"chartVersion": chart.EmbeddedSchemaVersion, "status": "deployed"}}, "status", "history"))
+	_, err = f.dyn.Resource(hrGVR).Namespace("kagent").UpdateStatus(t.Context(), hr, metav1.UpdateOptions{})
+	require.NoError(t, err)
+}
+
+func TestAReleaseWithoutAToolListReportsFullAccessBelowChart4(t *testing.T) {
+	a, err := seeded(t).svc.Get(t.Context(), Location{}, "verifier")
+	require.NoError(t, err)
+	assert.True(t, a.ImplicitFullAccess)
+	assert.Empty(t, a.Toolset)
+}
+
 func TestUpdateMergesIntoValuesAndHonorsOwnership(t *testing.T) {
 	f := seeded(t)
 	ctx := context.Background()
+
+	onChart4(t, f, "verifier")
 
 	// Assigning a toolset to an agent that had none. The verifier release
 	// predates agent.harness: an update leaves the values it does not touch.
 	res, err := f.svc.Update(ctx, Update{Name: "verifier", DisplayName: new("Verifier 2"), Description: new("now with a description"), IconURL: new("https://avatars.example/v.png"), Toolset: &[]string{"preset:read-only", "server:github"}, ModelConfig: new("qwen3-8-27b")})
 	require.NoError(t, err)
-	assert.Equal(t, []string{"agent.description", "agent.displayName", "agent.iconUrl", "modelConfig.name", "toolset"}, res.Changed)
+	assert.Equal(t, []string{"agent.description", "agent.displayName", "agent.iconUrl", "modelConfig.name", "tools"}, res.Changed)
 	assert.Equal(t, "Verifier", res.Before["agent"].(map[string]any)["displayName"])
 	assert.Equal(t, "Verifier 2", res.After["agent"].(map[string]any)["displayName"])
-	assert.Equal(t, []any{"preset:read-only", "server:github"}, res.After[ToolsetValuesKey])
+	assert.Equal(t, []any{"preset:read-only", "server:github"}, res.After[ToolsValuesKey])
 	assert.Equal(t, []string{"preset:read-only", "server:github"}, res.Agent.Toolset)
 	assert.False(t, res.Agent.ImplicitFullAccess)
 	hr, err := f.dyn.Resource(hrGVR).Namespace("kagent").Get(ctx, "verifier", metav1.GetOptions{})
@@ -828,8 +852,8 @@ func TestUpdateMergesIntoValuesAndHonorsOwnership(t *testing.T) {
 	// The toolset is replaced as a whole, never merged.
 	res, err = f.svc.Update(ctx, Update{Name: "verifier", Toolset: &[]string{"preset:none"}})
 	require.NoError(t, err)
-	assert.Equal(t, []string{"toolset"}, res.Changed)
-	assert.Equal(t, []any{"preset:none"}, res.After[ToolsetValuesKey])
+	assert.Equal(t, []string{"tools"}, res.Changed)
+	assert.Equal(t, []any{"preset:none"}, res.After[ToolsValuesKey])
 
 	// It cannot be cleared back to implicit full access, and the grammar holds.
 	_, err = f.svc.Update(ctx, Update{Name: "verifier", Toolset: &[]string{}})
@@ -849,7 +873,7 @@ func TestUpdateMergesIntoValuesAndHonorsOwnership(t *testing.T) {
 	assert.Contains(t, strings.Join(dry.Errors, "\n"), "presets only")
 	hr, err = f.dyn.Resource(hrGVR).Namespace("kagent").Get(ctx, "verifier", metav1.GetOptions{})
 	require.NoError(t, err)
-	assert.Equal(t, []any{"preset:none"}, mustValues(hr)[ToolsetValuesKey], "refusals write nothing")
+	assert.Equal(t, []any{"preset:none"}, mustValues(hr)[ToolsValuesKey], "refusals write nothing")
 
 	// Clearing a field drops the key; skills replace the list and are pinned.
 	res, err = f.svc.Update(ctx, Update{Name: "verifier", Description: new(""), Skills: &Skills{{OCI: kubectlRef + ":1.4.0"}, {Git: &GitSkill{URL: skillsRepo, Ref: "feature"}, Path: "runbooks"}}})
@@ -861,7 +885,7 @@ func TestUpdateMergesIntoValuesAndHonorsOwnership(t *testing.T) {
 		map[string]any{"name": "kubectl", "oci": kubectlRef + "@" + kubectlSum},
 		map[string]any{"name": "runbooks", "path": "runbooks", "git": map[string]any{"url": skillsRepo, "commit": featureHead}},
 	}, after["skills"])
-	assert.Equal(t, []any{"preset:none"}, after[ToolsetValuesKey], "an update without toolset leaves it")
+	assert.Equal(t, []any{"preset:none"}, after[ToolsValuesKey], "an update without toolset leaves it")
 	assert.Equal(t, []string{"agent.description", "skills"}, res.Changed)
 
 	// refreshSkills alone: every git skill to its default-branch head, nothing else.
@@ -874,7 +898,7 @@ func TestUpdateMergesIntoValuesAndHonorsOwnership(t *testing.T) {
 		map[string]any{"name": "runbooks", "path": "runbooks", "git": map[string]any{"url": skillsRepo, "commit": mainHead}},
 	}, res.After["skills"], "the branch pin moved to the default-branch head; the OCI pin stayed")
 	assert.Equal(t, []string{"git " + skillsRepo + "@"}, f.pinner.calls, "the default branch is what a refresh follows")
-	assert.Equal(t, res.Before[ToolsetValuesKey], res.After[ToolsetValuesKey])
+	assert.Equal(t, res.Before[ToolsValuesKey], res.After[ToolsValuesKey])
 	assert.Equal(t, res.Before["agent"], res.After["agent"])
 	assert.Equal(t, res.Before["modelConfig"], res.After["modelConfig"])
 	// Already at the head: a no-op.
@@ -962,7 +986,7 @@ func TestForcedDeleteKeepsAPlatformOwnedAgent(t *testing.T) {
 func TestTheAgentsPlatformLabelSuffices(t *testing.T) {
 	f := seeded(t)
 	ctx := t.Context()
-	values := map[string]any{"agent": map[string]any{"name": "assistant"}, "modelConfig": map[string]any{"name": "default-model-config"}, ToolsetValuesKey: []any{"preset:full"}}
+	values := map[string]any{"agent": map[string]any{"name": "assistant"}, "modelConfig": map[string]any{"name": "default-model-config"}, ToolsValuesKey: []any{"preset:full"}}
 	mustCreate(t, f, hrGVR, helmRelease("kagent", "assistant", values, true, nil))
 	obj := agentObject("kagent", "assistant", "assistant", "kagent", true, true)
 	labels := obj.GetLabels()
@@ -1205,7 +1229,7 @@ func TestListModelConfigsAndInfo(t *testing.T) {
 	assert.Equal(t, "kagent", info.Harness.Name)
 	assert.Equal(t, "http://muster.agent-platform.svc.cluster.local:8090/mcp", info.Muster.URL)
 	assert.Equal(t, DefaultChartOCIURL, info.Chart.OCIURL)
-	assert.Equal(t, "2.x", info.Chart.Semver)
+	assert.Equal(t, ">=4.0.0-0 <5.0.0-0", info.Chart.Semver)
 
 	_, err = f.svc.ListSkills(ctx, "", "", false, nil)
 	assert.ErrorIs(t, err, ErrUnsupported)
@@ -1637,7 +1661,7 @@ func TestCreateRefusesANameAnotherReleaseRenders(t *testing.T) {
 	_ = unstructured.SetNestedField(platform.Object, "kagent", "spec", "targetNamespace")
 
 	// The release has not rendered its Agent yet (no default model, say).
-	f := newFixture(t, []runtime.Object{modelConfig("kagent", "default-model-config", "Anthropic", "claude-sonnet-4-6"), harness("kagent", "kagent", "kagent"), ociRepository("kagent", "2.x"), platform})
+	f := newFixture(t, []runtime.Object{modelConfig("kagent", "default-model-config", "Anthropic", "claude-sonnet-4-6"), harness("kagent", "kagent", "kagent"), ociRepository("kagent", DefaultChartSemver), platform})
 	_, err := f.svc.Create(ctx, Spec{Name: "default-agent", ModelConfig: "default-model-config", Toolset: readOnly})
 	require.ErrorIs(t, err, ErrConflict)
 	assert.Contains(t, err.Error(), "Agent kagent/default-agent is rendered by HelmRelease agent-platform/agent-platform-default-agent; pick another name")
@@ -1661,7 +1685,7 @@ func TestCreateRefusesThePlatformsAgentNameElsewhere(t *testing.T) {
 	platform := helmRelease("agent-platform", "default-agent", nil, false, map[string]any{PlatformManagedByLabel: PlatformManagedByValue})
 	_ = unstructured.SetNestedField(platform.Object, "kagent", "spec", "targetNamespace")
 	_ = unstructured.SetNestedField(platform.Object, "default-agent", "spec", "releaseName")
-	f := newFixture(t, []runtime.Object{modelConfig("org-acme", "default-model-config", "Anthropic", "claude-sonnet-4-6"), harness("org-acme", "kagent", "kagent"), ociRepository("org-acme", "2.x"), platform})
+	f := newFixture(t, []runtime.Object{modelConfig("org-acme", "default-model-config", "Anthropic", "claude-sonnet-4-6"), harness("org-acme", "kagent", "kagent"), ociRepository("org-acme", DefaultChartSemver), platform})
 	withTenants(f, &fakeTenants{namespaces: []string{"org-acme"}})
 	spec := Spec{Location: In("org-acme"), Name: "default-agent", ModelConfig: "default-model-config", Toolset: []string{"preset:read-only"}}
 	want := `the name "default-agent" is taken by the Agent Platform's agent kagent/default-agent; pick another name`

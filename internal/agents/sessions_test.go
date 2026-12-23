@@ -21,7 +21,7 @@ import (
 
 	"github.com/giantswarm/agent-manager/internal/idtoken"
 	"github.com/giantswarm/agent-manager/internal/kagent"
-	apiv1alpha1 "github.com/giantswarm/agent-manager/internal/kagent/gen/kagent/api/v1alpha1"
+	apiv1 "github.com/giantswarm/agent-manager/internal/kagent/gen/kagent/api/v1"
 	"github.com/giantswarm/agent-manager/internal/kagent/kagenttest"
 	"github.com/giantswarm/agent-manager/internal/muster"
 )
@@ -30,7 +30,8 @@ const callerToken = "caller-id-token"
 
 func newSessionFixture(t *testing.T) (*Service, *kagenttest.Controller) {
 	t.Helper()
-	svc, ctrl, _ := newBoundSessionFixture(t)
+	objs := append(sessionAgent("sre", []any{"preset:read-only"}), agentObject("tenant", "sre", "", "", true, false))
+	svc, ctrl, _ := newBoundSessionFixtureWith(t, objs...)
 	return svc, ctrl
 }
 
@@ -60,7 +61,7 @@ func sessionAgent(name string, toolset []any) []runtime.Object {
 	values := map[string]any{"agent": map[string]any{"name": name}}
 	var header []string
 	if toolset != nil {
-		values[ToolsetValuesKey] = toolset
+		values[ToolsValuesKey] = toolset
 		for _, sel := range toolset {
 			header = append(header, sel.(string))
 		}
@@ -182,16 +183,20 @@ func TestStartSessionThenReadTheAnswer(t *testing.T) {
 	started, err := svc.StartSession(ctx, StartSession{Namespace: "tenant", Name: "sre", Message: "hello", SessionName: "triage"})
 	require.NoError(t, err)
 	var session struct {
-		ID        string            `json:"id"`
-		ContextID string            `json:"contextId"`
-		Creator   string            `json:"creator"`
-		Name      string            `json:"name"`
-		State     string            `json:"state"`
-		Agent     map[string]string `json:"agent"`
+		ID        string `json:"id"`
+		ContextID string `json:"contextId"`
+		Creator   string `json:"creator"`
+		Name      string `json:"name"`
+		State     string `json:"state"`
+		Agent     struct {
+			Ref map[string]string `json:"ref"`
+			UID string            `json:"uid"`
+		} `json:"agent"`
 	}
 	require.NoError(t, json.Unmarshal(started.Session, &session))
 	assert.Equal(t, "RUNTIME_STATE_READY", session.State)
-	assert.Equal(t, map[string]string{"namespace": "tenant", "name": "sre"}, session.Agent)
+	assert.Equal(t, map[string]string{"namespace": "tenant", "name": "sre"}, session.Agent.Ref)
+	assert.Equal(t, kagenttest.AgentUID("tenant", "sre"), session.Agent.UID)
 	assert.Equal(t, "triage", session.Name)
 	assert.Equal(t, kagenttest.Creator, session.Creator)
 	var turn struct {
@@ -278,7 +283,7 @@ func TestStartSessionWithoutAMessageStartsNoTurn(t *testing.T) {
 		methods = append(methods, call.Method)
 	}
 	assert.Equal(t, []string{"CreateSession"}, methods, "the session is created and no message is sent")
-	create := ctrl.Calls()[0].Request.(*apiv1alpha1.CreateSessionRequest)
+	create := ctrl.Calls()[0].Request.(*apiv1.CreateSessionRequest)
 	assert.Equal(t, "req-1", create.GetRequestId())
 
 	detail, err := svc.GetSession(ctx, SessionQuery{SessionID: session.ID})
@@ -403,10 +408,10 @@ func TestDeleteSessionRemovesTheCallersOwn(t *testing.T) {
 
 	deleted, err := svc.DeleteSession(ctx, session.GetId())
 	require.NoError(t, err)
-	var answered apiv1alpha1.Session
+	var answered apiv1.Session
 	require.NoError(t, protojson.Unmarshal(deleted.Session, &answered))
 	assert.Equal(t, session.GetId(), answered.GetId())
-	assert.Equal(t, apiv1alpha1.RuntimeState_RUNTIME_STATE_DELETED, answered.GetState())
+	assert.Equal(t, apiv1.RuntimeState_RUNTIME_STATE_DELETED, answered.GetState())
 	assert.Empty(t, ctrl.Tasks(session.GetContextId()), "the runtime state goes with it")
 
 	call := ctrl.Calls()[len(ctrl.Calls())-1]
@@ -497,7 +502,7 @@ func TestRenameSessionRenamesTheCallersOwn(t *testing.T) {
 
 	renamed, err := svc.RenameSession(ctx, session.GetId(), "Quarterly export")
 	require.NoError(t, err)
-	var answered apiv1alpha1.Session
+	var answered apiv1.Session
 	require.NoError(t, protojson.Unmarshal(renamed.Session, &answered))
 	assert.Equal(t, "Quarterly export", answered.GetName())
 

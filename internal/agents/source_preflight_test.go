@@ -214,7 +214,7 @@ func preflightFixture(t *testing.T, mode string) (*fixture, *forgetest.Remote, c
 	f.svc.cfg.OrganizationIdentity = func(_ context.Context, ns string) (sourceevidence.Organization, error) {
 		return sourceevidence.Organization{Name: "pay", UID: "org-uid", Namespace: ns}, nil
 	}
-	mustCreate(t, f, ociGVR, ociRepository(orgNS, "2.x"))
+	mustCreate(t, f, ociGVR, ociRepository(orgNS, DefaultChartSemver))
 	if mode == ModeCommit {
 		remote.AddBranch(orgRepo, "main", map[string][]byte{orgContent + "/kustomization.yaml": []byte("resources: []\n")})
 	}
@@ -1815,6 +1815,8 @@ func TestPrivateSourceMismatchedChartSourceWritesNothing(t *testing.T) {
 			"mediaType": "application/vnd.example.other", "operation": "extract",
 		}, "spec", "layerSelector"))
 	}
+	// Sources not known to serve a chart with toolApproval refuse every create.
+	olderOrOther := map[string]bool{"range": true, "url": true, "resolved version": true, "tag override": true}
 	setSource := func(t *testing.T, f *fixture, change func(*unstructured.Unstructured)) {
 		t.Helper()
 		source, err := f.dyn.Resource(ociGVR).Namespace(orgNS).Get(context.Background(), "agent", metav1.GetOptions{})
@@ -1848,6 +1850,11 @@ func TestPrivateSourceMismatchedChartSourceWritesNothing(t *testing.T) {
 
 				public := createSpec(mode, Skills{{Name: "public", Git: &GitSkill{URL: publicSource, Commit: tagHead}}})
 				_, err = f.svc.Create(ctx, public)
+				if olderOrOther[name] {
+					require.ErrorIs(t, err, ErrConflict)
+					assert.Contains(t, err.Error(), "does not take tools and toolApproval")
+					return
+				}
 				require.NoError(t, err, "a public source is not bound to the chart")
 			})
 			t.Run(mode+"/update/"+name, func(t *testing.T) {
@@ -1890,7 +1897,7 @@ func TestPrivateSourceRefusesUnresolvedChartWithEmbeddedFallback(t *testing.T) {
 	for _, mode := range []string{ModeApply, ModeCommit} {
 		for _, tc := range []struct{ name, constraint, reason string }{
 			{"outside range", excluded, excluded},
-			{"inside range", "*", "no resolved chart"},
+			{"inside range", ">=0.0.0-0", "no resolved chart"},
 		} {
 			t.Run(mode+"/"+tc.name, func(t *testing.T) {
 				f, remote, ctx, _, store := preflightFixture(t, mode)
@@ -1930,7 +1937,7 @@ func TestPrivateSourceCommitChecksTheWrittenChartSource(t *testing.T) {
 	f, remote, ctx, _, store := preflightFixture(t, ModeCommit)
 	values := BuildValues(Spec{Name: "existing", ModelConfig: "own", Toolset: []string{"preset:read-only"}}, f.svc.cfg.Compose)
 	seedSharedAgent(t, f, remote, ModeCommit, values)
-	alt := ociRepository(orgNS, "2.x")
+	alt := ociRepository(orgNS, DefaultChartSemver)
 	alt.SetName("agent-alt")
 	mustCreate(t, f, ociGVR, alt)
 	live, err := f.dyn.Resource(hrGVR).Namespace(orgNS).Get(ctx, "existing", metav1.GetOptions{})

@@ -31,7 +31,7 @@ func TestOrganizationCommitGitHubRefusals(t *testing.T) {
 				if status == http.StatusUnauthorized {
 					var required *agents.GrantRequiredError
 					require.ErrorAs(t, err, &required)
-					require.Equal(t, "agent-manager", required.App)
+					require.Equal(t, []string{"agent-manager"}, required.Apps)
 				} else {
 					require.ErrorIs(t, err, agents.ErrForbidden)
 				}

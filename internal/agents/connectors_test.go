@@ -123,7 +123,7 @@ func TestConnectorsInCommitMode(t *testing.T) {
 	f.svc.cfg.OrganizationContent = func(_ context.Context, ns string) (OrganizationNamespace, bool, error) {
 		return OrganizationNamespace{Content: provenance.Location{Repository: fleetRepo, Branch: "main", Directory: "orgs"}}, ns == "org-a", nil
 	}
-	mustCreate(t, f, ociGVR, ociRepository("org-a", "2.x"))
+	mustCreate(t, f, ociGVR, ociRepository("org-a", DefaultChartSemver))
 	mustCreate(t, f, mcGVR, modelConfig("org-a", "own", "Anthropic", "claude-sonnet-4-6"))
 	mustCreate(t, f, serverGVR, connector("github"))
 	spec := connectorSpec("sre", "github")
