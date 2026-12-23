@@ -22,7 +22,7 @@
                 },
                 "semver": {
                     "type": "string",
-                    "description": "Semver range the OCIRepository tracks. Every 4.x release of the Generic chart, the line that renders the Agent of kagent 2, and never a pre-release build or a next major."
+                    "description": "Semver range the OCIRepository tracks. Every 4.x release of the Generic chart, the line that renders the Agent of kagent 2, with its release candidates, and never a next major."
                 },
                 "semverFilter": {
                     "type": "string",

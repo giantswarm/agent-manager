@@ -45,7 +45,7 @@ func (noToolsChart) Schema(context.Context) chart.Schema {
 	props := doc["properties"].(map[string]any)
 	delete(props, ToolsValuesKey)
 	delete(props, ToolApprovalValuesKey)
-	props[ToolsetValuesKey] = map[string]any{"type": "array"}
+	props[LegacyToolsetValuesKey] = map[string]any{"type": "array"}
 	s.Document = doc
 	return s
 }
@@ -57,7 +57,7 @@ func (chart3) Schema(context.Context) chart.Schema {
 	s := chart.EmbeddedSchema()
 	doc := runtime.DeepCopyJSONValue(s.Document).(map[string]any)
 	props := doc["properties"].(map[string]any)
-	props[DefaultValuesKey] = props[ToolApprovalValuesKey]
+	props[LegacyDefaultValuesKey] = props[ToolApprovalValuesKey]
 	delete(props, ToolApprovalValuesKey)
 	s.Document = doc
 	return s
@@ -272,15 +272,15 @@ func dana(t *testing.T) context.Context { return asPerson(t.Context(), "dana@exa
 func TestCreateWritesToolsAndDefaultWhereTheChartTakesThem(t *testing.T) {
 	a := newApprovalFixture(t, nil)
 	res, err := a.svc.Create(dana(t), Spec{Name: "fresh", ModelConfig: "default-model-config",
-		Tools: ToolList{{Selector: "server:github", Setting: "Ask"}, {Selector: "tool:x_github_delete_repository", Setting: "Block"}}, Default: "Ask"})
+		Tools: ToolList{{Selector: "server:github", Setting: "Ask"}, {Selector: "tool:x_github_delete_repository", Setting: "Block"}}, ToolApproval: "Ask"})
 	require.NoError(t, err)
 	hr, err := a.dyn.Resource(hrGVR).Namespace("kagent").Get(t.Context(), "fresh", metav1.GetOptions{})
 	require.NoError(t, err)
 	values := mustValues(hr)
 	assert.Equal(t, []any{map[string]any{"server:github": "Ask"}, map[string]any{"tool:x_github_delete_repository": "Block"}}, values[ToolsValuesKey])
 	assert.Equal(t, "Ask", values[ToolApprovalValuesKey])
-	assert.NotContains(t, values, DefaultValuesKey)
-	assert.NotContains(t, values, ToolsetValuesKey, "tools replaces toolset")
+	assert.NotContains(t, values, LegacyDefaultValuesKey)
+	assert.NotContains(t, values, LegacyToolsetValuesKey, "tools replaces toolset")
 	assert.Equal(t, ToolList{{Selector: "server:github", Setting: "Ask"}, {Selector: "tool:x_github_delete_repository", Setting: "Block"}}, res.Agent.ToolSettings)
 	assert.Contains(t, a.logs.String(), `"msg":"agent tools changed"`)
 	assert.Contains(t, a.logs.String(), `"savedBy":"dana@example.com"`)
@@ -331,7 +331,7 @@ func TestCreateAndUpdateAccessNeverGrant(t *testing.T) {
 	_, err := a.svc.Create(dana(t), Spec{Name: "fresh", ModelConfig: "default-model-config", Tools: ToolList{{Selector: "tool:x_github_merge_pull_request", Setting: "Allow"}}})
 	require.ErrorIs(t, err, ErrInvalid)
 	assert.Contains(t, err.Error(), "create_agent does not grant exceptions: tool:x_github_merge_pull_request: Allow")
-	_, err = a.svc.Create(dana(t), Spec{Name: "fresh", ModelConfig: "default-model-config", Tools: ToolList{{Selector: "server:github"}}, Default: "Allow"})
+	_, err = a.svc.Create(dana(t), Spec{Name: "fresh", ModelConfig: "default-model-config", Tools: ToolList{{Selector: "server:github"}}, ToolApproval: "Allow"})
 	require.ErrorIs(t, err, ErrInvalid)
 	assert.Contains(t, err.Error(), "default: Allow")
 
@@ -478,7 +478,7 @@ func TestSetAgentApprovalRefusesWhoIsNoConnectorAdmin(t *testing.T) {
 	_, err = a.svc.SetApproval(dana(t), SetApproval{Name: "alert-review"})
 	require.ErrorIs(t, err, ErrInvalid)
 	// Tightening needs no admin.
-	_, err = a.svc.SetApproval(dana(t), SetApproval{Name: "alert-review", Settings: map[string]string{"server:github": "Ask"}, Default: new("Block")})
+	_, err = a.svc.SetApproval(dana(t), SetApproval{Name: "alert-review", Settings: map[string]string{"server:github": "Ask"}, ToolApproval: new("Block")})
 	require.NoError(t, err)
 	assert.Equal(t, "Block", a.values(t)[ToolApprovalValuesKey])
 }

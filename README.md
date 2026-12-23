@@ -16,7 +16,7 @@ On the platform an agent is a Flux `HelmRelease` of the Generic
 renders one `api.kagent.dev/v1alpha3` `Agent` of kagent 2 (the template under
 `spec.template.inline`, the Harness by name in `spec.harnessRef`) plus the
 agent's own muster `RemoteMCPServer`, from the shared per-namespace
-`OCIRepository` of that chart, tracking it at `>=4.0.0 <5.0.0`. That is exactly what the portal's create
+`OCIRepository` of that chart, tracking it at `>=4.0.0-0 <5.0.0-0`. That is exactly what the portal's create
 flow composes; agent-manager composes the same two objects from a small,
 curated argument set, pins every skill to an immutable source, validates the
 values against the chart's `values.schema.json` and has the API server dry-run
@@ -50,7 +50,7 @@ MCP-server-writer half.
 
 | Operation | REST | MCP tool | Writes |
 |---|---|---|---|
-| Version, chart (OCI URL, `>=4.0.0 <5.0.0` range, latest version, schema in use), managed namespaces, capabilities, API versions, platform Harness, muster URL, identity | `GET /api/v1/info` | `get_info` | no |
+| Version, chart (OCI URL, `>=4.0.0-0 <5.0.0-0` range, latest version, schema in use), managed namespaces, capabilities, API versions, platform Harness, muster URL, identity | `GET /api/v1/info` | `get_info` | no |
 | Agents of a namespace (Agent objects + HelmReleases of the chart not rendered yet), one summary each: display name, description, model config, Harness, toolset, readiness, management mode, and a suspended, deleting or failing release; `details` reports each in full; `tags` keeps those with any of them | `GET /api/v1/agents?namespace=[&details=true&tags=]` | `list_agents` | no |
 | One agent with its HelmRelease values, Harness, pinned skills and plugins, toolset and the Agent's status | `GET /api/v1/agents/{ns}/{name}` | `get_agent` | no |
 | Create: OCIRepository (when missing) + HelmRelease, after skill pinning, schema, ModelConfig and Harness validation | `POST /api/v1/agents` | `create_agent` | HelmRelease, OCIRepository |
@@ -154,7 +154,7 @@ and composes:
 apiVersion: source.toolkit.fluxcd.io/v1
 kind: OCIRepository
 metadata: {name: agent, namespace: kagent}
-spec: {interval: 30m, url: oci://gsoci.azurecr.io/charts/giantswarm/agent, ref: {semver: '>=4.0.0 <5.0.0'}}
+spec: {interval: 30m, url: oci://gsoci.azurecr.io/charts/giantswarm/agent, ref: {semver: '>=4.0.0-0 <5.0.0-0'}}
 ---
 apiVersion: helm.toolkit.fluxcd.io/v2
 kind: HelmRelease
@@ -398,7 +398,7 @@ public repositories only.
 ## The toolset
 
 The toolset is now the agent's **tool list** (`tools`, per-entry settings,
-`default`, written as the chart's `toolApproval`): see
+`toolApproval`): see
 [docs/tool-approval.md](docs/tool-approval.md). The `toolset` argument stays
 accepted without settings and is written as the chart's `tools`; only a release
 still on a chart below 4.x keeps the `toolset` value.
@@ -576,10 +576,9 @@ webhooks — and a refusal is returned with its field errors, for example
 long: may not be more than 270 bytes`. agent-manager copies none of these rules. An object the caller may
 not write, or a kind the cluster does not serve, is not dry-run: it is left to
 Flux's install and named in `validate_agent`'s `notes`. The chart comes from the
-
 registry (`agentChart.ociUrl`, the newest version in `agentChart.semver`,
-`>=4.0.0 <5.0.0`, the same resolution Flux's OCIRepository performs, so a pre-release
-build never counts) and is re-read every `agentChart.refresh`; when the
+`>=4.0.0-0 <5.0.0-0`, the same resolution Flux's OCIRepository performs; of the pre-releases only release
+candidates count, `agentChart.semverFilter`) and is re-read every `agentChart.refresh`; when the
 registry cannot be reached the copy compiled into the binary (chart 4.0.0-rc.3) validates and renders, and `get_info` reports `chart.schemaSource: embedded` with
 the error. The schema refuses every 0.x key the contract removed
 (`agent.runtime`, `replicas`, `resources`, `nodeSelector`, `tolerations`,
@@ -1247,7 +1246,7 @@ own, and it runs by hand with a kubeconfig the same way. Every phase is
 idempotent and gated on the previous one; re-running is always safe, and a
 second run on a migrated installation changes nothing and says so.
 
-The target range (`--agent-chart-semver`, default `>=4.0.0 <5.0.0`) picks the path by its
+The target range (`--agent-chart-semver`, default `>=4.0.0-0 <5.0.0-0`) picks the path by its
 major. A cluster serves one kagent line at a time and a namespace's releases
 share one chart source, so the path belongs to the installation, not to a
 release. Each release's deployed chart is checked against it: a release on a
@@ -1256,7 +1255,7 @@ rewritten. A range that admits two majors (`>=1.0.0`) is refused.
 
 | Target | Path | Old line → new line | Precondition |
 |---|---|---|---|
-| `>=4.0.0 <5.0.0` | 2.x or 3.x → 4.x | the same `api.kagent.dev/v1alpha3` `Agent`, in kagent 2's shape (the kagent 2 upgrade converts the live Agents); the 2.x → 3.x values move; `toolset` becomes `tools` (duplicates, and `preset:none` beside others, dropped), `default` becomes `toolApproval`, `context` and the `kagent` block (`kagent.version` of chart 2.8) are dropped, and an agent without a tool list gets `tools: ["preset:default"]`, reported in `changes.set` (it had implicit full access: `preset:full` keeps it) | the served `Agent` schema has `spec.template.inline` (kagent 2), read from the apiserver's OpenAPI v3 document; `--dry-run` runs before it |
+| `>=4.0.0-0 <5.0.0-0` | 2.x or 3.x → 4.x | the same `api.kagent.dev/v1alpha3` `Agent`, in kagent 2's shape (the kagent 2 upgrade converts the live Agents); the 2.x → 3.x values move; `toolset` becomes `tools` (duplicates, and `preset:none` beside others, dropped), `default` becomes `toolApproval`, `context` and the `kagent` block (`kagent.version` of chart 2.8) are dropped, and an agent without a tool list gets `tools: ["preset:default"]`, reported in `changes.set` (it had implicit full access: `preset:full` keeps it) | the served `Agent` schema has `spec.template.inline` (kagent 2), read from the apiserver's OpenAPI v3 document; `--dry-run` runs before it |
 | `>=3.0.0 <4.0.0` | 2.x → 3.x | the same `api.kagent.dev/v1alpha3` `Agent`; values only (below) | `agents.api.kagent.dev` served |
 | `2.x` | 1.x → 2.x | `kagent.dev/v1alpha3` `AgentTemplate` → `api.kagent.dev/v1alpha3` `Agent` | `agents.api.kagent.dev` served (kagent 1.3 line); `--dry-run` runs before it |
 | `1.x` | 0.x → 1.x | `kagent.dev/v1alpha2` `Agent` → `kagent.dev/v1alpha3` `AgentTemplate` | `agenttemplates.kagent.dev` served (kagent 1.0 to 1.2 line) |
@@ -1494,7 +1493,8 @@ the organization namespaces on the 2.x → 3.x path only, and the default
    OCIRepository's range move too, for the pull request in the owning
    repository. Last, the namespace's agent-chart `OCIRepository` moves to the
    target range (`--agent-chart-semver`, and `--agent-chart-semver-filter`
-   when given), only when every release it serves is on target values and
+   when given; the default range brings a filter for releases and release
+   candidates), only when every release it serves is on target values and
    the registry has a version in that range. Nothing is written while the
    registry has no version in the target range.
 2. **Wait.** The contract runs only when the cluster serves the target line's

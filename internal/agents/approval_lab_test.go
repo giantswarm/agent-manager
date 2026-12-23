@@ -27,11 +27,11 @@ func TestACreateFollowsTheNamespacesChartSource(t *testing.T) {
 	f.svc.cfg.Bindings = &approvalBindings{}
 
 	_, err := f.svc.Create(dana(t), Spec{Location: In("org-acme"), Name: "bot", ModelConfig: "default-model-config", Tools: ToolList{{Selector: "server:github", Setting: "Ask"}}})
-	require.ErrorIs(t, err, ErrUnsupported)
+	require.ErrorIs(t, err, ErrConflict)
 	assert.Contains(t, err.Error(), "0.9.0 that OCIRepository org-acme/agent, the agent's chart source, serves")
 
 	_, err = f.svc.Create(dana(t), Spec{Location: In("org-acme"), Name: "bot", ModelConfig: "default-model-config", Tools: ToolList{{Selector: "server:github"}}})
-	require.ErrorIs(t, err, ErrUnsupported)
+	require.ErrorIs(t, err, ErrConflict)
 }
 
 // Flux names no version for a source pinned by digest.
@@ -49,7 +49,7 @@ func TestACreateOnASourcePinnedByDigestFollowsTheResolvedChart(t *testing.T) {
 
 // A source Flux has not fetched yet is judged by the version its ref names.
 func TestACreateOnASourceNotFetchedYetFollowsItsRef(t *testing.T) {
-	for ref, refused := range map[string]bool{"3.1.0": true, ">=2.6.0 <4.0.0": true, ">=4.0.0 <5.0.0": false, "4.x": false} {
+	for ref, refused := range map[string]bool{"3.1.0": true, ">=2.6.0 <4.0.0": true, ">=4.0.0 <5.0.0": false, "4.x": false, "~4.1": false, "4.3.1": false, "!=4.0.0": false} {
 		t.Run(ref, func(t *testing.T) {
 			f := newFixture(t, []runtime.Object{modelConfig("org-acme", "default-model-config", "Anthropic", "claude-sonnet-4-6"), harness("org-acme", "kagent", "kagent"), ociRepository("org-acme", ref)})
 			withTenants(f, &fakeTenants{namespaces: []string{"org-acme"}})
@@ -60,7 +60,7 @@ func TestACreateOnASourceNotFetchedYetFollowsItsRef(t *testing.T) {
 				require.NoError(t, err)
 				return
 			}
-			require.ErrorIs(t, err, ErrUnsupported)
+			require.ErrorIs(t, err, ErrConflict)
 			require.ErrorContains(t, err, ref+" that OCIRepository org-acme/agent")
 		})
 	}
@@ -78,11 +78,11 @@ func TestACreateOnASourceOfAnotherURLNeedsTheChart4Line(t *testing.T) {
 	f.svc.cfg.Bindings = &approvalBindings{}
 
 	_, err := f.svc.Create(dana(t), Spec{Location: In("org-acme"), Name: "bot", ModelConfig: "default-model-config", Tools: ToolList{{Selector: "server:github", Setting: "Ask"}}})
-	require.ErrorIs(t, err, ErrUnsupported)
+	require.ErrorIs(t, err, ErrConflict)
 	assert.Contains(t, err.Error(), "oci://mirror.example.com/charts/agent that OCIRepository org-acme/agent, the agent's chart source, serves")
 
 	_, err = f.svc.Create(dana(t), Spec{Location: In("org-acme"), Name: "bot", ModelConfig: "default-model-config", Tools: ToolList{{Selector: "server:github"}}})
-	require.ErrorIs(t, err, ErrUnsupported)
+	require.ErrorIs(t, err, ErrConflict)
 
 	// A mirror that serves the 4.x line takes them.
 	src, err := f.dyn.Resource(ociGVR).Namespace("org-acme").Get(t.Context(), "agent", metav1.GetOptions{})

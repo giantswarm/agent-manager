@@ -10,7 +10,7 @@ import (
 )
 
 // SetApproval is set_agent_approval: new settings for entries of the agent's
-// tool list, and its default. The only write that grants an Allow over a
+// tool list, and of the entries without one. The only write that grants an Allow over a
 // connector's Ask, after a connector-admin check per connector.
 type SetApproval struct {
 	Location
@@ -18,8 +18,10 @@ type SetApproval struct {
 	// Settings sets each named entry's setting; "" removes it (the entry
 	// stays, without a setting). Entries not named keep theirs.
 	Settings map[string]string `json:"settings,omitempty"`
-	// Default sets the list's default; "" removes it; nil keeps it.
-	Default *string `json:"default,omitempty"`
+	// ToolApproval sets the setting of the entries without their own; "" removes it; nil keeps it.
+	ToolApproval *string `json:"toolApproval,omitempty"`
+	// DeprecatedDefault is ToolApproval under its former name.
+	DeprecatedDefault *string `json:"default,omitempty"`
 	// Force writes to a suspended release anyway.
 	Force bool `json:"force,omitempty"`
 	// ETag refuses the write when the release moved since the caller read
@@ -33,8 +35,10 @@ type SetApproval struct {
 
 // SetApprovalBefore is the list before the save.
 type SetApprovalBefore struct {
-	Tools   ToolList `json:"toolSettings"`
-	Default string   `json:"defaultApproval,omitempty"`
+	Tools        ToolList `json:"toolSettings"`
+	ToolApproval string   `json:"toolApproval,omitempty"`
+	// DeprecatedDefaultApproval repeats ToolApproval under its former name.
+	DeprecatedDefaultApproval string `json:"defaultApproval,omitempty"`
 }
 
 // SetApprovalAgent is the agent set_agent_approval saved: who it is, and the
@@ -47,13 +51,15 @@ type SetApprovalAgent struct {
 // SetApprovalResult is set_agent_approval's answer.
 type SetApprovalResult struct {
 	Agent SetApprovalAgent `json:"agent"`
-	// Tools and Default are the list and its default after the save, named
+	// Tools and ToolApproval are the list and its setting after the save, named
 	// as get_agent names them.
-	Tools   ToolList          `json:"toolSettings"`
-	Default string            `json:"defaultApproval,omitempty"`
-	Before  SetApprovalBefore `json:"before"`
-	Grants  []GrantView       `json:"grants"`
-	Dropped []DroppedGrant    `json:"dropped,omitempty"`
+	Tools        ToolList `json:"toolSettings"`
+	ToolApproval string   `json:"toolApproval,omitempty"`
+	// DeprecatedDefaultApproval repeats ToolApproval under its former name.
+	DeprecatedDefaultApproval string            `json:"defaultApproval,omitempty"`
+	Before                    SetApprovalBefore `json:"before"`
+	Grants                    []GrantView       `json:"grants"`
+	Dropped                   []DroppedGrant    `json:"dropped,omitempty"`
 	SessionSync
 	// RequestedBy is the authenticated caller the write ran as.
 	RequestedBy string `json:"requestedBy,omitempty"`
@@ -68,6 +74,9 @@ type SetApprovalResult struct {
 // as any save's does (settleGrants).
 func (s *Service) SetApproval(ctx context.Context, in SetApproval) (*SetApprovalResult, error) {
 	if err := ValidateName(in.Name); err != nil {
+		return nil, err
+	}
+	if err := foldDeprecatedDefault(&in.ToolApproval, &in.DeprecatedDefault); err != nil {
 		return nil, err
 	}
 	mode, err := s.checkMode(in.WriteOptions)
@@ -111,10 +120,10 @@ func (s *Service) SetApproval(ctx context.Context, in SetApproval) (*SetApproval
 		// The uid and etag of the release the save checked or wrote: both
 		// from Update, so they name the same release even when it was
 		// recreated while the approval was prepared.
-		Agent:   SetApprovalAgent{Agent: approvalgrants.Agent{UID: orDefault(res.Agent.releaseUID, string(hr.GetUID())), Namespace: st.ns(), Name: in.Name}, ETag: res.Agent.ETag},
-		Tools:   *upd.Tools,
-		Default: *upd.Default,
-		Before:  SetApprovalBefore{Tools: before, Default: beforeDef},
+		Agent:        SetApprovalAgent{Agent: approvalgrants.Agent{UID: orDefault(res.Agent.releaseUID, string(hr.GetUID())), Namespace: st.ns(), Name: in.Name}, ETag: res.Agent.ETag},
+		Tools:        *upd.Tools,
+		ToolApproval: *upd.ToolApproval, DeprecatedDefaultApproval: *upd.ToolApproval,
+		Before:  SetApprovalBefore{Tools: before, ToolApproval: beforeDef, DeprecatedDefaultApproval: beforeDef},
 		Grants:  res.Grants,
 		Dropped: res.Dropped,
 
@@ -130,7 +139,7 @@ func (s *Service) SetApproval(ctx context.Context, in SetApproval) (*SetApproval
 }
 
 func (s *Service) prepareApprovalUpdate(ctx context.Context, in SetApproval, hr *unstructured.Unstructured, before ToolList, beforeDef, mode string) (Update, error) {
-	if !s.chartTakesTools(ctx) {
+	if !s.chartTakesToolApproval(ctx) {
 		return Update{}, fmt.Errorf("%w: the agent chart %s has no tool approval settings (tools, toolApproval); use a chart that has them", ErrUnsupported, orDefault(s.chartVersion(ctx), "in use"))
 	}
 	if !s.sendsApproval() {
@@ -139,16 +148,16 @@ func (s *Service) prepareApprovalUpdate(ctx context.Context, in SetApproval, hr 
 	if before == nil {
 		return Update{}, invalidf("the release of agent %s sets no tool list to set approvals on, so it has its chart's default; set its list with update_agent_access first", in.Name)
 	}
-	if len(in.Settings) == 0 && in.Default == nil {
-		return Update{}, invalidf("set_agent_approval needs settings (per entry) or default")
+	if len(in.Settings) == 0 && in.ToolApproval == nil {
+		return Update{}, invalidf("set_agent_approval needs settings (per entry) or toolApproval")
 	}
 	for entry, setting := range in.Settings {
 		if setting != "" && !validSetting(setting) {
 			return Update{}, invalidf("settings[%q]: %q is not Allow, Ask, Block or \"\" (removes the setting)", entry, setting)
 		}
 	}
-	if in.Default != nil {
-		if err := ValidateDefault(*in.Default); err != nil {
+	if in.ToolApproval != nil {
+		if err := ValidateDefault(*in.ToolApproval); err != nil {
 			return Update{}, err
 		}
 	}
@@ -165,8 +174,8 @@ func (s *Service) prepareApprovalUpdate(ctx context.Context, in SetApproval, hr 
 		}
 	}
 	def := beforeDef
-	if in.Default != nil {
-		def = *in.Default
+	if in.ToolApproval != nil {
+		def = *in.ToolApproval
 		if def == SettingAllow {
 			named[DefaultEntry] = true
 		}
@@ -183,7 +192,7 @@ func (s *Service) prepareApprovalUpdate(ctx context.Context, in SetApproval, hr 
 			return Update{}, err
 		}
 	}
-	return Update{Location: in.Location, Name: in.Name, ETag: in.ETag, ExpectedGeneration: in.ExpectedGeneration, Tools: &list, Default: &def, Force: in.Force, WriteOptions: in.WriteOptions,
+	return Update{Location: in.Location, Name: in.Name, ETag: in.ETag, ExpectedGeneration: in.ExpectedGeneration, Tools: &list, ToolApproval: &def, Force: in.Force, WriteOptions: in.WriteOptions,
 		tool: "set_agent_approval", approval: true, granted: needs, expectTools: &before, expectDefault: beforeDef}, nil
 }
 
@@ -234,8 +243,10 @@ func (s *Service) UpdateAs(ctx context.Context, tool string, upd Update) (*Updat
 
 // ApprovalChange contains the settings for a proposed set_agent_approval call.
 type ApprovalChange struct {
-	Settings map[string]string `json:"settings,omitempty"`
-	Default  *string           `json:"default,omitempty"`
+	Settings     map[string]string `json:"settings,omitempty"`
+	ToolApproval *string           `json:"toolApproval,omitempty"`
+	// DeprecatedDefault is ToolApproval under its former name.
+	DeprecatedDefault *string `json:"default,omitempty"`
 }
 
 // ValidateUpdateAs is ValidateUpdate for a save through the named tool.

@@ -1815,6 +1815,8 @@ func TestPrivateSourceMismatchedChartSourceWritesNothing(t *testing.T) {
 			"mediaType": "application/vnd.example.other", "operation": "extract",
 		}, "spec", "layerSelector"))
 	}
+	// Sources not known to serve a chart with toolApproval refuse every create.
+	olderOrOther := map[string]bool{"range": true, "url": true, "resolved version": true, "tag override": true}
 	setSource := func(t *testing.T, f *fixture, change func(*unstructured.Unstructured)) {
 		t.Helper()
 		source, err := f.dyn.Resource(ociGVR).Namespace(orgNS).Get(context.Background(), "agent", metav1.GetOptions{})
@@ -1848,6 +1850,11 @@ func TestPrivateSourceMismatchedChartSourceWritesNothing(t *testing.T) {
 
 				public := createSpec(mode, Skills{{Name: "public", Git: &GitSkill{URL: publicSource, Commit: tagHead}}})
 				_, err = f.svc.Create(ctx, public)
+				if olderOrOther[name] {
+					require.ErrorIs(t, err, ErrConflict)
+					assert.Contains(t, err.Error(), "does not take tools and toolApproval")
+					return
+				}
 				require.NoError(t, err, "a public source is not bound to the chart")
 			})
 			t.Run(mode+"/update/"+name, func(t *testing.T) {
@@ -1890,7 +1897,7 @@ func TestPrivateSourceRefusesUnresolvedChartWithEmbeddedFallback(t *testing.T) {
 	for _, mode := range []string{ModeApply, ModeCommit} {
 		for _, tc := range []struct{ name, constraint, reason string }{
 			{"outside range", excluded, excluded},
-			{"inside range", "*", "no resolved chart"},
+			{"inside range", ">=0.0.0-0", "no resolved chart"},
 		} {
 			t.Run(mode+"/"+tc.name, func(t *testing.T) {
 				f, remote, ctx, _, store := preflightFixture(t, mode)

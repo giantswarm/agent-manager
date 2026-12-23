@@ -16,7 +16,7 @@ func TestA4xReleaseWithoutAListReportsWhatItsAgentRuns(t *testing.T) {
 		full       bool
 		want       []string
 	}{
-		"not rendered yet":                     {want: []string{presetDefault}},
+		"not rendered yet":                     {want: []string{PresetDefault}},
 		"not rendered yet, muster off":         {muster: map[string]any{"enabled": false}},
 		"not rendered yet, muster null":        {muster: map[string]any{"enabled": nil}},
 		"not rendered yet, values elsewhere":   {valuesFrom: true},
@@ -68,9 +68,9 @@ func TestADeclaredToolsetIsBoundOnceRendered(t *testing.T) {
 	hr := helmRelease("kagent", "triage", map[string]any{"tools": []any{"preset:default"}}, true, nil)
 	a := Agent{Exists: true, ImplicitFullAccess: true}
 	applyHelmRelease(&a, hr, releaseOwnership{}, nil)
-	require.Equal(t, []string{presetDefault}, a.Toolset)
+	require.Equal(t, []string{PresetDefault}, a.Toolset)
 	require.True(t, a.rendersFullAccess)
-	a = Agent{Exists: true, Toolset: []string{presetDefault}}
+	a = Agent{Exists: true, Toolset: []string{PresetDefault}}
 	applyHelmRelease(&a, hr, releaseOwnership{}, nil)
 	require.False(t, a.rendersFullAccess)
 }

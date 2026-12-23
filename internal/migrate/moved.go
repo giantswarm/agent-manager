@@ -153,7 +153,7 @@ func renameMovedTools(values map[string]any, moved []MovedConnector, keepToolNam
 	if len(moved) == 0 {
 		return nil
 	}
-	keys := []string{agents.ToolsValuesKey, agents.ToolsetValuesKey}
+	keys := []string{agents.ToolsValuesKey, agents.LegacyToolsetValuesKey}
 	var tools []string
 	for _, key := range keys {
 		items, _ := values[key].([]any)

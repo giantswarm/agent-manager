@@ -37,8 +37,7 @@ import (
 // and plugins are lists of commit- or digest-pinned sources (bundled
 // $defs/skill.schema.json and $defs/plugin.schema.json); `agent.harness` is the
 // Agent's spec.harnessRef; `muster.url`, `muster.tools`, `muster.discovery`;
-// tool approval through `default`, `tools` and `toolset`, never
-// muster.requireApproval; `skillsGitAuthSecretRef`, the one read credential
+// the tool list through `tools` and `toolApproval`; `skillsGitAuthSecretRef`, the one read credential
 // of every private git skill and plugin; `agent.egress` takes HTTP(S) origins
 // and tls://<host>:<port>; `agent.egressPolicyRefs` names EgressPolicies of
 // the agent's namespace; `agent.platformPrompt.egressNote` appends the egress

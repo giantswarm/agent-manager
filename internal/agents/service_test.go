@@ -625,7 +625,7 @@ func TestCreateValidatesPinsThenAppliesBothObjects(t *testing.T) {
 	assert.False(t, res.Agent.ImplicitFullAccess)
 	assert.Equal(t, ManagedHelmRelease, res.Agent.Managed)
 	assert.Contains(t, res.Manifests.HelmRelease, "kind: HelmRelease")
-	assert.Contains(t, res.Manifests.OCIRepository, "semver: '>=4.0.0 <5.0.0'")
+	assert.Contains(t, res.Manifests.OCIRepository, "semver: '>=4.0.0-0 <5.0.0-0'")
 	require.NotNil(t, res.Status)
 	assert.Equal(t, VerdictProgressing, res.Status.Verdict)
 
@@ -1229,7 +1229,7 @@ func TestListModelConfigsAndInfo(t *testing.T) {
 	assert.Equal(t, "kagent", info.Harness.Name)
 	assert.Equal(t, "http://muster.agent-platform.svc.cluster.local:8090/mcp", info.Muster.URL)
 	assert.Equal(t, DefaultChartOCIURL, info.Chart.OCIURL)
-	assert.Equal(t, ">=4.0.0 <5.0.0", info.Chart.Semver)
+	assert.Equal(t, ">=4.0.0-0 <5.0.0-0", info.Chart.Semver)
 
 	_, err = f.svc.ListSkills(ctx, "", "", false, nil)
 	assert.ErrorIs(t, err, ErrUnsupported)

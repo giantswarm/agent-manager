@@ -312,16 +312,18 @@ type Spec struct {
 	// selects the installation's (ComposeConfig.SkillsGitAuthSecretName).
 	GitAuthSecretName string `json:"gitAuthSecretName,omitempty"`
 	// Toolset is the list of selectors that bounds which of the gateway's
-	// tools the agent can use (chart value `toolset`). Deprecated: Tools
+	// tools the agent can use (written as the chart value `tools`). Deprecated: Tools
 	// with entries without settings; one of the two is required on create.
 	Toolset []string `json:"toolset,omitempty"`
 	// Tools is the agent's tool list (chart value `tools`): selectors, each
 	// optionally with an approval setting.
 	Tools ToolList `json:"tools,omitempty"`
-	// Default is the list's default approval setting (chart value
-	// `default`): Ask or Block on a create; an allowing default is granted
+	// ToolApproval is the setting of the entries without their own (chart
+	// value `toolApproval`): Ask or Block on a create; an allowing default is granted
 	// only through set_agent_approval.
-	Default string `json:"default,omitempty"`
+	ToolApproval string `json:"toolApproval,omitempty"`
+	// DeprecatedDefault is ToolApproval under its former name.
+	DeprecatedDefault string `json:"default,omitempty"`
 	// DefaultWorkspace is the workspace, <namespace>/<name> in the agent's
 	// namespace, a start_session that names none starts in
 	// (DefaultWorkspaceAnnotation). Empty: no default.
@@ -389,8 +391,10 @@ type Update struct {
 	Toolset *[]string `json:"toolset,omitempty"`
 	// Tools replaces the whole tool list.
 	Tools *ToolList `json:"tools,omitempty"`
-	// Default replaces the list's default; "" removes it.
-	Default *string `json:"default,omitempty"`
+	// ToolApproval replaces the setting of the entries without their own; "" removes it.
+	ToolApproval *string `json:"toolApproval,omitempty"`
+	// DeprecatedDefault is ToolApproval under its former name.
+	DeprecatedDefault *string `json:"default,omitempty"`
 	// DefaultWorkspace replaces the agent's default workspace; empty
 	// removes it.
 	DefaultWorkspace *string `json:"defaultWorkspace,omitempty"`
@@ -455,7 +459,7 @@ func (u Update) hasValueFields() bool {
 	return u.DisplayName != nil || u.Description != nil || u.SystemMessage != nil || u.ModelConfig != nil ||
 		u.Tags != nil || u.Harness != nil || u.IconURL != nil || u.Skills != nil || u.Plugins != nil ||
 		u.Egress != nil || u.EgressPolicyRefs != nil || u.Connectors != nil || u.GitAuthSecretName != nil ||
-		u.Toolset != nil || u.Tools != nil || u.Default != nil || u.DefaultWorkspace != nil ||
+		u.Toolset != nil || u.Tools != nil || u.ToolApproval != nil || u.DefaultWorkspace != nil ||
 		u.DefaultToolchains != nil || u.Labels != nil || u.Annotations != nil || u.RefreshSkills
 }
 
@@ -628,8 +632,10 @@ type Agent struct {
 	// (`tools`, else `toolset` without settings), each entry optionally with
 	// its approval setting; absent without a release.
 	ToolSettings ToolList `json:"toolSettings,omitempty"`
-	// DefaultSetting is the list's default approval setting.
-	DefaultSetting string `json:"defaultApproval,omitempty"`
+	// ToolApproval is the approval setting of the entries without their own.
+	ToolApproval string `json:"toolApproval,omitempty"`
+	// DeprecatedDefaultApproval repeats ToolApproval under its former name.
+	DeprecatedDefaultApproval string `json:"defaultApproval,omitempty"`
 	// Grants are the agent's approval grants that hold: a connector admin's
 	// Allow over that connector's Ask, per entry.
 	Grants []GrantView `json:"grants,omitempty"`
@@ -714,7 +720,8 @@ type AgentSummary struct {
 	Harness                   string      `json:"harness,omitempty"`
 	Toolset                   []string    `json:"toolset,omitempty"`
 	ToolSettings              ToolList    `json:"toolSettings,omitempty"`
-	DefaultSetting            string      `json:"defaultApproval,omitempty"`
+	ToolApproval              string      `json:"toolApproval,omitempty"`
+	DeprecatedDefaultApproval string      `json:"defaultApproval,omitempty"`
 	Grants                    []GrantView `json:"grants,omitempty"`
 	ApprovalSettings          bool        `json:"approvalSettings,omitempty"`
 	ApprovalEnforcement       string      `json:"approvalEnforcement,omitempty"`
@@ -757,7 +764,8 @@ func (a Agent) Summary() AgentSummary {
 		Harness:                   a.Harness,
 		Toolset:                   a.Toolset,
 		ToolSettings:              a.ToolSettings,
-		DefaultSetting:            a.DefaultSetting,
+		ToolApproval:              a.ToolApproval,
+		DeprecatedDefaultApproval: a.DeprecatedDefaultApproval,
 		Grants:                    a.Grants,
 		ApprovalSettings:          a.ApprovalSettings,
 		ApprovalEnforcement:       a.ApprovalEnforcement,

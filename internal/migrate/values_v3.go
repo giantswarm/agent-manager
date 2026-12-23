@@ -73,8 +73,8 @@ func rewriteV3(values map[string]any, spellModel bool) (map[string]any, *ValueCh
 	ch.Removed = append(ch.Removed, "muster.requireApproval")
 	dropEmptyBlock(out, "muster")
 	if on && musterBindingRenders(out) {
-		out[agents.DefaultValuesKey] = agents.SettingAsk
-		ch.Set = append(ch.Set, agents.DefaultValuesKey+"="+agents.SettingAsk)
+		out[agents.LegacyDefaultValuesKey] = agents.SettingAsk
+		ch.Set = append(ch.Set, agents.LegacyDefaultValuesKey+"="+agents.SettingAsk)
 	}
 	return out, ch, nil
 }
@@ -83,8 +83,8 @@ func rewriteV3(values map[string]any, spellModel bool) (map[string]any, *ValueCh
 // and every `tools` entry with a setting.
 func approvalSettings(values map[string]any) []string {
 	var out []string
-	if d, ok := values[agents.DefaultValuesKey]; ok && d != nil {
-		out = append(out, agents.DefaultValuesKey)
+	if d, ok := values[agents.LegacyDefaultValuesKey]; ok && d != nil {
+		out = append(out, agents.LegacyDefaultValuesKey)
 	}
 	items, _ := values[agents.ToolsValuesKey].([]any)
 	var entries []string
@@ -111,7 +111,7 @@ func musterBindingRenders(values map[string]any) bool {
 	}
 	list, ok := values[agents.ToolsValuesKey]
 	if !ok || list == nil {
-		list = values[agents.ToolsetValuesKey]
+		list = values[agents.LegacyToolsetValuesKey]
 	}
 	return !reflect.DeepEqual(list, []any{"preset:none"})
 }

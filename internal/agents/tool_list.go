@@ -12,6 +12,8 @@ import (
 	"github.com/Masterminds/semver/v3"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+
+	"github.com/giantswarm/agent-manager/internal/chart"
 )
 
 // An agent's tool list is the agent chart's `tools` value (and
@@ -28,9 +30,9 @@ const (
 	// ToolApprovalValuesKey is the agent chart's approval setting of the
 	// entries without their own.
 	ToolApprovalValuesKey = "toolApproval"
-	// DefaultValuesKey is ToolApprovalValuesKey on chart 3.x. Read from
-	// releases not on 4.x values, never written.
-	DefaultValuesKey = "default"
+	// LegacyDefaultValuesKey is ToolApprovalValuesKey on chart 3.x, read from
+	// releases not on 4.x values and never written.
+	LegacyDefaultValuesKey = "default"
 	// MaxToolEntries caps an agent's tool list (the chart's maxItems).
 	MaxToolEntries = 128
 
@@ -182,7 +184,7 @@ func ValidateToolList(l ToolList, required bool) error {
 		if e.Setting != "" && !validSetting(e.Setting) {
 			return invalidf("tools entry %q: setting %q is not Allow, Ask or Block (case-sensitive)", e.Selector, e.Setting)
 		}
-		if e.Selector == presetNone && (e.Setting != "" || len(l) > 1) {
+		if e.Selector == PresetNone && (e.Setting != "" || len(l) > 1) {
 			return invalidf("tools: preset:none is an agent without tools: list it alone, without a setting")
 		}
 	}
@@ -192,7 +194,7 @@ func ValidateToolList(l ToolList, required bool) error {
 // ValidateDefault checks the list's default: "" (none), Allow, Ask or Block.
 func ValidateDefault(d string) error {
 	if d != "" && !validSetting(d) {
-		return invalidf("default %q is not Allow, Ask or Block (case-sensitive)", d)
+		return invalidf("toolApproval %q is not Allow, Ask or Block (case-sensitive)", d)
 	}
 	return nil
 }
@@ -203,78 +205,89 @@ func ValidateDefault(d string) error {
 func toolListFromValues(values map[string]any) (ToolList, string) {
 	def, ok := values[ToolApprovalValuesKey].(string)
 	if !ok {
-		def, _ = values[DefaultValuesKey].(string)
+		def, _ = values[LegacyDefaultValuesKey].(string)
 	}
 	if items, ok := values[ToolsValuesKey].([]any); ok {
 		if l, err := toolListFrom(items); err == nil {
 			return l, def
 		}
 	}
-	if _, ok := values[ToolsetValuesKey]; ok {
-		return ToolListOf(stringSlice(values[ToolsetValuesKey])), def
+	if _, ok := values[LegacyToolsetValuesKey]; ok {
+		return ToolListOf(stringSlice(values[LegacyToolsetValuesKey])), def
 	}
 	return nil, def
 }
 
-// setToolListValues writes a tool list and default into values as `tools`
-// and `toolApproval`, dropping the `toolset` and `default` of older charts. A
-// chart that does not take them is refused: agent-manager composes values for
-// toolsChartMajor on, which no older chart renders.
-func setToolListValues(values map[string]any, l ToolList, def string, chartTakesTools bool, chartVersion string, binds bool) error {
-	if !chartTakesTools {
-		if l == nil && def == "" {
+// setToolListValues writes a tool list and the setting of its entries without
+// their own into values as `tools` and `toolApproval`, dropping the `toolset`
+// and `default` of older charts. olderChart is the refusal of a chart that
+// does not take them (requireSourceToolApproval, requireReleaseToolApproval);
+// it holds once there is something to write.
+func setToolListValues(values map[string]any, l ToolList, toolApproval string, olderChart error, binds bool) error {
+	if olderChart != nil {
+		if l == nil && toolApproval == "" {
 			return nil
 		}
-		return fmt.Errorf("%w: the agent chart %s does not take tools and toolApproval; move it to agent chart %d.x with migrate first", ErrUnsupported, orDefault(chartVersion, "in use"), toolsChartMajor)
+		return olderChart
 	}
-	if (l.HasSettings() || def != "") && !binds {
+	if (l.HasSettings() || toolApproval != "") && !binds {
 		return errNoBinding
 	}
 	if l != nil {
 		values[ToolsValuesKey] = l.values()
-		delete(values, ToolsetValuesKey)
+		delete(values, LegacyToolsetValuesKey)
 	}
-	delete(values, DefaultValuesKey)
-	if def == "" {
+	delete(values, LegacyDefaultValuesKey)
+	if toolApproval == "" {
 		delete(values, ToolApprovalValuesKey)
 	} else {
-		values[ToolApprovalValuesKey] = def
+		values[ToolApprovalValuesKey] = toolApproval
 	}
 	return nil
 }
 
-// errNoBinding refuses settings an installation would not enforce.
-var errNoBinding = fmt.Errorf("%w: this installation does not bind tool approval settings to sessions (agent-manager's muster.toolApproval is off, or it has no muster bindings endpoint or sender token), so an Allow, Ask, Block or default would not be enforced; save the tool list without settings, or turn tool approval on", ErrUnsupported)
-
-// toolsChartMajor is the first agent chart major whose only tool list is
-// `tools`, with `toolApproval`; it refuses `toolset` and `default`.
-const toolsChartMajor = 4
-
-// versionTakesTools reports whether an agent chart version is on the line of
-// toolsChartMajor or later. A version that does not parse is not.
-func versionTakesTools(version string) bool {
-	v, err := semver.NewVersion(version)
-	return err == nil && v.Major() >= toolsChartMajor
+// olderChartError refuses to write tools and toolApproval for chart, which
+// takes neither. kind is ErrUnsupported when it is the installation's chart,
+// ErrConflict when only this release or its source is on it.
+func olderChartError(kind error, chart string) error {
+	return fmt.Errorf("%w: the agent chart %s does not take tools and toolApproval; move it to agent chart %d.x with migrate first", kind, orDefault(chart, "in use"), toolApprovalChartMajor)
 }
 
-// releaseTakesTools reports whether the chart the release runs takes `tools`
-// and `toolApproval`: the registry's latest chart must, and the release must
-// run it or another chart from toolsChartMajor on, or already carry
-// `toolApproval`, which only values for such a chart do. Chart 3.x takes
-// `tools` but not `toolApproval`, so `tools` alone says nothing. A release on
-// an older chart waits for migrate. A release Flux has not installed yet gets
-// the chart its source serves.
-func (s *Service) releaseTakesTools(ctx context.Context, st *site, hr *unstructured.Unstructured, before map[string]any) (bool, string) {
-	// The schema judged by is the one of SchemaVersion (the resolved chart).
-	latest := s.chart.Info(ctx).SchemaVersion
-	if latest == "" {
-		latest = s.chartVersion(ctx)
+// errNoBinding refuses settings an installation would not enforce.
+var errNoBinding = fmt.Errorf("%w: this installation does not bind tool approval settings to sessions (agent-manager's muster.toolApproval is off, or it has no muster bindings endpoint or sender token), so an Allow, Ask, Block or toolApproval would not be enforced; save the tool list without settings, or turn tool approval on", ErrUnsupported)
+
+// toolApprovalChartMajor is the first agent chart major whose only tool list is
+// `tools`, with `toolApproval`; it refuses `toolset` and `default`.
+const toolApprovalChartMajor = 4
+
+// versionTakesToolApproval reports whether an agent chart version is on the line of
+// toolApprovalChartMajor or later. A version that does not parse is not.
+func versionTakesToolApproval(version string) bool {
+	v, err := semver.NewVersion(version)
+	return err == nil && v.Major() >= toolApprovalChartMajor
+}
+
+// requireInstallationToolApproval refuses an installation whose resolved
+// agent chart does not take `toolApproval`.
+func (s *Service) requireInstallationToolApproval(ctx context.Context) error {
+	if s.chartTakesToolApproval(ctx) {
+		return nil
 	}
-	if !s.chartTakesTools(ctx) {
-		return false, latest
+	return olderChartError(ErrUnsupported, s.schemaVersion(ctx))
+}
+
+// requireReleaseToolApproval refuses a release whose chart does not take
+// `tools` and `toolApproval`: it must run a chart from toolApprovalChartMajor
+// on, or already carry `toolApproval`, which only values for such a chart do.
+// Chart 3.x takes `tools` but not `toolApproval`, so `tools` alone says
+// nothing. A release Flux has not installed yet gets the chart its source
+// serves.
+func (s *Service) requireReleaseToolApproval(ctx context.Context, st *site, hr *unstructured.Unstructured, before map[string]any) error {
+	if err := s.requireInstallationToolApproval(ctx); err != nil {
+		return err
 	}
 	if _, has := before[ToolApprovalValuesKey]; has {
-		return true, latest
+		return nil
 	}
 	running := ""
 	if hr != nil {
@@ -286,97 +299,95 @@ func (s *Service) releaseTakesTools(ctx context.Context, st *site, hr *unstructu
 	}
 	if running == "" {
 		if ns, name, ok := releaseChartSource(hr); ok {
-			return s.namedSourceTakesTools(ctx, st, ns, name)
+			return s.requireNamedSourceToolApproval(ctx, st, ns, name)
 		}
-		return s.sourceTakesTools(ctx, st)
+		return s.requireSourceToolApproval(ctx, st)
 	}
-	if latest != "" && running != latest && !versionTakesTools(running) {
-		return false, running
+	if running != s.schemaVersion(ctx) && !versionTakesToolApproval(running) {
+		return olderChartError(ErrConflict, running)
 	}
-	return true, latest
+	return nil
 }
 
-// sourceTakesTools reports whether the chart a create in this site gets
-// takes `tools`: the chart the namespace's agent chart
-// source (OCIRepository) serves, not agent-manager's own resolved one. A
-// source that serves a version older than toolsChartMajor and other than the
-// schema agent-manager judges by, or points at another URL without serving
-// toolsChartMajor or later, is taken not to: the create is refused instead of
-// an install that fails on `tools`. A source not yet
-// reconciled (no artifact), one pinned by digest or one agent-manager creates follows the resolved
-// chart, unless its ref leaves that chart out. version names the chart judged by, for messages.
-func (s *Service) sourceTakesTools(ctx context.Context, st *site) (takes bool, version string) {
-	return s.namedSourceTakesTools(ctx, st, st.fluxNS, BuildOCIRepository(st.fluxNS, st.compose).GetName())
+// requireSourceToolApproval refuses a create whose chart, the one the
+// namespace's agent chart source (OCIRepository) serves and not
+// agent-manager's own resolved one, does not take `tools` and
+// `toolApproval`: the create is refused instead of an install that fails. A
+// source at another URL has to serve such a chart already. One not
+// reconciled yet (no artifact) is judged by its ref, and one pinned by digest
+// or that agent-manager creates follows the resolved chart.
+func (s *Service) requireSourceToolApproval(ctx context.Context, st *site) error {
+	return s.requireNamedSourceToolApproval(ctx, st, st.fluxNS, BuildOCIRepository(st.fluxNS, st.compose).GetName())
 }
 
-// namedSourceTakesTools is sourceTakesTools for the OCIRepository ns/name.
-func (s *Service) namedSourceTakesTools(ctx context.Context, st *site, ns, name string) (takes bool, version string) {
-	schemaVersion := s.chart.Info(ctx).SchemaVersion
-	if schemaVersion == "" {
-		schemaVersion = s.chartVersion(ctx)
-	}
-	if !s.chartTakesTools(ctx) {
-		return false, schemaVersion
+// requireNamedSourceToolApproval is requireSourceToolApproval for the
+// OCIRepository ns/name.
+func (s *Service) requireNamedSourceToolApproval(ctx context.Context, st *site, ns, name string) error {
+	if err := s.requireInstallationToolApproval(ctx); err != nil {
+		return err
 	}
 	src, err := st.flux.Resource(s.ociRepositoryGVR()).Namespace(ns).Get(ctx, name, metav1.GetOptions{})
 	if err != nil {
-		return true, schemaVersion
+		// The write reads the source itself and reports what is wrong with it.
+		return nil
 	}
-	where := fmt.Sprintf("that OCIRepository %s/%s, the agent's chart source, serves", ns, name)
+	refuse := func(what string) error {
+		return olderChartError(ErrConflict, fmt.Sprintf("%s that OCIRepository %s/%s, the agent's chart source, serves", what, ns, name))
+	}
 	revision, _, _ := unstructured.NestedString(src.Object, "status", "artifact", "revision")
 	served, _, _ := strings.Cut(revision, "@")
 	served = strings.TrimPrefix(served, "v")
 	if _, err := semver.NewVersion(served); err != nil {
-		// A source pinned by digest names no version: it follows the resolved
-		// chart as one not reconciled yet does.
+		// A source pinned by digest names no version.
 		served = ""
 	}
-	if versionTakesTools(served) {
-		return true, schemaVersion
+	if versionTakesToolApproval(served) {
+		return nil
 	}
 	if url, _, _ := unstructured.NestedString(src.Object, "spec", "url"); url != "" && url != s.cfg.Compose.ChartOCIURL {
-		return false, url + " " + where
+		return refuse(url)
 	}
 	if served == "" {
-		if ref := refOutside(src, schemaVersion); ref != "" {
-			return false, ref + " " + where
+		if ref := refOfOlderChart(src); ref != "" {
+			return refuse(ref)
 		}
+		return nil
 	}
-	if served == "" || schemaVersion == "" || served == strings.TrimPrefix(schemaVersion, "v") {
-		return true, schemaVersion
+	if served == strings.TrimPrefix(s.schemaVersion(ctx), "v") {
+		return nil
 	}
-	return false, served + " " + where
+	return refuse(served)
 }
 
-// refOutside is the version or range an OCIRepository's ref names when it
-// leaves version out, a pre-release counting as its release and a tag as its
-// major; "" otherwise.
-func refOutside(src *unstructured.Unstructured, version string) string {
-	v, err := semver.NewVersion(version)
-	if err != nil {
-		return ""
-	}
-	if ref, _, _ := unstructured.NestedString(src.Object, "spec", "ref", "semver"); ref != "" {
-		core := semver.New(v.Major(), v.Minor(), v.Patch(), "", "")
-		if c, err := semver.NewConstraint(ref); err == nil && !c.Check(v) && !c.Check(core) {
-			return ref
+// refOfOlderChart is the tag or range an OCIRepository's ref names when it
+// admits charts below toolApprovalChartMajor only; "" otherwise, also for a
+// ref that names no version.
+func refOfOlderChart(src *unstructured.Unstructured) string {
+	if tag, _, _ := unstructured.NestedString(src.Object, "spec", "ref", "tag"); tag != "" {
+		if v, err := semver.NewVersion(tag); err == nil && v.Major() < toolApprovalChartMajor {
+			return tag
 		}
 		return ""
 	}
-	tag, _, _ := unstructured.NestedString(src.Object, "spec", "ref", "tag")
-	if t, err := semver.NewVersion(tag); err == nil && t.Major() != v.Major() {
-		return tag
+	ref, _, _ := unstructured.NestedString(src.Object, "spec", "ref", "semver")
+	if majors, err := chart.Majors(ref); err == nil && len(majors) > 0 && slices.Max(majors) < toolApprovalChartMajor {
+		return ref
 	}
 	return ""
 }
 
-// chartTakesTools reports whether the resolved agent chart declares
-// `toolApproval`, which every chart from toolsChartMajor on has beside `tools`
+// chartTakesToolApproval reports whether the resolved agent chart declares
+// `toolApproval`, which every chart from toolApprovalChartMajor on has beside `tools`
 // and no earlier one does: chart 3.x declares `tools` with `default`.
-func (s *Service) chartTakesTools(ctx context.Context) bool {
+func (s *Service) chartTakesToolApproval(ctx context.Context) bool {
 	doc, _ := s.chart.Schema(ctx).Document.(map[string]any)
 	_, found, _ := unstructured.NestedFieldNoCopy(doc, "properties", ToolApprovalValuesKey)
 	return found
+}
+
+// schemaVersion is the version of the chart whose schema judges the values.
+func (s *Service) schemaVersion(ctx context.Context) string {
+	return orDefault(s.chart.Info(ctx).SchemaVersion, s.chartVersion(ctx))
 }
 
 // chartVersion names the resolved chart for messages.
@@ -399,7 +410,7 @@ func changedEntries(before, after ToolList) []string {
 }
 
 // toolListLog renders a list and default for the logs.
-func toolListLog(l ToolList, def string) map[string]any {
+func toolListLog(l ToolList, toolApproval string) map[string]any {
 	entries := make([]string, 0, len(l))
 	for _, e := range l {
 		if e.Setting == "" {
@@ -408,7 +419,7 @@ func toolListLog(l ToolList, def string) map[string]any {
 			entries = append(entries, e.Selector+": "+e.Setting)
 		}
 	}
-	return map[string]any{"tools": strings.Join(entries, ", "), "default": def}
+	return map[string]any{"tools": strings.Join(entries, ", "), "toolApproval": toolApproval}
 }
 
 // normalizeTools folds the deprecated toolset into tools: one of the two,
@@ -421,7 +432,35 @@ func (s *Spec) normalizeTools() error {
 		s.Tools = ToolListOf(s.Toolset)
 	}
 	s.Toolset = s.Tools.Selectors()
+	if s.DeprecatedDefault != "" {
+		if s.ToolApproval != "" {
+			return errBothApprovalNames
+		}
+		s.ToolApproval, s.DeprecatedDefault = s.DeprecatedDefault, ""
+	}
 	return nil
+}
+
+var errBothApprovalNames = invalidf("pass toolApproval or the deprecated default, not both")
+
+// foldDeprecatedDefault moves the deprecated `default` into `toolApproval`.
+func foldDeprecatedDefault(toolApproval, deprecated **string) error {
+	if *deprecated == nil {
+		return nil
+	}
+	if *toolApproval != nil {
+		return errBothApprovalNames
+	}
+	*toolApproval, *deprecated = *deprecated, nil
+	return nil
+}
+
+// normalize folds the deprecated default into toolApproval; nil is no change.
+func (c *ApprovalChange) normalize() error {
+	if c == nil {
+		return nil
+	}
+	return foldDeprecatedDefault(&c.ToolApproval, &c.DeprecatedDefault)
 }
 
 // normalizeTools folds the deprecated toolset into tools.
@@ -437,5 +476,5 @@ func (u *Update) normalizeTools() error {
 		u.Tools = &l
 		u.Toolset = nil
 	}
-	return nil
+	return foldDeprecatedDefault(&u.ToolApproval, &u.DeprecatedDefault)
 }

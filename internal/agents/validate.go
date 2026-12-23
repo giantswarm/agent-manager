@@ -71,7 +71,7 @@ func flatten(err error) []string {
 				loc = "(root)"
 			}
 			line := fmt.Sprintf("%s: %s", loc, e.ErrorKind.LocalizedString(printer))
-			if _, tooMany := e.ErrorKind.(*kind.MaxItems); tooMany && (loc == "/"+ToolsValuesKey || loc == "/"+ToolsetValuesKey) {
+			if _, tooMany := e.ErrorKind.(*kind.MaxItems); tooMany && (loc == "/"+ToolsValuesKey || loc == "/"+LegacyToolsetValuesKey) {
 				line += ": " + toolsetPresetHint
 			}
 			out = append(out, line)
@@ -128,8 +128,8 @@ func (s *Service) checkValues(ctx context.Context, st *site, name string, values
 		st.sources.chartSource = sch.Source
 	}
 	if len(violations) > 0 {
-		if versionTakesTools(sch.Version) && hasOldToolValues(values) {
-			c.violations = append(c.violations, fmt.Sprintf("the release still has the values of an agent chart below %d.x: move it with migrate first", toolsChartMajor))
+		if versionTakesToolApproval(sch.Version) && hasOldToolValues(values) {
+			c.violations = append(c.violations, fmt.Sprintf("the release still has the values of an agent chart below %d.x: move it with migrate first", toolApprovalChartMajor))
 		}
 		return c, nil
 	}
@@ -162,9 +162,9 @@ func (s *Service) checkValues(ctx context.Context, st *site, name string, values
 }
 
 // hasOldToolValues reports whether values carry a key that charts from
-// toolsChartMajor on refuse and older ones take.
+// toolApprovalChartMajor on refuse and older ones take.
 func hasOldToolValues(values map[string]any) bool {
-	for _, path := range [][]string{{ToolsetValuesKey}, {DefaultValuesKey}, {"context"}, {"kagent"}, {"muster", "requireApproval"}} {
+	for _, path := range [][]string{{LegacyToolsetValuesKey}, {LegacyDefaultValuesKey}, {"context"}, {"kagent"}, {"muster", "requireApproval"}} {
 		if _, found, _ := unstructured.NestedFieldNoCopy(values, path...); found {
 			return true
 		}

@@ -794,7 +794,7 @@ func (s *Service) toolsetBound() bool {
 // release declares a toolset that is not applied yet; a session of a release
 // with approval settings takes its toolset from the release.
 func (s *Service) markToolsetBound(a *Agent) {
-	fromRelease := s.sendsApproval() && (a.ToolSettings.HasSettings() || a.DefaultSetting != "")
+	fromRelease := s.sendsApproval() && (a.ToolSettings.HasSettings() || a.ToolApproval != "")
 	a.ToolsetBound = s.toolsetBound() && !a.IsSet() && !a.ImplicitFullAccess && !a.toolsetUnknown &&
 		(!a.rendersFullAccess || fromRelease)
 }
@@ -1188,7 +1188,7 @@ func checkSpec(spec Spec) []error {
 	if err := ValidateToolList(spec.Tools, true); err != nil {
 		errs = append(errs, err)
 	}
-	if err := ValidateDefault(spec.Default); err != nil {
+	if err := ValidateDefault(spec.ToolApproval); err != nil {
 		errs = append(errs, err)
 	}
 	if err := ValidateSkills(spec.Skills); err != nil {
@@ -1340,6 +1340,9 @@ func (s *Service) ValidateCreateWithApproval(ctx context.Context, spec Spec, app
 	if err := spec.normalizeTools(); err != nil {
 		return nil, err
 	}
+	if err := approval.normalize(); err != nil {
+		return nil, err
+	}
 	mode, err := s.checkMode(spec.WriteOptions)
 	if err != nil {
 		return nil, err
@@ -1367,7 +1370,7 @@ func (s *Service) ValidateCreateWithApproval(ctx context.Context, spec Spec, app
 	for _, e := range checkSpec(spec) {
 		res.addError(e)
 	}
-	if err := s.refuseAllowOverAsk(ctx, "create_agent", nil, spec.Tools, spec.Default, true); err != nil {
+	if err := s.refuseAllowOverAsk(ctx, "create_agent", nil, spec.Tools, spec.ToolApproval, true); err != nil {
 		if !isDomainError(err) {
 			return nil, err
 		}
@@ -1434,8 +1437,8 @@ func (s *Service) ValidateCreateWithApproval(ctx context.Context, spec Spec, app
 	if err := s.prepareSharedSources(ctx, st, values, "create", spec.Name, nil); err != nil {
 		res.addError(err)
 	}
-	takes, version := s.sourceTakesTools(ctx, st)
-	if err := setToolListValues(values, spec.Tools, spec.Default, takes, version, s.sendsApproval()); err != nil {
+	olderChart := s.requireSourceToolApproval(ctx, st)
+	if err := setToolListValues(values, spec.Tools, spec.ToolApproval, olderChart, s.sendsApproval()); err != nil {
 		res.addError(err)
 	}
 	setCreator(values, RequestedBy(ctx), UserName(ctx))
@@ -1510,8 +1513,8 @@ func (s *Service) ValidateCreateWithApproval(ctx context.Context, spec Spec, app
 
 func (s *Service) validateApprovalForProposedAgent(ctx context.Context, st *site, spec Spec, change ApprovalChange, values map[string]any, mode string) error {
 	hr := st.helmRelease(spec.Name, values)
-	input := SetApproval{Location: spec.Location, Name: spec.Name, Settings: change.Settings, Default: change.Default, WriteOptions: spec.WriteOptions}
-	proposed, err := s.prepareApprovalUpdate(ctx, input, hr, spec.Tools, spec.Default, mode)
+	input := SetApproval{Location: spec.Location, Name: spec.Name, Settings: change.Settings, ToolApproval: change.ToolApproval, WriteOptions: spec.WriteOptions}
+	proposed, err := s.prepareApprovalUpdate(ctx, input, hr, spec.Tools, spec.ToolApproval, mode)
 	if err != nil {
 		return err
 	}
@@ -1521,8 +1524,8 @@ func (s *Service) validateApprovalForProposedAgent(ctx context.Context, st *site
 		}
 	}
 	after := runtime.DeepCopyJSON(values)
-	takes, version := s.sourceTakesTools(ctx, st)
-	if err := setToolListValues(after, *proposed.Tools, *proposed.Default, takes, version, s.sendsApproval()); err != nil {
+	olderChart := s.requireSourceToolApproval(ctx, st)
+	if err := setToolListValues(after, *proposed.Tools, *proposed.ToolApproval, olderChart, s.sendsApproval()); err != nil {
 		return err
 	}
 	return s.requireValidValues(ctx, st, spec.Name, after)
@@ -1699,6 +1702,9 @@ func (s *Service) validateUpdate(ctx context.Context, upd Update, approval *Appr
 	if err := upd.normalizeTools(); err != nil {
 		return nil, err
 	}
+	if err := approval.normalize(); err != nil {
+		return nil, err
+	}
 	if upd.tool == "" {
 		upd.tool = "update_agent"
 	}
@@ -1742,10 +1748,10 @@ func (s *Service) validateUpdate(ctx context.Context, upd Update, approval *Appr
 		}
 		res.addError(err)
 	}
-	if values != nil && (upd.Tools != nil || upd.Default != nil) {
+	if values != nil && (upd.Tools != nil || upd.ToolApproval != nil) {
 		beforeList, _ := toolListFromValues(before)
 		afterList, afterDef := toolListFromValues(values)
-		if err := s.refuseAllowOverAsk(ctx, upd.tool, beforeList, afterList, afterDef, upd.Default != nil); err != nil {
+		if err := s.refuseAllowOverAsk(ctx, upd.tool, beforeList, afterList, afterDef, upd.ToolApproval != nil); err != nil {
 			if !isDomainError(err) {
 				return nil, err
 			}
@@ -1768,14 +1774,14 @@ func (s *Service) validateUpdate(ctx context.Context, upd Update, approval *Appr
 			updateSave = &save
 		}
 		list, def := toolListFromValues(values)
-		change := SetApproval{Location: upd.Location, Name: upd.Name, Settings: approval.Settings, Default: approval.Default, WriteOptions: upd.WriteOptions}
+		change := SetApproval{Location: upd.Location, Name: upd.Name, Settings: approval.Settings, ToolApproval: approval.ToolApproval, WriteOptions: upd.WriteOptions}
 		proposed, err := s.prepareApprovalUpdate(ctx, change, hr, list, def, upd.Mode)
 		if err == nil && upd.Mode == ModeApply {
 			err = s.requireHelmReleaseUpdate(ctx, st, hr)
 		}
 		if err == nil {
-			takes, version := s.releaseTakesTools(ctx, st, hr, values)
-			err = setToolListValues(values, *proposed.Tools, *proposed.Default, takes, version, s.sendsApproval())
+			olderChart := s.requireReleaseToolApproval(ctx, st, hr, values)
+			err = setToolListValues(values, *proposed.Tools, *proposed.ToolApproval, olderChart, s.sendsApproval())
 		}
 		if err != nil {
 			if !isDomainError(err) && !errorsIs(err, ErrForbidden) {
@@ -1898,7 +1904,7 @@ func (s *Service) Create(ctx context.Context, spec Spec) (*CreateResult, error) 
 	if errs := checkSpec(spec); len(errs) > 0 {
 		return nil, errs[0]
 	}
-	if err := s.refuseAllowOverAsk(ctx, "create_agent", nil, spec.Tools, spec.Default, true); err != nil {
+	if err := s.refuseAllowOverAsk(ctx, "create_agent", nil, spec.Tools, spec.ToolApproval, true); err != nil {
 		return nil, err
 	}
 	st, err := s.site(ctx, spec.Location)
@@ -1946,8 +1952,8 @@ func (s *Service) Create(ctx context.Context, spec Spec) (*CreateResult, error) 
 	if err := s.prepareSharedSources(ctx, st, values, "create", spec.Name, nil); err != nil {
 		return nil, err
 	}
-	takes, version := s.sourceTakesTools(ctx, st)
-	if err := setToolListValues(values, spec.Tools, spec.Default, takes, version, s.sendsApproval()); err != nil {
+	olderChart := s.requireSourceToolApproval(ctx, st)
+	if err := setToolListValues(values, spec.Tools, spec.ToolApproval, olderChart, s.sendsApproval()); err != nil {
 		return nil, err
 	}
 	setCreator(values, RequestedBy(ctx), UserName(ctx))
@@ -2448,7 +2454,7 @@ func (s *Service) mergedValues(ctx context.Context, st *site, upd Update, hr *un
 			}
 		}
 	}
-	if upd.Tools != nil || upd.Default != nil {
+	if upd.Tools != nil || upd.ToolApproval != nil {
 		// Tools replaces the whole list; an empty list is refused (preset:none
 		// is the way to say "no tools"), so a tool list can never be cleared
 		// back to implicit full access.
@@ -2464,14 +2470,14 @@ func (s *Service) mergedValues(ctx context.Context, st *site, upd Update, hr *un
 				return after, before, err
 			}
 		}
-		if upd.Default != nil {
-			def = *upd.Default
+		if upd.ToolApproval != nil {
+			def = *upd.ToolApproval
 			if err := ValidateDefault(def); err != nil {
 				return after, before, err
 			}
 		}
-		takes, version := s.releaseTakesTools(ctx, st, hr, before)
-		if err := setToolListValues(after, list, def, takes, version, s.sendsApproval()); err != nil {
+		olderChart := s.requireReleaseToolApproval(ctx, st, hr, before)
+		if err := setToolListValues(after, list, def, olderChart, s.sendsApproval()); err != nil {
 			return after, before, err
 		}
 	}
@@ -2615,10 +2621,10 @@ func (s *Service) update(ctx context.Context, st *site, upd Update) (*UpdateResu
 	if err != nil {
 		return nil, err
 	}
-	if !upd.approval && (upd.Tools != nil || upd.Default != nil) {
+	if !upd.approval && (upd.Tools != nil || upd.ToolApproval != nil) {
 		beforeList, _ := toolListFromValues(before)
 		afterList, afterDef := toolListFromValues(after)
-		if err := s.refuseAllowOverAsk(ctx, upd.tool, beforeList, afterList, afterDef, upd.Default != nil); err != nil {
+		if err := s.refuseAllowOverAsk(ctx, upd.tool, beforeList, afterList, afterDef, upd.ToolApproval != nil); err != nil {
 			return nil, err
 		}
 	}
@@ -3448,16 +3454,17 @@ func applyHelmRelease(a *Agent, hr *unstructured.Unstructured, own releaseOwners
 	// The HelmRelease values are the declaration: a declared tool list is
 	// reported as such, even while the Agent has not been rendered yet. A
 	// release without one has its chart's default: the preset default from
-	// toolsChartMajor on, implicit full access before.
+	// toolApprovalChartMajor on, implicit full access before.
 	a.rendersFullAccess = a.Exists && a.ImplicitFullAccess
-	if values != nil || versionTakesTools(ref.ChartVersion) {
-		a.ToolSettings, a.DefaultSetting = toolListFromValues(values)
+	if values != nil || versionTakesToolApproval(ref.ChartVersion) {
+		a.ToolSettings, a.ToolApproval = toolListFromValues(values)
+		a.DeprecatedDefaultApproval = a.ToolApproval
 		if a.ToolSettings != nil {
 			a.Toolset, a.ImplicitFullAccess = a.ToolSettings.Selectors(), false
-		} else if versionTakesTools(ref.ChartVersion) {
+		} else if versionTakesToolApproval(ref.ChartVersion) {
 			// A rendered Agent says itself what its sessions are bound to.
 			if !a.Exists {
-				a.Toolset, a.ImplicitFullAccess = []string{presetDefault}, false
+				a.Toolset, a.ImplicitFullAccess = []string{PresetDefault}, false
 				_, nullList := values[ToolsValuesKey] // refused by the chart
 				on, set, _ := unstructured.NestedFieldNoCopy(values, "muster", "enabled")
 				if nullList || a.releaseValuesFrom || (set && on != true) {
@@ -3465,6 +3472,9 @@ func applyHelmRelease(a *Agent, hr *unstructured.Unstructured, own releaseOwners
 				}
 				a.toolsetUnknown = nullList || a.releaseValuesFrom
 			}
+		} else if ref.ChartVersion == "" && !a.Exists {
+			// Flux has not tried a chart yet, and the default is the chart's.
+			a.Toolset, a.ImplicitFullAccess, a.toolsetUnknown = nil, false, true
 		} else {
 			a.Toolset, a.ImplicitFullAccess = nil, true
 		}

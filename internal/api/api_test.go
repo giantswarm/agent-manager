@@ -520,7 +520,7 @@ func TestMCPToolsMirrorREST(t *testing.T) {
 	assert.NotContains(t, text, "\n", "tool results are compact JSON")
 	assert.Contains(t, text, `"identity":"serviceAccount"`)
 	assert.Contains(t, text, `"agent":"api.kagent.dev/v1alpha3"`)
-	assert.Contains(t, text, `"semver":"\u003e=4.0.0 \u003c5.0.0"`)
+	assert.Contains(t, text, `"semver":"\u003e=4.0.0-0 \u003c5.0.0-0"`)
 
 	text, isErr = callTool(t, srv, ToolCreateAgent, map[string]any{"name": "sre", "modelConfig": "nope", "toolset": []string{"preset:read-only"}})
 	assert.True(t, isErr)
@@ -867,14 +867,14 @@ func TestValidateClearsToolDefaultWithoutSaving(t *testing.T) {
 
 func TestValidateRequestPreservesUpdateFields(t *testing.T) {
 	var request validateRequest
-	require.NoError(t, json.Unmarshal([]byte(`{"name":"sre","update":true,"tags":[],"tools":["server:github"],"default":"","approval":{"settings":{"server:github":"Ask"}}}`), &request))
+	require.NoError(t, json.Unmarshal([]byte(`{"name":"sre","update":true,"tags":[],"tools":["server:github"],"toolApproval":"","approval":{"settings":{"server:github":"Ask"}}}`), &request))
 	require.NotNil(t, request.update)
 	require.Nil(t, request.update.Egress)
 	require.NotNil(t, request.update.Tags)
 	require.Empty(t, *request.update.Tags)
 	require.Equal(t, &agents.ToolList{{Selector: "server:github"}}, request.update.Tools)
-	require.NotNil(t, request.update.Default)
-	require.Empty(t, *request.update.Default)
+	require.NotNil(t, request.update.ToolApproval)
+	require.Empty(t, *request.update.ToolApproval)
 	require.Equal(t, &agents.ApprovalChange{Settings: map[string]string{"server:github": "Ask"}}, request.approval)
 }
 

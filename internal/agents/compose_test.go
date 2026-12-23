@@ -213,8 +213,8 @@ func TestBuildHelmReleaseAndOCIRepositoryTrackTheChartRange(t *testing.T) {
 	assert.Equal(t, "source.toolkit.fluxcd.io/v1", got["apiVersion"])
 	assert.Equal(t, "OCIRepository", got["kind"])
 	assert.Equal(t, map[string]any{"name": "agent", "namespace": "kagent", "labels": map[string]any{ManagedByLabel: ManagedByValue}}, got["metadata"])
-	assert.Equal(t, map[string]any{"interval": "30m", "url": DefaultChartOCIURL, "ref": map[string]any{"semver": ">=4.0.0 <5.0.0"}}, got["spec"], "the range stays on 4.x, never x.x.x")
-	assert.Equal(t, ">=4.0.0 <5.0.0", DefaultChartSemver)
+	assert.Equal(t, map[string]any{"interval": "30m", "url": DefaultChartOCIURL, "ref": map[string]any{"semver": ">=4.0.0-0 <5.0.0-0"}}, got["spec"], "the range stays on 4.x, never x.x.x")
+	assert.Equal(t, ">=4.0.0-0 <5.0.0-0", DefaultChartSemver)
 
 	cfg.ChartSemver, cfg.ChartSemverFilter = ">=1.5.0-0 <2.0.0-0", `^v?[0-9]+\.[0-9]+\.[0-9]+(-rc\.[0-9]+)?$`
 	repo = BuildOCIRepository("kagent", cfg)

@@ -48,8 +48,16 @@ and a muster that binds a session without providers
 `toolApproval`, and an agent-platform that defines the preset `default`.
 
 - **agent-manager writes `tools` and `toolApproval`**, never `toolset` or
-  `default`, on every release of a 4.x chart. The tool arguments keep their
-  names (`tools`, `toolset`, `default`).
+  `default`, on every release of a 4.x chart. The tool arguments and
+  answers name the setting `toolApproval` too. `default` as an argument and
+  `defaultApproval` in answers are deprecated and still work, as `toolset` does;
+  `toolApproval` and `default` together are refused.
+- **Saving tools of an agent on a chart below 4.x is a `conflict` (409)**, with
+  `migrate` as the way out.
+- **The default chart range is `>=4.0.0-0 <5.0.0-0`** with a tag filter for
+  releases and release candidates (`agentChart.semver`,
+  `agentChart.semverFilter`). An installation that sets its own range sets the
+  filter with it.
 - **`migrate` to 4.x renames both** and drops `context`. An agent without a tool
   list had implicit full access; it gets `tools: ["preset:default"]`, named in
   the report under `changes.set`. Set `preset:full` on an agent that needs

@@ -158,7 +158,7 @@ func (approvalChart) Schema(context.Context) chart.Schema {
 	doc := runtime.DeepCopyJSONValue(s.Document).(map[string]any)
 	props := doc["properties"].(map[string]any)
 	props[agents.ToolsValuesKey] = map[string]any{"type": "array", "maxItems": float64(agents.MaxToolEntries)}
-	props[agents.DefaultValuesKey] = map[string]any{"type": "string", "enum": []any{"Allow", "Ask", "Block"}}
+	props[agents.LegacyDefaultValuesKey] = map[string]any{"type": "string", "enum": []any{"Allow", "Ask", "Block"}}
 	s.Document = doc
 	return s
 }

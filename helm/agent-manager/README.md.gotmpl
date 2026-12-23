@@ -26,7 +26,8 @@ the RemoteMCPServer and the HelmRelease. Readiness is the Agent's own
   `create_agent` names another (rendered by the connectivity chart of the
   `agent-platform` meta chart); it is the Agent's `spec.harnessRef.name`.
 - `agentChart.ociUrl` / `agentChart.semver` are what the composed
-  OCIRepository carries (`2.x`, never a pre-release build); the same registry
+  OCIRepository carries (releases and release
+  candidates of 4.x, no branch builds); the same registry
   is read at run time for the latest version, its values schema and its
   templates (`GET /api/v1/info` says which chart is in use — the embedded
   copy is the offline fallback).

@@ -52,7 +52,7 @@ type ReleaseRef struct {
 
 // platformAgentValueKeys are the release values a PlatformAgent may carry:
 // the ones sessionApproval reads, nothing else.
-var platformAgentValueKeys = []string{ToolsValuesKey, ToolApprovalValuesKey, ToolsetValuesKey, DefaultValuesKey, "muster"}
+var platformAgentValueKeys = []string{ToolsValuesKey, ToolApprovalValuesKey, LegacyToolsetValuesKey, LegacyDefaultValuesKey, "muster"}
 
 // ParsePlatformAgents reads the platform agents from JSON (an array; empty
 // is none) and checks every entry strictly: an entry agent-manager would
@@ -103,12 +103,12 @@ func (p PlatformAgent) validate() error {
 			return err
 		}
 	}
-	if raw, ok := p.Values[ToolsetValuesKey]; ok {
+	if raw, ok := p.Values[LegacyToolsetValuesKey]; ok {
 		if _, isList := raw.([]any); !isList {
 			return fmt.Errorf("values.toolset must be a list")
 		}
 	}
-	for _, key := range []string{ToolApprovalValuesKey, DefaultValuesKey} {
+	for _, key := range []string{ToolApprovalValuesKey, LegacyDefaultValuesKey} {
 		raw, ok := p.Values[key]
 		if !ok {
 			continue

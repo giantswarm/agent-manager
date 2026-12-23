@@ -20,10 +20,6 @@ const (
 	kagentValuesKey = "kagent"
 	// contextValuesKey is the compaction block no chart from 2.x on renders.
 	contextValuesKey = "context"
-	// chart4DefaultTools is what an agent without a tool list gets from
-	// chart 4.x, where older charts gave it implicit full access.
-	chart4DefaultTools = "preset:default"
-	presetNone         = "preset:none"
 )
 
 // rewriteValuesV4 turns 2.x or 3.x values into 4.x values and says what
@@ -56,16 +52,16 @@ func rewriteV4(values map[string]any, spellDefaults bool) (map[string]any, *Valu
 // renameToolset moves `toolset` to `tools`. `tools` refuses what `toolset`
 // took: a repeated selector and preset:none beside others, which selected
 // nothing there; both are dropped. Null is Helm's unset for either key. With
-// spellDefault a bound agent without a list gets chart4DefaultTools written,
+// spellDefault a bound agent without a list gets agents.PresetDefault written,
 // so the report names every agent that loses implicit full access.
 func renameToolset(values map[string]any, spellDefault bool, ch *ValueChanges) error {
-	for _, key := range []string{agents.ToolsValuesKey, agents.ToolsetValuesKey} {
+	for _, key := range []string{agents.ToolsValuesKey, agents.LegacyToolsetValuesKey} {
 		if v, ok := values[key]; ok && v == nil {
 			delete(values, key)
 			ch.Removed = append(ch.Removed, key)
 		}
 	}
-	raw, hasToolset := values[agents.ToolsetValuesKey]
+	raw, hasToolset := values[agents.LegacyToolsetValuesKey]
 	_, hasTools := values[agents.ToolsValuesKey]
 	switch {
 	case hasToolset && hasTools:
@@ -82,14 +78,14 @@ func renameToolset(values map[string]any, spellDefault bool, ch *ValueChanges) e
 			}
 		}
 		if len(kept) > 1 {
-			kept = slices.DeleteFunc(kept, func(k any) bool { return k == presetNone })
+			kept = slices.DeleteFunc(kept, func(k any) bool { return k == agents.PresetNone })
 		}
-		delete(values, agents.ToolsetValuesKey)
+		delete(values, agents.LegacyToolsetValuesKey)
 		values[agents.ToolsValuesKey] = kept
-		ch.Renamed = append(ch.Renamed, agents.ToolsetValuesKey+" -> "+agents.ToolsValuesKey)
+		ch.Renamed = append(ch.Renamed, agents.LegacyToolsetValuesKey+" -> "+agents.ToolsValuesKey)
 	case !hasTools && spellDefault && musterBindingRenders(values):
-		values[agents.ToolsValuesKey] = []any{chart4DefaultTools}
-		ch.Set = append(ch.Set, agents.ToolsValuesKey+"=["+chart4DefaultTools+"] (was implicit full access: preset:full keeps it)")
+		values[agents.ToolsValuesKey] = []any{agents.PresetDefault}
+		ch.Set = append(ch.Set, agents.ToolsValuesKey+"=["+agents.PresetDefault+"] (was implicit full access: preset:full keeps it)")
 	}
 	return nil
 }
@@ -97,29 +93,29 @@ func renameToolset(values map[string]any, spellDefault bool, ch *ValueChanges) e
 // renameDefault moves `default` to `toolApproval`; the setting rewriteV3
 // just wrote is reported once, under its 4.x name.
 func renameDefault(values map[string]any, ch *ValueChanges) {
-	v, ok := values[agents.DefaultValuesKey]
+	v, ok := values[agents.LegacyDefaultValuesKey]
 	if !ok {
 		return
 	}
-	delete(values, agents.DefaultValuesKey)
+	delete(values, agents.LegacyDefaultValuesKey)
 	if v == nil {
-		ch.Removed = append(ch.Removed, agents.DefaultValuesKey)
+		ch.Removed = append(ch.Removed, agents.LegacyDefaultValuesKey)
 		return
 	}
 	values[agents.ToolApprovalValuesKey] = v
-	written := fmt.Sprintf("%s=%v", agents.DefaultValuesKey, v)
+	written := fmt.Sprintf("%s=%v", agents.LegacyDefaultValuesKey, v)
 	if i := slices.Index(ch.Set, written); i >= 0 {
 		ch.Set[i] = fmt.Sprintf("%s=%v", agents.ToolApprovalValuesKey, v)
 		return
 	}
-	ch.Renamed = append(ch.Renamed, agents.DefaultValuesKey+" -> "+agents.ToolApprovalValuesKey)
+	ch.Renamed = append(ch.Renamed, agents.LegacyDefaultValuesKey+" -> "+agents.ToolApprovalValuesKey)
 }
 
 // dropChatOnlyApproval removes `toolApproval` beside exactly ["preset:none"]:
 // 3.x rendered the setting to nothing there, 4.x refuses it.
 func dropChatOnlyApproval(values map[string]any, ch *ValueChanges) {
 	v := values[agents.ToolApprovalValuesKey]
-	if v == nil || !reflect.DeepEqual(values[agents.ToolsValuesKey], []any{presetNone}) {
+	if v == nil || !reflect.DeepEqual(values[agents.ToolsValuesKey], []any{agents.PresetNone}) {
 		return
 	}
 	delete(values, agents.ToolApprovalValuesKey)
@@ -127,9 +123,9 @@ func dropChatOnlyApproval(values map[string]any, ch *ValueChanges) {
 	if ch.Set = slices.DeleteFunc(ch.Set, func(s string) bool { return s == written }); len(ch.Set) == 0 {
 		ch.Set = nil
 	}
-	renamed := agents.DefaultValuesKey + " -> " + agents.ToolApprovalValuesKey
+	renamed := agents.LegacyDefaultValuesKey + " -> " + agents.ToolApprovalValuesKey
 	if i := slices.Index(ch.Renamed, renamed); i >= 0 {
 		ch.Renamed = slices.Delete(ch.Renamed, i, i+1)
-		ch.Removed = append(ch.Removed, agents.DefaultValuesKey)
+		ch.Removed = append(ch.Removed, agents.LegacyDefaultValuesKey)
 	}
 }

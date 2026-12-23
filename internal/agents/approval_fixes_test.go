@@ -319,14 +319,14 @@ func TestAReleaseOnAnOlderChartWaitsForMigrate(t *testing.T) {
 	assert.Contains(t, err.Error(), "with migrate first")
 	tools := ToolList{{Selector: "server:github"}, {Selector: "server:pagerduty"}}
 	_, err = a.svc.UpdateAs(dana(t), "update_agent_access", Update{Name: "alert-review", Tools: &tools})
-	require.ErrorIs(t, err, ErrUnsupported)
+	require.ErrorIs(t, err, ErrConflict)
 	assert.Contains(t, err.Error(), "with migrate first")
 	values := a.values(t)
-	assert.Equal(t, []any{"server:github"}, values[ToolsetValuesKey])
+	assert.Equal(t, []any{"server:github"}, values[LegacyToolsetValuesKey])
 	assert.NotContains(t, values, ToolsValuesKey)
 	withSetting := ToolList{{Selector: "server:github", Setting: "Ask"}}
 	_, err = a.svc.UpdateAs(dana(t), "update_agent_access", Update{Name: "alert-review", Tools: &withSetting})
-	require.ErrorIs(t, err, ErrUnsupported)
+	require.ErrorIs(t, err, ErrConflict)
 	assert.Contains(t, err.Error(), "0.0.1-old")
 }
 
@@ -338,8 +338,8 @@ func TestAReleaseOnChart3WithToolsWaitsForMigrate(t *testing.T) {
 		notRunYet   bool
 		refused     bool
 	}{
-		"3.x values, not installed, on a 3.x source": {approvalKey: DefaultValuesKey, notRunYet: true, refused: true},
-		"3.x values":                           {approvalKey: DefaultValuesKey, refused: true},
+		"3.x values, not installed, on a 3.x source": {approvalKey: LegacyDefaultValuesKey, notRunYet: true, refused: true},
+		"3.x values":                           {approvalKey: LegacyDefaultValuesKey, refused: true},
 		"4.x values its chart source moves to": {approvalKey: ToolApprovalValuesKey},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -362,7 +362,7 @@ func TestAReleaseOnChart3WithToolsWaitsForMigrate(t *testing.T) {
 			tools := ToolList{{Selector: "server:github"}, {Selector: "server:pagerduty"}}
 			_, err = a.svc.UpdateAs(dana(t), "update_agent_access", Update{Name: "alert-review", Tools: &tools})
 			if tc.refused {
-				require.ErrorIs(t, err, ErrUnsupported)
+				require.ErrorIs(t, err, ErrConflict)
 				assert.Contains(t, err.Error(), "3.1.0")
 				assert.NotContains(t, a.values(t), ToolApprovalValuesKey)
 				return
@@ -465,7 +465,7 @@ func TestExpectedGenerationRefusesAStaleWrite(t *testing.T) {
 	assert.Contains(t, err.Error(), "agent kagent/alert-review changed since it was read (generation 7 now, expectedGeneration 6): read it again with get_agent")
 	_, err = a.svc.SetApproval(dana(t), SetApproval{Name: "alert-review", Settings: map[string]string{"server:github": "Ask"}, ExpectedGeneration: &stale})
 	require.ErrorIs(t, err, ErrConflict)
-	assert.NotContains(t, a.values(t), DefaultValuesKey)
+	assert.NotContains(t, a.values(t), LegacyDefaultValuesKey)
 	assert.Equal(t, []any{"server:github", map[string]any{"tool:x_github_merge_pull_request": "Allow"}}, a.values(t)[ToolsValuesKey], "nothing written")
 
 	current := int64(7)

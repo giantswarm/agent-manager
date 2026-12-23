@@ -133,7 +133,7 @@ name is the one the person chose, never derived from displayName. modelConfig mu
       "type": "array"
     },
     "default": {
-      "description": "Setting of every listed tool without its own. An empty string selects no default.",
+      "description": "Deprecated, use toolApproval",
       "enum": [
         "Ask",
         "Block",
@@ -329,6 +329,15 @@ name is the one the person chose, never derived from displayName. modelConfig mu
         "type": "string"
       },
       "type": "array"
+    },
+    "toolApproval": {
+      "description": "Setting of every listed tool without its own; \"\": none",
+      "enum": [
+        "Ask",
+        "Block",
+        ""
+      ],
+      "type": "string"
     },
     "tools": {
       "description": "Tool list: at most 128 selectors, each once, or {selector: Allow|Ask|Block}. Unlisted tools are invisible; strictest setting wins",
@@ -1346,9 +1355,9 @@ With message it starts the next turn and answers once the agent accepted it: pol
 ## `set_agent_approval`
 
 ```text
-Set an agent's approval settings: Allow, Ask or Block per tool list entry, and the default.
+Set an agent's approval settings: Allow, Ask or Block per tool list entry, and for the entries without one.
 
-settings names entries of the agent's tools ({"tool:x": "Allow"}; "" removes a setting); default the list's default. The only way to let an agent skip a connector's Ask: such an Allow needs you to be its connector admin (update mcpservers in its namespace), is recorded as a grant, mode apply only. Saving drops other grants of connectors you are not admin of. An agent calling it is asked first.
+settings names entries of the agent's tools ({"tool:x": "Allow"}; "" removes a setting); toolApproval is for entries without one. The only way to let an agent skip a connector's Ask: such an Allow needs you to be its connector admin (update mcpservers in its namespace), is recorded as a grant, mode apply only. Saving drops other grants of connectors you are not admin of. An agent calling it is asked first.
 ```
 
 ```json
@@ -1364,7 +1373,7 @@ settings names entries of the agent's tools ({"tool:x": "Allow"}; "" removes a s
       "type": "string"
     },
     "default": {
-      "description": "The list's default setting; \"\" removes it; omit to keep it",
+      "description": "Deprecated, use toolApproval",
       "enum": [
         "Allow",
         "Ask",
@@ -1434,6 +1443,16 @@ settings names entries of the agent's tools ({"tool:x": "Allow"}; "" removes a s
       "description": "Setting per entry of the agent's tools: Allow, Ask, Block, or \"\" to remove it",
       "properties": {},
       "type": "object"
+    },
+    "toolApproval": {
+      "description": "Setting of the entries without their own; \"\" removes it; omit to keep it",
+      "enum": [
+        "Allow",
+        "Ask",
+        "Block",
+        ""
+      ],
+      "type": "string"
     }
   },
   "required": [
@@ -2285,9 +2304,10 @@ Checks the name, modelConfig (omitted: the default), egressPolicyRefs, connector
     },
     "approval": {
       "additionalProperties": false,
-      "description": "Settings and default for a subsequent set_agent_approval on the proposed tool list. Require valid and approvalChecked before writing.",
+      "description": "Settings and toolApproval for a subsequent set_agent_approval on the proposed tool list. Require valid and approvalChecked before writing.",
       "properties": {
         "default": {
+          "description": "Deprecated, use toolApproval",
           "enum": [
             "Allow",
             "Ask",
@@ -2307,6 +2327,15 @@ Checks the name, modelConfig (omitted: the default), egressPolicyRefs, connector
             "type": "string"
           },
           "type": "object"
+        },
+        "toolApproval": {
+          "enum": [
+            "Allow",
+            "Ask",
+            "Block",
+            ""
+          ],
+          "type": "string"
         }
       },
       "type": "object"
@@ -2323,7 +2352,7 @@ Checks the name, modelConfig (omitted: the default), egressPolicyRefs, connector
       "type": "array"
     },
     "default": {
-      "description": "Setting of every listed tool without its own. An empty string selects no default.",
+      "description": "Deprecated, use toolApproval",
       "enum": [
         "Ask",
         "Block",
@@ -2523,6 +2552,15 @@ Checks the name, modelConfig (omitted: the default), egressPolicyRefs, connector
         "type": "string"
       },
       "type": "array"
+    },
+    "toolApproval": {
+      "description": "Setting of every listed tool without its own; \"\": none",
+      "enum": [
+        "Ask",
+        "Block",
+        ""
+      ],
+      "type": "string"
     },
     "tools": {
       "description": "Tool list: at most 128 selectors, each once, or {selector: Allow|Ask|Block}. Unlisted tools are invisible; strictest setting wins",
