@@ -38,16 +38,12 @@ type hop struct {
 	// and named; without it the objects of that kind go with the CRD.
 	crds          []string
 	emptyCRDsOnly bool
-	// v3Values: the target line is on the 3.x values contract (tool approval
-	// through `default`, `tools` and `toolset`, no muster.requireApproval,
-	// which every released 2.x chart took); the hop runs the 2.x -> 3.x
-	// approval move, its holds and curated egress.
-	v3Values bool
+	// toolListValues: the target line, 3.x or 4.x, sets tool approval in the
+	// agent's tool list, not in muster.requireApproval, which every released
+	// 2.x chart took; the hop runs the 2.x -> 3.x approval move, its holds
+	// and curated egress.
+	toolListValues bool
 }
-
-// Kagent2ChartMajor is the first Generic chart major that renders the Agent
-// of kagent 2 (spec.template.inline), which kagent 1 does not serve.
-const Kagent2ChartMajor = 4
 
 // legacyTemplateGVR is the AgentTemplate of the kagent.dev line, the object
 // Generic chart 1.x renders.
@@ -84,9 +80,9 @@ func hopFor(to uint64, kagentAPIVersion string) (*hop, error) {
 		// left behind and no CRD goes; only the values move (values_v3.go).
 		return &hop{
 			from: 2, to: 3, rewrite: rewriteValuesV3,
-			rendered:     schema.GroupVersionResource{Group: agents.KagentAPIGroup, Version: kagentAPIVersion, Resource: "agents"},
-			renderedKind: "api.kagent.dev Agent",
-			v3Values:     true,
+			rendered:       schema.GroupVersionResource{Group: agents.KagentAPIGroup, Version: kagentAPIVersion, Resource: "agents"},
+			renderedKind:   "api.kagent.dev Agent",
+			toolListValues: true,
 		}, nil
 	case 4:
 		// 4.x renders the Agent of kagent 2 and renames the tool values; the
@@ -94,9 +90,9 @@ func hopFor(to uint64, kagentAPIVersion string) (*hop, error) {
 		// only the values move (values_v4.go).
 		return &hop{
 			from: 2, to: 4, rewrite: rewriteValuesV4,
-			rendered:     schema.GroupVersionResource{Group: agents.KagentAPIGroup, Version: kagentAPIVersion, Resource: "agents"},
-			renderedKind: "api.kagent.dev Agent",
-			v3Values:     true,
+			rendered:       schema.GroupVersionResource{Group: agents.KagentAPIGroup, Version: kagentAPIVersion, Resource: "agents"},
+			renderedKind:   "api.kagent.dev Agent",
+			toolListValues: true,
 		}, nil
 	}
 	return nil, fmt.Errorf("no migration path to Generic chart %d.x: migrate moves releases from 0.x to 1.x, from 1.x to 2.x, from 2.x to 3.x and from 2.x or 3.x to 4.x", to)
@@ -105,7 +101,7 @@ func hopFor(to uint64, kagentAPIVersion string) (*hop, error) {
 // rewriteSpecValues is the hop's rewrite of a release that also takes
 // spec.valuesFrom: what valuesFrom may set stays unset.
 func (h *hop) rewriteSpecValues(values map[string]any) (map[string]any, *ValueChanges, error) {
-	if h.to == Kagent2ChartMajor {
+	if h.to == agents.Kagent2ChartMajor {
 		return rewriteV4(values, false)
 	}
 	return rewriteV3(values, false)
@@ -114,7 +110,7 @@ func (h *hop) rewriteSpecValues(values map[string]any) (map[string]any, *ValueCh
 // askValue is what replaces muster.requireApproval: true on the target line.
 func (h *hop) askValue() string {
 	key := agents.LegacyDefaultValuesKey
-	if h.to == Kagent2ChartMajor {
+	if h.to == agents.Kagent2ChartMajor {
 		key = agents.ToolApprovalValuesKey
 	}
 	return key + ": " + agents.SettingAsk
@@ -123,7 +119,7 @@ func (h *hop) askValue() string {
 // renamedValues says what else to rename in values this command does not
 // read, as a clause ending in ", "; empty when nothing is.
 func (h *hop) renamedValues() string {
-	if h.to != Kagent2ChartMajor {
+	if h.to != agents.Kagent2ChartMajor {
 		return ""
 	}
 	return "rename toolset to tools and default to toolApproval, remove context, "

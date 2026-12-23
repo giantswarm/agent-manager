@@ -1,10 +1,13 @@
 package agents
 
 import (
+	"context"
 	"encoding/json"
 	"slices"
 	"strings"
 	"testing"
+
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 
 	"github.com/stretchr/testify/require"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -566,4 +569,107 @@ func TestCodingAgentReachesAKeylessModelThroughThePolicy(t *testing.T) {
 	res, err := f.svc.Update(ctx, Update{Name: "coder", ModelConfig: &model})
 	require.NoError(t, err)
 	require.NotContains(t, res.After["agent"].(map[string]any), "egressPolicyRefs", "a key of its own: no person's credential")
+}
+
+// keylessModelFixture is codingFixture with a curated EgressPolicy chatgpt, a
+// model without a key of its own behind it and one with a key.
+func keylessModelFixture(t *testing.T) (*fixture, context.Context) {
+	t.Helper()
+	f, ctx := codingFixture(t)
+	for name, origin := range map[string]string{"chatgpt": "https://chatgpt.com", "github": "https://github.com"} {
+		policy := egressPolicy("kagent", name, origin)
+		policy.SetLabels(map[string]string{OperatorObjectLabel: "curated"})
+		mustCreate(t, f, egressGVR, policy)
+	}
+	for name, key := range map[string]string{"chatgpt-subscription": "", "openai-key": "openai"} {
+		mc := modelConfig("kagent", name, "OpenAI", "gpt-5.6-luna")
+		spec := mc.Object["spec"].(map[string]any)
+		spec["openAI"] = map[string]any{"apiFormat": "responses", "baseUrl": "https://chatgpt.com/backend-api/codex"}
+		if key != "" {
+			spec["apiKeySecret"] = key
+		}
+		mustCreate(t, f, f.svc.modelConfigGVR(), mc)
+	}
+	return f, ctx
+}
+
+// An agent on a kagent Harness reaches a model without a key of its own as a
+// coding agent does: through the curated EgressPolicy of the model's origin, at
+// validate, create and every change of model.
+func TestKagentAgentReachesAKeylessModelThroughThePolicy(t *testing.T) {
+	f, ctx := keylessModelFixture(t)
+	refs := func(values map[string]any) any { return values["agent"].(map[string]any)["egressPolicyRefs"] }
+	spec := Spec{Name: "gopher", ModelConfig: "chatgpt-subscription", Toolset: []string{"preset:read-only"}}
+
+	dry, err := f.svc.ValidateCreate(ctx, spec)
+	require.NoError(t, err)
+	require.True(t, dry.Valid, dry.Errors)
+	raw, err := json.Marshal(dry)
+	require.NoError(t, err)
+	require.Contains(t, string(raw), "chatgpt\\n", "the manifests name the policy")
+	_, err = f.svc.Create(ctx, spec)
+	require.NoError(t, err)
+	require.Equal(t, []any{"chatgpt"}, refs(mustValues(mustGet(t, f, "gopher"))))
+
+	keyed, keyless := "openai-key", "chatgpt-subscription"
+	res, err := f.svc.Update(ctx, Update{Name: "gopher", ModelConfig: &keyed})
+	require.NoError(t, err)
+	require.Nil(t, refs(res.After), "a key of its own: no person's credential")
+	res, err = f.svc.Update(ctx, Update{Name: "gopher", ModelConfig: &keyless})
+	require.NoError(t, err)
+	require.Equal(t, []any{"chatgpt"}, refs(res.After))
+	res, err = f.svc.Update(ctx, Update{Name: "gopher", EgressPolicyRefs: &[]string{"github"}})
+	require.NoError(t, err)
+	require.Equal(t, []any{"github", "chatgpt"}, refs(res.After), "the model still needs its policy")
+	res, err = f.svc.Update(ctx, Update{Name: "gopher", ModelConfig: &keyed, EgressPolicyRefs: &[]string{"chatgpt"}})
+	require.NoError(t, err)
+	require.Equal(t, []any{"chatgpt"}, refs(res.After), "named by the caller")
+}
+
+// An agent that leaves a coding Harness leaves the curated policies of that
+// Harness's origins behind and keeps its model's.
+func TestLeavingACodingHarnessDropsItsCuratedPolicies(t *testing.T) {
+	f, ctx := keylessModelFixture(t)
+	spec := coderSpec("preset:read-only")
+	spec.Harness, spec.ModelConfig = "codex", "chatgpt-subscription"
+	_, err := f.svc.Create(ctx, spec)
+	require.NoError(t, err)
+	require.ElementsMatch(t, []any{"github", "chatgpt"}, mustValues(mustGet(t, f, "coder"))["agent"].(map[string]any)["egressPolicyRefs"])
+
+	kagentHarness := "kagent"
+	res, err := f.svc.Update(ctx, Update{Name: "coder", Harness: &kagentHarness})
+	require.NoError(t, err)
+	agent := res.After["agent"].(map[string]any)
+	require.Equal(t, []any{"chatgpt"}, agent["egressPolicyRefs"])
+	require.NotContains(t, agent, "egress")
+
+	res, err = f.svc.Update(ctx, Update{Name: "coder", Harness: &kagentHarness, EgressPolicyRefs: &[]string{"github"}})
+	require.NoError(t, err)
+	require.Equal(t, []any{"github", "chatgpt"}, res.After["agent"].(map[string]any)["egressPolicyRefs"], "named by the caller")
+}
+
+// A caller who may not list EgressPolicies still creates an agent on such a
+// model, without the reference.
+func TestKagentAgentOnAKeylessModelWhenPoliciesCannotBeListed(t *testing.T) {
+	f, ctx := keylessModelFixture(t)
+	f.dyn.PrependReactor("list", "egresspolicies", func(k8stesting.Action) (bool, runtime.Object, error) {
+		return true, nil, forbiddenErr("egresspolicies")
+	})
+	_, err := f.svc.Create(ctx, Spec{Name: "gopher", ModelConfig: "chatgpt-subscription", Toolset: []string{"preset:read-only"}})
+	require.NoError(t, err)
+	require.NotContains(t, mustValues(mustGet(t, f, "gopher"))["agent"], "egressPolicyRefs")
+}
+
+// A cluster that does not serve EgressPolicies lists its agents without the
+// origins those carry.
+func TestListAgentsWithoutTheEgressPolicyCRD(t *testing.T) {
+	f := seeded(t)
+	f.dyn.PrependReactor("list", "egresspolicies", func(k8stesting.Action) (bool, runtime.Object, error) {
+		return true, nil, apierrors.NewNotFound(egressGVR.GroupResource(), "")
+	})
+	st, err := f.svc.site(t.Context(), In("kagent"))
+	require.NoError(t, err)
+	policies, err := f.svc.egressPoliciesByName(t.Context(), st)
+	require.NoError(t, err)
+	require.Empty(t, policies)
 }

@@ -54,7 +54,7 @@ type AgentToolsQuery struct {
 type ReportedTool struct {
 	Name string
 	// Entry is the agent entry that decides the tool's agent setting
-	// (DefaultEntry for the default); "" for none.
+	// (DefaultEntry for toolApproval); "" for none.
 	Entry string
 	// Admin is the connector's own setting (allow, ask, block); "" when no
 	// entry decides.
@@ -127,7 +127,7 @@ const (
 
 // enforcement says whether an agent's settings are bound to its sessions: not
 // without the sender, a release, or with spec.valuesFrom, nor on a release
-// without `tools` on a chart below toolApprovalChartMajor; pending until the
+// without `tools` on a chart below Kagent2ChartMajor; pending until the
 // release ran its current generation; enforced otherwise.
 func enforcement(a *Agent, sends bool) string {
 	switch {
@@ -639,9 +639,9 @@ func accessValues(values map[string]any) map[string]any {
 // each access field, with who saved it; before is nil on a create.
 func (s *Service) logAccessChanges(ctx context.Context, tool, agent string, before, after map[string]any) {
 	attrs := s.approvalLogAttrs(ctx, tool, agent)
-	beforeList, beforeDef := toolListFromValues(before)
-	afterList, afterDef := toolListFromValues(after)
-	beforeTools, afterTools := toolListLog(beforeList, beforeDef), toolListLog(afterList, afterDef)
+	beforeList, beforeToolApproval := toolListFromValues(before)
+	afterList, afterToolApproval := toolListFromValues(after)
+	beforeTools, afterTools := toolListLog(beforeList, beforeToolApproval), toolListLog(afterList, afterToolApproval)
 	if before == nil || !reflect.DeepEqual(beforeTools, afterTools) {
 		if before == nil {
 			beforeTools = nil

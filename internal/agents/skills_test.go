@@ -19,7 +19,7 @@ func TestSkillManagerGrantRequiredNamesItsApp(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			grant, ok := errors.AsType[*GrantRequiredError](err)
 			require.True(t, ok, "%v", err)
-			require.Equal(t, "skill-manager-app", grant.App)
+			require.Equal(t, []string{"skill-manager-app"}, grant.Apps)
 			require.Contains(t, grant.Reason, "core_auth_login app=skill-manager-app")
 			require.NotErrorIs(t, err, ErrInvalidToken)
 		})

@@ -6,8 +6,9 @@ ServiceAccount only; its Role reaches no other ConfigMap. With oauth.downstream 
 otherwise holds no rights; it gets get on HelmReleases in the managed
 namespaces, to read an agent's approval settings for a Session whose starter
 may not read the agent's release (without it such a start is refused rather
-than bound without the agent's Ask and Block), and get on the releases
-outside them that render an agent into one (platformReleases: the platform's
+than bound without the agent's Ask and Block), with
+muster.credentialProvider list on EgressPolicies there, to list the provider
+Apps of such a Session's binding, and get on the releases outside them that render an agent into one (platformReleases: the platform's
 default agent).
 */}}
 {{- /* The protected namespace also keeps private source evidence
@@ -67,6 +68,11 @@ rules:
   - apiGroups: ["helm.toolkit.fluxcd.io"]
     resources: ["helmreleases"]
     verbs: ["get"]
+  {{- if $.Values.muster.credentialProvider }}
+  - apiGroups: ["api.kagent.dev"]
+    resources: ["egresspolicies"]
+    verbs: ["list"]
+  {{- end }}
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: RoleBinding

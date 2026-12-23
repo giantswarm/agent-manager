@@ -149,7 +149,7 @@ func TestARetryOfARefusedStartNeedsANewRequestID(t *testing.T) {
 	a := newApprovalFixture(t, nil)
 	a.relabel(t, "agent-platform", "default-agent")
 	svc, _, _ := newBoundSessionFixtureWithService(t, a.fixture)
-	svc.cfg.Bindings = a.bindings
+	svc.cfg.Bindings, svc.cfg.ToolsetBound = a.bindings, true
 
 	_, err := svc.StartSession(dana(t), StartSession{Name: "alert-review", RequestID: "req-1"})
 	require.ErrorIs(t, err, ErrApprovalUnavailable)

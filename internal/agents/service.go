@@ -91,21 +91,24 @@ type Config struct {
 	// asks as the caller for a grant of an agent's default workspace. Nil:
 	// a start on an agent with a default that names no workspace is refused.
 	Workspaces WorkspaceAuthorizer
-	// ProviderApps is muster's provider App sign-in, which start_session asks
-	// as the caller whether muster holds the person's grant of each App whose
+	// ProviderApps is muster's record of provider App grants, which
+	// start_session asks as the caller whether muster holds the person's grant of each App whose
 	// credential the agent's EgressPolicies take from muster's credential
 	// provider. Nil: not asked; the egress gateway then attaches nothing for
 	// an App the person has not granted.
 	ProviderApps ProviderAppGrants
 	// MusterCredentialProvider is the name muster's credential provider is
 	// registered under with the egress gateway: an EgressPolicy
-	// authentication's credentialProvider.name that muster serves.
+	// authentication's credentialProvider.name that muster serves. Empty: a
+	// Session's binding lists no provider App, so its sandbox gets no
+	// credential of the person's from muster.
 	MusterCredentialProvider string
 	// ToolsetBound says muster trusts the actor JWT of a bound Session:
 	// every Session start_session binds carries the agent's toolset, which
 	// muster resolves every request of the sandbox within. get_agent,
 	// list_agents and get_info then report a toolset as bound to each
-	// session at its start.
+	// session at its start. It also has every binding list muster itself
+	// among the providers.
 	ToolsetBound bool
 	// HarnessEgress is the platform's origin list per coding Harness (any
 	// runtime but kagent), by Harness name: written into a coding agent's
@@ -172,7 +175,8 @@ type Config struct {
 	Grants approvalgrants.Store
 	// ApprovalReader is the first reader of each object a Session start
 	// checks for its agent's approval settings (the Agent, the release, the
-	// agent's RemoteMCPServer): agent-manager's own ServiceAccount client,
+	// agent's RemoteMCPServer) and of the EgressPolicies that say which
+	// provider Apps it binds: agent-manager's own ServiceAccount client,
 	// granted get on helmreleases where it binds approval settings; the
 	// caller's client reads what it may not. Nil: the caller's own read.
 	ApprovalReader kube.Client
@@ -1191,7 +1195,7 @@ func checkSpec(spec Spec) []error {
 	if err := ValidateToolList(spec.Tools, true); err != nil {
 		errs = append(errs, err)
 	}
-	if err := ValidateDefault(spec.ToolApproval); err != nil {
+	if err := ValidateToolApproval(spec.ToolApproval); err != nil {
 		errs = append(errs, err)
 	}
 	if err := ValidateSkills(spec.Skills); err != nil {
@@ -1260,7 +1264,9 @@ func (s *Service) releaseHarnessName(values map[string]any) string {
 // none for an agent on a kagent Harness, and the plugin check to a Harness
 // change or a plugin pin the update adds or changes. An agent on a kagent
 // Harness carries no egress note, however its Harness came to be one, and an
-// agent that leaves a coding Harness leaves its platform-set egress behind.
+// agent that leaves a coding Harness leaves its platform-set egress behind. Its
+// model's curated EgressPolicy follows the model as on a coding Harness
+// (referModel).
 func (s *Service) guardUpdate(ctx context.Context, st *site, upd Update, before, after map[string]any) ([]error, error) {
 	harness, h, err := s.releaseHarness(ctx, st, after)
 	runtime := harnessRuntime(h)
@@ -1283,6 +1289,19 @@ func (s *Service) guardUpdate(ctx context.Context, st *site, upd Update, before,
 		dropEgressNote(after)
 		if upd.Harness != nil {
 			if err := s.leaveCoding(ctx, st, upd, before, after); err != nil {
+				return nil, err
+			}
+		}
+		if upd.ModelConfig != nil || upd.EgressPolicyRefs != nil || upd.Harness != nil {
+			previous, err := s.keylessModelOrigin(ctx, st, before)
+			if err != nil {
+				return nil, err
+			}
+			var named []string
+			if upd.EgressPolicyRefs != nil {
+				named = *upd.EgressPolicyRefs
+			}
+			if err := s.referModel(ctx, st, after, previous, named); err != nil {
 				return nil, err
 			}
 		}
@@ -1314,17 +1333,37 @@ func (s *Service) guardUpdate(ctx context.Context, st *site, upd Update, before,
 	return errs, nil
 }
 
-// leaveCoding drops the Harness's origin list from an agent that moves from a
-// coding Harness to a kagent one, unless the update passes egress of its own.
+// leaveCoding drops what the platform set for the coding Harness from an agent
+// that moves to a kagent one: the Harness's origin list, unless the update
+// passes egress of its own, and the curated EgressPolicies that carry those
+// origins, unless the update passes egressPolicyRefs of its own.
 func (s *Service) leaveCoding(ctx context.Context, st *site, upd Update, before, after map[string]any) error {
-	_, fromHarness, err := s.releaseHarness(ctx, st, before)
+	harness, fromHarness, err := s.releaseHarness(ctx, st, before)
 	from := harnessRuntime(fromHarness)
 	if err != nil && !isDomainError(err) {
 		return err
 	}
 	agentBlock, _ := after["agent"].(map[string]any)
-	if isCodingRuntime(from) && upd.Egress == nil {
+	if !isCodingRuntime(from) {
+		return nil
+	}
+	if upd.Egress == nil {
 		delete(agentBlock, "egress")
+	}
+	origins, _ := s.harnessEgress(harness)
+	if upd.EgressPolicyRefs != nil || len(origins) == 0 || len(egressPolicyRefsFromValues(after)) == 0 {
+		return nil
+	}
+	policies, err := s.listEgressPolicies(ctx, st)
+	if errors.Is(err, ErrForbidden) {
+		return fmt.Errorf("%w: which EgressPolicies the Harness %s brought the agent cannot be read, so they cannot be dropped: pass egressPolicyRefs", err, harness)
+	}
+	if err != nil {
+		return err
+	}
+	curated := CuratedEgressOrigins(policies)
+	for _, origin := range origins {
+		ReferModelEgress(agentBlock, curated, "", canonicalOrigin(origin), nil)
 	}
 	return nil
 }
@@ -1447,6 +1486,9 @@ func (s *Service) ValidateCreateWithApproval(ctx context.Context, spec Spec, app
 	setCreator(values, RequestedBy(ctx), UserName(ctx))
 	if !isCodingRuntime(runtime) {
 		dropEgressNote(values)
+		if err := s.referModel(ctx, st, values, "", nil); err != nil {
+			return nil, err
+		}
 	}
 	if isCodingRuntime(runtime) {
 		errs, err := s.guardCoding(ctx, st, harness, runtime, nil, values, spec.Egress)
@@ -1753,8 +1795,8 @@ func (s *Service) validateUpdate(ctx context.Context, upd Update, approval *Appr
 	}
 	if values != nil && (upd.Tools != nil || upd.ToolApproval != nil) {
 		beforeList, _ := toolListFromValues(before)
-		afterList, afterDef := toolListFromValues(values)
-		if err := s.refuseAllowOverAsk(ctx, upd.tool, beforeList, afterList, afterDef, upd.ToolApproval != nil); err != nil {
+		afterList, afterToolApproval := toolListFromValues(values)
+		if err := s.refuseAllowOverAsk(ctx, upd.tool, beforeList, afterList, afterToolApproval, upd.ToolApproval != nil); err != nil {
 			if !isDomainError(err) {
 				return nil, err
 			}
@@ -1962,6 +2004,9 @@ func (s *Service) Create(ctx context.Context, spec Spec) (*CreateResult, error) 
 	setCreator(values, RequestedBy(ctx), UserName(ctx))
 	if !isCodingRuntime(runtime) {
 		dropEgressNote(values)
+		if err := s.referModel(ctx, st, values, "", nil); err != nil {
+			return nil, err
+		}
 	}
 	if isCodingRuntime(runtime) {
 		errs, err := s.guardCoding(ctx, st, harness, runtime, nil, values, spec.Egress)
@@ -2497,7 +2542,7 @@ func (s *Service) mergedValues(ctx context.Context, st *site, upd Update, hr *un
 		// is the way to say "no tools"), so a tool list can never be cleared
 		// back to implicit full access.
 		list, def := toolListFromValues(before)
-		if upd.expectTools != nil && (!slices.Equal(list, *upd.expectTools) || def != upd.expectDefault) {
+		if upd.expectTools != nil && (!slices.Equal(list, *upd.expectTools) || def != upd.expectToolApproval) {
 			// set_agent_approval read the list before its checks; another
 			// save changed it since.
 			return after, before, conflictf("agent %s's tool list changed while set_agent_approval checked it; read it again and repeat the call", st.describe(upd.Name))
@@ -2510,7 +2555,7 @@ func (s *Service) mergedValues(ctx context.Context, st *site, upd Update, hr *un
 		}
 		if upd.ToolApproval != nil {
 			def = *upd.ToolApproval
-			if err := ValidateDefault(def); err != nil {
+			if err := ValidateToolApproval(def); err != nil {
 				return after, before, err
 			}
 		}
@@ -2661,8 +2706,8 @@ func (s *Service) update(ctx context.Context, st *site, upd Update) (*UpdateResu
 	}
 	if !upd.approval && (upd.Tools != nil || upd.ToolApproval != nil) {
 		beforeList, _ := toolListFromValues(before)
-		afterList, afterDef := toolListFromValues(after)
-		if err := s.refuseAllowOverAsk(ctx, upd.tool, beforeList, afterList, afterDef, upd.ToolApproval != nil); err != nil {
+		afterList, afterToolApproval := toolListFromValues(after)
+		if err := s.refuseAllowOverAsk(ctx, upd.tool, beforeList, afterList, afterToolApproval, upd.ToolApproval != nil); err != nil {
 			return nil, err
 		}
 	}
@@ -3519,7 +3564,7 @@ func applyHelmRelease(a *Agent, hr *unstructured.Unstructured, own releaseOwners
 	// The HelmRelease values are the declaration: a declared tool list is
 	// reported as such, even while the Agent has not been rendered yet. A
 	// release without one has its chart's default: the preset default from
-	// toolApprovalChartMajor on, implicit full access before.
+	// Kagent2ChartMajor on, implicit full access before.
 	a.rendersFullAccess = a.Exists && a.ImplicitFullAccess
 	if values != nil || versionTakesToolApproval(ref.ChartVersion) {
 		a.ToolSettings, a.ToolApproval = toolListFromValues(values)

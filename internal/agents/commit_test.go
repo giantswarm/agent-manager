@@ -197,7 +197,7 @@ func TestCommitNeedsTheGitHubGrantAndATarget(t *testing.T) {
 
 	granted := f.svc.cfg.GitHubUser
 	f.svc.cfg.GitHubUser = func(context.Context) (*GitHubUserAccessToken, error) {
-		return nil, &GrantRequiredError{App: "agent-manager", Reason: "grant it (core_auth_login app=agent-manager)"}
+		return nil, &GrantRequiredError{Apps: []string{"agent-manager"}, Reason: "grant it (core_auth_login app=agent-manager)"}
 	}
 	_, err := f.svc.Create(ctx, spec)
 	_, isGrant := errors.AsType[*GrantRequiredError](err)
@@ -1161,12 +1161,12 @@ func str(s string) *string { return &s }
 func TestCommitKeepsTheGrantRequiredApp(t *testing.T) {
 	fixture, forge, _ := gitOpsFixture(t, true)
 	fixture.svc.cfg.GitHubUser = func(context.Context) (*GitHubUserAccessToken, error) {
-		return nil, &GrantRequiredError{App: "github", Reason: "grant it"}
+		return nil, &GrantRequiredError{Apps: []string{"github"}, Reason: "grant it"}
 	}
 	_, err := fixture.svc.Create(t.Context(), Spec{Name: "sre", ModelConfig: "default-model-config", Toolset: []string{"preset:read-only"}, WriteOptions: WriteOptions{Mode: ModeCommit}})
 	grant, ok := errors.AsType[*GrantRequiredError](err)
 	require.True(t, ok, "%v", err)
-	require.Equal(t, "github", grant.App)
+	require.Equal(t, []string{"github"}, grant.Apps)
 	require.NotErrorIs(t, err, ErrInvalidToken)
 	require.Empty(t, forge.PullRequests())
 }
@@ -1177,7 +1177,7 @@ func TestGitHubRefusalNamesWhatRenewsTheToken(t *testing.T) {
 	err := GitHubRefusal(granted, &forge.AuthError{Op: "create branch", Status: 401})
 	grant, isGrant := errors.AsType[*GrantRequiredError](err)
 	require.True(t, isGrant)
-	require.Equal(t, "manager-app", grant.App)
+	require.Equal(t, []string{"manager-app"}, grant.Apps)
 	require.Contains(t, grant.Reason, "core_auth_login app=manager-app")
 	require.NotContains(t, err.Error(), "server=agent-manager")
 

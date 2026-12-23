@@ -107,8 +107,8 @@ func (s *Service) SetApproval(ctx context.Context, in SetApproval) (*SetApproval
 			return nil, err
 		}
 	}
-	before, beforeDef := toolListFromValues(values)
-	upd, err := s.prepareApprovalUpdate(ctx, in, hr, before, beforeDef, mode)
+	before, beforeToolApproval := toolListFromValues(values)
+	upd, err := s.prepareApprovalUpdate(ctx, in, hr, before, beforeToolApproval, mode)
 	if err != nil {
 		return nil, err
 	}
@@ -123,7 +123,7 @@ func (s *Service) SetApproval(ctx context.Context, in SetApproval) (*SetApproval
 		Agent:        SetApprovalAgent{Agent: approvalgrants.Agent{UID: orDefault(res.Agent.releaseUID, string(hr.GetUID())), Namespace: st.ns(), Name: in.Name}, ETag: res.Agent.ETag},
 		Tools:        *upd.Tools,
 		ToolApproval: *upd.ToolApproval, DeprecatedDefaultApproval: *upd.ToolApproval,
-		Before:  SetApprovalBefore{Tools: before, ToolApproval: beforeDef, DeprecatedDefaultApproval: beforeDef},
+		Before:  SetApprovalBefore{Tools: before, ToolApproval: beforeToolApproval, DeprecatedDefaultApproval: beforeToolApproval},
 		Grants:  res.Grants,
 		Dropped: res.Dropped,
 
@@ -138,7 +138,7 @@ func (s *Service) SetApproval(ctx context.Context, in SetApproval) (*SetApproval
 	return out, nil
 }
 
-func (s *Service) prepareApprovalUpdate(ctx context.Context, in SetApproval, hr *unstructured.Unstructured, before ToolList, beforeDef, mode string) (Update, error) {
+func (s *Service) prepareApprovalUpdate(ctx context.Context, in SetApproval, hr *unstructured.Unstructured, before ToolList, beforeToolApproval, mode string) (Update, error) {
 	if !s.chartTakesToolApproval(ctx) {
 		return Update{}, fmt.Errorf("%w: the agent chart %s has no tool approval settings (tools, toolApproval); use a chart that has them", ErrUnsupported, orDefault(s.chartVersion(ctx), "in use"))
 	}
@@ -157,7 +157,7 @@ func (s *Service) prepareApprovalUpdate(ctx context.Context, in SetApproval, hr 
 		}
 	}
 	if in.ToolApproval != nil {
-		if err := ValidateDefault(*in.ToolApproval); err != nil {
+		if err := ValidateToolApproval(*in.ToolApproval); err != nil {
 			return Update{}, err
 		}
 	}
@@ -173,7 +173,7 @@ func (s *Service) prepareApprovalUpdate(ctx context.Context, in SetApproval, hr 
 			named[entry] = true
 		}
 	}
-	def := beforeDef
+	def := beforeToolApproval
 	if in.ToolApproval != nil {
 		def = *in.ToolApproval
 		if def == SettingAllow {
@@ -193,7 +193,7 @@ func (s *Service) prepareApprovalUpdate(ctx context.Context, in SetApproval, hr 
 		}
 	}
 	return Update{Location: in.Location, Name: in.Name, ETag: in.ETag, ExpectedGeneration: in.ExpectedGeneration, Tools: &list, ToolApproval: &def, Force: in.Force, WriteOptions: in.WriteOptions,
-		tool: "set_agent_approval", approval: true, granted: needs, expectTools: &before, expectDefault: beforeDef}, nil
+		tool: "set_agent_approval", approval: true, granted: needs, expectTools: &before, expectToolApproval: beforeToolApproval}, nil
 }
 
 // requireGrantable checks that the grants a save needs can be written: a

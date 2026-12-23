@@ -41,7 +41,8 @@ const (
 	SettingAsk   = "Ask"
 	SettingBlock = "Block"
 
-	// DefaultEntry names the list's default where a grant names an entry.
+	// DefaultEntry stands for toolApproval where a grant names an entry, as
+	// muster's binding does.
 	DefaultEntry = "default"
 )
 
@@ -191,8 +192,8 @@ func ValidateToolList(l ToolList, required bool) error {
 	return nil
 }
 
-// ValidateDefault checks the list's default: "" (none), Allow, Ask or Block.
-func ValidateDefault(d string) error {
+// ValidateToolApproval checks an agent's toolApproval: "" (none), Allow, Ask or Block.
+func ValidateToolApproval(d string) error {
 	if d != "" && !validSetting(d) {
 		return invalidf("toolApproval %q is not Allow, Ask or Block (case-sensitive)", d)
 	}
@@ -250,21 +251,22 @@ func setToolListValues(values map[string]any, l ToolList, toolApproval string, o
 // takes neither. kind is ErrUnsupported when it is the installation's chart,
 // ErrConflict when only this release or its source is on it.
 func olderChartError(kind error, chart string) error {
-	return fmt.Errorf("%w: the agent chart %s does not take tools and toolApproval; move it to agent chart %d.x with migrate first", kind, orDefault(chart, "in use"), toolApprovalChartMajor)
+	return fmt.Errorf("%w: the agent chart %s does not take tools and toolApproval; move it to agent chart %d.x with migrate first", kind, orDefault(chart, "in use"), Kagent2ChartMajor)
 }
 
 // errNoBinding refuses settings an installation would not enforce.
 var errNoBinding = fmt.Errorf("%w: this installation does not bind tool approval settings to sessions (agent-manager's muster.toolApproval is off, or it has no muster bindings endpoint or sender token), so an Allow, Ask, Block or toolApproval would not be enforced; save the tool list without settings, or turn tool approval on", ErrUnsupported)
 
-// toolApprovalChartMajor is the first agent chart major whose only tool list is
-// `tools`, with `toolApproval`; it refuses `toolset` and `default`.
-const toolApprovalChartMajor = 4
+// Kagent2ChartMajor is the first agent chart major that renders the Agent of
+// kagent 2 (spec.template.inline), which kagent 1 does not serve. Its only tool
+// list is `tools`, with `toolApproval`; it refuses `toolset` and `default`.
+const Kagent2ChartMajor = 4
 
 // versionTakesToolApproval reports whether an agent chart version is on the line of
-// toolApprovalChartMajor or later. A version that does not parse is not.
+// Kagent2ChartMajor or later. A version that does not parse is not.
 func versionTakesToolApproval(version string) bool {
 	v, err := semver.NewVersion(version)
-	return err == nil && v.Major() >= toolApprovalChartMajor
+	return err == nil && v.Major() >= Kagent2ChartMajor
 }
 
 // requireInstallationToolApproval refuses an installation whose resolved
@@ -277,7 +279,7 @@ func (s *Service) requireInstallationToolApproval(ctx context.Context) error {
 }
 
 // requireReleaseToolApproval refuses a release whose chart does not take
-// `tools` and `toolApproval`: it must run a chart from toolApprovalChartMajor
+// `tools` and `toolApproval`: it must run a chart from Kagent2ChartMajor
 // on, or already carry `toolApproval`, which only values for such a chart do.
 // Chart 3.x takes `tools` but not `toolApproval`, so `tools` alone says
 // nothing. A release Flux has not installed yet gets the chart its source
@@ -360,24 +362,24 @@ func (s *Service) requireNamedSourceToolApproval(ctx context.Context, st *site, 
 }
 
 // refOfOlderChart is the tag or range an OCIRepository's ref names when it
-// admits charts below toolApprovalChartMajor only; "" otherwise, also for a
+// admits charts below Kagent2ChartMajor only; "" otherwise, also for a
 // ref that names no version.
 func refOfOlderChart(src *unstructured.Unstructured) string {
 	if tag, _, _ := unstructured.NestedString(src.Object, "spec", "ref", "tag"); tag != "" {
-		if v, err := semver.NewVersion(tag); err == nil && v.Major() < toolApprovalChartMajor {
+		if v, err := semver.NewVersion(tag); err == nil && v.Major() < Kagent2ChartMajor {
 			return tag
 		}
 		return ""
 	}
 	ref, _, _ := unstructured.NestedString(src.Object, "spec", "ref", "semver")
-	if majors, err := chart.Majors(ref); err == nil && len(majors) > 0 && slices.Max(majors) < toolApprovalChartMajor {
+	if majors, err := chart.Majors(ref); err == nil && len(majors) > 0 && slices.Max(majors) < Kagent2ChartMajor {
 		return ref
 	}
 	return ""
 }
 
 // chartTakesToolApproval reports whether the resolved agent chart declares
-// `toolApproval`, which every chart from toolApprovalChartMajor on has beside `tools`
+// `toolApproval`, which every chart from Kagent2ChartMajor on has beside `tools`
 // and no earlier one does: chart 3.x declares `tools` with `default`.
 func (s *Service) chartTakesToolApproval(ctx context.Context) bool {
 	doc, _ := s.chart.Schema(ctx).Document.(map[string]any)

@@ -234,7 +234,7 @@ func newApprovalFixture(t *testing.T, values map[string]any) *approvalFixture {
 	syncSleep = func(context.Context, time.Duration) {}
 	f.svc.cfg.Approvals = a.reporter
 	f.svc.cfg.Grants = a.grants
-	f.svc.cfg.Bindings = a.bindings
+	f.svc.cfg.Bindings, f.svc.cfg.ToolsetBound = a.bindings, true
 	f.svc.log = slog.New(slog.NewJSONHandler(a.logs, nil))
 	f.typed.PrependReactor("create", "selfsubjectaccessreviews", func(act k8stesting.Action) (bool, runtime.Object, error) {
 		review := act.(k8stesting.CreateAction).GetObject().(*authorizationv1.SelfSubjectAccessReview)
@@ -614,7 +614,7 @@ func TestDeleteRemovesTheGrants(t *testing.T) {
 func (a *approvalFixture) start(t *testing.T) muster.Binding {
 	t.Helper()
 	svc, _, _ := newBoundSessionFixtureWithService(t, a.fixture)
-	svc.cfg.Bindings = a.bindings
+	svc.cfg.Bindings, svc.cfg.ToolsetBound = a.bindings, true
 	_, err := svc.StartSession(dana(t), StartSession{Name: "alert-review", Message: "hello"})
 	require.NoError(t, err)
 	require.NotEmpty(t, a.bindings.Bound)

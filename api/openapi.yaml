@@ -7,7 +7,7 @@ info:
 
     An agent is a Flux `HelmRelease` of the Generic `agent` chart (4.x: one
     release renders one `api.kagent.dev/v1alpha3` `Agent`, its template inline
-    under `spec.template` and its Harness by name in `spec.harnessRef`, plus
+    under `spec.template.inline` and its Harness by name in `spec.harnessRef`, plus
     the agent's own muster `RemoteMCPServer`) that renders from the shared
     per-namespace `OCIRepository` of that chart, tracking it at `agentChart.semver`.
     agent-manager composes those two objects exactly like the portal's create
@@ -1194,7 +1194,7 @@ components:
         warnings: { type: array, items: { type: string } }
         gitSources:
           type: array
-          description: The git sources of the rendered Agent's skills and plugins (spec.template.skills and spec.template.plugins), with the Secret each reads with
+          description: The git sources of the rendered Agent's skills and plugins (spec.template.inline.skills and spec.template.inline.plugins), with the Secret each reads with
           items:
             type: object
             properties:
@@ -1207,7 +1207,7 @@ components:
               credentialKey: { type: string, description: The key of that Secret }
     ToolBinding:
       type: object
-      description: One MCP binding of the Agent (spec.template.tools[].mcp)
+      description: One MCP binding of the Agent (spec.template.inline.tools[].mcp)
       properties:
         server: { type: string, description: The RemoteMCPServer bound, same namespace }
         tools: { type: array, items: { type: string }, description: The binding narrowed to these tools; empty is every tool }

@@ -13,9 +13,9 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// startMuster serves muster's call_tool with core_auth_login app=<app>
-// answered by answer, serialised into call_tool's text as muster does.
-func startMuster(t *testing.T, answer func(app string) *mcp.CallToolResult) (*Client, *[]string) {
+// startMuster serves muster's call_tool with the tool it names and its app
+// argument answered by answer, serialised into call_tool's text as muster does.
+func startMuster(t *testing.T, answer func(tool, app string) *mcp.CallToolResult) (*Client, *[]string) {
 	t.Helper()
 	var bearers []string
 	s := mcpserver.NewMCPServer("muster", "test")
@@ -23,10 +23,8 @@ func startMuster(t *testing.T, answer func(app string) *mcp.CallToolResult) (*Cl
 		args := req.GetArguments()
 		inner, _ := args["arguments"].(map[string]any)
 		app, _ := inner["app"].(string)
-		if args["name"] != AuthLoginTool || app == "" || inner["server"] != nil {
-			return mcp.NewToolResultError("unexpected call"), nil
-		}
-		raw, err := json.Marshal(answer(app))
+		tool, _ := args["name"].(string)
+		raw, err := json.Marshal(answer(tool, app))
 		if err != nil {
 			return nil, err
 		}
@@ -43,34 +41,42 @@ func startMuster(t *testing.T, answer func(app string) *mcp.CallToolResult) (*Cl
 	return c, &bearers
 }
 
-func TestProviderAppGranted(t *testing.T) {
-	c, bearers := startMuster(t, func(app string) *mcp.CallToolResult {
-		switch app {
-		case "github":
-			return mcp.NewToolResultStructured(map[string]any{"status": "connected", "app": app}, "muster holds your grant")
-		case "gitlab":
-			return mcp.NewToolResultStructured(map[string]any{"authUrl": "https://muster.example/oauth/start", "app": app}, "Authentication Required")
-		case "chatgpt":
-			return mcp.NewToolResultStructured(map[string]any{"status": "auth_required", "app": app}, "Open https://auth.openai.com/codex/device and enter ABCD-1234")
-		default:
-			return mcp.NewToolResultError("Provider App '" + app + "' not found (configured: github).")
-		}
+// ProviderAppsGranted reads muster's core_auth_status, which starts no sign-in.
+func TestProviderAppsGranted(t *testing.T) {
+	status := mcp.NewToolResultStructured(map[string]any{"servers": []any{}, "providerApps": []any{
+		map[string]any{"name": "github", "status": "connected"},
+		map[string]any{"name": "gitlab", "status": "auth_required", "auth_tool": AuthLoginTool},
+		map[string]any{"name": "chatgpt", "status": "pending"},
+	}}, "status")
+	c, bearers := startMuster(t, func(tool, app string) *mcp.CallToolResult {
+		require.Equal(t, AuthStatusTool, tool)
+		require.Empty(t, app)
+		return status
 	})
-	ctx := t.Context()
-
-	for app, want := range map[string]bool{"github": true, "gitlab": false, "chatgpt": false} {
-		granted, err := c.ProviderAppGranted(ctx, "id-token", app)
-		require.NoError(t, err, app)
-		assert.Equal(t, want, granted, app)
-	}
-
-	_, err := c.ProviderAppGranted(ctx, "id-token", "vault")
-	var toolErr *ToolError
-	require.ErrorAs(t, err, &toolErr)
-	assert.Contains(t, toolErr.Message, "not found")
-
+	granted, err := c.ProviderAppsGranted(t.Context(), "id-token")
+	require.NoError(t, err)
+	require.Equal(t, map[string]bool{"github": true, "gitlab": false, "chatgpt": false}, granted)
 	require.NotEmpty(t, *bearers)
 	for _, b := range *bearers {
 		assert.Equal(t, "Bearer id-token", b, "as the caller")
 	}
+
+	status = mcp.NewToolResultError("Rate limit exceeded.")
+	_, err = c.ProviderAppsGranted(t.Context(), "id-token")
+	var toolErr *ToolError
+	require.ErrorAs(t, err, &toolErr)
+
+	status = mcp.NewToolResultText("no JSON")
+	_, err = c.ProviderAppsGranted(t.Context(), "id-token")
+	require.ErrorIs(t, err, ErrMalformed)
+}
+
+// A caller that declared no URL mode elicitation cannot be shown a sign-in, so
+// muster is not asked to start one.
+func TestRequestProviderAppGrantAsksOnlyForACallerThatTakesURLs(t *testing.T) {
+	c, bearers := startMuster(t, func(string, string) *mcp.CallToolResult { return mcp.NewToolResultError("unexpected call") })
+	granted, err := c.RequestProviderAppGrant(t.Context(), "id-token", "gitlab")
+	require.NoError(t, err)
+	require.False(t, granted)
+	require.Empty(t, *bearers)
 }

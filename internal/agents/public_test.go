@@ -104,7 +104,7 @@ func TestTheApprovalReaderGivesAPublicAgentsStarterNothingTheyCannotRead(t *test
 			a.asEveryone()
 		}
 		svc, _, _ := newBoundSessionFixtureWithService(t, a.fixture)
-		svc.cfg.Bindings = a.bindings
+		svc.cfg.Bindings, svc.cfg.ToolsetBound = a.bindings, true
 		started, err := svc.StartSession(dana(t), StartSession{Namespace: publicNS, Name: "triage", Message: "hello"})
 		require.NoError(t, err)
 		require.NotEmpty(t, a.bindings.Bound)

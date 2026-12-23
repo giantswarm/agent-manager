@@ -11,11 +11,11 @@ import (
 func TestTargetMajorPicksTheV4Hop(t *testing.T) {
 	major, err := TargetMajor(">=4.0.0 <5.0.0")
 	require.NoError(t, err)
-	require.Equal(t, uint64(Kagent2ChartMajor), major)
+	require.Equal(t, uint64(agents.Kagent2ChartMajor), major)
 	h, err := hopFor(major, "v1alpha3")
 	require.NoError(t, err)
 	require.Equal(t, "2.x -> 4.x", h.String())
-	require.True(t, h.v3Values, "4.x takes the 3.x move first")
+	require.True(t, h.toolListValues, "4.x takes the 3.x move first")
 	require.False(t, h.hasLeftover(), "kagent 2 converts the live Agents: nothing is left behind")
 }
 
@@ -108,7 +108,7 @@ func TestRewriteValuesV4RefusesToolsBesideToolset(t *testing.T) {
 
 // A list or a model that spec.valuesFrom may set is never written.
 func TestRewriteSpecValuesV4LeavesUnsetKeysAlone(t *testing.T) {
-	h, err := hopFor(Kagent2ChartMajor, "v1alpha3")
+	h, err := hopFor(agents.Kagent2ChartMajor, "v1alpha3")
 	require.NoError(t, err)
 	got, ch, err := h.rewriteSpecValues(map[string]any{"default": "Ask"})
 	require.NoError(t, err)

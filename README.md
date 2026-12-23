@@ -122,11 +122,9 @@ EgressPolicies whose origins, and credential headers, the agent may also
 reach; each must exist, read as the caller, and `list_egress_policies` lists
 them; anyone who may write the agent may pick a curated platform policy; chart `agent.egressPolicyRefs` from 2.3.0, the Agent's
 `spec.egressPolicyRefs`; a change to a policy reaches the agent from its next
-Session without an update; with `muster.credentialProvider` set,
-while the person has not granted a provider App whose credential a referenced
-policy takes from muster, `start_session` asks for it: with muster's URL mode
-elicitation, or `grant_required` naming the App in `apps` for a client without
-one), `connectors` (names of the organization's own
+Session without an update; see [Provider Apps of a
+session](#provider-apps-of-a-session) for a policy whose credential muster
+serves), `connectors` (names of the organization's own
 connectors, the RemoteMCPServers of the agent's organization namespace that
 `list_organization_connectors` lists; each must exist, read as the caller,
 and becomes one `extraTools` entry `{mcp: {server: {kind: RemoteMCPServer,
@@ -229,7 +227,8 @@ must be a Harness that exists there (the refusal lists the ones that do).
 its namespace after the checks a create on that Harness runs (model protocol,
 plugins, egress, bindings); nothing is written when one fails, and
 `validate_agent` with `update: true` lists them. Moving from a coding Harness
-to a `kagent` one drops the coding Harness's egress list and prompt note.
+to a `kagent` one drops the coding Harness's egress list, the curated
+EgressPolicies that carry its origins and the prompt note.
 Sessions that exist keep the revision they started on; new Sessions start on
 the new Harness once its revision is Ready. A Harness's runtime is the one key of its spec:
 `kagent` (the Go ADK), `claude` (Claude Code), `codex` (Codex) or `byo` (an
@@ -265,9 +264,7 @@ person.
   refused. A Harness origin a curated EgressPolicy carries is reached through
   that policy: agent-manager writes it into `egressPolicyRefs` instead of
   `agent.egress`, and `agent-manager migrate` (to 3.x or 4.x) moves an existing
-  agent's such origins the same way. To 4.x it also adds the curated
-  EgressPolicy of an agent's model, when the ModelConfig carries no credential
-  of its own (a ChatGPT subscription), on every Harness.
+  agent's such origins the same way.
 - **The egress note.** agent-manager sets `agent.platformPrompt.egressNote`,
   and the agent chart appends a short section to the system prompt, headed
   `## Network access (set by the platform)`, naming those origins and saying
@@ -287,6 +284,34 @@ person.
   binds none but muster's.
 
 The guards are write-time: a HelmRelease applied directly bypasses them.
+
+### A model without a key of its own
+
+A ModelConfig that carries no credential (a ChatGPT subscription) is reached
+through the curated EgressPolicy that holds its origin, with the Session
+person's credential. On every Harness, `create_agent`, `update_agent` and a
+move to a public agent that switches the model write that policy into
+`egressPolicyRefs`, and take it out when the agent changes to a model with a
+key, unless the update names it. `agent-manager migrate` to 4.x adds it to
+existing agents. A caller who may not list the namespace's EgressPolicies
+changes no reference.
+
+### Provider Apps of a session
+
+`start_session` binds a session in muster to the providers it may use, and
+muster releases credentials for no other: `muster` itself with
+`muster.actorBearer`, and the provider Apps whose credential the agent's
+EgressPolicies take from `muster.credentialProvider`. An App is the first
+segment of a policy's `credentialProvider.path` (`github` in `github/api`),
+the provider instance muster files the credential under. The list is fixed at
+the start: a policy that names another App reaches the sessions started after
+it.
+
+While muster holds no grant of the person's for one of those Apps, nothing is
+started: the answer is muster's URL mode elicitation, or `grant_required` with
+every missing App in `apps` for a client without one. When neither
+agent-manager's ServiceAccount nor the person may list the EgressPolicies, the
+session starts without a provider App and `warning` says so.
 
 - `plugins` is a list of plugins, `{git: {url, ref | commit}, path, skills}`
   or `{oci: <reference>, path, skills}` (chart `plugins[]`,

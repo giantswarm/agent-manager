@@ -2,6 +2,7 @@ package agents
 
 import (
 	"context"
+	"errors"
 	"net/url"
 	"slices"
 	"sort"
@@ -122,12 +123,12 @@ func (s *Service) listEgressPolicies(ctx context.Context, st *site) ([]EgressPol
 
 // egressPoliciesByName maps the site namespace's EgressPolicies by name, for
 // the agents' own origins on kagent 2 (ownEgressPolicyName). A caller who may
-// not list them gets an empty map: the agents are listed without those
-// origins.
+// not list them, or a cluster that does not serve them, gets an empty map: the
+// agents are listed without those origins.
 func (s *Service) egressPoliciesByName(ctx context.Context, st *site) (map[string]*unstructured.Unstructured, error) {
 	ns := st.ns()
 	list, err := st.agent.Resource(s.egressPolicyGVR()).Namespace(ns).List(ctx, metav1.ListOptions{})
-	if apierrors.IsForbidden(err) {
+	if apierrors.IsForbidden(err) || apierrors.IsNotFound(err) {
 		return map[string]*unstructured.Unstructured{}, nil
 	}
 	if err != nil {
@@ -365,7 +366,7 @@ func ReferCuratedEgress(agentBlock map[string]any, curated map[string][]string) 
 var defaultPorts = map[string]string{"https": "443", "http": "80"}
 
 // canonicalOrigin is an origin with its scheme and host in lower case and
-// without its scheme's default port (RFC 6454, section 4), the form origins
+// without its scheme's default port (RFC 6454, sections 4 and 6.2), the form origins
 // are compared in: https://github.com:443 is https://github.com. A string
 // that is no origin is returned as it is.
 func canonicalOrigin(origin string) string {
@@ -447,6 +448,34 @@ func ReferModelEgress(agentBlock map[string]any, curated map[string][]string, or
 		agentBlock["egressPolicyRefs"] = toAnySlice(refs)
 	}
 	return added, removed
+}
+
+// referModel has values of an agent on a kagent Harness name the curated
+// EgressPolicies that hold the origin of a model without a key of its own
+// (ReferModelEgress), and drop those only previous, the origin of the model
+// before the write, needed. keep are the policies the caller names in this
+// write. A caller who may not list the namespace's EgressPolicies changes no
+// reference.
+func (s *Service) referModel(ctx context.Context, st *site, values map[string]any, previous string, keep []string) error {
+	origin, err := s.keylessModelOrigin(ctx, st, values)
+	if err != nil || (origin == "" && previous == "") {
+		return err
+	}
+	policies, err := s.listEgressPolicies(ctx, st)
+	if errors.Is(err, ErrForbidden) {
+		s.log.InfoContext(ctx, "the model's EgressPolicy is not referenced: the caller may not list egresspolicies", UserAttr(ctx), "namespace", st.ns())
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	agentBlock, _ := values["agent"].(map[string]any)
+	if agentBlock == nil {
+		agentBlock = map[string]any{}
+		values["agent"] = agentBlock
+	}
+	ReferModelEgress(agentBlock, CuratedEgressOrigins(policies), origin, previous, keep)
+	return nil
 }
 
 // keylessModelOrigin is the KeylessModelOrigin of the ModelConfig values

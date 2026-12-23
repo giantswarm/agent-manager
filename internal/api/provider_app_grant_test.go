@@ -32,8 +32,8 @@ const (
 	musterCredential = "muster.giantswarm.io" // #nosec G101 -- a credential provider's name
 )
 
-// startProviderAppMuster answers core_auth_login app=<app> as muster does for
-// a person without the grant: a URL mode elicitation to a caller declaring
+// startProviderAppMuster answers core_auth_status and core_auth_login app=<app>
+// as muster does for a person without the grant: the App awaiting it, and a URL mode elicitation to a caller declaring
 // it, else the sign-in link as the tool's result; connected once an accepted
 // elicitation comes back.
 func startProviderAppMuster(t *testing.T) string {
@@ -41,6 +41,9 @@ func startProviderAppMuster(t *testing.T) string {
 	s := mcpserver.NewMCPServer("muster", "test")
 	s.AddTool(mcp.NewTool(mustermcp.MetaCallTool), func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 		args, _ := req.GetArguments()["arguments"].(map[string]any)
+		if req.GetArguments()["name"] == mustermcp.AuthStatusTool {
+			return envelope(mcp.NewToolResultStructured(map[string]any{"providerApps": []any{map[string]any{"name": "gitlab", "status": "auth_required"}}}, "status"))
+		}
 		app, _ := args["app"].(string)
 		if answer := mcpserver.ElicitationResponse(req.Params.InputResponses, musterKey); answer != nil && answer.Action == mcp.ElicitationResponseActionAccept {
 			return envelope(mcp.NewToolResultStructured(map[string]any{"status": "connected", "app": app}, "granted"))

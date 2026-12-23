@@ -1261,7 +1261,7 @@ func errResult(err error) *mcp.CallToolResult {
 	t, detail := classify(err)
 	res := mcp.NewToolResultError(t.Code + ": " + detail)
 	if grant, ok := errors.AsType[*agents.GrantRequiredError](err); ok {
-		structured := map[string]any{"status": t.Code, "apps": []string{grant.App}, "message": detail}
+		structured := map[string]any{"status": t.Code, "apps": grant.Apps, "message": detail}
 		res.StructuredContent = structured
 		if serialized, marshalErr := json.Marshal(structured); marshalErr == nil {
 			res.Content = append(res.Content, mcp.NewTextContent(string(serialized)))

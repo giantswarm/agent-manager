@@ -26,33 +26,31 @@ klaus-gateway must read `invalid_token` first (giantswarm/klaus-gateway#748).
 
 ## Next — kagent 2.0 sessions
 
-**Breaking.** Take it only with the agent-platform chart that runs kagent 2.0
-and a muster that binds a session without providers
-(giantswarm/muster#2174), not through a version range.
+**Breaking.** Take it only with the agent-platform chart that runs kagent 2.0,
+not through a version range.
 
 - **The session tools call `kagent.api.v1`.** A kagent 1.x controller, which
   serves only `kagent.api.v1alpha1`, answers every session tool
   `unimplemented`.
 - **A session's `agent` is `{"ref": {"namespace", "name"}, "uid"}`** in every
   session tool and REST answer, the kagent 2.0 Session as the controller
-  answers it, and `providers` is gone. Clients that read `agent.namespace`
+  answers it, and its `providers` is gone. Clients that read `agent.namespace`
   and `agent.name` read `agent.ref.namespace` and `agent.ref.name`.
-- **Every session with a Substrate actor is bound in muster**, with the
-  agent's toolset and approval settings and no provider list: muster allows
-  the actor every provider the egress policy kagent compiles for it asks for.
-  An older muster refuses that bind, and the start fails.
-- **Agents render from the Generic chart 4.x** (`agentChart.semver`), the line
-  that renders the Agent of kagent 2. A range you set yourself to an earlier
-  line has to move with it.
+- **`muster.credentialProvider`** (new, empty by default) names muster's
+  credential provider as an EgressPolicy does (`muster.giantswarm.io`). Set it
+  wherever an EgressPolicy takes a credential from muster: a session's muster
+  binding lists the provider Apps of its agent's EgressPolicies, and muster
+  releases a credential for no other. Empty, sessions run without the person's
+  credentials.
+- **`start_session` asks for each of those Apps the person has not granted**: a
+  URL mode elicitation, or `grant_required` with `apps`. A client of
+  `start_session` handles both.
+- **Agents render from the Generic chart 4.x**, the line that renders the Agent
+  of kagent 2; the next section has its range and values.
 - **Run `agent-manager migrate` after kagent 2.0 is serving**, with `--dry-run`
   first: it moves the values of 2.x and 3.x releases to 4.x and refuses to
   start while the cluster serves the Agent of kagent 1. For a release applied
   from Git it reports the diff to commit.
-- **`muster.credentialProvider`** (new, empty by default) names muster's
-  credential provider as an EgressPolicy does (`muster.giantswarm.io`). With
-  it, `start_session` asks for each provider App an agent's EgressPolicies
-  need and the person has not granted: a URL mode elicitation, or
-  `grant_required` with `apps`. A client of `start_session` handles both.
 
 ## Next — agent chart 4.x names one tool list
 

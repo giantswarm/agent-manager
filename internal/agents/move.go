@@ -199,6 +199,15 @@ func (s *Service) Move(ctx context.Context, m Move) (*MoveResult, error) {
 	if err != nil {
 		return nil, err
 	}
+	if change != nil {
+		previous, err := s.keylessModelOrigin(ctx, from, map[string]any{"modelConfig": map[string]any{"name": change.From}})
+		if err != nil {
+			return nil, err
+		}
+		if err := s.referModel(ctx, to, values, previous, nil); err != nil {
+			return nil, err
+		}
+	}
 	if err := s.requireTargetFits(ctx, to, m.Name, values, change); err != nil {
 		return nil, err
 	}

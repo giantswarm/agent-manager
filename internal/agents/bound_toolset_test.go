@@ -142,6 +142,7 @@ func TestTheToolsetIsReportedBoundWhereMusterTrustsTheActorJWT(t *testing.T) {
 	objs := append(sessionAgent("sre", []any{"preset:read-only"}), sessionAgent("legacy", nil)...)
 	objs = append(objs, sessionAgent("chat", []any{"preset:none"})...)
 	svc, _, _ := newBoundSessionFixtureWith(t, objs...)
+	svc.cfg.ToolsetBound = false
 	ctx := asPerson(t.Context(), "admin@lab.local")
 
 	bound := func() map[string]bool {

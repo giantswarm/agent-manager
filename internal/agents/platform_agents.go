@@ -117,7 +117,7 @@ func (p PlatformAgent) validate() error {
 		if !isString {
 			return fmt.Errorf("values.%s must be a string", key)
 		}
-		if err := ValidateDefault(def); err != nil {
+		if err := ValidateToolApproval(def); err != nil {
 			return err
 		}
 	}

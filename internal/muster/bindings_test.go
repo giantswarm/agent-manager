@@ -37,7 +37,7 @@ func TestBindPutsTheBindingAsTheCaller(t *testing.T) {
 	c, err := New(srv.URL+"/session-bindings", nil)
 	require.NoError(t, err)
 
-	b := Binding{Actor: actor, Session: "kagent/0199"}
+	b := Binding{Actor: actor, Session: "kagent/0199", Providers: []string{"gitlab", Provider}}
 	_, err = c.Bind(t.Context(), "id-token", b)
 	require.NoError(t, err)
 	assert.Equal(t, http.MethodPut, got.method)
@@ -45,7 +45,7 @@ func TestBindPutsTheBindingAsTheCaller(t *testing.T) {
 	assert.Equal(t, "Bearer id-token", got.auth)
 	assert.Equal(t, "application/json", got.contentType)
 	assert.Equal(t, b, got.body)
-	assert.NotContains(t, got.fields, "providers", "muster allows the actor every provider its egress policy asks for")
+	assert.JSONEq(t, `["gitlab", "muster"]`, string(got.fields["providers"]), "the providers muster may answer the actor for")
 }
 
 func TestUnbindDeletesTheActorsBinding(t *testing.T) {

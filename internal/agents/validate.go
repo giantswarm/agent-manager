@@ -129,7 +129,7 @@ func (s *Service) checkValues(ctx context.Context, st *site, name string, values
 	}
 	if len(violations) > 0 {
 		if versionTakesToolApproval(sch.Version) && hasOldToolValues(values) {
-			c.violations = append(c.violations, fmt.Sprintf("the release still has the values of an agent chart below %d.x: move it with migrate first", toolApprovalChartMajor))
+			c.violations = append(c.violations, fmt.Sprintf("the release still has the values of an agent chart below %d.x: move it with migrate first", Kagent2ChartMajor))
 		}
 		return c, nil
 	}
@@ -162,7 +162,7 @@ func (s *Service) checkValues(ctx context.Context, st *site, name string, values
 }
 
 // hasOldToolValues reports whether values carry a key that charts from
-// toolApprovalChartMajor on refuse and older ones take.
+// Kagent2ChartMajor on refuse and older ones take.
 func hasOldToolValues(values map[string]any) bool {
 	for _, path := range [][]string{{LegacyToolsetValuesKey}, {LegacyDefaultValuesKey}, {"context"}, {"kagent"}, {"muster", "requireApproval"}} {
 		if _, found, _ := unstructured.NestedFieldNoCopy(values, path...); found {

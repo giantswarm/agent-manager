@@ -71,7 +71,7 @@ func TestSettingsAreRefusedWhereNothingBindsThem(t *testing.T) {
 func (a *approvalFixture) startErr(t *testing.T) error {
 	t.Helper()
 	svc, _, _ := newBoundSessionFixtureWithService(t, a.fixture)
-	svc.cfg.Bindings = a.bindings
+	svc.cfg.Bindings, svc.cfg.ToolsetBound = a.bindings, true
 	_, err := svc.StartSession(dana(t), StartSession{Name: "alert-review", Message: "hello"})
 	return err
 }

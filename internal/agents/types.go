@@ -447,11 +447,11 @@ type Update struct {
 	granted map[string][]Connector
 	// approval marks set_agent_approval's save.
 	approval bool
-	// expectTools and expectDefault are the list and default
+	// expectTools and expectToolApproval are the list and toolApproval
 	// set_agent_approval checked: the save is refused as a conflict when the
 	// release holds another list by the time it is written.
-	expectTools   *ToolList
-	expectDefault string
+	expectTools        *ToolList
+	expectToolApproval string
 }
 
 // An explicit assignment still counts as a save when its value is unchanged.
@@ -1103,12 +1103,12 @@ func gitOpsOwnedf(format string, args ...any) error {
 }
 
 // GrantRequiredError is a missing provider App grant, 403 grant_required:
-// the call needs the person's grant of App, which muster keeps, and they have
-// not given it. The MCP answer names App so muster turns it into the App's
+// the call needs the person's grant of Apps, which muster keeps, and they have
+// not given it. The MCP answer names Apps so muster turns it into their
 // sign-in.
 type GrantRequiredError struct {
-	// App is the provider App, by muster's name for it.
-	App string
+	// Apps are the provider Apps, by muster's name for them; never empty.
+	Apps []string
 	// Reason says what the grant is for.
 	Reason string
 	// ConnectURL, when set, is where the person connects GitHub to the

@@ -138,6 +138,24 @@ tests:
           value: ["helmreleases"]
         documentIndex: 3
 
+  - it: lets the ServiceAccount list EgressPolicies where a binding lists provider Apps
+    template: templates/tool-approval-rbac.yaml
+    set:
+      muster.toolApproval.enabled: true
+      muster.credentialProvider: muster.giantswarm.io
+      oauth.downstream.enabled: true
+    asserts:
+      - equal:
+          path: rules
+          value:
+            - apiGroups: ["helm.toolkit.fluxcd.io"]
+              resources: ["helmreleases"]
+              verbs: ["get"]
+            - apiGroups: ["api.kagent.dev"]
+              resources: ["egresspolicies"]
+              verbs: ["list"]
+        documentIndex: 3
+
   - it: trusts a CA from a ConfigMap for an https bindings URL
     template: templates/deployment.yaml
     set:

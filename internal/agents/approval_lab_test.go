@@ -24,7 +24,7 @@ func TestACreateFollowsTheNamespacesChartSource(t *testing.T) {
 	f := newFixture(t, []runtime.Object{modelConfig("org-acme", "default-model-config", "Anthropic", "claude-sonnet-4-6"), harness("org-acme", "kagent", "kagent"), old})
 	withTenants(f, &fakeTenants{namespaces: []string{"org-acme"}})
 	f.svc.chart = toolsChart{}
-	f.svc.cfg.Bindings = &approvalBindings{}
+	f.svc.cfg.Bindings, f.svc.cfg.ToolsetBound = &approvalBindings{}, true
 
 	_, err := f.svc.Create(dana(t), Spec{Location: In("org-acme"), Name: "bot", ModelConfig: "default-model-config", Tools: ToolList{{Selector: "server:github", Setting: "Ask"}}})
 	require.ErrorIs(t, err, ErrConflict)
@@ -42,7 +42,7 @@ func TestACreateOnASourcePinnedByDigestFollowsTheResolvedChart(t *testing.T) {
 	f := newFixture(t, []runtime.Object{modelConfig("org-acme", "default-model-config", "Anthropic", "claude-sonnet-4-6"), harness("org-acme", "kagent", "kagent"), src})
 	withTenants(f, &fakeTenants{namespaces: []string{"org-acme"}})
 	f.svc.chart = toolsChart{}
-	f.svc.cfg.Bindings = &approvalBindings{}
+	f.svc.cfg.Bindings, f.svc.cfg.ToolsetBound = &approvalBindings{}, true
 	_, err := f.svc.Create(dana(t), Spec{Location: In("org-acme"), Name: "bot", ModelConfig: "default-model-config", Tools: ToolList{{Selector: "server:github"}}})
 	require.NoError(t, err)
 }
@@ -54,7 +54,7 @@ func TestACreateOnASourceNotFetchedYetFollowsItsRef(t *testing.T) {
 			f := newFixture(t, []runtime.Object{modelConfig("org-acme", "default-model-config", "Anthropic", "claude-sonnet-4-6"), harness("org-acme", "kagent", "kagent"), ociRepository("org-acme", ref)})
 			withTenants(f, &fakeTenants{namespaces: []string{"org-acme"}})
 			f.svc.chart = toolsChart{}
-			f.svc.cfg.Bindings = &approvalBindings{}
+			f.svc.cfg.Bindings, f.svc.cfg.ToolsetBound = &approvalBindings{}, true
 			_, err := f.svc.Create(dana(t), Spec{Location: In("org-acme"), Name: "bot", ModelConfig: "default-model-config", Tools: ToolList{{Selector: "server:github", Setting: "Ask"}}})
 			if !refused {
 				require.NoError(t, err)
@@ -75,7 +75,7 @@ func TestACreateOnASourceOfAnotherURLNeedsTheChart4Line(t *testing.T) {
 	f := newFixture(t, []runtime.Object{modelConfig("org-acme", "default-model-config", "Anthropic", "claude-sonnet-4-6"), harness("org-acme", "kagent", "kagent"), other})
 	withTenants(f, &fakeTenants{namespaces: []string{"org-acme"}})
 	f.svc.chart = toolsChart{}
-	f.svc.cfg.Bindings = &approvalBindings{}
+	f.svc.cfg.Bindings, f.svc.cfg.ToolsetBound = &approvalBindings{}, true
 
 	_, err := f.svc.Create(dana(t), Spec{Location: In("org-acme"), Name: "bot", ModelConfig: "default-model-config", Tools: ToolList{{Selector: "server:github", Setting: "Ask"}}})
 	require.ErrorIs(t, err, ErrConflict)

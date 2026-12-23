@@ -323,7 +323,7 @@ func migrateOrganizations(ctx context.Context, clients kube.Client, flag string,
 // served Agent schema tells the lines apart, both serving the same group and
 // version. A dry run goes ahead and says so.
 func migrateKagentLine(ctx context.Context, clients kube.Client, o *migrateOptions, major uint64, version string, log *slog.Logger) error {
-	if major < migrate.Kagent2ChartMajor {
+	if major < agents.Kagent2ChartMajor {
 		return nil
 	}
 	gvk := schema.GroupVersionKind{Group: agents.KagentAPIGroup, Version: version, Kind: "Agent"}

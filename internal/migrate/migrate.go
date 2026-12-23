@@ -598,11 +598,11 @@ func (r *Runner) discoverIn(ctx context.Context, ns string, org bool) (*nsState,
 		}
 	}
 
-	if r.hop.v3Values {
+	if r.hop.toolListValues {
 		if st.curated, err = r.curatedEgress(ctx, ns); err != nil {
 			return nil, err
 		}
-		if r.hop.to == Kagent2ChartMajor && len(st.curated) > 0 {
+		if r.hop.to == agents.Kagent2ChartMajor && len(st.curated) > 0 {
 			if st.modelOrigins, err = r.keylessModelOrigins(ctx, ns); err != nil {
 				return nil, err
 			}
@@ -808,12 +808,12 @@ func (r *Runner) planRelease(ctx context.Context, st *nsState, rel *release, cha
 	values, _, _ := unstructured.NestedMap(rel.obj.Object, "spec", "values")
 	values = orEmpty(values)
 	from, _, _ := unstructured.NestedSlice(rel.obj.Object, "spec", "valuesFrom")
-	if w := movedToolsUnread(r.opts.MovedConnectors, !r.hop.v3Values, keepsToolNames(r.opts.PlatformNamespaces)); len(from) > 0 && w != "" {
+	if w := movedToolsUnread(r.opts.MovedConnectors, !r.hop.toolListValues, keepsToolNames(r.opts.PlatformNamespaces)); len(from) > 0 && w != "" {
 		// The 2.x -> 3.x path writes no such release; the other paths
 		// rename its spec.values.
 		rep.Warnings = append(rep.Warnings, w)
 	}
-	if len(from) > 0 && r.hop.v3Values {
+	if len(from) > 0 && r.hop.toolListValues {
 		if r.versionOnTarget(rep.ChartVersion) {
 			// The 3.x chart refuses muster.requireApproval in schema and
 			// template, so a release it renders carries none in its merged
@@ -826,7 +826,7 @@ func (r *Runner) planRelease(ctx context.Context, st *nsState, rel *release, cha
 		return r.planValuesFrom(rel, rep, values)
 	}
 	rewrite := func() (map[string]any, *ValueChanges, error) {
-		if to == Kagent2ChartMajor && rel.rendersMajor(rep.ChartVersion, to) {
+		if to == agents.Kagent2ChartMajor && rel.rendersMajor(rep.ChartVersion, to) {
 			// The release's chart already applies its own defaults.
 			return r.hop.rewriteSpecValues(values)
 		}
@@ -874,7 +874,7 @@ func (r *Runner) planRelease(ctx context.Context, st *nsState, rel *release, cha
 	if renameWarning != "" {
 		rep.Warnings = append(rep.Warnings, renameWarning)
 	}
-	if keep, _, _ := unstructured.NestedBool(rel.obj.Object, "spec", "upgrade", "preserveValues"); keep && r.hop.v3Values && !r.versionOnTarget(rep.ChartVersion) {
+	if keep, _, _ := unstructured.NestedBool(rel.obj.Object, "spec", "upgrade", "preserveValues"); keep && r.hop.toolListValues && !r.versionOnTarget(rep.ChartVersion) {
 		rep.Changes = nilIfEmpty(changes)
 		rep.Action, rep.Reason = ActionFailed, fmt.Sprintf("sets spec.upgrade.preserveValues, with which Helm merges the previous revision's values and chart defaults, with the keys chart %d.x refuses, back in: write every value the release needs into spec.values and remove preserveValues, then run migrate again", to)
 		return rep
@@ -991,7 +991,7 @@ func (r *Runner) holdSiblings(st *nsState) {
 			switch a := rel.report.Action; {
 			case a == ActionFailed || a == ActionPending:
 				blockers = append(blockers, fmt.Sprintf("%s (%s)", rel.id(), a))
-			case a == ActionDiff && r.hop.v3Values && !rel.toolsOnly:
+			case a == ActionDiff && r.hop.toolListValues && !rel.toolsOnly:
 				// On 2.x -> 3.x a sibling waiting for its diff keeps the
 				// source on 2.x, where no released chart takes `default`:
 				// its siblings' 3.x values would fail every upgrade. One
@@ -1006,7 +1006,7 @@ func (r *Runner) holdSiblings(st *nsState) {
 		}
 		held := heldWrites(src)
 		holdReleases(src, fmt.Sprintf("held: chart source %s/%s also serves %s, and its releases move together; nothing of it is written until every one of them can", src.ns, src.name, join(blockers)))
-		if r.hop.v3Values {
+		if r.hop.toolListValues {
 			for _, rel := range held {
 				after := &unstructured.Unstructured{Object: runtime.DeepCopyJSON(rel.obj.Object)}
 				_ = unstructured.SetNestedMap(after.Object, rel.rewritten, "spec", "values")
@@ -1038,7 +1038,7 @@ func heldWrites(src *source) []*release {
 // are written first. Until the operator follows, their upgrade on the 2.x
 // chart fails and each keeps its deployed revision, which still asks.
 func (r *Runner) holdUnmovable(st *nsState) {
-	if !r.hop.v3Values {
+	if !r.hop.toolListValues {
 		return
 	}
 	for _, src := range st.sources {

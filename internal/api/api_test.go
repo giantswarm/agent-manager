@@ -678,7 +678,7 @@ func TestClassifyMapsEverySentinel(t *testing.T) {
 		{agents.ErrUnsupported, http.StatusNotImplemented, "unsupported"},
 		{agents.ErrGitOpsOwned, http.StatusConflict, "gitops_owned"},
 		{agents.ErrAuthRequired, http.StatusForbidden, "auth_required"},
-		{&agents.GrantRequiredError{App: "github"}, http.StatusForbidden, "grant_required"},
+		{&agents.GrantRequiredError{Apps: []string{"github"}}, http.StatusForbidden, "grant_required"},
 		{errors.New("boom"), http.StatusBadGateway, "backend_error"},
 	} {
 		answer, _ := classify(fmt.Errorf("%w: detail", tc.err))
@@ -714,7 +714,7 @@ func TestMCPErrorsCarryTheCodeOnce(t *testing.T) {
 }
 
 func TestErrResultNamesTheMissingGrant(t *testing.T) {
-	res := errResult(fmt.Errorf("create: %w", &agents.GrantRequiredError{App: "github", Reason: "grant it"}))
+	res := errResult(fmt.Errorf("create: %w", &agents.GrantRequiredError{Apps: []string{"github"}, Reason: "grant it"}))
 	require.True(t, res.IsError)
 	require.Equal(t, "grant_required: grant it", res.Content[0].(mcp.TextContent).Text)
 	raw, err := json.Marshal(res)
@@ -743,7 +743,7 @@ func TestRESTErrorsAreProblems(t *testing.T) {
 				"error": {"code": "not_found", "message": "not found: no agent sre"}}`,
 		},
 		"a missing grant": {
-			err: fmt.Errorf("create: %w", &agents.GrantRequiredError{App: "github", Reason: "grant it", ConnectURL: "https://skills.example.test/connect"}),
+			err: fmt.Errorf("create: %w", &agents.GrantRequiredError{Apps: []string{"github"}, Reason: "grant it", ConnectURL: "https://skills.example.test/connect"}),
 			want: `{"type": "https://github.com/giantswarm/mcp-toolkit/blob/main/docs/problems.md#grant_required", "title": "Provider App grant required",
 				"status": 403, "detail": "grant it", "code": "grant_required", "apps": ["github"], "connectUrl": "https://skills.example.test/connect",
 				"error": {"code": "grant_required", "message": "create: grant_required: grant it", "grant": {"app": "github", "connectUrl": "https://skills.example.test/connect"}}}`,

@@ -5,9 +5,7 @@
 // `Authorization: Bearer` and nothing else that identifies anyone; muster
 // files the binding under that token's subject and refuses a binding of
 // another person's actor. agent-manager holds no token: the binding names
-// the actor and the Session, never a credential. A binding lists no
-// providers: muster allows the actor every provider the egress policy kagent
-// compiles for it asks for.
+// the actor, the Session and the providers it may use, never a credential.
 package muster
 
 import (
@@ -32,6 +30,10 @@ import (
 // identities in: spiffe://substrate-actor.local/actor/<atespace>/<name>.
 const ActorTrustDomain = "substrate-actor.local"
 
+// Provider is muster's reserved provider name for itself: a binding that
+// lists it lets the actor call muster with its own JWT.
+const Provider = "muster"
+
 // ActorID is the SPIFFE id of the Substrate actor name in atespace, the
 // identity the egress gateway verifies and muster finds the binding by.
 func ActorID(atespace, name string) string {
@@ -45,6 +47,10 @@ type Binding struct {
 	// Session is the Session as muster logs it: <namespace>/<id>, its
 	// Agent's namespace and the Session's id.
 	Session string `json:"session"`
+	// Providers are the provider instances the actor may use, the only ones
+	// muster answers it for: the first path segment of a credentialProvider
+	// path, and Provider for muster itself. muster refuses an empty list.
+	Providers []string `json:"providers"`
 	// Toolset is the agent's toolset at the Session's start, the selectors
 	// muster resolves every request of the actor within when it calls muster
 	// with its own JWT (a header narrows it, never widens it). nil binds none:
