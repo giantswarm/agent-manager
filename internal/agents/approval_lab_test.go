@@ -101,7 +101,7 @@ func TestACreateOnASourceOfAnotherURLNeedsTheChart4Line(t *testing.T) {
 func TestDeleteReportsTheDroppedGrants(t *testing.T) {
 	a := newApprovalFixture(t, nil)
 	a.grantMerge()
-	res, err := a.svc.Delete(dana(t), Location{}, "alert-review", false, WriteOptions{})
+	res, err := a.svc.Delete(dana(t), Location{}, "alert-review", false, "", WriteOptions{})
 	require.NoError(t, err)
 	require.Len(t, res.Dropped, 1)
 	assert.Equal(t, DroppedGrant{Entry: "tool:x_github_merge_pull_request", Server: "github", Reason: "agent deleted", connectorUID: "uid-github"}, res.Dropped[0])

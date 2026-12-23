@@ -296,7 +296,7 @@ func TestRESTLifecycle(t *testing.T) {
 
 	code, body = do(t, mux, http.MethodGet, Prefix+"/egresspolicies", nil)
 	assert.Equal(t, http.StatusOK, code)
-	assert.Equal(t, []any{map[string]any{"name": "github", "namespace": "kagent", "destinations": []any{map[string]any{"origin": "https://github.com"}}}}, body["egressPolicies"])
+	assert.Equal(t, []any{map[string]any{"name": "github", "namespace": "kagent", "destinations": []any{map[string]any{"origin": "https://github.com"}}}}, withoutETags(t, body["egressPolicies"]))
 
 	code, body = do(t, mux, http.MethodGet, Prefix+"/skills", nil)
 	assert.Equal(t, http.StatusNotImplemented, code, body)

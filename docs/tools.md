@@ -473,6 +473,10 @@ The chart's shared OCIRepository goes too when nothing else in the namespace use
       "description": "Return what the write would do, the manifests and with mode commit the pull request's files, and write nothing (default false).",
       "type": "boolean"
     },
+    "etag": {
+      "description": "The etag get_agent reported: refused with conflict when the agent changed since (omit to delete regardless)",
+      "type": "string"
+    },
     "force": {
       "description": "Also delete bare Agent objects and suspended releases (default false). A GitOps-owned release is never deleted live: use mode commit",
       "type": "boolean"
@@ -536,6 +540,10 @@ Without confirm it answers what is erased (erases.organizationNamespace: organiz
       "description": "Check every write with the API server as you and write nothing (default false)",
       "type": "boolean"
     },
+    "etag": {
+      "description": "The etag get_organization or list_organizations answered: refused with conflict when it changed since (omit to delete regardless)",
+      "type": "string"
+    },
     "mode": {
       "description": "apply (default): write live as you; refused with gitops_owned for what git applies. commit: dry-run as you, then open a pull request as you",
       "enum": [
@@ -574,6 +582,10 @@ Dry run first. Its credential Secret stays. Deleting the default model leaves it
     "dryRun": {
       "description": "Check every write with the API server as you and write nothing (default false)",
       "type": "boolean"
+    },
+    "etag": {
+      "description": "The etag its list answered: refused with conflict when it changed since (omit to delete regardless)",
+      "type": "string"
     },
     "kind": {
       "enum": [
@@ -1200,6 +1212,10 @@ From every binding of the role that holds them, dry run first; an emptied bindin
     "dryRun": {
       "description": "Check every write with the API server as you and write nothing (default false)",
       "type": "boolean"
+    },
+    "etag": {
+      "description": "The etag list_organization_members answered for this role; needs role. Refused with conflict when changed since (omit to remove regardless)",
+      "type": "string"
     },
     "group": {
       "description": "Identity provider group, as the API server sees it; offer a group first: membership then changes in the identity provider",
@@ -2246,6 +2262,10 @@ An omitted field stays; harnesses replaces the whole list, adminGroups the admin
     "dryRun": {
       "description": "Check every write with the API server as you and write nothing (default false)",
       "type": "boolean"
+    },
+    "etag": {
+      "description": "The etag get_organization or list_organizations answered: refused with conflict when it changed since (omit to update regardless)",
+      "type": "string"
     },
     "harnesses": {
       "description": "Curated Harnesses the organization gets",

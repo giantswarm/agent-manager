@@ -45,7 +45,7 @@ func TestCommitWritesCheckTheCaller(t *testing.T) {
 		return err
 	}
 	remove := func(ctx context.Context, f *fixture, dryRun bool) error {
-		_, err := f.svc.Delete(ctx, In(""), "gitops", false, WriteOptions{Mode: ModeCommit, DryRun: dryRun})
+		_, err := f.svc.Delete(ctx, In(""), "gitops", false, "", WriteOptions{Mode: ModeCommit, DryRun: dryRun})
 		return err
 	}
 	for _, tc := range []struct {

@@ -932,6 +932,9 @@ func withholdRelease(a *Agent, withheld string) {
 		a.Managed = ManagedUnknown
 	}
 	a.ReleaseWithheld = withheld
+	// The agent may have a release the caller cannot read: neither its etag
+	// nor the Agent object's is one a write could check.
+	a.ETag = ""
 }
 
 // agentChartSources returns the names of the OCIRepositories in ns that point
@@ -1022,7 +1025,7 @@ func (s *Service) readModelConfigs(ctx context.Context, st *site) (namespaceMode
 	}
 	models := namespaceModels{namespace: ns, configs: make([]ModelConfig, 0, len(list.Items)), marked: markedModelConfigs(list.Items)}
 	for _, item := range list.Items {
-		mc := ModelConfig{Name: item.GetName(), Namespace: item.GetNamespace()}
+		mc := ModelConfig{Name: item.GetName(), Namespace: item.GetNamespace(), ETag: ModelConfigETag(&item)}
 		mc.Provider, _, _ = unstructured.NestedString(item.Object, "spec", "provider")
 		mc.Model, _, _ = unstructured.NestedString(item.Object, "spec", "model")
 		if mc.CredentialSecret, _, _ = unstructured.NestedString(item.Object, "spec", "apiKeySecret"); mc.CredentialSecret != "" {
@@ -2277,6 +2280,41 @@ func releaseETag(hr *unstructured.Unstructured) string {
 	return toolkitk8s.ETag(hr)
 }
 
+// bareAgentETag is the etag of an Agent object without a release, as
+// get_agent and list_agents answer it and delete_agent checks it: its uid and
+// generation, which track the spec, and the values get_agent serves from its
+// annotations, which do not raise its generation: display name, tags, icon,
+// default workspace and default toolchains. An Agent with none of them has
+// k8s.ETag's etag of its uid and generation alone; one without a uid
+// (composed, not read) has none.
+func bareAgentETag(obj *unstructured.Unstructured) string {
+	if obj == nil || obj.GetUID() == "" {
+		return ""
+	}
+	annotations := obj.GetAnnotations()
+	values := []string{
+		toolkitk8s.DisplayName(obj),
+		strings.Join(toolkitk8s.Tags(obj), ","),
+		annotations[IconURLAnnotation],
+		annotations[DefaultWorkspaceAnnotation],
+		strings.Join(splitList(annotations[DefaultToolchainsAnnotation]), ","),
+	}
+	if strings.Join(values, "") == "" {
+		return toolkitk8s.ETag(obj)
+	}
+	return toolkitk8s.ETag(obj, values...)
+}
+
+// checkAgentETag refuses a write whose etag is not current, the etag of the
+// object the write acts on (releaseETag, or bareAgentETag for an Agent
+// without a release), as a conflict. An empty etag is no check.
+func checkAgentETag(current, ns, name, etag string) error {
+	if etag == "" || etag == current {
+		return nil
+	}
+	return conflictf("agent %s/%s changed since it was read (etag %s is stale): read it again with get_agent and apply the change to what it holds now", ns, name, etag)
+}
+
 // checkReleaseRead refuses an Update whose caller read the agent's release
 // before its last change: an etag other than the live release's (k8s.ETag,
 // from its uid and generation, so a status write leaves it), or, without an
@@ -2994,7 +3032,11 @@ func changedPaths(prefix string, before, after map[string]any) []string {
 // other release references it. A bare Agent object is only deleted with
 // force. A dry run reports what would go and deletes nothing; in commit
 // mode the files are removed with a pull request instead.
-func (s *Service) Delete(ctx context.Context, loc Location, name string, force bool, w WriteOptions) (*DeleteResult, error) {
+// A nonempty etag that is not the etag of what it deletes (releaseETag, or
+// bareAgentETag for a bare Agent) refuses the delete as a conflict, and the
+// live delete of a release then also requires the release's uid and
+// resourceVersion of that read.
+func (s *Service) Delete(ctx context.Context, loc Location, name string, force bool, etag string, w WriteOptions) (*DeleteResult, error) {
 	if err := ValidateName(name); err != nil {
 		return nil, err
 	}
@@ -3011,6 +3053,9 @@ func (s *Service) Delete(ctx context.Context, loc Location, name string, force b
 	hr, obj, err := s.writableHelmRelease(ctx, st, name, force, mode == ModeCommit)
 	if err != nil {
 		if mode == ModeApply && hr == nil && obj != nil && force && errorsIs(err, ErrConflict) && !PlatformOwned(obj) {
+			if err := checkAgentETag(bareAgentETag(obj), ns, name, etag); err != nil {
+				return nil, err
+			}
 			// A bare Agent, forced: delete the object itself (also the
 			// leftover of a deleted release). One the platform ships —
 			// labelled on the Agent too — never goes this way.
@@ -3022,10 +3067,19 @@ func (s *Service) Delete(ctx context.Context, loc Location, name string, force b
 		}
 		return nil, err
 	}
+	if err := checkAgentETag(releaseETag(hr), ns, name, etag); err != nil {
+		return nil, err
+	}
 	if mode == ModeCommit {
 		return s.deleteCommit(ctx, st, hr, w, res)
 	}
-	if err := s.deleteLive(ctx, st, hr, obj, name, liveDelete{tool: "delete_agent", force: force, dryRun: w.DryRun}, res); err != nil {
+	uid := hr.GetUID()
+	precondition := &metav1.Preconditions{UID: &uid}
+	if etag != "" {
+		version := hr.GetResourceVersion()
+		precondition.ResourceVersion = &version
+	}
+	if err := s.deleteLive(ctx, st, hr, obj, name, liveDelete{tool: "delete_agent", force: force, dryRun: w.DryRun, precondition: precondition}, res); err != nil {
 		return nil, err
 	}
 	return res, nil
@@ -3312,6 +3366,7 @@ func agentFromObject(obj, server, ownEgress *unstructured.Unstructured, rule *ta
 	a.IconURL = obj.GetAnnotations()[IconURLAnnotation]
 	a.CreatedBy = obj.GetAnnotations()[CreatedByAnnotation]
 	a.CreatedByName = obj.GetAnnotations()[CreatedByNameAnnotation]
+	a.ETag = bareAgentETag(obj)
 	a.DefaultWorkspace = obj.GetAnnotations()[DefaultWorkspaceAnnotation]
 	a.DefaultToolchains = splitList(obj.GetAnnotations()[DefaultToolchainsAnnotation])
 	a.Harness, _, _ = unstructured.NestedString(obj.Object, "spec", "harnessRef", "name")

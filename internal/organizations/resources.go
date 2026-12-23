@@ -41,6 +41,8 @@ const (
 
 type kindInfo struct {
 	resource, kubeKind string
+	// listTool is the read that answers the object's etag.
+	listTool string
 }
 
 // The Kubernetes kinds of the objects the tools write in an organization
@@ -52,9 +54,9 @@ const (
 )
 
 var kinds = map[string]kindInfo{
-	KindModel:        {"modelconfigs", kubeKindModelConfig},
-	KindConnector:    {"remotemcpservers", kubeKindRemoteMCPServer},
-	KindEgressPolicy: {"egresspolicies", kubeKindEgressPolicy},
+	KindModel:        {"modelconfigs", kubeKindModelConfig, "list_model_configs"},
+	KindConnector:    {"remotemcpservers", kubeKindRemoteMCPServer, "list_organization_connectors"},
+	KindEgressPolicy: {"egresspolicies", kubeKindEgressPolicy, "list_egress_policies"},
 }
 
 // isResourceKind reports whether kubeKind is the kind of a model, a
@@ -643,6 +645,9 @@ type Connector struct {
 	// other RemoteMCPServer, a Helm-rendered connector included, and for a
 	// caller who may not list the namespace's Agents.
 	MusterBindingOf string `json:"musterBindingOf,omitempty"`
+	// ETag is the RemoteMCPServer's etag (k8s.ETag), for the etag of
+	// delete_organization_object.
+	ETag string `json:"etag,omitempty"`
 }
 
 // CredentialUnknown: the caller may not ask whether the Secret exists.
@@ -757,7 +762,7 @@ func (s *Service) ListConnectors(ctx context.Context, owner organization.Owner) 
 	out := make([]Connector, 0, len(items))
 	for i := range items {
 		u := &items[i]
-		conn := Connector{Name: u.GetName(), Credentials: connectorCredentials(u), ManagedBy: u.GetLabels()[agents.ManagedByLabel], MusterBindingOf: bindings[u.GetName()]}
+		conn := Connector{Name: u.GetName(), Credentials: connectorCredentials(u), ManagedBy: u.GetLabels()[agents.ManagedByLabel], MusterBindingOf: bindings[u.GetName()], ETag: toolkitk8s.ETag(u)}
 		raw, _, _ := unstructured.NestedString(u.Object, "spec", "url")
 		conn.URL = redactURL(raw)
 		conn.Description, _, _ = unstructured.NestedString(u.Object, "spec", "description")
@@ -1120,7 +1125,11 @@ func egressEditConflict(namespace, name string) error {
 // DeleteResource deletes a model, connector or egress policy of an
 // organization namespace as the caller, dry run first. Its credential
 // Secret stays: another object may name it.
-func (s *Service) DeleteResource(ctx context.Context, owner organization.Owner, kind, name string, dryRun bool, mode string) (*ResourceResult, error) {
+//
+// A nonempty etag that is not the object's (resourceETag) refuses the delete
+// as a conflict, and the live delete then also requires the object's uid and
+// resourceVersion of that read; without one, its uid alone.
+func (s *Service) DeleteResource(ctx context.Context, owner organization.Owner, kind, name, etag string, dryRun bool, mode string) (*ResourceResult, error) {
 	info, ok := kinds[kind]
 	if !ok {
 		return nil, invalidf("kind %q: %s, %s or %s", kind, KindModel, KindConnector, KindEgressPolicy)
@@ -1154,6 +1163,9 @@ func (s *Service) DeleteResource(ctx context.Context, owner organization.Owner, 
 	if err != nil {
 		return nil, kubeErr(err, "get "+what, s.wayIn(ns))
 	}
+	if err := checkETag(what, info.listTool, resourceETag(kind, obj), etag); err != nil {
+		return nil, err
+	}
 	w, err := s.contentWriter(ctx, org, mode)
 	if err != nil {
 		return nil, err
@@ -1161,7 +1173,13 @@ func (s *Service) DeleteResource(ctx context.Context, owner organization.Owner, 
 	if _, err := w.source(ctx, obj, info.kubeKind); err != nil {
 		return nil, err
 	}
-	wr := write{gvr: gvr, kind: info.kubeKind, op: opDelete, ns: ns, name: name, what: what, reason: s.wayIn(ns)}
+	uid := obj.GetUID()
+	precondition := &metav1.Preconditions{UID: &uid}
+	if etag != "" {
+		version := obj.GetResourceVersion()
+		precondition.ResourceVersion = &version
+	}
+	wr := write{gvr: gvr, kind: info.kubeKind, op: opDelete, ns: ns, name: name, what: what, reason: s.wayIn(ns), precondition: precondition}
 	committed, err := w.land(ctx, s, []write{wr}, dryRun, "delete-"+strings.ToLower(info.kubeKind)+"-"+name, "chore(organizations): remove "+kind+" "+name, nil, nil)
 	if err != nil {
 		return nil, err

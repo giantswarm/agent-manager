@@ -114,7 +114,7 @@ func TestApplyDryRunWritesNothing(t *testing.T) {
 	require.NoError(t, err)
 	assert.NotEqual(t, "new", got.Values["agent"].(map[string]any)["description"], "a dry run changes nothing")
 
-	del, err := f.svc.Delete(ctx, In(""), "verifier", false, dry)
+	del, err := f.svc.Delete(ctx, In(""), "verifier", false, "", dry)
 	require.NoError(t, err)
 	assert.True(t, del.HelmReleaseDeleted)
 	assert.True(t, del.OCIRepositoryDeleted)
@@ -385,7 +385,7 @@ func TestCommitInAnOrganizationGoesToItsContentPathWhenItsKustomizationCannotBeR
 	assert.Equal(t, orgRepo.String(), updated.Commit.Repository)
 	assert.Equal(t, "update", filesByPath(updated.Commit)[dir+"/first.yaml"].Action)
 
-	deleted, err := f.svc.Delete(ctx, In(orgNS), "first", false, dry)
+	deleted, err := f.svc.Delete(ctx, In(orgNS), "first", false, "", dry)
 	require.NoError(t, err)
 	assert.Equal(t, orgRepo.String(), deleted.Commit.Repository)
 	assert.Equal(t, "remove", filesByPath(deleted.Commit)[dir+"/first.yaml"].Action)
@@ -525,7 +525,7 @@ func testCommitInAPublicNamespace(t *testing.T, configured bool) {
 	_, err = f.svc.Update(ctx, update)
 	require.ErrorIs(t, err, ErrConflict)
 	assert.Contains(t, err.Error(), "The Flux labels of its objects lead to "+orgContent+" of giantswarm/mc-config on main, another target")
-	_, err = f.svc.Delete(ctx, In(pubNS), "first", false, dry)
+	_, err = f.svc.Delete(ctx, In(pubNS), "first", false, "", dry)
 	require.ErrorIs(t, err, ErrConflict)
 
 	refuse(f, "get", ksGVR)
@@ -533,7 +533,7 @@ func testCommitInAPublicNamespace(t *testing.T, configured bool) {
 	require.NoError(t, err)
 	assert.Equal(t, pubPath+"/agent-manager", updated.Commit.Directory, "the public path, when the caller may not read its Kustomization")
 	assert.Empty(t, updated.Commit.Kustomization)
-	deleted, err := f.svc.Delete(ctx, In(pubNS), "first", false, dry)
+	deleted, err := f.svc.Delete(ctx, In(pubNS), "first", false, "", dry)
 	require.NoError(t, err)
 	assert.Equal(t, "remove", filesByPath(deleted.Commit)[pubPath+"/agent-manager/first.yaml"].Action)
 
@@ -647,7 +647,7 @@ func TestCommitDeleteOfTheLastAgentKeepsItsTargetPath(t *testing.T) {
 
 			dryRun := w
 			dryRun.DryRun = true
-			dry, err := f.svc.Delete(ctx, In(orgNS), "first", false, dryRun)
+			dry, err := f.svc.Delete(ctx, In(orgNS), "first", false, "", dryRun)
 			require.NoError(t, err)
 			assert.Equal(t, dir, dry.Commit.Directory, "the target is the case's path")
 			assert.Equal(t, tc.target != "refused" && tc.target != "named", dry.Commit.Kustomization != "", "the target is found as the case says")
@@ -655,7 +655,7 @@ func TestCommitDeleteOfTheLastAgentKeepsItsTargetPath(t *testing.T) {
 			_, dryMarker := filesByPath(dry.Commit)[marker]
 			assert.Equal(t, tc.added, dryMarker, "a dry run shows the .gitkeep the pull request adds")
 
-			res, err := f.svc.Delete(ctx, In(orgNS), "first", false, w)
+			res, err := f.svc.Delete(ctx, In(orgNS), "first", false, "", w)
 			require.NoError(t, err)
 			require.Len(t, fake.PullRequests(), 1)
 			head := fake.Files(orgRepo, fake.PullRequests()[0].Head)
@@ -764,7 +764,7 @@ func TestApplyRefusesAGitOpsOwnedReleaseNamingTheTarget(t *testing.T) {
 	require.ErrorIs(t, err, ErrGitOpsOwned)
 	assert.Contains(t, err.Error(), "mode commit")
 	assert.Contains(t, err.Error(), "giantswarm/fleet, directory agents/agent-manager on main")
-	_, err = f.svc.Delete(ctx, In(""), "gitops", true, WriteOptions{})
+	_, err = f.svc.Delete(ctx, In(""), "gitops", true, "", WriteOptions{})
 	assert.ErrorIs(t, err, ErrGitOpsOwned)
 }
 
@@ -779,7 +779,7 @@ func TestCommitRefusesAPlatformOwnedRelease(t *testing.T) {
 	assert.Contains(t, err.Error(), "ships with the Agent Platform")
 	_, err = f.svc.ValidateUpdate(ctx, Update{Name: "agent-manager-assistant", Description: str("x"), WriteOptions: commit})
 	require.ErrorIs(t, err, ErrConflict)
-	_, err = f.svc.Delete(ctx, In(""), "agent-manager-assistant", false, commit)
+	_, err = f.svc.Delete(ctx, In(""), "agent-manager-assistant", false, "", commit)
 	require.ErrorIs(t, err, ErrConflict)
 	assert.Empty(t, fake.PullRequests())
 }
@@ -960,7 +960,7 @@ func TestCommitUpdateAndDeleteTakeOnlyTheAgentsReleaseFile(t *testing.T) {
 			return res.Commit, nil
 		}},
 		{"delete_agent", false, "remove", func(ctx context.Context, svc *Service) (*CommitResult, error) {
-			res, err := svc.Delete(ctx, In(""), "gitops", false, WriteOptions{Mode: ModeCommit})
+			res, err := svc.Delete(ctx, In(""), "gitops", false, "", WriteOptions{Mode: ModeCommit})
 			if err != nil {
 				return nil, err
 			}
@@ -1080,7 +1080,7 @@ func TestCommitWritesRefuseAReleaseFileOfMoreThanOneDocument(t *testing.T) {
 			return err
 		}},
 		{"delete_agent", func(ctx context.Context, svc *Service) error {
-			_, err := svc.Delete(ctx, In(""), "alert-review", false, commitMode)
+			_, err := svc.Delete(ctx, In(""), "alert-review", false, "", commitMode)
 			return err
 		}},
 		{"move_agent", func(ctx context.Context, svc *Service) error {
@@ -1130,7 +1130,7 @@ func TestYAMLDocuments(t *testing.T) {
 
 func TestCommitDeleteOpensTheRemovingPullRequest(t *testing.T) {
 	f, fake, ctx := gitOpsFixture(t, false)
-	res, err := f.svc.Delete(ctx, In(""), "gitops", false, WriteOptions{Mode: ModeCommit})
+	res, err := f.svc.Delete(ctx, In(""), "gitops", false, "", WriteOptions{Mode: ModeCommit})
 	require.NoError(t, err)
 	require.Len(t, fake.PullRequests(), 1)
 	assert.Equal(t, "feat(agents): remove agent gitops in kagent", fake.PullRequests()[0].Title)
@@ -1150,7 +1150,7 @@ func TestCommitDeleteOpensTheRemovingPullRequest(t *testing.T) {
 	// A second delete while its pull request is open adds to it: the head
 	// lacks the release's file, which the pull request's first commit
 	// removed, and the check of that file on the head lets it go on.
-	again, err := f.svc.Delete(ctx, In(""), "gitops", false, WriteOptions{Mode: ModeCommit})
+	again, err := f.svc.Delete(ctx, In(""), "gitops", false, "", WriteOptions{Mode: ModeCommit})
 	require.NoError(t, err)
 	assert.Equal(t, res.Commit.PullRequest, again.Commit.PullRequest)
 	assert.Len(t, fake.PullRequests(), 1)

@@ -172,7 +172,7 @@ func TestAnAgentItsKustomizationDoesNotListIsWrittenLive(t *testing.T) {
 			_, err := f.svc.Update(ctx, Update{Name: "unlisted", Description: str("in git"), WriteOptions: commitMode})
 			require.ErrorIs(t, err, tc.commitErr)
 			assert.Contains(t, err.Error(), tc.refusal)
-			_, err = f.svc.Delete(ctx, In(""), "unlisted", false, commitMode)
+			_, err = f.svc.Delete(ctx, In(""), "unlisted", false, "", commitMode)
 			require.ErrorIs(t, err, tc.commitErr)
 			assert.Empty(t, fake.PullRequests(), "no pull request where the labels lead")
 
@@ -180,7 +180,7 @@ func TestAnAgentItsKustomizationDoesNotListIsWrittenLive(t *testing.T) {
 			hr, getErr := f.dyn.Resource(hrGVR).Namespace("kagent").Get(ctx, "unlisted", metav1.GetOptions{})
 			require.NoError(t, getErr)
 			description, _, _ := unstructured.NestedString(hr.Object, "spec", "values", "agent", "description")
-			_, deleteErr := f.svc.Delete(ctx, In(""), "unlisted", false, WriteOptions{})
+			_, deleteErr := f.svc.Delete(ctx, In(""), "unlisted", false, "", WriteOptions{})
 			_, getErr = f.dyn.Resource(hrGVR).Namespace("kagent").Get(ctx, "unlisted", metav1.GetOptions{})
 			if !tc.live {
 				require.ErrorIs(t, updateErr, ErrGitOpsOwned)

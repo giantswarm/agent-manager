@@ -72,7 +72,7 @@ func createSre(_ *testing.T, ctx context.Context, f *fixture) error {
 // deleteGitops deletes the agent gitops; the release verifier still uses
 // the chart source, whose file stays.
 func deleteGitops(_ *testing.T, ctx context.Context, f *fixture) error {
-	_, err := f.svc.Delete(ctx, In(""), "gitops", false, WriteOptions{Mode: ModeCommit})
+	_, err := f.svc.Delete(ctx, In(""), "gitops", false, "", WriteOptions{Mode: ModeCommit})
 	return err
 }
 

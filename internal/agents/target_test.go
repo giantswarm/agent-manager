@@ -180,7 +180,7 @@ func TestAnAgentOnATargetClusterIsReadThere(t *testing.T) {
 	require.Len(t, mcs, 1)
 	assert.Equal(t, "wc-model", mcs[0].Name)
 
-	del, err := f.svc.Delete(ctx, at, "planner", false, WriteOptions{})
+	del, err := f.svc.Delete(ctx, at, "planner", false, "", WriteOptions{})
 	require.NoError(t, err)
 	assert.True(t, del.HelmReleaseDeleted)
 	assert.True(t, del.OCIRepositoryDeleted)
