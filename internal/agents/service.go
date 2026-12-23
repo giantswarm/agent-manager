@@ -791,9 +791,12 @@ func (s *Service) toolsetBound() bool {
 // markToolsetBound marks an agent of the installation's own cluster whose
 // toolset its sessions are bound to: a declared one or no tools. Implicit
 // full access binds none and stays labelled as such, also while the
-// release declares a toolset that is not applied yet.
+// release declares a toolset that is not applied yet; a session of a release
+// with approval settings takes its toolset from the release.
 func (s *Service) markToolsetBound(a *Agent) {
-	a.ToolsetBound = s.toolsetBound() && !a.IsSet() && !a.ImplicitFullAccess && !a.toolsetUnbound
+	fromRelease := s.sendsApproval() && (a.ToolSettings.HasSettings() || a.DefaultSetting != "")
+	a.ToolsetBound = s.toolsetBound() && !a.IsSet() && !a.ImplicitFullAccess && !a.toolsetUnknown &&
+		(!a.rendersFullAccess || fromRelease)
 }
 
 // agentObjects reads an agent's Agent object and its owning HelmRelease
@@ -3309,7 +3312,7 @@ func agentFromObject(obj, server, ownEgress *unstructured.Unstructured, rule *ta
 	if a.ImplicitFullAccess && server == nil {
 		// The server it binds is not there: the toolset is unknown, never
 		// full access.
-		a.ImplicitFullAccess, a.toolsetUnbound = false, true
+		a.ImplicitFullAccess, a.toolsetUnknown = false, true
 	}
 	a.Status = objectStatusOf(obj)
 	a.Ready = objectReady(a.Status)
@@ -3446,7 +3449,7 @@ func applyHelmRelease(a *Agent, hr *unstructured.Unstructured, own releaseOwners
 	// reported as such, even while the Agent has not been rendered yet. A
 	// release without one has its chart's default: the preset default from
 	// toolsChartMajor on, implicit full access before.
-	a.toolsetUnbound = a.toolsetUnbound || a.Exists && a.ImplicitFullAccess
+	a.rendersFullAccess = a.Exists && a.ImplicitFullAccess
 	if values != nil || versionTakesTools(ref.ChartVersion) {
 		a.ToolSettings, a.DefaultSetting = toolListFromValues(values)
 		if a.ToolSettings != nil {
@@ -3460,7 +3463,7 @@ func applyHelmRelease(a *Agent, hr *unstructured.Unstructured, own releaseOwners
 				if nullList || a.releaseValuesFrom || (set && on != true) {
 					a.Toolset = nil
 				}
-				a.toolsetUnbound = nullList || a.releaseValuesFrom
+				a.toolsetUnknown = nullList || a.releaseValuesFrom
 			}
 		} else {
 			a.Toolset, a.ImplicitFullAccess = nil, true
