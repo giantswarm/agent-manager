@@ -17,9 +17,10 @@ client, the original tool and its arguments. An `accept` response means the
 person agreed to open the page. For a credential entry page, agent-manager
 checks the operation again and proceeds with the resource write once the
 credential is ready. For a relayed page, it retries the original Muster call
-with the producer's own state. A `decline` or `cancel` bound to valid state
-ends the call. Missing or expired state starts a fresh call. Invalid state
-or a failure to seal new state returns an error.
+with the producer's own state. A `decline` or `cancel` ends the
+call, also when its state has expired. An `accept` with missing or expired
+state starts a fresh call. Invalid state or a failure to seal new state
+returns an error.
 
 agent-manager seals requestState with a key mcp-oauth derives from its
 encryption key, mounted as `OAUTH_ENCRYPTION_KEY_FILE`. With `oauth.enabled`,

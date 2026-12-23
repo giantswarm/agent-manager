@@ -1241,9 +1241,9 @@ func TestMutationsCarryTheCaller(t *testing.T) {
 	assert.True(t, callerOnly.Info(context.Background()).Capabilities["writesAsCaller"])
 	assert.Equal(t, kube.IdentityCaller, callerOnly.Info(context.Background()).Identity)
 	_, err = callerOnly.List(context.Background(), In(""), nil)
-	assert.ErrorIs(t, err, ErrUnauthenticated)
+	assert.ErrorIs(t, err, ErrInvalidToken)
 	_, err = callerOnly.Create(context.Background(), Spec{Name: "sre", ModelConfig: "default-model-config", Toolset: []string{"preset:read-only"}})
-	assert.ErrorIs(t, err, ErrUnauthenticated)
+	assert.ErrorIs(t, err, ErrInvalidToken)
 }
 
 // The write is a read-modify-write that races helm-controller: it writes the

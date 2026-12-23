@@ -155,26 +155,27 @@ func TestAMoveOfALiveAgentIntoAKustomizationThatSubstitutesNamesModeApply(t *tes
 }
 
 // Only a spec.postBuild.substituteFrom that reads ConfigMaps or Secrets
-// refuses a write, and any value there but an empty list or null counts.
+// refuses a write. A value there that is no list fails the write, as the
+// Kustomization does not decode.
 // Inline spec.postBuild.substitute values are the Kustomization's own.
 func TestOnlyASubstituteFromThatReadsConfigMapsOrSecretsRefusesAWrite(t *testing.T) {
 	for _, tc := range []struct {
 		name      string
 		postBuild map[string]any
-		refused   bool
+		// wantErr is what the write fails with, empty when it goes through.
+		wantErr string
 	}{
-		{"inline substitute", map[string]any{"substitute": map[string]any{"cluster": "lab"}}, false},
-		{"an empty substituteFrom", map[string]any{"substitute": map[string]any{"cluster": "lab"}, "substituteFrom": []any{}}, false},
-		{"a null substituteFrom", map[string]any{"substituteFrom": nil}, false},
-		{"a substituteFrom that is no list", map[string]any{"substituteFrom": map[string]any{"kind": "Secret", "name": "cluster-values"}}, true},
+		{"inline substitute", map[string]any{"substitute": map[string]any{"cluster": "lab"}}, ""},
+		{"an empty substituteFrom", map[string]any{"substitute": map[string]any{"cluster": "lab"}, "substituteFrom": []any{}}, ""},
+		{"a null substituteFrom", map[string]any{"substituteFrom": nil}, ""},
+		{"a substituteFrom that is no list", map[string]any{"substituteFrom": map[string]any{"kind": "Secret", "name": "cluster-values"}}, "decode Kustomization flux-system/agents"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			a, _ := listedAgentFixture(t)
 			setPostBuild(t, a.fixture, "agents", tc.postBuild)
 			res, err := a.svc.UpdateAs(dana(t), "update_agent", Update{Name: "alert-review", DisplayName: str("Alert review"), WriteOptions: WriteOptions{Mode: ModeCommit, DryRun: true}})
-			if tc.refused {
-				require.ErrorIs(t, err, ErrInvalid)
-				assert.Contains(t, err.Error(), "sets spec.postBuild.substituteFrom")
+			if tc.wantErr != "" {
+				require.ErrorContains(t, err, tc.wantErr)
 				return
 			}
 			require.NoError(t, err)

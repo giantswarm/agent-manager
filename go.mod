@@ -8,15 +8,15 @@ require (
 	github.com/Masterminds/semver/v3 v3.5.0
 	github.com/a2aproject/a2a-go/v2 v2.9.0
 	// The release candidate with the Organization kind (giantswarm/agent-platform-operator#69).
-	github.com/giantswarm/agent-platform-operator v0.9.9
+	github.com/giantswarm/agent-platform-operator v0.9.10
 	github.com/giantswarm/credential-api/client v0.8.0
-	github.com/giantswarm/gitops-commit v0.24.0
+	github.com/giantswarm/gitops-commit v0.25.5
 	github.com/giantswarm/mcp-oauth v1.44.0
-	github.com/giantswarm/mcp-toolkit v0.26.0
+	github.com/giantswarm/mcp-toolkit v0.31.0
 	github.com/giantswarm/mcp-toolkit/k8s v0.9.0
 	github.com/giantswarm/mcp-toolkit/telemetry v0.3.0
 	// The commit of organization-operator's v2.3.0 tag: its module path has no /v2 (giantswarm/giantswarm#39492).
-	github.com/giantswarm/organization-operator v1.6.5-0.20261218075624-6755a22b2fac
+	github.com/giantswarm/organization-operator v1.6.5-0.20261221094946-0b3f84ef2d17
 	github.com/go-jose/go-jose/v4 v4.1.9
 	github.com/golang-jwt/jwt/v5 v5.4.0
 	github.com/google/uuid v1.6.0
@@ -112,6 +112,11 @@ require (
 	github.com/evanphx/json-patch/v5 v5.9.11 // indirect
 	github.com/fatih/color v1.19.0 // indirect
 	github.com/felixge/httpsnoop v1.1.0 // indirect
+	github.com/fluxcd/kustomize-controller/api v1.10.3 // indirect
+	github.com/fluxcd/pkg/apis/acl v0.12.0 // indirect
+	github.com/fluxcd/pkg/apis/kustomize v1.23.0 // indirect
+	github.com/fluxcd/pkg/apis/meta v1.40.0 // indirect
+	github.com/fluxcd/source-controller/api v1.10.3 // indirect
 	github.com/fxamacker/cbor/v2 v2.9.4 // indirect
 	github.com/getsops/gopgagent v0.0.0-20241224165529-7044f28e491e // indirect
 	github.com/getsops/sops/v3 v3.13.3 // indirect

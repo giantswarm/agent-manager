@@ -472,7 +472,7 @@ func foundNone(err error) bool {
 // anyTarget), and leave a target
 // that the caller names in their place (noTargetError). A read
 // the API server refused, did not authenticate or did not find is
-// ErrForbidden, ErrUnauthenticated or ErrNotFound, as wrapKube answers; the
+// ErrForbidden, ErrInvalidToken or ErrNotFound, as wrapKube answers; the
 // resolver's message names the read. A Kustomization whose source gives no
 // commit target (sourceErrors) is invalid: it lists the object, so a target
 // that the caller names does not take its place. Any other failure, such as a
@@ -488,7 +488,7 @@ func targetError(err error, way func() targetWay) error {
 	case apierrors.IsForbidden(err):
 		return fmt.Errorf("%w: %w", ErrForbidden, err)
 	case apierrors.IsUnauthorized(err):
-		return fmt.Errorf("%w: %w", ErrUnauthenticated, err)
+		return fmt.Errorf("%w: %w", ErrInvalidToken, err)
 	case apierrors.IsNotFound(err):
 		return fmt.Errorf("%w: %w", ErrNotFound, err)
 	case noCommitSource(err):

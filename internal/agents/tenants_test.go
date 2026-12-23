@@ -336,7 +336,7 @@ func TestToolchainUsersNamesNoOrganizationOnAFailure(t *testing.T) {
 			})
 			users, err := svc.ToolchainUsers(ctx, "github", "")
 			if apierrors.IsUnauthorized(fail) {
-				require.ErrorIs(t, err, ErrUnauthenticated)
+				require.ErrorIs(t, err, ErrInvalidToken)
 				assert.NotContains(t, err.Error(), "agents-other-x7k2q")
 				return
 			}

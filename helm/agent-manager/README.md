@@ -66,7 +66,7 @@ meta chart (`components.agent-manager.enabled`), which sets `kagent.namespace`,
 
 ## Maintainers
 
-| Name | Email | Url |
+| Name | Email | URL |
 | ---- | ------ | --- |
 | Giant Swarm | <team-bumblebee@giantswarm.io> |  |
 
@@ -78,7 +78,7 @@ meta chart (`components.agent-manager.enabled`), which sets `kagent.namespace`,
 
 | Repository | Name | Version |
 |------------|------|---------|
-| oci://gsoci.azurecr.io/charts/giantswarm | helm-mcp-lib | 0.14.1 |
+| oci://gsoci.azurecr.io/charts/giantswarm | helm-mcp-lib | 0.14.2 |
 
 ## Values
 

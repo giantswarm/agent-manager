@@ -200,7 +200,8 @@ func TestCommitNeedsTheGitHubGrantAndATarget(t *testing.T) {
 		return nil, &GrantRequiredError{App: "agent-manager", Reason: "grant it (core_auth_login app=agent-manager)"}
 	}
 	_, err := f.svc.Create(ctx, spec)
-	require.ErrorIs(t, err, ErrAuthRequired)
+	_, isGrant := errors.AsType[*GrantRequiredError](err)
+	require.True(t, isGrant, "%v", err)
 	assert.Contains(t, err.Error(), "core_auth_login app=agent-manager")
 	f.svc.cfg.GitHubUser = nil
 	_, err = f.svc.Create(ctx, spec)
@@ -1166,7 +1167,7 @@ func TestCommitKeepsTheGrantRequiredApp(t *testing.T) {
 	grant, ok := errors.AsType[*GrantRequiredError](err)
 	require.True(t, ok, "%v", err)
 	require.Equal(t, "github", grant.App)
-	require.ErrorIs(t, err, ErrAuthRequired)
+	require.NotErrorIs(t, err, ErrInvalidToken)
 	require.Empty(t, forge.PullRequests())
 }
 

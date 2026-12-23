@@ -44,9 +44,8 @@ a `commit`:
   established tool error with structured content
   `{"status": "grant_required", "apps": [<app>], "message": ...}`, which muster
   answers with the App's sign-in.
-- REST answers `401 auth_required` with
-  `error.grant: {app, connectUrl}` (`connectUrl` only when skill-manager keeps
-  the grant), for the person's browser; repeat the request as the same person
+- REST answers `403 grant_required` with `apps` and `connectUrl` (`connectUrl`
+  only when skill-manager keeps the grant), for the person's browser; repeat the request as the same person
   once connected.
 
 The connection is the person's: it authorizes skill-manager to read as them,

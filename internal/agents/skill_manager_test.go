@@ -198,7 +198,7 @@ func TestSkillManagerRefusalsAreMapped(t *testing.T) {
 		{http.StatusForbidden, ErrForbidden, ErrInvalid},
 		{http.StatusNotFound, ErrInvalid, ErrForbidden},
 		{http.StatusBadRequest, ErrInvalid, ErrForbidden},
-		{http.StatusUnauthorized, ErrUnauthenticated, ErrInvalid},
+		{http.StatusUnauthorized, ErrInvalidToken, ErrInvalid},
 		{http.StatusBadGateway, skillmanager.ErrUnavailable, ErrInvalid},
 	} {
 		t.Run(http.StatusText(tc.status), func(t *testing.T) {
@@ -236,7 +236,7 @@ func TestSkillManagerConnectURLSurvivesTheMapping(t *testing.T) {
 		assert.Equal(t, "skill-manager-app", grant.App, call)
 		assert.Equal(t, connectURL, grant.ConnectURL, call)
 		assert.NotContains(t, err.Error(), connectURL, call)
-		require.ErrorIs(t, err, ErrAuthRequired, call)
+		require.NotErrorIs(t, err, ErrInvalidToken, call)
 	}
 	assert.Contains(t, createErr.Error(), "plugins[0]", "the item skill-manager names")
 	for _, b := range sm.bearers {

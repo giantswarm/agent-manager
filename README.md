@@ -84,7 +84,10 @@ The three writes take `dryRun` and `mode` (`apply` | `commit`, see
 column is files of a pull request, nothing live. `validate_agent` takes
 `mode` too and answers as the write would.
 
-Errors are `{"error":{"code":"not_found|invalid_request|conflict|gitops_owned|forbidden|unauthenticated|auth_required|unsupported|already_exists|backend_error","message":"…"}}`;
+Errors are RFC 9457 problems with a stable `code`: `not_found`, `invalid_request`,
+`conflict`, `gitops_owned`, `forbidden`, `invalid_token`, `grant_required`,
+`auth_required`, `unsupported`, `already_exists`, `approval_unavailable` or
+`backend_error` (see [Errors](docs/errors.md));
 `unsupported` (501) is something this installation is not configured for,
 `backend_error` (502) a failure of the API server, Git or a store behind it;
 `already_exists` (409) a create of an organization model, connector or egress
@@ -96,7 +99,10 @@ credential;
 Agent", the cases `force` overrides where documented;
 `gitops_owned` (409) is an apply-mode write to a release, or an
 organization's object, applied from git,
-`auth_required` (401) a commit without the caller's GitHub authorization.
+`grant_required` (403) a call without the caller's grant of the GitHub App in
+`apps`, such as a commit; `auth_required` (403) one that needs their sign-in to
+another server; `invalid_token` (401) the caller's own token, and no other
+credential.
 
 ## What an agent is made of
 
@@ -459,8 +465,8 @@ an `Organization` that does not exist or that the caller may not read answers
   caller's token, so the workload cluster's apiserver must trust the
   installation's identity provider (OIDC issuer and client id set when the
   cluster is created) and grant the caller read access to the kagent
-  resources and events of the namespace. Otherwise the call answers 401 and
-  names that precondition.
+  resources and events of the namespace. Otherwise the call answers 502
+  `backend_error` and names that precondition.
 - **Egress**: the agent reaches muster at `--target-muster-url`
   (`AGENT_TARGET_MUSTER_URL`, chart `muster.targetUrl`), the installation's
   public muster endpoint; unset, a target is refused. The installation's
@@ -1041,7 +1047,7 @@ chart `kagent.controllerTarget`, default the in-cluster
 IdP token as the bearer and no other identity: agentgateway validates the token
 on the controller route and sets the identity the controller reads from it. The
 calls never run as the ServiceAccount, so the target needs `--enable-oauth`,
-and without the caller's token a session operation is `401 unauthenticated`.
+and without the caller's token a session operation is `401 invalid_token`.
 
 - `start_session` is `SessionService/CreateSession` for the Agent (`409
   conflict` while the Agent has no ready revision), then the first message

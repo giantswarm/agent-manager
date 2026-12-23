@@ -111,7 +111,7 @@ func (s *Service) ToolchainUsers(ctx context.Context, name, version string) (*To
 		objects, err := st.agent.Resource(s.agentGVR()).Namespace(ns).List(ctx, metav1.ListOptions{})
 		switch {
 		case err != nil && apierrors.IsUnauthorized(err) && organization:
-			return nil, fmt.Errorf("%w: the API server refused your token (401): sign in again", ErrUnauthenticated)
+			return nil, fmt.Errorf("%w: the API server refused your token (401): sign in again", ErrInvalidToken)
 		case err != nil && apierrors.IsForbidden(err) && organization:
 			// An organization the caller does not belong to.
 			continue

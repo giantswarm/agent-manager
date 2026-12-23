@@ -203,7 +203,7 @@ returned user grant through GitHub's `/user`, and keeps it request-local. No
 installation token substitutes for the person. No incoming bearer is sent to
 GitHub. Missing consent answers the MCP tool with
 `{"status": "grant_required", "apps": ["<audience>"]}` in `structuredContent`;
-REST returns `auth_required`.
+REST returns `403 grant_required` with `apps`.
 
 ## Configuration
 

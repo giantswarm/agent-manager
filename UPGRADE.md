@@ -7,6 +7,23 @@ A section is headed with the version that ships it (`## 4.1.0 — <title>`).
 A pull request that adds notes heads them `## Next — <title>`; the release
 renames each `Next` to its version.
 
+## Next — a 401 is only the caller's own token
+
+REST errors are RFC 9457 problems (`application/problem+json`): read the
+top-level `code`, `detail`, `apps` and `connectUrl`. The member `error` still
+repeats them and is deprecated. A client that switches on the status or the
+code, also at the start of an MCP tool error, has to follow these changes:
+
+| Case | Was | Is |
+|---|---|---|
+| the caller's token is missing or refused | 401 `unauthenticated` | 401 `invalid_token` |
+| a provider App grant is missing (REST) | 401 `auth_required` | 403 `grant_required` |
+| a sign-in to another server is missing | 401 `auth_required` | 403 `auth_required` |
+| the call must come from the person, with a verified identity and an OAuth client | 401 `unauthenticated` | 403 `forbidden` |
+| a workload cluster refuses the caller's token | 401 `unauthenticated` | 502 `backend_error` |
+
+klaus-gateway must read `invalid_token` first (giantswarm/klaus-gateway#748).
+
 ## Next — migrate pins skills in process
 
 `migrate` no longer calls skill-manager: `--skill-manager-url`,

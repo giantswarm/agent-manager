@@ -41,16 +41,17 @@ var (
 	// muster cannot give it: not configured, unreachable, or approval
 	// reported as unavailable. 503.
 	ErrApprovalUnavailable = errors.New("approval_unavailable")
-	// ErrUnauthenticated: the request reached the service without the caller
-	// token it needs to act (the server runs as the caller only). 401.
-	ErrUnauthenticated = errors.New("unauthenticated")
+	// ErrInvalidToken: the caller's own token is missing or was refused, so
+	// a new one fixes it. No other missing or refused credential is one: a
+	// 401 makes the client renew its token. 401.
+	ErrInvalidToken = errors.New("invalid_token")
 	// ErrGitOpsOwned: an apply-mode write targets a HelmRelease a Flux
 	// Kustomization applies from git; the refusal names mode commit and the
 	// repository and directory it would write. 409.
 	ErrGitOpsOwned = errors.New("gitops_owned")
-	// ErrAuthRequired: commit mode needs the person's GitHub authorization
-	// and the call carries none (or GitHub refused it); the refusal names the
-	// consent. 401.
+	// ErrAuthRequired: the person must sign in to another server first; the
+	// refusal names it. A missing provider App grant is a
+	// GrantRequiredError. 403.
 	ErrAuthRequired = errors.New("auth_required")
 )
 
@@ -1052,7 +1053,7 @@ func gitOpsOwnedf(format string, args ...any) error {
 	return fmt.Errorf("%w: %s", ErrGitOpsOwned, fmt.Sprintf(format, args...))
 }
 
-// GrantRequiredError is an ErrAuthRequired a provider App grant answers:
+// GrantRequiredError is a missing provider App grant, 403 grant_required:
 // the call needs the person's grant of App, which muster keeps, and they have
 // not given it. The MCP answer names App so muster turns it into the App's
 // sign-in.
@@ -1068,9 +1069,7 @@ type GrantRequiredError struct {
 	ConnectURL string
 }
 
-func (e *GrantRequiredError) Error() string { return ErrAuthRequired.Error() + ": " + e.Reason }
-
-func (e *GrantRequiredError) Unwrap() error { return ErrAuthRequired }
+func (e *GrantRequiredError) Error() string { return "grant_required: " + e.Reason }
 
 func authRequiredf(format string, args ...any) error {
 	return fmt.Errorf("%w: %s", ErrAuthRequired, fmt.Sprintf(format, args...))
