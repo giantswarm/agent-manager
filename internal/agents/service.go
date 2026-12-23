@@ -3459,6 +3459,7 @@ func applyHelmRelease(a *Agent, hr *unstructured.Unstructured, own releaseOwners
 				if nullList || a.releaseValuesFrom || (set && on != true) {
 					a.Toolset = nil
 				}
+				a.toolsetUnknown = nullList || a.releaseValuesFrom
 			}
 		} else {
 			a.Toolset, a.ImplicitFullAccess = nil, true

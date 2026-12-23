@@ -1003,8 +1003,8 @@ func heldWrites(src *source) []*release {
 
 // holdUnmovable keeps, on the 2.x -> 3.x path, the releases of a source this
 // run cannot move (pinned by tag or digest, GitOps-owned, external or the
-// platform's) on their values: no released 2.x chart takes `default`, so 3.x
-// values under a source left on 2.x would fail every render until someone
+// platform's) on their values: the chart it serves refuses the new ones, so new
+// values under a source left where it is would fail every render until someone
 // moved it. They are reported pending with the diff. An organization's
 // source is not held: the agent-platform-operator moves it once the report
 // marks the namespace ready (OrganizationReadyAnnotation), so its releases

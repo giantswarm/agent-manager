@@ -47,6 +47,7 @@ func TestA4xReleaseWithoutAListReportsWhatItsAgentRuns(t *testing.T) {
 			applyHelmRelease(a, hr, releaseOwnership{}, nil)
 			require.Equal(t, tc.want, a.Toolset)
 			require.Equal(t, tc.full, a.ImplicitFullAccess)
+			require.Equal(t, tc.valuesFrom || tc.nullList, a.toolsetUnknown)
 		})
 	}
 }

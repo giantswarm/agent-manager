@@ -666,10 +666,11 @@ type Agent struct {
 	// chart version it last ran; releaseRan: it ran its current generation.
 	releaseFound    bool
 	releaseHasTools bool
-	// toolsetUnknown: the Agent binds its RemoteMCPServer, which is not there.
+	// toolsetUnknown: the Agent binds its RemoteMCPServer, which is not there,
+	// or is not rendered and its values do not say.
 	toolsetUnknown bool
-	releaseChart    string
-	releaseRan      bool
+	releaseChart   string
+	releaseRan     bool
 	// Ready is the Agent object's verdict (Ready and the desired revision is
 	// the latest successful one); nil while the object is absent or its
 	// Harness has not reported.
