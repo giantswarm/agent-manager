@@ -10,7 +10,7 @@ require (
 	// The release candidate with the Organization kind (giantswarm/agent-platform-operator#69).
 	github.com/giantswarm/agent-platform-operator v0.9.10
 	github.com/giantswarm/credential-api/client v0.8.0
-	github.com/giantswarm/gitops-commit v0.25.4
+	github.com/giantswarm/gitops-commit v0.25.5
 	github.com/giantswarm/mcp-oauth v1.44.0
 	github.com/giantswarm/mcp-toolkit v0.30.0
 	github.com/giantswarm/mcp-toolkit/k8s v0.9.0
