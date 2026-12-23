@@ -40,7 +40,11 @@ const (
 // schema of the 3.0 chart itself (testdata/agent-3.0-values.schema.json,
 // copied from giantswarm/agent's helm/agent at the commit that removed
 // muster.requireApproval).
-type fakeChart3 struct{ latest string }
+type fakeChart3 struct {
+	latest string
+	// offline serves the bundled chart's schema, as without a registry.
+	offline bool
+}
 
 var chart3Schema = sync.OnceValue(func() map[string]any {
 	raw, err := os.ReadFile(filepath.Join("testdata", "agent-3.0-values.schema.json"))
@@ -54,7 +58,10 @@ var chart3Schema = sync.OnceValue(func() map[string]any {
 	return doc
 })
 
-func (fakeChart3) Schema(context.Context) chart.Schema {
+func (c fakeChart3) Schema(context.Context) chart.Schema {
+	if c.offline {
+		return chart.EmbeddedSchema()
+	}
 	return chart.Schema{Document: chart3Schema(), Version: v3Latest, Source: chart.SourceRegistry}
 }
 
@@ -71,12 +78,15 @@ func (fakeChart3) SemverRange() string { return v3Target }
 
 func (c *cluster) runnerV3(t *testing.T, opts Options, latest string) *Runner {
 	t.Helper()
-	ch := fakeChart3{latest: latest}
+	ch := fakeChart3{latest: latest, offline: latest == ""}
 	p := agents.InProcessPinner(pinner{git: skills.NewResolver(fakeGitHub(t).URL, skills.StaticToken(""), nil, nil)})
 	svc := agents.New(kube.NewServiceAccountProvider(c.client), ch, nil, p, agents.Config{
 		DefaultNamespace: opts.Namespaces[0], ManagedNamespaces: opts.Namespaces, Compose: agents.ComposeConfig{HarnessName: kagentNS}, KagentAPIVersion: "v1alpha3",
 	}, nil)
-	opts.Version, opts.TargetSemver = "test", v3Target
+	opts.Version = "test"
+	if opts.TargetSemver == "" {
+		opts.TargetSemver = v3Target
+	}
 	r, err := New(c.client, ch, p, svc, opts, nil)
 	require.NoError(t, err)
 	return r

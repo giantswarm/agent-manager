@@ -71,6 +71,7 @@ import (
 	"k8s.io/client-go/util/retry"
 
 	"github.com/giantswarm/agent-manager/internal/agents"
+	"github.com/giantswarm/agent-manager/internal/chart"
 	"github.com/giantswarm/agent-manager/internal/kube"
 	"github.com/giantswarm/agent-manager/internal/skills"
 )
@@ -800,7 +801,14 @@ func (r *Runner) planRelease(ctx context.Context, st *nsState, rel *release, cha
 		}
 		return r.planValuesFrom(rel, rep, values)
 	}
-	rewritten, changes, err := r.hop.rewrite(ctx, values, r.opts.HarnessName, r.pinner)
+	rewrite := func() (map[string]any, *ValueChanges, error) {
+		if to == Kagent2ChartMajor && r.versionOnTarget(rep.ChartVersion) {
+			// The deployed chart already applies its own defaults.
+			return r.hop.rewriteSpecValues(values)
+		}
+		return r.hop.rewrite(ctx, values, r.opts.HarnessName, r.pinner)
+	}
+	rewritten, changes, err := rewrite()
 	if err != nil {
 		rep.Action, rep.Reason = ActionFailed, err.Error()
 		if errors.Is(err, skills.ErrUnresolvable) {
@@ -824,6 +832,11 @@ func (r *Runner) planRelease(ctx context.Context, st *nsState, rel *release, cha
 	}
 	rel.toolsOnly = onTargetValues && len(changes.DriftIgnoreRemoved) == 0 && len(changes.ToolSelectors) > 0
 	sch, violations := agents.ValidateValues(ctx, r.chart, rewritten)
+	if major, ok := chartMajor(sch.Version); ok && major != to && !chartAvailable && sch.Source == chart.SourceEmbedded {
+		// Offline, only the bundled chart's schema is at hand: it judges its
+		// own major alone.
+		violations = nil
+	}
 	if len(violations) > 0 {
 		rep.Changes = nilIfEmpty(changes)
 		rep.Action, rep.Reason = ActionFailed, fmt.Sprintf("the %d.x values do not satisfy the agent chart schema %s (%s): %s; the release is left as it is", to, sch.Version, sch.Source, strings.Join(violations, "; "))
