@@ -1,6 +1,6 @@
 // Package migrate is the `agent-manager migrate` command: the expand–contract
 // migration of an installation's agents from one Generic chart major to the
-// next. Three hops exist, and the target range (Options.TargetSemver) picks
+// next. Four hops exist, and the target range (Options.TargetSemver) picks
 // one, because a cluster serves one kagent line at a time and a namespace's
 // releases share one chart source:
 //
@@ -20,6 +20,10 @@
 //     EgressPolicy of the namespace carries (a forge, ChatGPT) moves onto that
 //     policy in agent.egressPolicyRefs, so kagent 2.0 reaches it with the
 //     Session person's credential. Nothing of the old line is left to delete.
+//   - 2.x or 3.x -> 4.x: the Agent of kagent 2; `toolset` becomes `tools` and
+//     `default` becomes `toolApproval`. An agent on a ModelConfig without a
+//     credential of its own also references the curated EgressPolicy that
+//     carries the model's origin. Nothing of the old line is left to delete.
 //
 // A release deployed from a chart older than the hop's source major is
 // reported, never rewritten. The command runs once per installation as a Job
@@ -381,6 +385,10 @@ type nsState struct {
 	// curated maps each origin of ns's curated EgressPolicies to them, on
 	// the 2.x -> 3.x and the 4.x hop (curatedEgress); nil otherwise.
 	curated map[string][]string
+	// modelOrigins maps each ModelConfig of ns without a credential of its
+	// own to its provider's origin, on the 4.x hop (keylessModelOrigins);
+	// nil otherwise.
+	modelOrigins map[string]string
 	// expandDone: every release rendering into ns is on target values and
 	// every writable source on the target range.
 	expandDone bool
@@ -593,6 +601,11 @@ func (r *Runner) discoverIn(ctx context.Context, ns string, org bool) (*nsState,
 	if r.hop.v3Values {
 		if st.curated, err = r.curatedEgress(ctx, ns); err != nil {
 			return nil, err
+		}
+		if r.hop.to == Kagent2ChartMajor && len(st.curated) > 0 {
+			if st.modelOrigins, err = r.keylessModelOrigins(ctx, ns); err != nil {
+				return nil, err
+			}
 		}
 	}
 
@@ -830,6 +843,9 @@ func (r *Runner) planRelease(ctx context.Context, st *nsState, rel *release, cha
 	renameWarning := r.renameSkillsGitAuth(ctx, rel, rewritten, changes)
 	setMusterActorJWTAudience(rewritten, r.opts.MusterResourceIdentifier, changes)
 	referCuratedEgress(rewritten, st.curated, changes)
+	if rel.renderNamespace() == st.ns {
+		referModelEgress(rewritten, st.curated, st.modelOrigins, changes)
+	}
 	onTargetValues := changes.Empty() && reflect.DeepEqual(values, rewritten)
 	if err := renameMovedTools(rewritten, r.opts.MovedConnectors, keepsToolNames(r.opts.PlatformNamespaces), changes); err != nil {
 		rep.Action, rep.Reason = ActionFailed, err.Error()

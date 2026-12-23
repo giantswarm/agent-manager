@@ -265,7 +265,9 @@ person.
   refused. A Harness origin a curated EgressPolicy carries is reached through
   that policy: agent-manager writes it into `egressPolicyRefs` instead of
   `agent.egress`, and `agent-manager migrate` (to 3.x or 4.x) moves an existing
-  agent's such origins the same way.
+  agent's such origins the same way. To 4.x it also adds the curated
+  EgressPolicy of an agent's model, when the ModelConfig carries no credential
+  of its own (a ChatGPT subscription), on every Harness.
 - **The egress note.** agent-manager sets `agent.platformPrompt.egressNote`,
   and the agent chart appends a short section to the system prompt, headed
   `## Network access (set by the platform)`, naming those origins and saying
