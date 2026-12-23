@@ -56,7 +56,7 @@ and a muster that binds a session without providers
   everything.
 - **Approval grants do not outlive the rename.** A grant holds for the
   release's generation it was given for, and the new values are a new one. The
-  agent's next new session drops the old grants, sessions already running keep
+  agent's next new session drops the old grants (once muster took the change), sessions already running keep
   them until then: a connector admin sets the `Allow` again with
   `set_agent_approval`.
 - **A release with `spec.upgrade.preserveValues` is not moved.** Helm would
