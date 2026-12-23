@@ -418,3 +418,23 @@ func TestTheETagWinsOverExpectedGeneration(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, []any{map[string]any{"server:github": "Ask"}, map[string]any{"tool:x_github_merge_pull_request": "Allow"}}, a.values(t)[ToolsValuesKey])
 }
+
+func TestBareAgentETagFollowsWhatGetAgentServes(t *testing.T) {
+	obj := &unstructured.Unstructured{Object: map[string]any{}}
+	obj.SetUID(apitypes.UID("uid-1"))
+	obj.SetGeneration(1)
+	require.Equal(t, toolkitk8s.ETag(obj), bareAgentETag(obj), "an Agent without served annotations has the plain etag")
+
+	obj.SetAnnotations(map[string]string{toolkitk8s.DisplayNameAnnotation: "Triage", toolkitk8s.TagsAnnotation: "ops,triage"})
+	named := bareAgentETag(obj)
+	require.NotEqual(t, toolkitk8s.ETag(obj), named)
+
+	obj.SetAnnotations(map[string]string{toolkitk8s.DisplayNameAnnotation: " Triage ", toolkitk8s.TagsAnnotation: "ops, Triage", "unrelated": "x"})
+	require.Equal(t, named, bareAgentETag(obj), "spelling get_agent does not serve and other annotations leave the etag")
+
+	obj.SetAnnotations(map[string]string{toolkitk8s.DisplayNameAnnotation: "Triage", toolkitk8s.TagsAnnotation: "ops,triage", IconURLAnnotation: "https://example.com/i.png"})
+	require.NotEqual(t, named, bareAgentETag(obj), "a served annotation changes the etag")
+
+	obj.SetUID("")
+	require.Empty(t, bareAgentETag(obj), "a composed Agent has no etag")
+}

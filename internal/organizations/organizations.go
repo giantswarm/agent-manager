@@ -308,6 +308,9 @@ type write struct {
 	name   string
 	what   string
 	reason string // the way out of a refusal
+	// precondition, on a delete, deletes the object only while it is the
+	// one that was read.
+	precondition *metav1.Preconditions
 }
 
 const (
@@ -350,7 +353,7 @@ func do(ctx context.Context, dyn dynamic.Interface, w write, dryRun []string) (*
 	case opUpdate:
 		object, err = res.Update(ctx, unstructuredOf(w.obj), metav1.UpdateOptions{FieldManager: agents.FieldManager, DryRun: dryRun, FieldValidation: metav1.FieldValidationStrict})
 	case opDelete:
-		err = res.Delete(ctx, w.name, metav1.DeleteOptions{DryRun: dryRun})
+		err = res.Delete(ctx, w.name, metav1.DeleteOptions{DryRun: dryRun, Preconditions: w.precondition})
 	}
 	what := w.op + " " + w.what
 	if dryRun != nil {

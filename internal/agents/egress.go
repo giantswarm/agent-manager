@@ -5,6 +5,7 @@ import (
 	"sort"
 	"strings"
 
+	toolkitk8s "github.com/giantswarm/mcp-toolkit/k8s"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
@@ -97,7 +98,7 @@ func (s *Service) listEgressPolicies(ctx context.Context, st *site) ([]EgressPol
 // name of the header its credential is sent in and the Secret and key it
 // comes from, by name. The Secret itself is never read.
 func egressPolicyOf(obj *unstructured.Unstructured) EgressPolicy {
-	p := EgressPolicy{Name: obj.GetName(), Namespace: obj.GetNamespace(), Destinations: []EgressDestination{}}
+	p := EgressPolicy{Name: obj.GetName(), Namespace: obj.GetNamespace(), Destinations: []EgressDestination{}, ETag: toolkitk8s.ETag(obj)}
 	raw, _, _ := unstructured.NestedSlice(obj.Object, "spec", "destinations")
 	for _, v := range raw {
 		d, ok := v.(map[string]any)

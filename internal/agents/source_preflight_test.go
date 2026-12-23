@@ -525,7 +525,7 @@ func TestPrivateSourceUpdateChecksRemainingSourcesOnly(t *testing.T) {
 			assert.Equal(t, []string{skillsRepo + "@" + tagHead + ":"}, app.calls, "the remaining private source is checked")
 
 			if mode == ModeApply {
-				_, err = f.svc.Delete(ctx, In(orgNS), "existing", false, WriteOptions{})
+				_, err = f.svc.Delete(ctx, In(orgNS), "existing", false, "", WriteOptions{})
 				require.NoError(t, err)
 			}
 		})
@@ -712,7 +712,7 @@ func TestPrivateSourceDeleteNeedsNoPersonalRead(t *testing.T) {
 			seedSharedAgent(t, f, remote, mode, values)
 			pinner := &countingPinner{SkillPinner: f.svc.pinner}
 			f.svc.pinner = pinner
-			res, err := f.svc.Delete(ctx, In(orgNS), "existing", false, WriteOptions{Mode: mode})
+			res, err := f.svc.Delete(ctx, In(orgNS), "existing", false, "", WriteOptions{Mode: mode})
 			require.NoError(t, err)
 			assert.Empty(t, pinner.lookups, "no personal source lookup")
 			assert.Empty(t, app.calls)

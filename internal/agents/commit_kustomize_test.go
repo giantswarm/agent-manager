@@ -71,7 +71,7 @@ func TestAgentDeleteThatRemovesTheDirectoryPlansAtTheBranchItCommitsTo(t *testin
 			f, fake, ctx := gitOpsFixture(t, true)
 			require.NoError(t, fake.Commit(ctx, fleetRepo, "main", "base", tc.base))
 			require.NoError(t, f.dyn.Resource(hrGVR).Namespace("kagent").Delete(ctx, "verifier", metav1.DeleteOptions{}))
-			_, err := f.svc.Delete(ctx, In(""), "gitops", false, WriteOptions{Mode: ModeCommit, DryRun: true})
+			_, err := f.svc.Delete(ctx, In(""), "gitops", false, "", WriteOptions{Mode: ModeCommit, DryRun: true})
 			require.NoError(t, err, "a dry run reads the base alone, which fits the delete")
 
 			forge := &baseMovingForge{Remote: fake, object: object, change: func(map[string][]byte) map[string][]byte { return tc.branch }}
@@ -81,7 +81,7 @@ func TestAgentDeleteThatRemovesTheDirectoryPlansAtTheBranchItCommitsTo(t *testin
 				pullRequestWith(t, fake, Head(object), tc.branch)
 			}
 
-			res, err := f.svc.Delete(ctx, In(""), "gitops", false, WriteOptions{Mode: ModeCommit})
+			res, err := f.svc.Delete(ctx, In(""), "gitops", false, "", WriteOptions{Mode: ModeCommit})
 			require.NoError(t, err)
 			prs := fake.PullRequests()
 			require.Len(t, prs, 1)
@@ -122,7 +122,7 @@ func TestAgentWriteWhereKustomizeReadsTheTargetPathBuilds(t *testing.T) {
 		if err := f.dyn.Resource(hrGVR).Namespace("kagent").Delete(ctx, "verifier", metav1.DeleteOptions{}); err != nil {
 			return err
 		}
-		_, err := f.svc.Delete(ctx, In(""), "gitops", false, WriteOptions{Mode: ModeCommit})
+		_, err := f.svc.Delete(ctx, In(""), "gitops", false, "", WriteOptions{Mode: ModeCommit})
 		return err
 	}
 	kustomization := func(content string) map[string][]byte {

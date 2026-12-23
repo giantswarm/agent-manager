@@ -168,6 +168,7 @@ func (s *Service) updateCommit(ctx context.Context, c kube.Client, gate fluxGate
 		return nil, err
 	}
 	res.After = s.summary(after, flux)
+	res.After.ETag = ""
 	if len(res.Changed) == 0 {
 		return res, nil
 	}

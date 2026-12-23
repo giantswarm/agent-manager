@@ -421,6 +421,7 @@ paths:
         - name: force
           in: query
           schema: { type: boolean }
+        - { name: etag, in: query, description: "The etag the agent was read at (Agent.etag): a release with another one refuses the delete with 409 conflict and nothing is deleted; omitted, the delete goes ahead regardless", schema: { type: string } }
         - { name: mode, in: query, schema: { type: string, enum: [apply, commit] } }
         - { name: dryRun, in: query, schema: { type: boolean } }
         - { name: repository, in: query, description: "commit target owner/name, only where no Kustomization lists the agent; another than the one found is 409 conflict", schema: { type: string } }
@@ -1246,7 +1247,7 @@ components:
         toolset: { $ref: "#/components/schemas/Toolset" }
         connectors: { $ref: "#/components/schemas/Connectors" }
         implicitFullAccess: { type: boolean }
-        etag: { type: string, description: "Agent.etag: the owning HelmRelease's opaque etag, which a PATCH takes back as etag; absent for a bare Agent" }
+        etag: { type: string, description: "Agent.etag: the owning HelmRelease's opaque etag, which a PATCH and a DELETE take back as etag; for a bare Agent, the Agent object's, which a DELETE takes" }
         ready: { type: [boolean, "null"] }
         managed: { type: string, enum: [helmrelease, gitops, unconfirmed, platform, none, unknown] }
         default: { type: boolean, description: "The installation's default agent (label agent-platform.giantswarm.io/default); clients preselect it. Absent when not" }
@@ -1286,7 +1287,7 @@ components:
         grants: { type: array, items: { $ref: "#/components/schemas/Grant" }, description: "The agent's grants that hold (written at the release's current generation)" }
         approvalSettings: { type: boolean, description: "True where the agent chart takes tool approval settings and this installation binds them to sessions" }
         generation: { type: integer, description: "The owning HelmRelease's metadata.generation, which a PATCH (and the MCP tools update_agent, update_agent_access, set_agent_approval) takes as expectedGeneration; absent for a bare Agent. Replaced by etag; it will be removed" }
-        etag: { type: string, description: "The owning HelmRelease's opaque etag, which a PATCH (and the MCP tools update_agent, update_agent_access, set_agent_approval) takes back as etag to refuse a stale write; it changes when the release's spec changes or the release is recreated, not on a status change. Read nothing into its value. Absent for a bare Agent" }
+        etag: { type: string, description: "The owning HelmRelease's opaque etag, which a PATCH (and the MCP tools update_agent, update_agent_access, set_agent_approval) takes back as etag to refuse a stale write; it changes when the release's spec changes or the release is recreated, not on a status change. Read nothing into its value. For a bare Agent it is the Agent object's (its uid and generation, and the display name, tags, icon and default annotations), which a DELETE and delete_agent take back" }
         approvalEnforcement: { type: string, enum: [enforced, not-enforced, pending], description: "Whether the agent's settings are bound to its sessions: enforced; not-enforced (no binding, no HelmRelease, spec.valuesFrom, or a release without tools on an older chart: a session of an agent with settings is refused); pending until the release ran its current generation" }
         approvalEnforced: { type: boolean, description: "approvalEnforcement as a boolean: true when enforced, false when not-enforced, absent while pending" }
         ready: { type: [boolean, "null"], description: The Agent's verdict (Ready and the desired revision is the latest successful one); null while unreported }

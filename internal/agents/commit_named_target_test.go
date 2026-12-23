@@ -93,7 +93,7 @@ func TestACallerNamedTargetIsTakenOnlyWhereAgentManagerFindsNone(t *testing.T) {
 			return res.Commit, nil
 		}},
 		{"delete_agent", func(ctx context.Context, svc *Service, w WriteOptions) (*CommitResult, error) {
-			res, err := svc.Delete(ctx, In(""), "alert-review", false, w)
+			res, err := svc.Delete(ctx, In(""), "alert-review", false, "", w)
 			if err != nil {
 				return nil, err
 			}
@@ -294,7 +294,7 @@ func TestAnOrganizationsOwnKustomizationIsReadWithAgentManagersServiceAccount(t 
 			if tc.commitErr != nil {
 				require.ErrorIs(t, err, tc.commitErr)
 				assert.Contains(t, err.Error(), tc.commitRefusal)
-				_, err = f.svc.Delete(ctx, In(orgNS), "first", false, WriteOptions{Mode: ModeCommit})
+				_, err = f.svc.Delete(ctx, In(orgNS), "first", false, "", WriteOptions{Mode: ModeCommit})
 				require.ErrorIs(t, err, tc.commitErr)
 				assert.Empty(t, fake.PullRequests(), "no pull request in the content path")
 			} else {
@@ -441,7 +441,7 @@ func TestAnOrganizationNamespaceTakesOnlyItsContentPathAsANamedTarget(t *testing
 				return res.Commit, nil
 			}},
 			{"delete_agent", func(ctx context.Context, svc *Service, w WriteOptions) (*CommitResult, error) {
-				res, err := svc.Delete(ctx, In(orgNS), "first", false, w)
+				res, err := svc.Delete(ctx, In(orgNS), "first", false, "", w)
 				if err != nil {
 					return nil, err
 				}
@@ -545,7 +545,7 @@ func TestAnOrganizationNamespaceWithoutTheOrganizationsCommitModeTakesNoNamedTar
 			return res.Commit, nil
 		}},
 		{"delete_agent", func(ctx context.Context, svc *Service, w WriteOptions) (*CommitResult, error) {
-			res, err := svc.Delete(ctx, In(orgNS), "first", false, w)
+			res, err := svc.Delete(ctx, In(orgNS), "first", false, "", w)
 			if err != nil {
 				return nil, err
 			}
