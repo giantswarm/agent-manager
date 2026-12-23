@@ -599,8 +599,7 @@ type Agent struct {
 	// Plugins as pinned.
 	Plugins Plugins `json:"plugins,omitempty"`
 	// Egress is the origins of the EgressPolicy <agent>-egress, spec.egress on
-	// kagent 1 (the chart value agent.egress while
-	// nothing is rendered).
+	// kagent 1 (the chart value agent.egress while nothing is rendered).
 	Egress []string `json:"egress,omitempty"`
 	// EgressPolicyRefs are the names of the Agent's spec.egressPolicyRefs (the
 	// chart value agent.egressPolicyRefs while nothing is rendered).

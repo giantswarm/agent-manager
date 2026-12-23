@@ -381,10 +381,9 @@ func canonicalOrigin(origin string) string {
 
 // KeylessModelOrigin is the origin of a ModelConfig's provider endpoint, the
 // canonicalOrigin of spec.<provider block>.baseUrl, when the model carries no
-// credential of its
-// own: no apiKeySecret, actorJwt or tokenPassthrough. Its calls then carry a
-// credential only through a curated EgressPolicy that holds the origin, the
-// Session person's own (ReferModelEgress). "" for a model with a credential
+// credential of its own: no apiKeySecret, actorJwt or tokenPassthrough. Its
+// calls then carry a credential only through a curated EgressPolicy that holds
+// the origin, the Session person's own (ReferModelEgress). "" for a model with a credential
 // or without an absolute baseUrl.
 func KeylessModelOrigin(obj *unstructured.Unstructured) string {
 	spec, _ := obj.Object["spec"].(map[string]any)
