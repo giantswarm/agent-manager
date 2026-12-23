@@ -802,7 +802,7 @@ func (r *Runner) planRelease(ctx context.Context, st *nsState, rel *release, cha
 		return r.planValuesFrom(rel, rep, values)
 	}
 	rewrite := func() (map[string]any, *ValueChanges, error) {
-		if to == Kagent2ChartMajor && r.versionOnTarget(rep.ChartVersion) {
+		if major, ok := chartMajor(rep.ChartVersion); ok && major == Kagent2ChartMajor && to == Kagent2ChartMajor {
 			// The deployed chart already applies its own defaults.
 			return r.hop.rewriteSpecValues(values)
 		}
@@ -836,6 +836,7 @@ func (r *Runner) planRelease(ctx context.Context, st *nsState, rel *release, cha
 		// Offline, only the bundled chart's schema is at hand: it judges its
 		// own major alone.
 		violations = nil
+		rep.Warnings = append(rep.Warnings, fmt.Sprintf("the registry is unreachable, so the values were not checked against the schema of agent chart %d.x", to))
 	}
 	if len(violations) > 0 {
 		rep.Changes = nilIfEmpty(changes)

@@ -503,7 +503,7 @@ func (s *Service) liveGrants(ctx context.Context, tool string, agent approvalgra
 }
 
 // attachGrants reports each agent's live grants (those written at its
-// release's current generation) and whether the chart takes approval
+// release's current generation) and whether its chart takes approval
 // settings. A store that cannot be read leaves the grants out, logged: the
 // listing is not refused for it.
 func (s *Service) attachGrants(ctx context.Context, namespace string, list []Agent, resendPendingSessionSync bool) {
@@ -513,7 +513,8 @@ func (s *Service) attachGrants(ctx context.Context, namespace string, list []Age
 	takes := s.chartTakesTools(ctx) && sends
 	schemaVersion := s.chart.Info(ctx).SchemaVersion
 	for i := range list {
-		list[i].ApprovalSettings = takes
+		// A release still on an older chart takes none until migrate moved it.
+		list[i].ApprovalSettings = takes && (list[i].releaseChart == "" || versionTakesTools(list[i].releaseChart))
 		list[i].ApprovalEnforcement = enforcement(&list[i], sends, schemaVersion)
 		if list[i].ApprovalEnforcement != EnforcementPending {
 			enforced := list[i].ApprovalEnforcement == EnforcementEnforced
