@@ -92,10 +92,10 @@ type Config struct {
 	// a start on an agent with a default that names no workspace is refused.
 	Workspaces WorkspaceAuthorizer
 	// ProviderApps is muster's record of provider App grants, which
-	// start_session asks as the caller whether muster holds the person's grant of each App whose
-	// credential the agent's EgressPolicies take from muster's credential
-	// provider. Nil: not asked; the egress gateway then attaches nothing for
-	// an App the person has not granted.
+	// start_session asks as the caller whether muster holds the person's
+	// grant of each App whose credential the agent's EgressPolicies take from
+	// muster's credential provider. Nil: not asked; the egress gateway then
+	// attaches nothing for an App the person has not granted.
 	ProviderApps ProviderAppGrants
 	// MusterCredentialProvider is the name muster's credential provider is
 	// registered under with the egress gateway: an EgressPolicy
