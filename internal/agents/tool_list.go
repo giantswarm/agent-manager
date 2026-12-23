@@ -349,22 +349,23 @@ func (s *Service) namedSourceTakesTools(ctx context.Context, st *site, ns, name 
 }
 
 // refOutside is the version or range an OCIRepository's ref names when it
-// leaves version out, a pre-release counting as its release; "" otherwise.
+// leaves version out, a pre-release counting as its release and a tag as its
+// major; "" otherwise.
 func refOutside(src *unstructured.Unstructured, version string) string {
 	v, err := semver.NewVersion(version)
 	if err != nil {
 		return ""
 	}
-	for _, field := range []string{"semver", "tag"} {
-		ref, _, _ := unstructured.NestedString(src.Object, "spec", "ref", field)
-		if ref == "" {
-			continue
-		}
+	if ref, _, _ := unstructured.NestedString(src.Object, "spec", "ref", "semver"); ref != "" {
 		core := semver.New(v.Major(), v.Minor(), v.Patch(), "", "")
 		if c, err := semver.NewConstraint(ref); err == nil && !c.Check(v) && !c.Check(core) {
 			return ref
 		}
 		return ""
+	}
+	tag, _, _ := unstructured.NestedString(src.Object, "spec", "ref", "tag")
+	if t, err := semver.NewVersion(tag); err == nil && t.Major() != v.Major() {
+		return tag
 	}
 	return ""
 }
