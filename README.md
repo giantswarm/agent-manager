@@ -99,9 +99,9 @@ credential;
 Agent", the cases `force` overrides where documented;
 `gitops_owned` (409) is an apply-mode write to a release, or an
 organization's object, applied from git,
-`grant_required` (403) a call without the caller's grant of the GitHub App in
-`apps`, such as a commit; `auth_required` (403) one that needs their sign-in to
-another server; `invalid_token` (401) the caller's own token, and no other
+`grant_required` (403) a call without the caller's grant of the provider App in
+`apps`, such as a commit or a session that reaches a forge as the person;
+`auth_required` (403) one that needs their sign-in to another server; `invalid_token` (401) the caller's own token, and no other
 credential.
 
 ## What an agent is made of
@@ -123,9 +123,10 @@ reach; each must exist, read as the caller, and `list_egress_policies` lists
 them; anyone who may write the agent may pick a curated platform policy; chart `agent.egressPolicyRefs` from 2.3.0, the Agent's
 `spec.egressPolicyRefs`; a change to a policy reaches the agent from its next
 Session without an update; with `muster.credentialProvider` set,
-`start_session` answers auth_required with muster's sign-in while the person
-has not granted a provider App whose credential a referenced policy takes
-from muster), `connectors` (names of the organization's own
+while the person has not granted a provider App whose credential a referenced
+policy takes from muster, `start_session` asks for it: with muster's URL mode
+elicitation, or `grant_required` naming the App in `apps` for a client without
+one), `connectors` (names of the organization's own
 connectors, the RemoteMCPServers of the agent's organization namespace that
 `list_organization_connectors` lists; each must exist, read as the caller,
 and becomes one `extraTools` entry `{mcp: {server: {kind: RemoteMCPServer,
@@ -263,7 +264,7 @@ person.
   Session person's own credential; any other `egressPolicyRefs` entry is
   refused. A Harness origin a curated EgressPolicy carries is reached through
   that policy: agent-manager writes it into `egressPolicyRefs` instead of
-  `agent.egress`, and `agent-manager migrate` (2.x to 3.x) moves an existing
+  `agent.egress`, and `agent-manager migrate` (to 3.x or 4.x) moves an existing
   agent's such origins the same way.
 - **The egress note.** agent-manager sets `agent.platformPrompt.egressNote`,
   and the agent chart appends a short section to the system prompt, headed
@@ -1474,8 +1475,8 @@ Run it as a dry run before the move, for the diffs the move change applies in
 git, and as a writing run after it; a second run changes nothing. Without the
 flag no selector is renamed. Give it the installation's own target range and
 namespace flags, as its Job has them: `--organization-namespaces auto` reads
-the organization namespaces on the 2.x → 3.x path only, and the default
-`--agent-chart-semver 2.x` picks the 1.x → 2.x path.
+the organization namespaces on the paths to 3.x and 4.x only, and the default
+`--agent-chart-semver` picks the path to 4.x.
 
 ### The phases
 

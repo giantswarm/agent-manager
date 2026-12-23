@@ -39,21 +39,22 @@ make helm-docs          # regenerate helm/agent-manager/README.md
   was read at) and the `Resolver` that pins a branch or tag to its head commit and
   an image tag to its digest.
 - `internal/agents` — the domain: `compose.go` mirrors the portal's
-  `composeManifests.ts` (chart 2.x values, HelmRelease, OCIRepository),
+  `composeManifests.ts` (chart 4.x values, HelmRelease, OCIRepository),
   `skills.go` validates and pins skill entries, `plugins.go` validates and
   pins plugin entries, `validate.go`
   runs the chart schema, `service.go` is list/get/create/update/delete plus
   model configs (the read model comes from the Agent object, the agent's
   RemoteMCPServer and the owning HelmRelease) and `status.go` folds the
   Agent's conditions, the HelmRelease and the Warning events into one verdict.
-  `testdata/` holds what Generic chart 2.x renders.
+  `testdata/` holds what the Generic chart renders.
 - `internal/migrate` — the `migrate` command: `hop.go` picks the path (0.x
-  to 1.x, 1.x to 2.x or 2.x to 3.x) from the target range's major and says what each
+  to 1.x, 1.x to 2.x, 2.x to 3.x, or 2.x and 3.x to 4.x) from the target range's major and says what each
   side renders, `values.go` rewrites 0.x values into the 1.x contract through
   the composer's own lists and skill pinning, `values_v2.go` rewrites 1.x
   values into 2.x (sub-agent bindings, the Harness admission label),
   `values_v3.go` rewrites 2.x values into 3.x (`muster.requireApproval` to
   `default: Ask`, the 2.x `modelConfig.name` default spelled out),
+  `values_v4.go` drops the `kagent` block of chart 2.8,
   `status.go` reads a kagent.dev AgentTemplate's readiness for the 1.x wait
   phase, `diff.go` renders a GitOps-owned release's rewrite as a unified
   diff, `report.go` is the per-namespace report ConfigMap, `migrate.go` the
