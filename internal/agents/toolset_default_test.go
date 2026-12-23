@@ -58,4 +58,5 @@ func TestAMissingServerIsNotFullAccess(t *testing.T) {
 	a := agentFromObject(obj, nil, nil, nil)
 	require.False(t, a.ImplicitFullAccess)
 	require.Empty(t, a.Toolset)
+	require.True(t, a.toolsetUnknown)
 }

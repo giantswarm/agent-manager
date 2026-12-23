@@ -790,9 +790,10 @@ func (s *Service) toolsetBound() bool {
 
 // markToolsetBound marks an agent of the installation's own cluster whose
 // toolset its sessions are bound to: a declared one or no tools. Implicit
-// full access binds none and stays labelled as such.
+// full access binds none and stays labelled as such; an unknown toolset starts
+// no session.
 func (s *Service) markToolsetBound(a *Agent) {
-	a.ToolsetBound = s.toolsetBound() && !a.IsSet() && !a.ImplicitFullAccess
+	a.ToolsetBound = s.toolsetBound() && !a.IsSet() && !a.ImplicitFullAccess && !a.toolsetUnknown
 }
 
 // agentObjects reads an agent's Agent object and its owning HelmRelease
@@ -3305,10 +3306,10 @@ func agentFromObject(obj, server, ownEgress *unstructured.Unstructured, rule *ta
 	a.EgressPolicyRefs = egressPolicyRefsFromObject(obj)
 	a.Tools = toolBindingsOf(obj)
 	a.Toolset, a.ImplicitFullAccess = toolsetOf(obj, server)
-	if server == nil {
+	if a.ImplicitFullAccess && server == nil {
 		// The server it binds is not there: the toolset is unknown, never
 		// full access.
-		a.ImplicitFullAccess = false
+		a.ImplicitFullAccess, a.toolsetUnknown = false, true
 	}
 	a.Status = objectStatusOf(obj)
 	a.Ready = objectReady(a.Status)

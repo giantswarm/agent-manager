@@ -1035,7 +1035,7 @@ func (r *Runner) holdUnmovable(st *nsState) {
 			}
 			rel.write, rel.onTarget = false, false
 			rel.report.Action = ActionPending
-			rel.report.Reason = fmt.Sprintf("held: this run cannot move its chart source %s/%s (%s), and no released 2.x chart takes default: apply the diff together with the move of the source to %s", src.ns, src.name, why, r.opts.TargetSemver)
+			rel.report.Reason = fmt.Sprintf("held: this run cannot move its chart source %s/%s (%s), and the chart it serves refuses the new values: apply the diff together with the move of the source to %s", src.ns, src.name, why, r.opts.TargetSemver)
 			after := &unstructured.Unstructured{Object: runtime.DeepCopyJSON(rel.obj.Object)}
 			_ = unstructured.SetNestedMap(after.Object, rel.rewritten, "spec", "values")
 			rel.report.Diff = manifestDiff(rel.obj, after)
