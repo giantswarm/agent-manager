@@ -278,6 +278,12 @@ func TestAgentFromAKagent2Object(t *testing.T) {
 	require.Nil(t, agentFromObject(obj, nil, nil, nil).Egress, "no readable policy: no origins, never another agent's")
 	require.Equal(t, "sre-egress", ownEgressPolicyName(obj))
 	require.Empty(t, ownEgressPolicyName(agentObject("kagent", "sre", "sre", "kagent", true, true)), "kagent 1 carries spec.egress")
+
+	require.NoError(t, unstructured.SetNestedMap(obj.Object, map[string]any{"ref": map[string]any{"name": "shared"}}, "spec", "template"))
+	a = agentFromObject(obj, nil, own, nil)
+	require.Equal(t, []string{"https://github.com:443", "tls://db.example.com:5432"}, a.Egress, "an Agent on an AgentTemplate is kagent 2 too")
+	require.Equal(t, []string{"github"}, a.EgressPolicyRefs)
+	require.Nil(t, agentTemplate(obj))
 }
 
 // list_egress_policies reports a credential a credentialProvider serves and
@@ -427,6 +433,33 @@ func TestCodingAgentWhenEgressPoliciesCannotBeListed(t *testing.T) {
 	spec.Name, spec.EgressPolicyRefs = "coder-2", []string{"github"}
 	_, err = f.svc.Create(ctx, spec)
 	require.ErrorIs(t, err, ErrForbidden)
+}
+
+func TestCanonicalOrigin(t *testing.T) {
+	for origin, want := range map[string]string{
+		"https://github.com":                  "https://github.com",
+		"https://GitHub.com:443":              "https://github.com",
+		"http://example.com:80":               "http://example.com",
+		"http://example.com:443":              "http://example.com:443",
+		"https://*.githubusercontent.com:443": "https://*.githubusercontent.com",
+		"https://models.example.com:8443":     "https://models.example.com:8443",
+		"tls://db.example.com:443":            "tls://db.example.com:443",
+		"not an origin":                       "not an origin",
+	} {
+		require.Equal(t, want, canonicalOrigin(origin), origin)
+	}
+}
+
+// An origin that spells out its scheme's default port is the origin a curated
+// policy carries without it, and the other way round.
+func TestReferCuratedEgressComparesCanonicalOrigins(t *testing.T) {
+	curated := CuratedEgressOrigins([]EgressPolicy{
+		{Name: "github", Curated: true, Destinations: []EgressDestination{{Origin: "https://github.com:443"}, {Origin: "https://api.github.com"}}},
+	})
+	block := map[string]any{"egress": []any{"https://github.com", "https://api.github.com:443"}}
+	moved, added := ReferCuratedEgress(block, curated)
+	require.Equal(t, []string{"https://github.com", "https://api.github.com:443"}, moved)
+	require.Equal(t, []string{"github"}, added)
 }
 
 func TestKeylessModelOrigin(t *testing.T) {

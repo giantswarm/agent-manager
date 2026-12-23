@@ -1030,7 +1030,7 @@ func (s *Service) SetEgressPolicy(ctx context.Context, req EgressRequest) (*Reso
 	if err != nil {
 		return nil, err
 	}
-	if err := refuseUnwritableEgress(obj); err != nil {
+	if err := refuseLossyEgressReplace(obj); err != nil {
 		return nil, err
 	}
 	if req.ExpectedDestinations != nil {
@@ -1086,11 +1086,11 @@ func (s *Service) SetEgressPolicy(ctx context.Context, req EgressRequest) (*Reso
 	return res, nil
 }
 
-// refuseUnwritableEgress refuses to replace an EgressPolicy whose
+// refuseLossyEgressReplace refuses to replace an EgressPolicy whose
 // destinations carry what set_organization_egress_policy cannot write:
 // overrides, or a credential from a credentialProvider or the actor's JWT.
 // Replacing the destination list would drop it.
-func refuseUnwritableEgress(obj *unstructured.Unstructured) error {
+func refuseLossyEgressReplace(obj *unstructured.Unstructured) error {
 	if obj == nil {
 		return nil
 	}

@@ -289,7 +289,7 @@ type Spec struct {
 	// Plugins the agent loads; every entry is pinned before it is written.
 	Plugins Plugins `json:"plugins,omitempty"`
 	// Egress lists the origins the agent may reach besides what its revision
-	// compiles (chart value agent.egress, the Agent's spec.egress): HTTP(S)
+	// compiles (chart value agent.egress, the EgressPolicy <agent>-egress): HTTP(S)
 	// origins such as https://github.com:443 or https://*.githubusercontent.com,
 	// and TLS passthrough destinations such as tls://db.example.com:5432.
 	Egress []string `json:"egress,omitempty"`
@@ -598,7 +598,8 @@ type Agent struct {
 	Skills Skills `json:"skills,omitempty"`
 	// Plugins as pinned.
 	Plugins Plugins `json:"plugins,omitempty"`
-	// Egress is the Agent's spec.egress (the chart value agent.egress while
+	// Egress is the origins of the EgressPolicy <agent>-egress, spec.egress on
+	// kagent 1 (the chart value agent.egress while
 	// nothing is rendered).
 	Egress []string `json:"egress,omitempty"`
 	// EgressPolicyRefs are the names of the Agent's spec.egressPolicyRefs (the

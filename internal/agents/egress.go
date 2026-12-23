@@ -25,7 +25,8 @@ func egressFromValues(values map[string]any) []string {
 // 1.x to 2.0 conversion gives it. Empty on kagent 1, where the origins are
 // the Agent's spec.egress.
 func ownEgressPolicyName(obj *unstructured.Unstructured) string {
-	if _, ok, _ := unstructured.NestedFieldNoCopy(obj.Object, "spec", "template", "inline"); !ok {
+	template, _, _ := unstructured.NestedMap(obj.Object, "spec", "template")
+	if !kagent2Template(template) {
 		return ""
 	}
 	return obj.GetName() + "-egress"
@@ -303,7 +304,8 @@ func refuseCodingEgressPolicies(policies []EgressPolicy, harness string, values 
 	return invalidf("egressPolicyRefs %s: an agent on coding Harness %s reaches its Harness's origins, which the platform sets, and the EgressPolicies the platform curates (curated in list_egress_policies) only", strings.Join(refused, ", "), harness)
 }
 
-// CuratedEgressOrigins maps each origin a curated policy carries (Curated)
+// CuratedEgressOrigins maps each origin a curated policy carries (Curated),
+// in its canonical form (canonicalOrigin),
 // to the names of those policies, sorted: the origins an agent reaches
 // through a platform policy, with the Session person's credential, rather
 // than as a raw origin of its own egress.
@@ -314,8 +316,9 @@ func CuratedEgressOrigins(policies []EgressPolicy) map[string][]string {
 			continue
 		}
 		for _, d := range p.Destinations {
-			if d.Origin != "" && !slices.Contains(out[d.Origin], p.Name) {
-				out[d.Origin] = append(out[d.Origin], p.Name)
+			origin := canonicalOrigin(d.Origin)
+			if origin != "" && !slices.Contains(out[origin], p.Name) {
+				out[origin] = append(out[origin], p.Name)
 			}
 		}
 	}
@@ -336,7 +339,7 @@ func ReferCuratedEgress(agentBlock map[string]any, curated map[string][]string) 
 	refs := stringSlice(agentBlock["egressPolicyRefs"])
 	kept := make([]string, 0, len(egress))
 	for _, origin := range egress {
-		policies := curated[origin]
+		policies := curated[canonicalOrigin(origin)]
 		if len(policies) == 0 {
 			kept = append(kept, origin)
 			continue
@@ -360,9 +363,25 @@ func ReferCuratedEgress(agentBlock map[string]any, curated map[string][]string) 
 // defaultPorts are the ports an origin leaves out, by scheme.
 var defaultPorts = map[string]string{"https": "443", "http": "80"}
 
+// canonicalOrigin is an origin with its scheme and host in lower case and
+// without its scheme's default port (RFC 6454, section 4), the form origins
+// are compared in: https://github.com:443 is https://github.com. A string
+// that is no origin is returned as it is.
+func canonicalOrigin(origin string) string {
+	u, err := url.Parse(origin)
+	if err != nil || u.Host == "" {
+		return origin
+	}
+	host := strings.ToLower(u.Host)
+	if port := defaultPorts[u.Scheme]; port != "" {
+		host = strings.TrimSuffix(host, ":"+port)
+	}
+	return u.Scheme + "://" + host
+}
+
 // KeylessModelOrigin is the origin of a ModelConfig's provider endpoint, the
-// scheme and host of spec.<provider block>.baseUrl with the port only when it
-// is not the scheme's default, when the model carries no credential of its
+// canonicalOrigin of spec.<provider block>.baseUrl, when the model carries no
+// credential of its
 // own: no apiKeySecret, actorJwt or tokenPassthrough. Its calls then carry a
 // credential only through a curated EgressPolicy that holds the origin, the
 // Session person's own (ReferModelEgress). "" for a model with a credential
@@ -388,11 +407,7 @@ func KeylessModelOrigin(obj *unstructured.Unstructured) string {
 	if err != nil || u.Host == "" || (u.Scheme != "https" && u.Scheme != "http") {
 		return ""
 	}
-	host := strings.ToLower(u.Hostname())
-	if port := u.Port(); port != "" && port != defaultPorts[u.Scheme] {
-		host += ":" + port
-	}
-	return u.Scheme + "://" + host
+	return canonicalOrigin(u.Scheme + "://" + u.Host)
 }
 
 // ReferModelEgress has agentBlock's egressPolicyRefs name the curated
