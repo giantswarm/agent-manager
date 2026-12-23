@@ -28,7 +28,7 @@ func TestACreateFollowsTheNamespacesChartSource(t *testing.T) {
 
 	_, err := f.svc.Create(dana(t), Spec{Location: In("org-acme"), Name: "bot", ModelConfig: "default-model-config", Tools: ToolList{{Selector: "server:github", Setting: "Ask"}}})
 	require.ErrorIs(t, err, ErrUnsupported)
-	assert.Contains(t, err.Error(), "0.9.0 that OCIRepository org-acme/agent, the namespace's agent chart source, serves")
+	assert.Contains(t, err.Error(), "0.9.0 that OCIRepository org-acme/agent, the agent's chart source, serves")
 
 	_, err = f.svc.Create(dana(t), Spec{Location: In("org-acme"), Name: "bot", ModelConfig: "default-model-config", Tools: ToolList{{Selector: "server:github"}}})
 	require.ErrorIs(t, err, ErrUnsupported)
@@ -47,7 +47,7 @@ func TestACreateOnASourceOfAnotherURLNeedsTheChart4Line(t *testing.T) {
 
 	_, err := f.svc.Create(dana(t), Spec{Location: In("org-acme"), Name: "bot", ModelConfig: "default-model-config", Tools: ToolList{{Selector: "server:github", Setting: "Ask"}}})
 	require.ErrorIs(t, err, ErrUnsupported)
-	assert.Contains(t, err.Error(), "oci://mirror.example.com/charts/agent that OCIRepository org-acme/agent, the namespace's agent chart source, serves")
+	assert.Contains(t, err.Error(), "oci://mirror.example.com/charts/agent that OCIRepository org-acme/agent, the agent's chart source, serves")
 
 	_, err = f.svc.Create(dana(t), Spec{Location: In("org-acme"), Name: "bot", ModelConfig: "default-model-config", Tools: ToolList{{Selector: "server:github"}}})
 	require.ErrorIs(t, err, ErrUnsupported)

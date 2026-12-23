@@ -54,12 +54,18 @@ and a muster that binds a session without providers
   list had implicit full access; it gets `tools: ["preset:default"]`, named in
   the report under `changes.set`. Set `preset:full` on an agent that needs
   everything.
+- **Approval grants end with the rename.** A grant holds for the release's
+  generation it was given for, and the new values are a new one: a connector
+  admin sets the `Allow` again with `set_agent_approval`.
+- **A release with `spec.upgrade.preserveValues` is not moved.** Helm would
+  merge the removed keys back in: write every value it needs into
+  `spec.values`, remove the field and run `migrate` again.
 - **A GitOps-owned release gets the diff in the report.** Apply it together with
   the move of its chart source to 4.x: charts 2.x do not know `tools`.
 - **Going back to 3.x needs the old values too.** Chart 3.x refuses
   `toolApproval`: keep each HelmRelease's `spec.values` from before the run and
   restore them with the chart source. Keep the preset `default` in muster until
-  no agent names it; muster refuses every tool call of an agent whose preset
+  no agent names it and the sessions started with it have ended; muster refuses every tool call of an agent whose preset
   does not exist.
 
 ## Next — migrate pins skills in process

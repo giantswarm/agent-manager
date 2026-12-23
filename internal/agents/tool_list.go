@@ -285,6 +285,9 @@ func (s *Service) releaseTakesTools(ctx context.Context, st *site, hr *unstructu
 		}
 	}
 	if running == "" {
+		if ns, name, ok := releaseChartSource(hr); ok {
+			return s.namedSourceTakesTools(ctx, st, ns, name)
+		}
 		return s.sourceTakesTools(ctx, st)
 	}
 	if latest != "" && running != latest && !versionTakesTools(running) {
@@ -303,6 +306,11 @@ func (s *Service) releaseTakesTools(ctx context.Context, st *site, hr *unstructu
 // reconciled (no artifact) or one agent-manager creates follows the resolved
 // chart. version names the chart judged by, for messages.
 func (s *Service) sourceTakesTools(ctx context.Context, st *site) (takes bool, version string) {
+	return s.namedSourceTakesTools(ctx, st, st.fluxNS, BuildOCIRepository(st.fluxNS, st.compose).GetName())
+}
+
+// namedSourceTakesTools is sourceTakesTools for the OCIRepository ns/name.
+func (s *Service) namedSourceTakesTools(ctx context.Context, st *site, ns, name string) (takes bool, version string) {
 	schemaVersion := s.chart.Info(ctx).SchemaVersion
 	if schemaVersion == "" {
 		schemaVersion = s.chartVersion(ctx)
@@ -310,12 +318,11 @@ func (s *Service) sourceTakesTools(ctx context.Context, st *site) (takes bool, v
 	if !s.chartTakesTools(ctx) {
 		return false, schemaVersion
 	}
-	name := BuildOCIRepository(st.fluxNS, st.compose).GetName()
-	src, err := st.flux.Resource(s.ociRepositoryGVR()).Namespace(st.fluxNS).Get(ctx, name, metav1.GetOptions{})
+	src, err := st.flux.Resource(s.ociRepositoryGVR()).Namespace(ns).Get(ctx, name, metav1.GetOptions{})
 	if err != nil {
 		return true, schemaVersion
 	}
-	where := fmt.Sprintf("that OCIRepository %s/%s, the namespace's agent chart source, serves", st.fluxNS, name)
+	where := fmt.Sprintf("that OCIRepository %s/%s, the agent's chart source, serves", ns, name)
 	revision, _, _ := unstructured.NestedString(src.Object, "status", "artifact", "revision")
 	served, _, _ := strings.Cut(revision, "@")
 	served = strings.TrimPrefix(served, "v")

@@ -15,6 +15,7 @@ import (
 	toolkitk8s "github.com/giantswarm/mcp-toolkit/k8s"
 
 	"github.com/giantswarm/agent-manager/internal/approvalgrants"
+	"github.com/giantswarm/agent-manager/internal/chart"
 	"github.com/giantswarm/agent-manager/internal/idtoken"
 	"github.com/giantswarm/agent-manager/internal/kube"
 	"github.com/giantswarm/agent-manager/internal/muster"
@@ -349,9 +350,11 @@ func TestAReleaseOnChart3WithToolsWaitsForMigrate(t *testing.T) {
 				history = nil
 			}
 			require.NoError(t, unstructured.SetNestedSlice(hr.Object, history, "status", "history"))
-			_, err = a.dyn.Resource(hrGVR).Namespace("kagent").UpdateStatus(t.Context(), hr, metav1.UpdateOptions{})
+			require.NoError(t, unstructured.SetNestedField(hr.Object, "own-source", "spec", "chartRef", "name"))
+			_, err = a.dyn.Resource(hrGVR).Namespace("kagent").Update(t.Context(), hr, metav1.UpdateOptions{})
 			require.NoError(t, err)
-			serveChart(t, a, "3.1.0")
+			serveChart(t, a, "agent", chart.EmbeddedSchemaVersion)
+			serveChart(t, a, "own-source", "3.1.0")
 			tools := ToolList{{Selector: "server:github"}, {Selector: "server:pagerduty"}}
 			_, err = a.svc.UpdateAs(dana(t), "update_agent_access", Update{Name: "alert-review", Tools: &tools})
 			if tc.refused {
@@ -366,11 +369,12 @@ func TestAReleaseOnChart3WithToolsWaitsForMigrate(t *testing.T) {
 	}
 }
 
-// serveChart has the namespace's agent chart source serve version.
-func serveChart(t *testing.T, a *approvalFixture, version string) {
+// serveChart has the chart source name of namespace kagent serve version.
+func serveChart(t *testing.T, a *approvalFixture, name, version string) {
 	t.Helper()
 	sources := a.dyn.Resource(ociGVR).Namespace("kagent")
 	src := BuildOCIRepository("kagent", a.svc.cfg.Compose)
+	src.SetName(name)
 	require.NoError(t, unstructured.SetNestedField(src.Object, version+"@sha256:0000", "status", "artifact", "revision"))
 	_ = sources.Delete(t.Context(), src.GetName(), metav1.DeleteOptions{})
 	_, err := sources.Create(t.Context(), src, metav1.CreateOptions{})

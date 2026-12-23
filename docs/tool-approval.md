@@ -153,8 +153,8 @@ muster reviews. `delete_session` unbinds with the same token.
   (`get` on HelmReleases only). It reads no other kind there: the Agent and the
   RemoteMCPServer are read as the person.
 - **Release on another cluster**: `muster.toolApproval.platformAgents` carries
-  the release's `tools`, `default` and `muster.requireApproval`, bound without
-  grants. The start is refused when the Agent is unreadable, its labels name
+  the release's `tools` and `toolApproval` (from an agent chart below 4.x:
+  `toolset`, `default` and `muster.requireApproval`), bound without grants. The start is refused when the Agent is unreadable, its labels name
   another release, or its RemoteMCPServer's `X-Muster-Tool-Approval` differs.
 - **Refused** (`approval_unavailable`) rather than run without the agent's
   `Ask` and `Block`: a Flux-rendered agent has no release or one rendering
