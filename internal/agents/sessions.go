@@ -657,9 +657,8 @@ func sessionMaxBytes(n int) (int, error) {
 // passed to the controller as the admission token of the volume source it
 // names; the controller's admission verifies it and refuses with its reason.
 // Every Session with a Substrate actor is bound in muster to the caller before
-// its first turn, so its sandbox acts as the caller towards the providers the
-// agent's EgressPolicies name and muster itself, and no other: the binding
-// lists them (sessionProviders). A bind muster refuses
+// its first turn, so its sandbox acts as the caller towards the providers its
+// egress policy names, muster itself among them. A bind muster refuses
 // deletes the Session again.
 func (s *Service) StartSession(ctx context.Context, in StartSession) (*SessionStart, error) {
 	if in.Message != "" && strings.TrimSpace(in.Message) == "" {
@@ -691,13 +690,6 @@ func (s *Service) StartSession(ctx context.Context, in StartSession) (*SessionSt
 			return nil, err
 		}
 	}
-	apps, appsWarning, err := s.sessionProviderApps(ctx, ref)
-	if err != nil {
-		return nil, err
-	}
-	if err := s.requireProviderAppGrants(ctx, token, ref, apps); err != nil {
-		return nil, err
-	}
 	toolchains, warning, err := s.sessionToolchains(ctx, token, ref, in.Toolchains, in.NoToolchains)
 	if err != nil {
 		return nil, err
@@ -727,7 +719,7 @@ func (s *Service) StartSession(ctx context.Context, in StartSession) (*SessionSt
 	var bound []string
 	withheld := ""
 	if s.cfg.Bindings != nil {
-		if bound, withheld, err = s.bindSession(ctx, token, ref, session, s.sessionProviders(apps)); err != nil {
+		if bound, withheld, err = s.bindSession(ctx, token, ref, session); err != nil {
 			return nil, s.abandonSession(ctx, token, session, err)
 		}
 	}
@@ -737,7 +729,7 @@ func (s *Service) StartSession(ctx context.Context, in StartSession) (*SessionSt
 			return nil, err
 		}
 	}
-	out := &SessionStart{Toolset: bound, ToolsetWithheld: withheld, Toolchains: toolchains, Warning: joinWarnings(warning, appsWarning)}
+	out := &SessionStart{Toolset: bound, ToolsetWithheld: withheld, Toolchains: toolchains, Warning: warning}
 	attrs := []any{UserAttr(ctx), "agent", ref.Tenant(), "session", session.GetId()}
 	if workspace != nil {
 		out.Workspace = workspace.Name
@@ -756,11 +748,6 @@ func (s *Service) StartSession(ctx context.Context, in StartSession) (*SessionSt
 		}
 	}
 	return out, nil
-}
-
-// joinWarnings is the non-empty warnings as one text.
-func joinWarnings(warnings ...string) string {
-	return strings.Join(slices.DeleteFunc(warnings, func(w string) bool { return w == "" }), "; ")
 }
 
 // defaultWorkspaceGrant is a grant of the agent's default workspace for the
@@ -898,7 +885,7 @@ func (s *Service) DeleteSession(ctx context.Context, sessionID string) (*Session
 		if err != nil {
 			return nil, kagentError(err, fmt.Sprintf("session %s", sessionID))
 		}
-		if binding, err = sessionBinding(current, nil); err != nil {
+		if binding, err = sessionBinding(current); err != nil {
 			return nil, err
 		}
 	}
@@ -933,9 +920,11 @@ func (s *Service) DeleteSession(ctx context.Context, sessionID string) (*Session
 const actorAuthoritySuffix = ".actors.resources.substrate.ate.dev"
 
 // sessionBinding is the binding of a Session's sandbox actor: its SPIFFE id
-// from the Session's A2A authority, and the providers it may use. Nil for a
-// Session without an A2A authority: it has no actor to bind.
-func sessionBinding(session *apiv1.Session, providers []string) (*muster.Binding, error) {
+// from the Session's A2A authority. It lists no providers: muster allows the
+// actor every provider the egress policy kagent compiles for it asks for, and
+// serves the sandbox's own calls to muster as the person. Nil for a Session
+// without an A2A authority: it has no actor to bind.
+func sessionBinding(session *apiv1.Session) (*muster.Binding, error) {
 	if session.GetA2AAuthority() == "" {
 		return nil, nil
 	}
@@ -945,22 +934,19 @@ func sessionBinding(session *apiv1.Session, providers []string) (*muster.Binding
 		return nil, conflictf("session %s has no Substrate actor address kagent records (a2aAuthority %q), so its sandbox cannot be bound in muster", session.GetId(), session.GetA2AAuthority())
 	}
 	return &muster.Binding{
-		Actor:     muster.ActorID(atespace, actor),
-		Session:   session.GetAgent().GetRef().GetNamespace() + "/" + session.GetId(),
-		Providers: providers,
+		Actor:   muster.ActorID(atespace, actor),
+		Session: session.GetAgent().GetRef().GetNamespace() + "/" + session.GetId(),
 	}, nil
 }
 
 // bindSession binds a Session's sandbox actor to the caller in muster, as the
 // caller, with the toolset its agent runs with at this moment
 // (sessionToolset), which muster resolves every request of the sandbox
-// within, and the providers it may use (sessionProviders); a later
-// update_agent applies to Sessions started once its release is rendered.
-// Without a provider there is nothing muster would answer the sandbox, and no
-// binding is made; an agent with approval settings is then refused. It answers
-// the bound toolset, or why it withholds it (toolsetWithheld).
-func (s *Service) bindSession(ctx context.Context, token string, ref kagent.Ref, session *apiv1.Session, providers []string) ([]string, string, error) {
-	binding, err := sessionBinding(session, providers)
+// within; a later update_agent applies to Sessions started once its release
+// is rendered. It answers the bound
+// toolset, or why it withholds it (toolsetWithheld).
+func (s *Service) bindSession(ctx context.Context, token string, ref kagent.Ref, session *apiv1.Session) ([]string, string, error) {
+	binding, err := sessionBinding(session)
 	if err != nil {
 		return nil, "", err
 	}
@@ -976,13 +962,6 @@ func (s *Service) bindSession(ctx context.Context, token string, ref kagent.Ref,
 	if binding.Toolset, approval, err = s.sessionApproval(ctx, ref, live); err != nil {
 		return nil, "", fmt.Errorf("reading agent %s's tool approval settings to bind session %s to it in muster: %w", ref.Tenant(), session.GetId(), err)
 	}
-	if len(providers) == 0 {
-		if approval.hasSettings() {
-			return nil, "", approvalUnavailablef("agent %s carries tool approval settings, and a session's binding has no provider to list (agent-manager's muster.actorBearer is off): a session would run without the agent's Ask and Block", ref.Tenant())
-		}
-		s.log.InfoContext(ctx, "session uses no provider of muster's: nothing to bind", UserAttr(ctx), "session", session.GetId())
-		return nil, "", nil
-	}
 	if approval != nil {
 		binding.Agent, binding.AgentDisplayName, binding.Approval = approval.agent.Key(), approval.displayName, approval.binding
 	}
@@ -992,7 +971,7 @@ func (s *Service) bindSession(ctx context.Context, token string, ref kagent.Ref,
 		}
 		return nil, "", bindingError(err, session.GetId())
 	}
-	s.log.InfoContext(ctx, "session bound in muster", UserAttr(ctx), "session", session.GetId(), "actor", binding.Actor, "providers", binding.Providers, "toolset", binding.Toolset, "agent", binding.Agent, "approval", binding.Approval != nil)
+	s.log.InfoContext(ctx, "session bound in muster", UserAttr(ctx), "session", session.GetId(), "actor", binding.Actor, "toolset", binding.Toolset, "agent", binding.Agent, "approval", binding.Approval != nil)
 	if approval != nil {
 		if err := s.recheckBoundGrants(ctx, approval); err != nil {
 			if unbindErr := s.cfg.Bindings.Unbind(ctx, token, binding.Actor); unbindErr != nil {

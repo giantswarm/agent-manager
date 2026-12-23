@@ -26,17 +26,11 @@ const (
 	// AuthLoginTool is muster's core tool answering the link that starts a
 	// person's grant for one of its servers.
 	AuthLoginTool = "core_auth_login"
-	// AuthStatusTool is muster's core tool answering which grants it holds of
-	// the caller, without starting one.
-	AuthStatusTool = "core_auth_status"
 	// MetaCallTool is muster's meta-tool that runs any aggregated or core
 	// tool; the target's result comes back serialised in its text content.
 	MetaCallTool = "call_tool"
 
 	callTimeout = 45 * time.Second
-
-	// statusConnected is muster's status of a grant it holds.
-	statusConnected = "connected"
 )
 
 // Client calls one server's tools through muster, named by the configured
@@ -158,59 +152,6 @@ func (c *Client) SignInLink(ctx context.Context, bearer, server string) (string,
 		return "", nil
 	}
 	return out.AuthURL, nil
-}
-
-// ProviderAppsGranted says of each of muster's provider Apps whether it holds
-// the caller's grant: core_auth_status as the caller, which starts no sign-in.
-func (c *Client) ProviderAppsGranted(ctx context.Context, bearer string) (map[string]bool, error) {
-	res, err := c.Call(ctx, bearer, AuthStatusTool, nil)
-	if err != nil {
-		return nil, err
-	}
-	var out struct {
-		ProviderApps []struct {
-			Name   string `json:"name"`
-			Status string `json:"status"`
-		} `json:"providerApps"`
-	}
-	raw := res.JSON()
-	if len(raw) == 0 {
-		return nil, fmt.Errorf("%s: %w: no JSON", AuthStatusTool, ErrMalformed)
-	}
-	if err := json.Unmarshal(raw, &out); err != nil {
-		return nil, fmt.Errorf("%s: %w: %w", AuthStatusTool, ErrMalformed, err)
-	}
-	granted := make(map[string]bool, len(out.ProviderApps))
-	for _, app := range out.ProviderApps {
-		granted[app.Name] = app.Status == statusConnected
-	}
-	return granted, nil
-}
-
-// RequestProviderAppGrant has muster ask the caller for the grant of its
-// provider App app: core_auth_login app=<app> as the caller, whose URL mode
-// elicitation is an error wrapping urlelicitation.ErrURLElicitationRequired.
-// A caller that did not declare URL mode elicitation is not asked, so no
-// sign-in is started that nobody is shown. granted is true when muster answers
-// that it holds the grant; false for an App muster signs in to without such an
-// elicitation (a device code), whose code is the person's and is not returned.
-func (c *Client) RequestProviderAppGrant(ctx context.Context, bearer, app string) (granted bool, err error) {
-	if !urlelicitationmcpgo.SupportsURL(ctx) {
-		return false, nil
-	}
-	res, err := c.Call(ctx, bearer, AuthLoginTool, map[string]any{"app": app})
-	if err != nil {
-		return false, err
-	}
-	var out struct {
-		Status string `json:"status"`
-	}
-	if raw := res.JSON(); len(raw) > 0 {
-		if err := json.Unmarshal(raw, &out); err != nil {
-			return false, fmt.Errorf("%s app=%s: %w: %w", AuthLoginTool, app, ErrMalformed, err)
-		}
-	}
-	return out.Status == statusConnected, nil
 }
 
 // Call runs a tool through muster. URL input requests retain the producer

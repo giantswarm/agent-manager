@@ -100,7 +100,7 @@ Agent", the cases `force` overrides where documented;
 `gitops_owned` (409) is an apply-mode write to a release, or an
 organization's object, applied from git,
 `grant_required` (403) a call without the caller's grant of the provider App in
-`apps`, such as a commit or a session that reaches a forge as the person;
+`apps`, such as a commit;
 `auth_required` (403) one that needs their sign-in to another server; `invalid_token` (401) the caller's own token, and no other
 credential.
 
@@ -121,10 +121,10 @@ the Agent references), `egressPolicyRefs` (names of the namespace's
 EgressPolicies whose origins, and credential headers, the agent may also
 reach; each must exist, read as the caller, and `list_egress_policies` lists
 them; anyone who may write the agent may pick a curated platform policy; chart `agent.egressPolicyRefs` from 2.3.0, the Agent's
-`spec.egressPolicyRefs`; a change to a policy reaches the agent from its next
-Session without an update; see [Provider Apps of a
-session](#provider-apps-of-a-session) for a policy whose credential muster
-serves), `connectors` (names of the organization's own
+`spec.egressPolicyRefs`; a change to a policy reaches the agent's sessions, running
+ones too, without an update; see [The person's
+credentials in a session](#the-persons-credentials-in-a-session) for a policy
+that takes one from a credential provider), `connectors` (names of the organization's own
 connectors, the RemoteMCPServers of the agent's organization namespace that
 `list_organization_connectors` lists; each must exist, read as the caller,
 and becomes one `extraTools` entry `{mcp: {server: {kind: RemoteMCPServer,
@@ -296,22 +296,16 @@ key, unless the update names it. `agent-manager migrate` to 4.x adds it to
 existing agents. A caller who may not list the namespace's EgressPolicies
 changes no reference.
 
-### Provider Apps of a session
+### The person's credentials in a session
 
-`start_session` binds a session in muster to the providers it may use, and
-muster releases credentials for no other: `muster` itself with
-`muster.actorBearer`, and the provider Apps whose credential the agent's
-EgressPolicies take from `muster.credentialProvider`. An App is the first
-segment of a policy's `credentialProvider.path` (`github` in `github/api`),
-the provider instance muster files the credential under. The list is fixed at
-the start: a policy that names another App reaches the sessions started after
-it.
-
-While muster holds no grant of the person's for one of those Apps, nothing is
-started: the answer is muster's URL mode elicitation, or `grant_required` with
-every missing App in `apps` for a client without one. When neither
-agent-manager's ServiceAccount nor the person may list the EgressPolicies, the
-session starts without a provider App and `warning` says so.
+An EgressPolicy names where a credential comes from
+(`credentialProvider`, registered with the egress gateway) and which origin
+receives it. `start_session` binds the session's sandbox to the person in
+muster, with the agent's toolset and approval settings, and names no provider:
+the policies alone select them, and a changed policy reaches running sessions.
+agent-manager does not check whether the person has granted a provider App: the
+credential provider refuses the sandbox's request while they have not, and its
+answer says how to sign in.
 
 - `plugins` is a list of plugins, `{git: {url, ref | commit}, path, skills}`
   or `{oci: <reference>, path, skills}` (chart `plugins[]`,

@@ -313,15 +313,14 @@ port: {{ $port }}
 
 {{/*
 muster as egress, its session bindings endpoint, else its MCP endpoint when
-start_session asks the toolchain-manager or, for provider App grants, muster
-itself there: the Service's namespace for
+start_session asks the toolchain-manager there: the Service's namespace for
 an in-cluster host (agent-manager.hostNamespace), the port the URL names or
 its scheme's. Rendered with the session tools only (oauth and a controller
 target), as the flags are.
 */}}
 {{- define "agent-manager.musterBindingsEgress" -}}
 {{- $toolchainList := and .Values.toolchains.repository .Values.muster.mcpUrl .Values.muster.toolchainsToolsPrefix -}}
-{{- $musterURL := .Values.muster.bindingsUrl | default (ternary .Values.muster.mcpUrl "" (or (not (empty $toolchainList)) (not (empty .Values.muster.credentialProvider)))) -}}
+{{- $musterURL := .Values.muster.bindingsUrl | default (ternary .Values.muster.mcpUrl "" (not (empty $toolchainList))) -}}
 {{- if and .Values.oauth.enabled .Values.kagent.controllerTarget $musterURL -}}
 {{- $url := urlParse $musterURL -}}
 {{- if not (has $url.scheme (list "http" "https")) -}}

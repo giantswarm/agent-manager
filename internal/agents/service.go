@@ -91,18 +91,6 @@ type Config struct {
 	// asks as the caller for a grant of an agent's default workspace. Nil:
 	// a start on an agent with a default that names no workspace is refused.
 	Workspaces WorkspaceAuthorizer
-	// ProviderApps is muster's record of provider App grants, which
-	// start_session asks as the caller whether muster holds the person's
-	// grant of each App whose credential the agent's EgressPolicies take from
-	// muster's credential provider. Nil: not asked; the egress gateway then
-	// attaches nothing for an App the person has not granted.
-	ProviderApps ProviderAppGrants
-	// MusterCredentialProvider is the name muster's credential provider is
-	// registered under with the egress gateway: an EgressPolicy
-	// authentication's credentialProvider.name that muster serves. Empty: a
-	// Session's binding lists no provider App, so its sandbox gets no
-	// credential of the person's from muster.
-	MusterCredentialProvider string
 	// ToolsetBound says muster trusts the actor JWT of a bound Session:
 	// every Session start_session binds carries the agent's toolset, which
 	// muster resolves every request of the sandbox within. get_agent,

@@ -78,24 +78,6 @@ tests:
             ports:
               - {protocol: TCP, port: 443}
 
-  - it: opens egress to the MCP endpoint for provider App grants alone
-    template: templates/networkpolicy.yaml
-    set:
-      networkPolicy.enabled: true
-      muster.bindingsUrl: ""
-      muster.credentialProvider: muster.giantswarm.io
-      muster.mcpUrl: http://muster.agent-platform.svc.cluster.local:8090/mcp
-    asserts:
-      - contains:
-          path: spec.egress
-          content:
-            to:
-              - namespaceSelector:
-                  matchLabels:
-                    kubernetes.io/metadata.name: agent-platform
-            ports:
-              - {protocol: TCP, port: 8090}
-
   - it: refuses an endpoint that is not an HTTP one
     template: templates/networkpolicy.yaml
     set:

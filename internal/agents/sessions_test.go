@@ -51,7 +51,7 @@ func newBoundSessionFixtureWith(t *testing.T, objs ...runtime.Object) (*Service,
 	ctrl, conn := kagenttest.New(t)
 	f.svc.cfg.Sessions = kagent.NewClient(conn)
 	bindings := &fakeBindings{}
-	f.svc.cfg.Bindings, f.svc.cfg.ToolsetBound = bindings, true
+	f.svc.cfg.Bindings = bindings
 	return f.svc, ctrl, bindings
 }
 

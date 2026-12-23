@@ -48,11 +48,10 @@ func TestAWorkspaceSessionIsBoundToItsStarterBeforeItsFirstTurn(t *testing.T) {
 	require.Len(t, bindings.Bound, 1)
 	assert.Equal(t, callerToken, bindings.Bound[0].Token, "muster is called as the person")
 	assert.Equal(t, muster.Binding{
-		Actor:     "spiffe://substrate-actor.local/actor/" + kagenttest.Atespace + "/session-" + strings.ToLower(id),
-		Session:   "kagent/" + id,
-		Providers: []string{muster.Provider},
-		Toolset:   []string{"preset:read-only"},
-	}, bindings.Bound[0].Binding, "the agent references no policy of muster's: muster alone")
+		Actor:   "spiffe://substrate-actor.local/actor/" + kagenttest.Atespace + "/session-" + strings.ToLower(id),
+		Session: "kagent/" + id,
+		Toolset: []string{"preset:read-only"},
+	}, bindings.Bound[0].Binding, "no providers: muster allows what the actor's egress policy asks for")
 	for _, m := range calledMethods(ctrl) {
 		if m == "SendStreamingMessage" || m == "SendMessage" {
 			sends++
@@ -81,10 +80,9 @@ func TestASessionWithoutAWorkspaceIsBoundToItsStarter(t *testing.T) {
 	require.Len(t, bindings.Bound, 1)
 	assert.Equal(t, callerToken, bindings.Bound[0].Token, "muster is called as the person")
 	assert.Equal(t, muster.Binding{
-		Actor:     "spiffe://substrate-actor.local/actor/" + kagenttest.Atespace + "/session-" + strings.ToLower(id),
-		Session:   "kagent/" + id,
-		Providers: []string{muster.Provider},
-		Toolset:   []string{"preset:read-only"},
+		Actor:   "spiffe://substrate-actor.local/actor/" + kagenttest.Atespace + "/session-" + strings.ToLower(id),
+		Session: "kagent/" + id,
+		Toolset: []string{"preset:read-only"},
 	}, bindings.Bound[0].Binding)
 
 	_, err = svc.DeleteSession(ctx, id)
@@ -228,10 +226,10 @@ func TestAMissedUnbindIsAWarningOnTheDelete(t *testing.T) {
 }
 
 func TestASessionWithoutAnActorAddressIsNotBound(t *testing.T) {
-	_, err := sessionBinding(&apiv1.Session{Id: "s", A2AAuthority: "elsewhere.example"}, nil)
+	_, err := sessionBinding(&apiv1.Session{Id: "s", A2AAuthority: "elsewhere.example"})
 	require.ErrorIs(t, err, ErrConflict)
 	assert.Contains(t, err.Error(), "muster")
-	binding, err := sessionBinding(&apiv1.Session{Id: "s"}, nil)
+	binding, err := sessionBinding(&apiv1.Session{Id: "s"})
 	require.NoError(t, err)
 	assert.Nil(t, binding, "no actor yet: nothing to bind")
 }
@@ -245,11 +243,10 @@ func TestASessionBindingNamesTheActorAndTheAgentsNamespace(t *testing.T) {
 			Uid: "0b6f9a1e-5c3d-4e7f-8a2b-1c9d0e4f6a7b",
 		},
 		A2AAuthority: "session-" + id + ".kagent-sre" + actorAuthoritySuffix,
-	}, []string{"gitlab", muster.Provider})
+	})
 	require.NoError(t, err)
 	require.Equal(t, &muster.Binding{
-		Actor:     muster.ActorID("kagent-sre", "session-"+id),
-		Session:   "kagent/" + id,
-		Providers: []string{"gitlab", muster.Provider},
+		Actor:   muster.ActorID("kagent-sre", "session-"+id),
+		Session: "kagent/" + id,
 	}, binding)
 }

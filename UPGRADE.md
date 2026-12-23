@@ -36,15 +36,15 @@ not through a version range.
   session tool and REST answer, the kagent 2.0 Session as the controller
   answers it, and its `providers` is gone. Clients that read `agent.namespace`
   and `agent.name` read `agent.ref.namespace` and `agent.ref.name`.
-- **`muster.credentialProvider`** (new, empty by default) names muster's
-  credential provider as an EgressPolicy does (`muster.giantswarm.io`). Set it
-  wherever an EgressPolicy takes a credential from muster: a session's muster
-  binding lists the provider Apps of its agent's EgressPolicies, and muster
-  releases a credential for no other. Empty, sessions run without the person's
-  credentials.
-- **`start_session` asks for each of those Apps the person has not granted**: a
-  URL mode elicitation, or `grant_required` with `apps`. A client of
-  `start_session` handles both.
+- **A session's muster binding lists no providers.** The agent's EgressPolicies
+  select them. It needs a muster that takes such a binding
+  (giantswarm/muster#2174 on 5.x, giantswarm/muster#2175 on 6.x); an earlier
+  one refuses every `start_session`. Who may write an EgressPolicy with a
+  `credentialProvider` decides where a person's credential goes: hold it by
+  admission, as the agent-platform chart does.
+- **`start_session` does not ask for a missing provider App grant.** The
+  sandbox's first request to such an origin is refused, and the answer names
+  the muster sign-in to call (`core_auth_login` with the App).
 - **Agents render from the Generic chart 4.x**, the line that renders the Agent
   of kagent 2; the next section has its range and values.
 - **Run `agent-manager migrate` after kagent 2.0 is serving**, with `--dry-run`

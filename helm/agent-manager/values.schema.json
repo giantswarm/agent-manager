@@ -393,7 +393,7 @@
             "properties": {
                 "actorBearer": {
                     "type": "boolean",
-                    "description": "muster trusts the actor JWT of a bound session (muster's `credentialProvider.actorBearer`): every session `start_session` binds carries the agent's toolset, and `get_agent`, `list_agents` and `get_info` report a toolset as bound to each session at its start. The binding lists muster itself as a provider. Rendered with `bindingsUrl`. The agent-platform chart sets it with workspaces on."
+                    "description": "muster trusts the actor JWT of a bound session (muster's `credentialProvider.actorBearer`): every session `start_session` binds carries the agent's toolset, and `get_agent`, `list_agents` and `get_info` report a toolset as bound to each session at its start. Rendered with `bindingsUrl`. The agent-platform chart sets it with workspaces on."
                 },
                 "bindingsCA": {
                     "type": "object",
@@ -411,10 +411,6 @@
                 "bindingsUrl": {
                     "type": "string",
                     "description": "muster's session bindings endpoint: `start_session` binds the sandbox actor of every Session to the caller there, as the caller, before its first turn, and `delete_session` unbinds it, so muster releases the person's provider token to that sandbox alone. Rendered with the session tools (`oauth.enabled` and `kagent.controllerTarget`); empty refuses a workspace grant. With `networkPolicy.enabled` the policy opens egress to it: the Service's namespace for an in-cluster host, every address otherwise."
-                },
-                "credentialProvider": {
-                    "type": "string",
-                    "description": "The name muster's credential provider is registered under with the egress gateway (an EgressPolicy `credentialProvider.name`, such as `muster.giantswarm.io`). A session's muster binding lists the provider Apps whose credential the EgressPolicies its agent references take from it, the first segment of each `credentialProvider.path`, and muster releases a credential for no other. With `muster.mcpUrl`, start_session refuses the start while muster holds no grant of the person's for one, with muster's URL elicitation or grant_required naming the Apps. With `networkPolicy.enabled` the policy opens egress to `mcpUrl`; with tool approval the ServiceAccount may list EgressPolicies in the managed namespaces. Empty: sessions run without the person's credentials from muster."
                 },
                 "mcpServer": {
                     "type": "object",
@@ -489,7 +485,7 @@
                 },
                 "mcpUrl": {
                     "type": "string",
-                    "description": "muster's MCP endpoint, the muster Service of `bindingsUrl`: `start_session` calls there, as the caller, the workspace-manager's `authorize_workspace` for an agent's default workspace when the start names no workspace (rendered with `bindingsUrl` and `workspacesToolsPrefix`), and the toolchain-manager's `list_toolchains` (rendered with `toolchains.repository` and `toolchainsToolsPrefix`). It also asks there for the provider App grants of `credentialProvider`."
+                    "description": "muster's MCP endpoint, the muster Service of `bindingsUrl`: `start_session` calls there, as the caller, the workspace-manager's `authorize_workspace` for an agent's default workspace when the start names no workspace (rendered with `bindingsUrl` and `workspacesToolsPrefix`), and the toolchain-manager's `list_toolchains` (rendered with `toolchains.repository` and `toolchainsToolsPrefix`)."
                 },
                 "resourceIdentifier": {
                     "type": "string",
