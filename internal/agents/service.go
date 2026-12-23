@@ -96,7 +96,7 @@ type Config struct {
 	// credential the agent's EgressPolicies take from muster's credential
 	// provider. Nil: not asked; the egress gateway then attaches nothing for
 	// an App the person has not granted.
-	ProviderApps ProviderAppSignIn
+	ProviderApps ProviderAppGrants
 	// MusterCredentialProvider is the name muster's credential provider is
 	// registered under with the egress gateway: an EgressPolicy
 	// authentication's credentialProvider.name that muster serves.
@@ -3279,13 +3279,23 @@ func chartRefOf(hr *unstructured.Unstructured) *ChartRef {
 }
 
 // agentTemplate is an Agent object's template: spec.template.inline on
-// kagent 2, spec.template on kagent 1.
+// kagent 2, spec.template on kagent 1. Nil for a kagent 2 Agent that names an
+// AgentTemplate in spec.template.ref.
 func agentTemplate(obj *unstructured.Unstructured) map[string]any {
-	if inline, ok, _ := unstructured.NestedMap(obj.Object, "spec", "template", "inline"); ok {
-		return inline
-	}
 	template, _, _ := unstructured.NestedMap(obj.Object, "spec", "template")
-	return template
+	if !kagent2Template(template) {
+		return template
+	}
+	inline, _ := template["inline"].(map[string]any)
+	return inline
+}
+
+// kagent2Template reports whether an Agent's spec.template has the kagent 2
+// shape: exactly one of inline and ref.
+func kagent2Template(template map[string]any) bool {
+	_, inline := template["inline"]
+	_, ref := template["ref"]
+	return inline || ref
 }
 
 // agentFromObject reads the Agent object (its inline template, its Harness

@@ -43,7 +43,7 @@ func startMuster(t *testing.T, answer func(app string) *mcp.CallToolResult) (*Cl
 	return c, &bearers
 }
 
-func TestProviderAppSignIn(t *testing.T) {
+func TestProviderAppGranted(t *testing.T) {
 	c, bearers := startMuster(t, func(app string) *mcp.CallToolResult {
 		switch app {
 		case "github":
@@ -58,22 +58,13 @@ func TestProviderAppSignIn(t *testing.T) {
 	})
 	ctx := t.Context()
 
-	connected, signIn, err := c.ProviderAppSignIn(ctx, "id-token", "github")
-	require.NoError(t, err)
-	assert.True(t, connected)
-	assert.Empty(t, signIn)
+	for app, want := range map[string]bool{"github": true, "gitlab": false, "chatgpt": false} {
+		granted, err := c.ProviderAppGranted(ctx, "id-token", app)
+		require.NoError(t, err, app)
+		assert.Equal(t, want, granted, app)
+	}
 
-	connected, signIn, err = c.ProviderAppSignIn(ctx, "id-token", "gitlab")
-	require.NoError(t, err)
-	assert.False(t, connected)
-	assert.Equal(t, "https://muster.example/oauth/start", signIn)
-
-	connected, signIn, err = c.ProviderAppSignIn(ctx, "id-token", "chatgpt")
-	require.NoError(t, err)
-	assert.False(t, connected)
-	assert.Equal(t, "Open https://auth.openai.com/codex/device and enter ABCD-1234", signIn, "a device-code App's instructions")
-
-	_, _, err = c.ProviderAppSignIn(ctx, "id-token", "vault")
+	_, err := c.ProviderAppGranted(ctx, "id-token", "vault")
 	var toolErr *ToolError
 	require.ErrorAs(t, err, &toolErr)
 	assert.Contains(t, toolErr.Message, "not found")

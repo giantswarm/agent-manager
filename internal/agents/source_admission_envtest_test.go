@@ -117,7 +117,7 @@ func TestEnvtestSourceAdmissionParameter(t *testing.T) {
 	checkIDs(agent, active, "active.id")
 	require.ErrorContains(t, admit(release), policy.Name)
 	wrong = agent.DeepCopy()
-	spec := wrong.Object["spec"].(map[string]any)["template"].(map[string]any)
+	spec := wrong.Object["spec"].(map[string]any)["template"].(map[string]any)["inline"].(map[string]any)
 	spec["plugins"].([]any)[0].(map[string]any)["skills"] = []any{"other"}
 	require.ErrorContains(t, admit(wrong), "source mismatch")
 	for _, key := range []string{"organizationUID", "active.releaseUID", "active.appliedRevision", "active.credentialUID", "active.skill.0.commit", "active.state", "active.publication", "active.plugin.1.versionId"} {
@@ -146,35 +146,36 @@ metadata:
 spec:
   harnessRef: {name: claude}
   template:
-    modelConfig: {name: default-model-config}
-    systemPrompt: Be brief.
-    skills:
-    - name: runbooks
-      source:
-        path: runbooks
-        git:
-          url: https://github.com/example/shared-skills
-          commit: "1111111111111111111111111111111111111111"
-          credentialRef: {name: agent-platform-shared-skills-token, key: token}
-    - name: kubectl
-      source:
-        path: skills/kubectl
-        oci: ghcr.io/example/kubectl@sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
-    plugins:
-    - skills: [triage]
-      source:
-        path: bundles/sre
-        git:
-          url: https://github.com/example/shared-skills
-          commit: "2222222222222222222222222222222222222222"
-          credentialRef: {name: agent-platform-shared-skills-token, key: token}
-    - skills: [oncall]
-      source:
-        bucket:
-          s3: {endpoint: https://s3.example.com, bucket: plugins, key: sre.tar.gz, versionId: v1}
+    inline:
+      modelConfig: {name: default-model-config}
+      systemPrompt: Be brief.
+      skills:
+      - name: runbooks
+        source:
+          path: runbooks
+          git:
+            url: https://github.com/example/shared-skills
+            commit: "1111111111111111111111111111111111111111"
+            credentialRef: {name: agent-platform-shared-skills-token, key: token}
+      - name: kubectl
+        source:
+          path: skills/kubectl
+          oci: ghcr.io/example/kubectl@sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
+      plugins:
+      - skills: [triage]
+        source:
+          path: bundles/sre
+          git:
+            url: https://github.com/example/shared-skills
+            commit: "2222222222222222222222222222222222222222"
+            credentialRef: {name: agent-platform-shared-skills-token, key: token}
+      - skills: [oncall]
+        source:
+          bucket:
+            s3: {endpoint: https://s3.example.com, bucket: plugins, key: sre.tar.gz, versionId: v1}
 `)
 	require.NoError(t, err)
-	extra, _, _ := unstructured.NestedMap(agent.Object, "spec", "template")
+	extra, _, _ := unstructured.NestedMap(agent.Object, "spec", "template", "inline")
 	extra["skills"] = append(extra["skills"].([]any), map[string]any{"name": "pending", "source": map[string]any{"git": map[string]any{"url": "https://github.com/example/proposed-skills", "commit": strings.Repeat("1", 40)}}})
 	hr := &unstructured.Unstructured{Object: map[string]any{
 		"apiVersion": "helm.toolkit.fluxcd.io/v2", "kind": "HelmRelease",
@@ -195,7 +196,7 @@ func sourceContractPolicy() *admission.ValidatingAdmissionPolicy {
 			{Name: "p", Expression: "params.data"},
 			{Name: "hr", Expression: "request.kind.kind == 'HelmRelease'"},
 			{Name: "prefix", Expression: "variables.hr ? 'proposed.' : 'active.'"},
-			{Name: "template", Expression: "variables.hr ? object.spec.values.extraAgentSpec : object.spec.template"},
+			{Name: "template", Expression: "variables.hr ? object.spec.values.extraAgentSpec : object.spec.template.inline"},
 			{Name: "skills", Expression: "variables.template.skills"},
 			{Name: "plugins", Expression: "variables.template.plugins"},
 		},

@@ -379,7 +379,7 @@ type nsState struct {
 	// nil when the hop has none or they cannot be listed.
 	templates map[string]bool
 	// curated maps each origin of ns's curated EgressPolicies to them, on
-	// the 2.x -> 3.x hop (curatedEgress); nil otherwise.
+	// the 2.x -> 3.x and the 4.x hop (curatedEgress); nil otherwise.
 	curated map[string][]string
 	// expandDone: every release rendering into ns is on target values and
 	// every writable source on the target range.

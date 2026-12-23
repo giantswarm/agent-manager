@@ -3,28 +3,33 @@ package agents
 import (
 	"context"
 	"errors"
+	"fmt"
 	"testing"
 
+	"github.com/giantswarm/mcp-toolkit/urlelicitation"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
+	k8stesting "k8s.io/client-go/testing"
+
+	"github.com/giantswarm/agent-manager/internal/kagent"
+	"github.com/giantswarm/agent-manager/internal/kagent/kagenttest"
 )
 
 const musterAuthority = "muster.giantswarm.io"
 
-// fakeProviderApps answers core_auth_login app=<name> as muster would.
+// fakeProviderApps answers for each provider App as muster would.
 type fakeProviderApps struct {
-	connected map[string]bool
-	signIn    map[string]string
-	err       map[string]error
-	calls     []string
-	tokens    []string
+	granted map[string]bool
+	err     map[string]error
+	calls   []string
+	tokens  []string
 }
 
-func (f *fakeProviderApps) ProviderAppSignIn(_ context.Context, bearer, app string) (bool, string, error) {
+func (f *fakeProviderApps) ProviderAppGranted(_ context.Context, bearer, app string) (bool, error) {
 	f.calls, f.tokens = append(f.calls, app), append(f.tokens, bearer)
-	return f.connected[app], f.signIn[app], f.err[app]
+	return f.granted[app], f.err[app]
 }
 
 // forgePolicy is a curated forge EgressPolicy as agent-platform derives it:
@@ -44,10 +49,10 @@ func forgePolicy(name, app, authority string) *unstructured.Unstructured {
 	}}
 }
 
-// newProviderAppFixture is agent sre referencing refs, beside the forge
+// providerAppObjects is agent sre referencing refs, beside the forge
 // policies gitlab (App gitlab), chatgpt (App chatgpt), other (another
 // credential provider) and plain (no credential provider).
-func newProviderAppFixture(t *testing.T, apps *fakeProviderApps, refs ...string) *Service {
+func providerAppObjects(t *testing.T, refs ...string) []runtime.Object {
 	t.Helper()
 	objs := sessionAgent("sre", []any{"preset:read-only"})
 	if len(refs) > 0 {
@@ -57,39 +62,71 @@ func newProviderAppFixture(t *testing.T, apps *fakeProviderApps, refs ...string)
 		}
 		require.NoError(t, unstructured.SetNestedSlice(objs[1].(*unstructured.Unstructured).Object, list, "spec", "egressPolicyRefs"))
 	}
-	objs = append(objs,
+	return append(objs,
 		runtime.Object(forgePolicy("gitlab", "gitlab", musterAuthority)),
 		forgePolicy("chatgpt", "chatgpt", musterAuthority),
 		forgePolicy("other", "vault", "vault.example.com"),
 		egressPolicy("kagent", "plain", "https://example.com|Authorization"),
 	)
-	svc, _, _ := newBoundSessionFixtureWith(t, objs...)
+}
+
+// newProviderAppFixture is a service over providerAppObjects that asks apps.
+func newProviderAppFixture(t *testing.T, apps *fakeProviderApps, refs ...string) *Service {
+	t.Helper()
+	svc, _, _ := newBoundSessionFixtureWith(t, providerAppObjects(t, refs...)...)
 	svc.cfg.ProviderApps, svc.cfg.MusterCredentialProvider = apps, musterAuthority
 	return svc
 }
 
-// A start on an agent that reaches a forge with the person's own sign-in is
-// refused auth_required, naming each App muster holds no grant of with how
-// to grant it, until the person has; muster is asked as the caller, once
-// per App, and only for the policies the agent references whose credential
+// A start on an agent that reaches a forge with the person's own credential
+// is refused grant_required naming the App muster holds no grant of, one App
+// at a time, until the person has granted each; muster is asked as the
+// caller, and only for the policies the agent references whose credential
 // muster's provider serves.
 func TestStartSessionAsksForTheProviderAppsTheAgentsPoliciesNeed(t *testing.T) {
-	apps := &fakeProviderApps{
-		signIn: map[string]string{"gitlab": "https://muster.example.com/oauth/start?s=1", "chatgpt": "Open https://auth.openai.com/codex/device and enter ABCD-1234"},
-	}
+	apps := &fakeProviderApps{granted: map[string]bool{}}
 	svc := newProviderAppFixture(t, apps, "gitlab", "chatgpt", "other", "plain")
 	ctx := asPerson(t.Context(), "admin@lab.local")
 
-	_, err := svc.StartSession(ctx, StartSession{Name: "sre", NoWorkspace: true})
-	require.ErrorIs(t, err, ErrAuthRequired)
-	assert.Contains(t, err.Error(), "provider App chatgpt: Open https://auth.openai.com/codex/device and enter ABCD-1234; provider App gitlab: https://muster.example.com/oauth/start?s=1")
-	assert.Equal(t, []string{"chatgpt", "gitlab"}, apps.calls)
-	assert.Equal(t, []string{callerToken, callerToken}, apps.tokens)
+	for _, app := range []string{"chatgpt", "gitlab"} {
+		_, err := svc.StartSession(ctx, StartSession{Name: "sre", NoWorkspace: true})
+		grant, ok := errors.AsType[*GrantRequiredError](err)
+		require.True(t, ok, "%v", err)
+		assert.Equal(t, app, grant.App)
+		assert.Contains(t, grant.Reason, "core_auth_login app="+app)
+		assert.Empty(t, grant.ConnectURL)
+		apps.granted[app] = true
+	}
+	assert.Equal(t, []string{"chatgpt", "chatgpt", "gitlab"}, apps.calls)
+	assert.Equal(t, []string{callerToken, callerToken, callerToken}, apps.tokens)
 
-	apps.calls, apps.connected = nil, map[string]bool{"gitlab": true, "chatgpt": true}
-	_, err = svc.StartSession(ctx, StartSession{Name: "sre", NoWorkspace: true})
+	_, err := svc.StartSession(ctx, StartSession{Name: "sre", NoWorkspace: true})
 	require.NoError(t, err)
-	assert.Equal(t, []string{"chatgpt", "gitlab"}, apps.calls)
+}
+
+// muster asking the caller for the grant with a URL mode elicitation refuses
+// the start with that error, which the MCP server relays.
+func TestStartSessionStopsAtMustersURLElicitation(t *testing.T) {
+	apps := &fakeProviderApps{err: map[string]error{"gitlab": fmt.Errorf("muster: %w", urlelicitation.ErrURLElicitationRequired)}}
+	svc := newProviderAppFixture(t, apps, "gitlab")
+	_, err := svc.StartSession(asPerson(t.Context(), "admin@lab.local"), StartSession{Name: "sre", NoWorkspace: true})
+	require.ErrorIs(t, err, urlelicitation.ErrURLElicitationRequired)
+}
+
+// A caller who may use the agent but not list the namespace's EgressPolicies
+// starts it: muster stays the gate of what it releases.
+func TestStartSessionStartsWhenTheCallerMayNotListEgressPolicies(t *testing.T) {
+	apps := &fakeProviderApps{}
+	f := newFixture(t, providerAppObjects(t, "gitlab"))
+	f.dyn.PrependReactor("list", "egresspolicies", func(k8stesting.Action) (bool, runtime.Object, error) {
+		return true, nil, forbiddenErr("egresspolicies")
+	})
+	_, conn := kagenttest.New(t)
+	f.svc.cfg.Sessions, f.svc.cfg.Bindings = kagent.NewClient(conn), &fakeBindings{}
+	f.svc.cfg.ProviderApps, f.svc.cfg.MusterCredentialProvider = apps, musterAuthority
+	_, err := f.svc.StartSession(asPerson(t.Context(), "admin@lab.local"), StartSession{Name: "sre", NoWorkspace: true})
+	require.NoError(t, err)
+	assert.Empty(t, apps.calls)
 }
 
 // An agent that references no policy of muster's provider, or none at all,

@@ -8,10 +8,10 @@ compatibility fallback; see the [OAuth registration guide](../../docs/oauth-clie
 
 The chart deploys one Deployment that serves the REST/JSON API under `/api/v1`
 (contract: `/api/v1/openapi.yaml`) and the MCP streamable-HTTP endpoint under
-`/mcp`. An agent is a Flux `HelmRelease` of the Generic `agent` chart (2.x: one
+`/mcp`. An agent is a Flux `HelmRelease` of the Generic `agent` chart (4.x: one
 release renders one `api.kagent.dev/v1alpha3` `Agent`, its template inline and
 its Harness by name, plus the agent's own muster `RemoteMCPServer`) plus the
-shared per-namespace `OCIRepository` of that chart tracking `2.x`;
+shared per-namespace `OCIRepository` of that chart tracking `agentChart.semver`;
 agent-manager composes both the way the portal's create flow does, pins every
 skill to a commit or a digest, validates the values against the chart's
 `values.schema.json` and has the API server dry-run the objects the chart

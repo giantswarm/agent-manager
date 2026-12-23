@@ -14,7 +14,7 @@
             "properties": {
                 "ociUrl": {
                     "type": "string",
-                    "description": "OCI URL of the Generic `agent` chart every agent renders from (2.x: one release renders one api.kagent.dev/v1alpha3 Agent plus the agent's muster RemoteMCPServer). Written into the shared per-namespace OCIRepository, and read at run time for the chart's values.schema.json and templates: every create/update is validated against the schema and its rendered objects dry-run before it is applied (the pod needs egress to this registry; the embedded copy of the chart is the offline fallback)."
+                    "description": "OCI URL of the Generic `agent` chart every agent renders from (4.x: one release renders one api.kagent.dev/v1alpha3 Agent plus the agent's muster RemoteMCPServer). Written into the shared per-namespace OCIRepository, and read at run time for the chart's values.schema.json and templates: every create/update is validated against the schema and its rendered objects dry-run before it is applied (the pod needs egress to this registry; the embedded copy of the chart is the offline fallback)."
                 },
                 "refresh": {
                     "type": "string",
@@ -219,7 +219,7 @@
             "properties": {
                 "egress": {
                     "type": "object",
-                    "description": "The origins a coding agent (on a Harness whose runtime is not kagent: claude, codex, byo) reaches, by Harness name: the installation's forge and git hosts. agent-manager writes the list into the Agent's `spec.egress` and refuses any other origin; an agent on a coding Harness without an entry is refused, an empty list reaches none. Origins are `http(s)://host[:port]`, a host may start with `*.`. A toolchain's registries are not listed here: a session reaches the origins its toolchains declare (`toolchains.repository`). The codex default includes https://files.openai.com, where Codex uploads the files an Apps tool takes as arguments; the host accepts a PUT to any signed URL, from any OpenAI account, so an installation that does not use such tools can set its codex list without it.",
+                    "description": "The origins a coding agent (on a Harness whose runtime is not kagent: claude, codex, byo) reaches, by Harness name: the installation's forge and git hosts. agent-manager writes the list into the chart's `agent.egress` (the EgressPolicy `<agent>-egress`) and refuses any other origin; an agent on a coding Harness without an entry is refused, an empty list reaches none. Origins are `http(s)://host[:port]`, a host may start with `*.`. A toolchain's registries are not listed here: a session reaches the origins its toolchains declare (`toolchains.repository`). The codex default includes https://files.openai.com, where Codex uploads the files an Apps tool takes as arguments; the host accepts a PUT to any signed URL, from any OpenAI account, so an installation that does not use such tools can set its codex list without it.",
                     "additionalProperties": true,
                     "properties": {
                         "claude": {
@@ -414,7 +414,7 @@
                 },
                 "credentialProvider": {
                     "type": "string",
-                    "description": "The name muster's credential provider is registered under with the egress gateway (an EgressPolicy `credentialProvider.name`, such as `muster.giantswarm.io`). With `muster.mcpUrl`, start_session asks muster as the person for the grant of each provider App whose credential an EgressPolicy the agent references takes from it, and answers auth_required with the sign-in while one is missing. Empty asks nothing."
+                    "description": "The name muster's credential provider is registered under with the egress gateway (an EgressPolicy `credentialProvider.name`, such as `muster.giantswarm.io`). With `muster.mcpUrl`, start_session asks muster as the person for the grant of each provider App whose credential an EgressPolicy the agent references takes from it, and refuses the start while one is missing, with muster's URL elicitation or grant_required naming the App. With `networkPolicy.enabled` the policy opens egress to `mcpUrl`. Empty asks nothing."
                 },
                 "mcpServer": {
                     "type": "object",
@@ -489,7 +489,7 @@
                 },
                 "mcpUrl": {
                     "type": "string",
-                    "description": "muster's MCP endpoint, the muster Service of `bindingsUrl`: `start_session` calls there, as the caller, the workspace-manager's `authorize_workspace` for an agent's default workspace when the start names no workspace (rendered with `bindingsUrl` and `workspacesToolsPrefix`), and the toolchain-manager's `list_toolchains` (rendered with `toolchains.repository` and `toolchainsToolsPrefix`)."
+                    "description": "muster's MCP endpoint, the muster Service of `bindingsUrl`: `start_session` calls there, as the caller, the workspace-manager's `authorize_workspace` for an agent's default workspace when the start names no workspace (rendered with `bindingsUrl` and `workspacesToolsPrefix`), and the toolchain-manager's `list_toolchains` (rendered with `toolchains.repository` and `toolchainsToolsPrefix`). It also asks there for the provider App grants of `credentialProvider`."
                 },
                 "resourceIdentifier": {
                     "type": "string",

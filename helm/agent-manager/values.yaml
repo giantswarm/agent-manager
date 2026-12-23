@@ -109,8 +109,8 @@ harness:
   name: kagent
   # -- The origins a coding agent (on a Harness whose runtime is not kagent:
   # claude, codex, byo) reaches, by Harness name: the installation's forge and
-  # git hosts. agent-manager writes the list
-  # into the Agent's `spec.egress` and refuses any other origin; an agent on a
+  # git hosts. agent-manager writes the list into the chart's `agent.egress`
+  # (the EgressPolicy `<agent>-egress`) and refuses any other origin; an agent on a
   # coding Harness without an entry is refused, an empty list reaches none. Origins are `http(s)://host[:port]`, a host may start with `*.`.
   # A toolchain's registries are not listed here: a session reaches the origins its toolchains declare (`toolchains.repository`).
   # The codex default includes https://files.openai.com, where Codex uploads the files an Apps tool takes as arguments; the host accepts a PUT to any signed URL, from any OpenAI account, so an installation that does not use such tools can set its codex list without it.
@@ -134,7 +134,7 @@ harness:
       - https://*.githubusercontent.com
 
 agentChart:
-  # -- OCI URL of the Generic `agent` chart every agent renders from (2.x:
+  # -- OCI URL of the Generic `agent` chart every agent renders from (4.x:
   # one release renders one api.kagent.dev/v1alpha3 Agent plus the agent's
   # muster RemoteMCPServer). Written into the shared per-namespace
   # OCIRepository, and read at run time for the chart's values.schema.json and
@@ -550,8 +550,10 @@ muster:
   # egress gateway (an EgressPolicy `credentialProvider.name`, such as
   # `muster.giantswarm.io`). With `muster.mcpUrl`, start_session asks muster as
   # the person for the grant of each provider App whose credential an
-  # EgressPolicy the agent references takes from it, and answers auth_required
-  # with the sign-in while one is missing. Empty asks nothing.
+  # EgressPolicy the agent references takes from it, and refuses the start while
+  # one is missing, with muster's URL elicitation or grant_required naming the
+  # App. With `networkPolicy.enabled` the policy opens egress to `mcpUrl`.
+  # Empty asks nothing.
   credentialProvider: ""
   # -- The muster MCP URL composed into an agent placed on a workload cluster
   # (create_agent with organization and cluster): one those clusters reach,
@@ -583,7 +585,8 @@ muster:
   # `authorize_workspace` for an agent's default workspace when the start
   # names no workspace (rendered with `bindingsUrl` and
   # `workspacesToolsPrefix`), and the toolchain-manager's `list_toolchains`
-  # (rendered with `toolchains.repository` and `toolchainsToolsPrefix`).
+  # (rendered with `toolchains.repository` and `toolchainsToolsPrefix`). It
+  # also asks there for the provider App grants of `credentialProvider`.
   mcpUrl: http://muster.agent-platform.svc.cluster.local:8090/mcp
   # -- The workspace-manager's tool prefix in muster. Empty: a start that
   # names no workspace on an agent with a default workspace is refused.

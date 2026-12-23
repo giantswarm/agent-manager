@@ -129,7 +129,7 @@ func (s *Service) guardCoding(ctx context.Context, st *site, harness, runtime st
 		errs = append(errs, invalidf("Harness %s runs %s but agent-manager has no egress entry for it (chart harness.egress.%s, --harness-egress): an agent on it would reach no origin; the platform adds the entry, an empty list when it should reach none", harness, runtimeLabel(runtime), harness))
 	}
 	for _, origin := range requested {
-		if !slices.Contains(allowed, origin) {
+		if !slices.ContainsFunc(allowed, func(a string) bool { return canonicalOrigin(a) == canonicalOrigin(origin) }) {
 			errs = append(errs, invalidf("egress origin %q is not one of Harness %s's origins (%s): a coding agent reaches its Harness's origins only, which the platform sets", origin, harness, listOrNone(allowed)))
 		}
 	}
@@ -157,7 +157,7 @@ func (s *Service) guardCoding(ctx context.Context, st *site, harness, runtime st
 		}
 		var harnessPolicies []string
 		for _, o := range allowed {
-			harnessPolicies = append(harnessPolicies, curated[o]...)
+			harnessPolicies = append(harnessPolicies, curated[canonicalOrigin(o)]...)
 		}
 		ReferModelEgress(agentBlock, curated, origin, previous, harnessPolicies)
 	}

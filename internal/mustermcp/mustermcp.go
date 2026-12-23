@@ -154,34 +154,26 @@ func (c *Client) SignInLink(ctx context.Context, bearer, server string) (string,
 	return out.AuthURL, nil
 }
 
-// ProviderAppSignIn is muster's answer to core_auth_login app=<app> as the
-// caller: connected when muster holds the caller's grant of the provider
-// App, else how to give it, the https sign-in link or, for an App muster
-// grants by device code, muster's own instructions.
-func (c *Client) ProviderAppSignIn(ctx context.Context, bearer, app string) (connected bool, signIn string, err error) {
+// ProviderAppGranted reports whether muster holds the caller's grant of the
+// provider App app: muster's answer to core_auth_login app=<app> as the
+// caller. The sign-in a missing grant is answered with, a link or a device
+// code, is the person's and is not returned; to a caller that declared URL
+// mode elicitation muster answers that elicitation instead, an error wrapping
+// urlelicitation.ErrURLElicitationRequired.
+func (c *Client) ProviderAppGranted(ctx context.Context, bearer, app string) (bool, error) {
 	res, err := c.Call(ctx, bearer, AuthLoginTool, map[string]any{"app": app})
 	if err != nil {
-		return false, "", err
+		return false, err
 	}
 	var out struct {
-		Status  string `json:"status"`
-		AuthURL string `json:"authUrl"`
+		Status string `json:"status"`
 	}
 	if raw := res.JSON(); len(raw) > 0 {
 		if err := json.Unmarshal(raw, &out); err != nil {
-			return false, "", fmt.Errorf("%s app=%s: %w: %w", AuthLoginTool, app, ErrMalformed, err)
+			return false, fmt.Errorf("%s app=%s: %w: %w", AuthLoginTool, app, ErrMalformed, err)
 		}
 	}
-	if out.Status == "connected" {
-		return true, "", nil
-	}
-	if u, err := url.Parse(out.AuthURL); err == nil && u.Scheme == "https" && u.Host != "" {
-		return false, out.AuthURL, nil
-	}
-	if text := strings.TrimSpace(res.Text); text != "" {
-		return false, text, nil
-	}
-	return false, "", fmt.Errorf("%s app=%s: %w: neither connected nor a sign-in", AuthLoginTool, app, ErrMalformed)
+	return out.Status == "connected", nil
 }
 
 // Call runs a tool through muster. URL input requests retain the producer
