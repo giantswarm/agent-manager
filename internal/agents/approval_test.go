@@ -50,6 +50,19 @@ func (noToolsChart) Schema(context.Context) chart.Schema {
 	return s
 }
 
+// chart3 is a chart of the 3.x line: `tools` with `default`.
+type chart3 struct{ embeddedChart }
+
+func (chart3) Schema(context.Context) chart.Schema {
+	s := chart.EmbeddedSchema()
+	doc := runtime.DeepCopyJSONValue(s.Document).(map[string]any)
+	props := doc["properties"].(map[string]any)
+	props[DefaultValuesKey] = props[ToolApprovalValuesKey]
+	delete(props, ToolApprovalValuesKey)
+	s.Document = doc
+	return s
+}
+
 func (toolsChart) Schema(context.Context) chart.Schema {
 	s := chart.EmbeddedSchema()
 	doc := runtime.DeepCopyJSONValue(s.Document).(map[string]any)
@@ -283,14 +296,18 @@ func TestTheDeprecatedToolsetIsAToolListWithoutSettings(t *testing.T) {
 	require.ErrorIs(t, err, ErrInvalid)
 }
 
-func TestAChartWithoutToolsIsRefused(t *testing.T) {
-	f := seeded(t)
-	f.svc.chart = noToolsChart{}
-	_, err := f.svc.Create(dana(t), Spec{Name: "fresh", ModelConfig: "default-model-config", Tools: ToolList{{Selector: "server:github", Setting: "Ask"}}})
-	require.ErrorIs(t, err, ErrUnsupported)
-	assert.Contains(t, err.Error(), "does not take tools and toolApproval")
-	_, err = f.svc.Create(dana(t), Spec{Name: "fresh", ModelConfig: "default-model-config", Tools: ToolList{{Selector: "server:github"}}})
-	require.ErrorIs(t, err, ErrUnsupported)
+func TestAChartBelow4IsRefused(t *testing.T) {
+	for name, older := range map[string]ChartSource{"2.x": noToolsChart{}, "3.x": chart3{}} {
+		t.Run(name, func(t *testing.T) {
+			f := seeded(t)
+			f.svc.chart = older
+			_, err := f.svc.Create(dana(t), Spec{Name: "fresh", ModelConfig: "default-model-config", Tools: ToolList{{Selector: "server:github", Setting: "Ask"}}})
+			require.ErrorIs(t, err, ErrUnsupported)
+			assert.Contains(t, err.Error(), "does not take tools and toolApproval")
+			_, err = f.svc.Create(dana(t), Spec{Name: "fresh", ModelConfig: "default-model-config", Tools: ToolList{{Selector: "server:github"}}})
+			require.ErrorIs(t, err, ErrUnsupported)
+		})
+	}
 }
 
 func TestToolListRules(t *testing.T) {

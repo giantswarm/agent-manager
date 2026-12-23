@@ -377,6 +377,21 @@ func TestV3ReleaseWithValuesFromIsReportedNeverWritten(t *testing.T) {
 	}
 }
 
+// Helm merges the previous revision's values, muster.requireApproval with
+// them, into a release that keeps them: no rewrite of spec.values helps.
+func TestV3ReleaseThatPreservesValuesIsHeld(t *testing.T) {
+	hr := helmRelease(kagentNS, "keeps", approvalValues(), "2.6.1")
+	require.NoError(t, unstructured.SetNestedField(hr.Object, true, "spec", "upgrade", "preserveValues"))
+	c := newCluster(ociRepository(kagentNS, v2Range), hr)
+	res, err := c.runnerV3(t, Options{Namespaces: []string{kagentNS}}, v3Latest).Run(t.Context())
+	require.NoError(t, err)
+	rel := byRelease(res.Reports[0])["kagent/keeps"]
+	require.Equal(t, ActionFailed, rel.Action)
+	require.Contains(t, rel.Reason, "spec.upgrade.preserveValues")
+	require.Equal(t, approvalValues(), c.values(t, kagentNS, "keeps"))
+	require.Equal(t, v2Range, c.semver(t, kagentNS, "agent"))
+}
+
 func TestV3ReleaseOfASourceMigrateCannotMoveIsHeld(t *testing.T) {
 	for name, src := range map[string]*unstructured.Unstructured{
 		"pinned by tag": func() *unstructured.Unstructured {

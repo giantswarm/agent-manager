@@ -262,8 +262,9 @@ func versionTakesTools(version string) bool {
 // run it or another chart from toolsChartMajor on, or already carry
 // `toolApproval`, which only values for such a chart do. Chart 3.x takes
 // `tools` but not `toolApproval`, so `tools` alone says nothing. A release on
-// an older chart waits for migrate.
-func (s *Service) releaseTakesTools(ctx context.Context, hr *unstructured.Unstructured, before map[string]any) (bool, string) {
+// an older chart waits for migrate. A release Flux has not installed yet gets
+// the chart its source serves.
+func (s *Service) releaseTakesTools(ctx context.Context, st *site, hr *unstructured.Unstructured, before map[string]any) (bool, string) {
 	// The schema judged by is the one of SchemaVersion (the resolved chart).
 	latest := s.chart.Info(ctx).SchemaVersion
 	if latest == "" {
@@ -283,7 +284,10 @@ func (s *Service) releaseTakesTools(ctx context.Context, hr *unstructured.Unstru
 			}
 		}
 	}
-	if running != "" && latest != "" && running != latest && !versionTakesTools(running) {
+	if running == "" {
+		return s.sourceTakesTools(ctx, st)
+	}
+	if latest != "" && running != latest && !versionTakesTools(running) {
 		return false, running
 	}
 	return true, latest
@@ -327,10 +331,12 @@ func (s *Service) sourceTakesTools(ctx context.Context, st *site) (takes bool, v
 	return false, served + " " + where
 }
 
-// chartTakesTools reports whether the resolved agent chart declares `tools`.
+// chartTakesTools reports whether the resolved agent chart declares
+// `toolApproval`, which every chart from toolsChartMajor on has beside `tools`
+// and no earlier one does: chart 3.x declares `tools` with `default`.
 func (s *Service) chartTakesTools(ctx context.Context) bool {
 	doc, _ := s.chart.Schema(ctx).Document.(map[string]any)
-	_, found, _ := unstructured.NestedFieldNoCopy(doc, "properties", ToolsValuesKey)
+	_, found, _ := unstructured.NestedFieldNoCopy(doc, "properties", ToolApprovalValuesKey)
 	return found
 }
 

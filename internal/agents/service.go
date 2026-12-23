@@ -1770,7 +1770,7 @@ func (s *Service) validateUpdate(ctx context.Context, upd Update, approval *Appr
 			err = s.requireHelmReleaseUpdate(ctx, st, hr)
 		}
 		if err == nil {
-			takes, version := s.releaseTakesTools(ctx, hr, values)
+			takes, version := s.releaseTakesTools(ctx, st, hr, values)
 			err = setToolListValues(values, *proposed.Tools, *proposed.Default, takes, version, s.sendsApproval())
 		}
 		if err != nil {
@@ -2466,7 +2466,7 @@ func (s *Service) mergedValues(ctx context.Context, st *site, upd Update, hr *un
 				return after, before, err
 			}
 		}
-		takes, version := s.releaseTakesTools(ctx, hr, before)
+		takes, version := s.releaseTakesTools(ctx, st, hr, before)
 		if err := setToolListValues(after, list, def, takes, version, s.sendsApproval()); err != nil {
 			return after, before, err
 		}

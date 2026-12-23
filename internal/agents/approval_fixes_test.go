@@ -330,8 +330,10 @@ func TestAReleaseOnAnOlderChartWaitsForMigrate(t *testing.T) {
 func TestAReleaseOnChart3WithToolsWaitsForMigrate(t *testing.T) {
 	for name, tc := range map[string]struct {
 		approvalKey string
+		notRunYet   bool
 		refused     bool
 	}{
+		"3.x values, not installed, on a 3.x source": {approvalKey: DefaultValuesKey, notRunYet: true, refused: true},
 		"3.x values":                           {approvalKey: DefaultValuesKey, refused: true},
 		"4.x values its chart source moves to": {approvalKey: ToolApprovalValuesKey},
 	} {
@@ -342,9 +344,14 @@ func TestAReleaseOnChart3WithToolsWaitsForMigrate(t *testing.T) {
 			})
 			hr, err := a.dyn.Resource(hrGVR).Namespace("kagent").Get(t.Context(), "alert-review", metav1.GetOptions{})
 			require.NoError(t, err)
-			require.NoError(t, unstructured.SetNestedSlice(hr.Object, []any{map[string]any{"chartVersion": "3.1.0"}}, "status", "history"))
+			history := []any{map[string]any{"chartVersion": "3.1.0"}}
+			if tc.notRunYet {
+				history = nil
+			}
+			require.NoError(t, unstructured.SetNestedSlice(hr.Object, history, "status", "history"))
 			_, err = a.dyn.Resource(hrGVR).Namespace("kagent").UpdateStatus(t.Context(), hr, metav1.UpdateOptions{})
 			require.NoError(t, err)
+			serveChart(t, a, "3.1.0")
 			tools := ToolList{{Selector: "server:github"}, {Selector: "server:pagerduty"}}
 			_, err = a.svc.UpdateAs(dana(t), "update_agent_access", Update{Name: "alert-review", Tools: &tools})
 			if tc.refused {
@@ -357,6 +364,17 @@ func TestAReleaseOnChart3WithToolsWaitsForMigrate(t *testing.T) {
 			assert.Equal(t, []any{"server:github", "server:pagerduty"}, a.values(t)[ToolsValuesKey])
 		})
 	}
+}
+
+// serveChart has the namespace's agent chart source serve version.
+func serveChart(t *testing.T, a *approvalFixture, version string) {
+	t.Helper()
+	sources := a.dyn.Resource(ociGVR).Namespace("kagent")
+	src := BuildOCIRepository("kagent", a.svc.cfg.Compose)
+	require.NoError(t, unstructured.SetNestedField(src.Object, version+"@sha256:0000", "status", "artifact", "revision"))
+	_ = sources.Delete(t.Context(), src.GetName(), metav1.DeleteOptions{})
+	_, err := sources.Create(t.Context(), src, metav1.CreateOptions{})
+	require.NoError(t, err)
 }
 
 // get_agent reads the one agent's grants record, not the namespace's.

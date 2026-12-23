@@ -839,6 +839,10 @@ func (r *Runner) planRelease(ctx context.Context, st *nsState, rel *release, cha
 		return rep
 	}
 	rep.Changes = changes
+	if keep, _, _ := unstructured.NestedBool(rel.obj.Object, "spec", "upgrade", "preserveValues"); keep && r.hop.v3Values {
+		rep.Action, rep.Reason = ActionFailed, fmt.Sprintf("sets spec.upgrade.preserveValues, with which Helm merges the previous revision's values, and the keys chart %d.x refuses, back in: write every value the release needs into spec.values and remove preserveValues, then run migrate again", to)
+		return rep
+	}
 	if rel.gitops || rel.external || rel.platform {
 		rep.Action = ActionDiff
 		rep.Diff = manifestDiff(rel.obj, rewrittenHR)
@@ -883,15 +887,19 @@ func (r *Runner) planRelease(ctx context.Context, st *nsState, rel *release, cha
 // Session of the agent (it binds settings only from spec.values). The diff
 // shows what spec.values needs; the release fails, holding its source.
 func (r *Runner) planValuesFrom(rel *release, rep *ReleaseReport, values map[string]any) *ReleaseReport {
+	line := "the current line"
+	if major, ok := chartMajor(rep.ChartVersion); ok {
+		line = fmt.Sprintf("%d.x", major)
+	}
 	rep.Action = ActionFailed
 	rep.Reason = "takes values from spec.valuesFrom, which this command does not read: replace muster.requireApproval: true there with " + r.hop.askValue() + " (never just delete it), " + r.hop.renamedValues() + "set modelConfig.name where 2.x rendered its default (default-model-config), and move the release's settings into spec.values: agent-manager binds tool approval settings only from spec.values"
 	switch {
 	case rel.org:
-		rep.Reason += ". The agent-platform-operator keeps the namespace's chart source on 2.x until it is fixed and a run finds every release there on 3.x values"
+		rep.Reason += fmt.Sprintf(". The agent-platform-operator keeps the namespace's chart source on %s until it is fixed and a run finds every release there on %d.x values", line, r.hop.to)
 	case rel.gitops || rel.external || rel.platform:
 		rep.Reason += ". Apply it in the owning repository together with the move of its chart source"
 	default:
-		rep.Reason += ". The release and its chart source stay on 2.x until it is fixed"
+		rep.Reason += ". The release and its chart source stay on " + line + " until it is fixed"
 	}
 	rewritten, changes, err := r.hop.rewriteSpecValues(values)
 	if err != nil {
