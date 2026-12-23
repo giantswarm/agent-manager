@@ -50,3 +50,12 @@ func TestA4xReleaseWithoutAListReportsWhatItsAgentRuns(t *testing.T) {
 		})
 	}
 }
+
+// An agent whose RemoteMCPServer is not there has an unknown toolset.
+func TestAMissingServerIsNotFullAccess(t *testing.T) {
+	obj := agentObject("kagent", "triage", "triage", "kagent", true, true)
+	require.True(t, agentFromObject(obj, remoteMCPServer("kagent", "triage"), nil, nil).ImplicitFullAccess)
+	a := agentFromObject(obj, nil, nil, nil)
+	require.False(t, a.ImplicitFullAccess)
+	require.Empty(t, a.Toolset)
+}

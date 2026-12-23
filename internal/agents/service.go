@@ -3305,6 +3305,11 @@ func agentFromObject(obj, server, ownEgress *unstructured.Unstructured, rule *ta
 	a.EgressPolicyRefs = egressPolicyRefsFromObject(obj)
 	a.Tools = toolBindingsOf(obj)
 	a.Toolset, a.ImplicitFullAccess = toolsetOf(obj, server)
+	if server == nil {
+		// The server it binds is not there: the toolset is unknown, never
+		// full access.
+		a.ImplicitFullAccess = false
+	}
 	a.Status = objectStatusOf(obj)
 	a.Ready = objectReady(a.Status)
 	return a

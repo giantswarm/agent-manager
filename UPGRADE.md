@@ -69,7 +69,8 @@ and a muster that binds a session without providers
   the new values, keeps its running revision and upgrades when the 4.x chart
   arrives.
 - **Going back to 3.x needs the old values too.** Chart 3.x refuses
-  `toolApproval`: keep each HelmRelease's `spec.values` from before the run and
+  `toolApproval`: keep each HelmRelease's `spec.values` and `spec.valuesFrom`, with the ConfigMaps and
+  Secrets it names, from before the run and
   restore them with the chart source, once kagent is back on 1.x (agent-platform's
   UPGRADE.md has the order): kagent 2 refuses the Agent chart 3.x renders. Keep the preset `default` in muster until
   no agent names it and the sessions started with it have ended; muster refuses
