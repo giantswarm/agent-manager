@@ -56,6 +56,11 @@ and a muster that binds a session without providers
   everything.
 - **A GitOps-owned release gets the diff in the report.** Apply it together with
   the move of its chart source to 4.x: charts 2.x do not know `tools`.
+- **Going back to 3.x needs the old values too.** Chart 3.x refuses
+  `toolApproval`: keep each HelmRelease's `spec.values` from before the run and
+  restore them with the chart source. Keep the preset `default` in muster until
+  no agent names it; muster refuses every tool call of an agent whose preset
+  does not exist.
 
 ## Next — migrate pins skills in process
 

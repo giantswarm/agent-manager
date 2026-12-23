@@ -325,6 +325,40 @@ func TestAReleaseOnAnOlderChartWaitsForMigrate(t *testing.T) {
 	assert.Contains(t, err.Error(), "0.0.1-old")
 }
 
+// Chart 3.x takes `tools` but refuses `toolApproval`, so a release that
+// already has `tools` waits for migrate too, unless its values are 4.x ones.
+func TestAReleaseOnChart3WithToolsWaitsForMigrate(t *testing.T) {
+	for name, tc := range map[string]struct {
+		approvalKey string
+		refused     bool
+	}{
+		"3.x values":                           {approvalKey: DefaultValuesKey, refused: true},
+		"4.x values its chart source moves to": {approvalKey: ToolApprovalValuesKey},
+	} {
+		t.Run(name, func(t *testing.T) {
+			a := newApprovalFixture(t, map[string]any{
+				"agent": map[string]any{"name": "alert-review"}, "modelConfig": map[string]any{"name": "default-model-config"},
+				"tools": []any{"server:github"}, tc.approvalKey: "Ask",
+			})
+			hr, err := a.dyn.Resource(hrGVR).Namespace("kagent").Get(t.Context(), "alert-review", metav1.GetOptions{})
+			require.NoError(t, err)
+			require.NoError(t, unstructured.SetNestedSlice(hr.Object, []any{map[string]any{"chartVersion": "3.1.0"}}, "status", "history"))
+			_, err = a.dyn.Resource(hrGVR).Namespace("kagent").UpdateStatus(t.Context(), hr, metav1.UpdateOptions{})
+			require.NoError(t, err)
+			tools := ToolList{{Selector: "server:github"}, {Selector: "server:pagerduty"}}
+			_, err = a.svc.UpdateAs(dana(t), "update_agent_access", Update{Name: "alert-review", Tools: &tools})
+			if tc.refused {
+				require.ErrorIs(t, err, ErrUnsupported)
+				assert.Contains(t, err.Error(), "3.1.0")
+				assert.NotContains(t, a.values(t), ToolApprovalValuesKey)
+				return
+			}
+			require.NoError(t, err)
+			assert.Equal(t, []any{"server:github", "server:pagerduty"}, a.values(t)[ToolsValuesKey])
+		})
+	}
+}
+
 // get_agent reads the one agent's grants record, not the namespace's.
 func TestGetAgentReadsItsOwnGrantsRecord(t *testing.T) {
 	a := newApprovalFixture(t, nil)

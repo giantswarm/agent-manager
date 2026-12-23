@@ -23,8 +23,8 @@ toolApproval: Ask
 - `tools`/`toolApproval` are written only where the chart the release gets takes
   them (on create: the namespace's agent chart source, per its
   `status.artifact.revision`; on update: the release runs such a chart or
-  already has `tools`), which every 4.x chart does. Otherwise `toolset` is written and any setting is
-  refused `unsupported`.
+  already has `toolApproval`), which every 4.x chart does. Otherwise the save
+  is refused `unsupported`: move the agent to chart 4.x with `migrate` first.
 - Settings are refused `unsupported` while this installation does not bind
   them (`muster.toolApproval.enabled` off, or no bindings endpoint or sender
   token). The chart leaves it off by default; the agent-platform chart turns

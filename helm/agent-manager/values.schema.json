@@ -577,6 +577,14 @@
                                                     }
                                                 }
                                             },
+                                            "toolApproval": {
+                                                "type": "string",
+                                                "enum": [
+                                                    "Allow",
+                                                    "Ask",
+                                                    "Block"
+                                                ]
+                                            },
                                             "tools": {
                                                 "type": "array"
                                             },

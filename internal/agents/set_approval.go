@@ -137,7 +137,7 @@ func (s *Service) prepareApprovalUpdate(ctx context.Context, in SetApproval, hr 
 		return Update{}, errNoBinding
 	}
 	if before == nil {
-		return Update{}, invalidf("agent %s has no tool list to set approvals on; give it one with update_agent_access", in.Name)
+		return Update{}, invalidf("the release of agent %s sets no tool list to set approvals on, so it has its chart's default; set its list with update_agent_access first", in.Name)
 	}
 	if len(in.Settings) == 0 && in.Default == nil {
 		return Update{}, invalidf("set_agent_approval needs settings (per entry) or default")

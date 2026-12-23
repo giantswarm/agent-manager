@@ -143,6 +143,11 @@ func helmRelease(ns, name string, values map[string]any, ready bool, labels map[
 	if labels == nil {
 		labels = map[string]any{}
 	}
+	// A release with `tools` runs the bundled chart, one without an older one.
+	version := "1.0.0"
+	if _, ok := values[ToolsValuesKey]; ok {
+		version = chart.EmbeddedSchemaVersion
+	}
 	return &unstructured.Unstructured{Object: map[string]any{
 		"apiVersion": "helm.toolkit.fluxcd.io/v2", "kind": "HelmRelease",
 		"metadata": map[string]any{"name": name, "namespace": ns, "labels": labels},
@@ -153,8 +158,8 @@ func helmRelease(ns, name string, values map[string]any, ready bool, labels map[
 		},
 		"status": map[string]any{
 			"conditions":            []any{map[string]any{"type": "Ready", "status": status, "reason": reason, "message": "Helm install " + reason}},
-			"history":               []any{map[string]any{"version": int64(1), "chartVersion": "1.0.0", "status": "deployed", "lastDeployed": "2026-09-11T10:00:00Z"}},
-			"lastAttemptedRevision": "1.0.0",
+			"history":               []any{map[string]any{"version": int64(1), "chartVersion": version, "status": "deployed", "lastDeployed": "2026-09-11T10:00:00Z"}},
+			"lastAttemptedRevision": version,
 		},
 	}}
 }
@@ -306,7 +311,7 @@ func TestReadModelFromTheRenderedObjects(t *testing.T) {
 	applyHelmRelease(&a, hr, releaseOwnership{gitOps: true}, nil)
 	assert.Equal(t, ManagedGitOps, a.Managed)
 	assert.Equal(t, []string{"preset:read-only"}, a.Toolset)
-	assert.Equal(t, "1.0.0", a.HelmRelease.ChartVersion)
+	assert.Equal(t, chart.EmbeddedSchemaVersion, a.HelmRelease.ChartVersion)
 }
 
 // A release that selects the agent chart with spec.chart rather than

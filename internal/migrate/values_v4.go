@@ -49,6 +49,7 @@ func rewriteV4(values map[string]any, spellDefaults bool) (map[string]any, *Valu
 		return nil, nil, err
 	}
 	renameDefault(out, ch)
+	dropChatOnlyApproval(out, ch)
 	return out, ch, nil
 }
 
@@ -112,4 +113,23 @@ func renameDefault(values map[string]any, ch *ValueChanges) {
 		return
 	}
 	ch.Renamed = append(ch.Renamed, agents.DefaultValuesKey+" -> "+agents.ToolApprovalValuesKey)
+}
+
+// dropChatOnlyApproval removes `toolApproval` beside exactly ["preset:none"]:
+// 3.x rendered the setting to nothing there, 4.x refuses it.
+func dropChatOnlyApproval(values map[string]any, ch *ValueChanges) {
+	v, ok := values[agents.ToolApprovalValuesKey]
+	if !ok || !reflect.DeepEqual(values[agents.ToolsValuesKey], []any{presetNone}) {
+		return
+	}
+	delete(values, agents.ToolApprovalValuesKey)
+	written := fmt.Sprintf("%s=%v", agents.ToolApprovalValuesKey, v)
+	if ch.Set = slices.DeleteFunc(ch.Set, func(s string) bool { return s == written }); len(ch.Set) == 0 {
+		ch.Set = nil
+	}
+	renamed := agents.DefaultValuesKey + " -> " + agents.ToolApprovalValuesKey
+	if i := slices.Index(ch.Renamed, renamed); i >= 0 {
+		ch.Renamed = slices.Delete(ch.Renamed, i, i+1)
+		ch.Removed = append(ch.Removed, agents.DefaultValuesKey)
+	}
 }

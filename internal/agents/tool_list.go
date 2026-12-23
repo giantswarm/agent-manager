@@ -257,10 +257,12 @@ func versionTakesTools(version string) bool {
 	return err == nil && v.Major() >= toolsChartMajor
 }
 
-// releaseTakesTools reports whether the chart the release runs takes `tools`:
-// the registry's latest chart must, and the release must run it or another
-// chart from toolsChartMajor on, or already carry `tools`. A release on an
-// older chart waits for migrate.
+// releaseTakesTools reports whether the chart the release runs takes `tools`
+// and `toolApproval`: the registry's latest chart must, and the release must
+// run it or another chart from toolsChartMajor on, or already carry
+// `toolApproval`, which only values for such a chart do. Chart 3.x takes
+// `tools` but not `toolApproval`, so `tools` alone says nothing. A release on
+// an older chart waits for migrate.
 func (s *Service) releaseTakesTools(ctx context.Context, hr *unstructured.Unstructured, before map[string]any) (bool, string) {
 	// The schema judged by is the one of SchemaVersion (the resolved chart).
 	latest := s.chart.Info(ctx).SchemaVersion
@@ -270,7 +272,7 @@ func (s *Service) releaseTakesTools(ctx context.Context, hr *unstructured.Unstru
 	if !s.chartTakesTools(ctx) {
 		return false, latest
 	}
-	if _, has := before[ToolsValuesKey]; has {
+	if _, has := before[ToolApprovalValuesKey]; has {
 		return true, latest
 	}
 	running := ""

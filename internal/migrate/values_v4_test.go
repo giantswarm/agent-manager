@@ -58,6 +58,21 @@ func TestRewriteValuesV4(t *testing.T) {
 			want:    map[string]any{"modelConfig": model, "tools": []any{"preset:none"}},
 			renamed: []string{"toolset -> tools"},
 		},
+		"a chat-only 3.x release loses the setting 4.x refuses": {
+			in:      map[string]any{"modelConfig": model, "toolset": []any{"preset:none"}, "default": "Ask"},
+			want:    map[string]any{"modelConfig": model, "tools": []any{"preset:none"}},
+			removed: []string{"default"},
+			renamed: []string{"toolset -> tools"},
+		},
+		"a chat-only 2.x release that asked gets no setting": {
+			in: map[string]any{
+				"modelConfig": model, "toolset": []any{"preset:none", "preset:none"},
+				"muster": map[string]any{"requireApproval": true},
+			},
+			want:    map[string]any{"modelConfig": model, "tools": []any{"preset:none"}},
+			removed: []string{"muster.requireApproval"},
+			renamed: []string{"toolset -> tools"},
+		},
 		"implicit full access becomes the default preset, reported": {
 			in:   map[string]any{"modelConfig": model},
 			want: map[string]any{"modelConfig": model, "tools": []any{"preset:default"}},
