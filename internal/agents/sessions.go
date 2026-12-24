@@ -187,7 +187,10 @@ type SessionStart struct {
 	// digest its version resolved to.
 	Toolchains []Toolchain `json:"toolchains,omitempty"`
 	// Warning says why the session started without the default toolchain
-	// of an agent without defaultToolchains (ImplicitDefaultToolchain).
+	// of an agent without defaultToolchains (ImplicitDefaultToolchain), and
+	// which toolchain named without a version started with an older version
+	// because the kagent controller does not allow an egress origin of the
+	// newest.
 	Warning string `json:"warning,omitempty"`
 }
 
@@ -705,7 +708,7 @@ func (s *Service) StartSession(ctx context.Context, in StartSession) (*SessionSt
 		}
 		create.VolumeSource, create.AdmissionToken = workspace.Volume, grant
 	}
-	session, err := s.createSession(ctx, token, create)
+	session, toolchains, fallbacks, err := s.createSessionFallingBack(ctx, token, create, toolchains)
 	if requestIDOfDeletedSession(err) {
 		return nil, conflictf("requestId %q belongs to a session that no longer exists: the start that used it was refused and its session deleted again, or the session was deleted since; a start with that requestId cannot create another, so start again with a new requestId (or none)", requestID)
 	}
@@ -729,7 +732,7 @@ func (s *Service) StartSession(ctx context.Context, in StartSession) (*SessionSt
 			return nil, err
 		}
 	}
-	out := &SessionStart{Toolset: bound, ToolsetWithheld: withheld, Toolchains: toolchains, Warning: warning}
+	out := &SessionStart{Toolset: bound, ToolsetWithheld: withheld, Toolchains: toolchains, Warning: joinWarnings(append([]string{warning}, fallbacks...))}
 	attrs := []any{UserAttr(ctx), "agent", ref.Tenant(), "session", session.GetId()}
 	if workspace != nil {
 		out.Workspace = workspace.Name

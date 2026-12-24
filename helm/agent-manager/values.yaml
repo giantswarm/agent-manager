@@ -86,6 +86,10 @@ toolchains:
   # session at their digests, refuses one whose `io.giantswarm.toolchain.harnesses`
   # label does not list the agent's Harness runtime, and gives the session
   # the origins its `io.giantswarm.toolchain.egress` label declares. The kagent
+  # controller refuses an origin outside its
+  # `KAGENT_SESSION_TOOL_IMAGE_EGRESS_ORIGINS`: a toolchain named without a
+  # version then starts at the next older version `list_toolchains` lists
+  # (at most three tried), and the start's `warning` says so. The kagent
   # controller must admit the repository for session tool images
   # (`KAGENT_SESSION_TOOL_IMAGE_REPOSITORIES`): set both together, on a kagent
   # line that mounts them (`gsoci.azurecr.io/giantswarm/agent-toolchains`).
