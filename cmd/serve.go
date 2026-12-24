@@ -99,6 +99,7 @@ type serveOptions struct {
 	ociRepositoryAPI          string
 
 	chartOCIURL           string
+	chartRegistry         oci.PrivateRegistryFiles
 	chartSemver           string
 	chartSemverFilter     string
 	chartRefresh          time.Duration
@@ -211,6 +212,7 @@ environment variable named next to it; flags win over the environment.`,
 	f.StringVar(&o.helmReleaseAPI, "flux-helmrelease-api-version", envOr("FLUX_HELMRELEASE_API_VERSION", "auto"), "helm.toolkit.fluxcd.io API version composed into HelmReleases; auto discovers it (FLUX_HELMRELEASE_API_VERSION)")
 	f.StringVar(&o.ociRepositoryAPI, "flux-ocirepository-api-version", envOr("FLUX_OCIREPOSITORY_API_VERSION", "auto"), "source.toolkit.fluxcd.io API version composed into OCIRepositories; auto discovers it (FLUX_OCIREPOSITORY_API_VERSION)")
 	f.StringVar(&o.chartOCIURL, "agent-chart-oci-url", envOr("AGENT_CHART_OCI_URL", agents.DefaultChartOCIURL), "OCI URL of the agent chart every agent renders from (AGENT_CHART_OCI_URL)")
+	chartRegistryFlags(cmd, &o.chartRegistry)
 	f.StringVar(&o.chartSemver, "agent-chart-semver", envOr("AGENT_CHART_SEMVER", agents.DefaultChartSemver), "Semver range the OCIRepository tracks; the default follows every 4.x release of the Generic chart, release candidates included (AGENT_CHART_SEMVER)")
 	f.StringVar(&o.chartSemverFilter, "agent-chart-semver-filter", envOr("AGENT_CHART_SEMVER_FILTER", ""), "Regular expression the agent chart's tags must match before the range is evaluated, as the OCIRepository's ref.semverFilter; unset, the default range takes releases and release candidates only and another range filters nothing (AGENT_CHART_SEMVER_FILTER)")
 	f.DurationVar(&o.chartRefresh, "agent-chart-refresh", envDuration("AGENT_CHART_REFRESH", 10*time.Minute), "How often the chart registry is re-read for the latest version and its values schema (AGENT_CHART_REFRESH)")
@@ -392,7 +394,7 @@ func runServe(ctx context.Context, o *serveOptions) error {
 	helmReleaseAPI := discoverGroupVersion(o.helmReleaseAPI, clients, "helm.toolkit.fluxcd.io", "helmreleases", agents.DefaultHelmReleaseAPIVersion, log)
 	ociRepositoryAPI := discoverGroupVersion(o.ociRepositoryAPI, clients, "source.toolkit.fluxcd.io", "ocirepositories", agents.DefaultOCIRepositoryAPIVersion, log)
 
-	resolver, err := chart.NewResolver(o.chartOCIURL, o.chartSemver, o.chartRefresh, nil, log, chart.WithSemverFilter(o.chartSemverFilter))
+	resolver, err := chart.NewResolver(o.chartOCIURL, o.chartSemver, o.chartRefresh, nil, log, chart.WithSemverFilter(o.chartSemverFilter), chart.WithPrivateRegistry(o.chartRegistry))
 	if err != nil {
 		return err
 	}
@@ -774,6 +776,14 @@ func parseHarnessEgress(raw string) (map[string][]string, error) {
 		return nil, fmt.Errorf("--harness-egress: a JSON object of origin lists by Harness name: %w", err)
 	}
 	return out, nil
+}
+
+// chartRegistryFlags are the CA and the credentials of the agent chart's
+// registry, the same for serve and migrate.
+func chartRegistryFlags(cmd *cobra.Command, files *oci.PrivateRegistryFiles) {
+	f := cmd.Flags()
+	f.StringVar(&files.DockerConfig, "agent-chart-registry-config", envOr("AGENT_CHART_REGISTRY_CONFIG", ""), "A Docker config file, the .dockerconfigjson of a kubernetes.io/dockerconfigjson Secret, with the credentials of --agent-chart-oci-url's registry, sent to that host only. Read at every registry read; empty reads anonymously (AGENT_CHART_REGISTRY_CONFIG)")
+	f.StringVar(&files.CA, "agent-chart-registry-ca-file", envOr("AGENT_CHART_REGISTRY_CA_FILE", ""), "A PEM bundle the certificate of --agent-chart-oci-url's registry chains to, trusted for that host only, beside the system's CAs. Read at every registry read (AGENT_CHART_REGISTRY_CA_FILE)")
 }
 
 // toolchainSource reads --toolchain-repository, <registry>/<path>, and the

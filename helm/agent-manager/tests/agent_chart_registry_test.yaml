@@ -1,0 +1,122 @@
+# The CA and the credentials of the agent chart's own registry.
+#
+# Run with: make helm-test (helm unittest helm/agent-manager)
+suite: agent chart registry
+templates:
+  - templates/deployment.yaml
+  - templates/networkpolicy.yaml
+set:
+  oauth:
+    enabled: true
+    existingSecret: platform-oauth
+  global:
+    domain: example.com
+    identity:
+      issuerUrl: https://dex.example.com
+      clientId: platform-client
+tests:
+  - it: passes and mounts nothing by default
+    template: templates/deployment.yaml
+    asserts:
+      - notMatchRegex:
+          path: spec.template.spec.containers[0].args[*]
+          pattern: ^--agent-chart-registry
+      - notContains:
+          path: spec.template.spec.volumes
+          content:
+            name: agent-chart-registry
+          any: true
+      - notContains:
+          path: spec.template.spec.volumes
+          content:
+            name: agent-chart-registry-ca
+          any: true
+
+  - it: reads the credentials and the CA of the Secrets it is given, optional
+    template: templates/deployment.yaml
+    set:
+      agentChart.registryConfig.secretName: registry-pull
+      agentChart.registryConfig.caSecretName: registry-ca
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].args
+          content: --agent-chart-registry-config=/etc/agent-manager/agent-chart-registry/config.json
+      - contains:
+          path: spec.template.spec.containers[0].args
+          content: --agent-chart-registry-ca-file=/etc/agent-manager/agent-chart-registry-ca/ca.crt
+      - contains:
+          path: spec.template.spec.containers[0].volumeMounts
+          content:
+            name: agent-chart-registry
+            mountPath: /etc/agent-manager/agent-chart-registry
+            readOnly: true
+      - contains:
+          path: spec.template.spec.containers[0].volumeMounts
+          content:
+            name: agent-chart-registry-ca
+            mountPath: /etc/agent-manager/agent-chart-registry-ca
+            readOnly: true
+      - contains:
+          path: spec.template.spec.volumes
+          content:
+            name: agent-chart-registry
+            secret:
+              secretName: registry-pull
+              optional: true
+              items:
+                - key: .dockerconfigjson
+                  path: config.json
+      - contains:
+          path: spec.template.spec.volumes
+          content:
+            name: agent-chart-registry-ca
+            secret:
+              secretName: registry-ca
+              optional: true
+              items:
+                - key: ca.crt
+                  path: ca.crt
+
+  - it: takes the CA without credentials
+    template: templates/deployment.yaml
+    set:
+      agentChart.registryConfig.caSecretName: registry-ca
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].args
+          content: --agent-chart-registry-ca-file=/etc/agent-manager/agent-chart-registry-ca/ca.crt
+      - notMatchRegex:
+          path: spec.template.spec.containers[0].args[*]
+          pattern: ^--agent-chart-registry-config
+
+  - it: opens the egress to the registry's own port
+    template: templates/networkpolicy.yaml
+    set:
+      networkPolicy.enabled: true
+      agentChart.ociUrl: oci://registry.example.com:5000/charts/agent
+    asserts:
+      - contains:
+          path: spec.egress
+          content:
+            to:
+              - ipBlock:
+                  cidr: 0.0.0.0/0
+            ports:
+              - protocol: TCP
+                port: 5000
+
+  - it: opens no other port for a registry on 443
+    template: templates/networkpolicy.yaml
+    set:
+      networkPolicy.enabled: true
+      agentChart.ociUrl: oci://registry.example.com:443/charts/agent
+    asserts:
+      - notContains:
+          path: spec.egress
+          content:
+            to:
+              - ipBlock:
+                  cidr: 0.0.0.0/0
+            ports:
+              - protocol: TCP
+                port: 443

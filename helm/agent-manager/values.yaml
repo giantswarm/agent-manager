@@ -142,6 +142,20 @@ agentChart:
   # rendered objects dry-run before it is applied (the pod needs egress to this
   # registry; the embedded copy of the chart is the offline fallback).
   ociUrl: oci://gsoci.azurecr.io/charts/giantswarm/agent
+  registryConfig:
+    # -- A `kubernetes.io/dockerconfigjson` Secret in the release namespace with
+    # the credentials of `ociUrl`'s registry (`--agent-chart-registry-config`).
+    # They are sent to that host only, never to one it redirects to. While the
+    # Secret does not exist or has no credentials for the host, `get_info`
+    # reports the error and the embedded chart validates. Read at every
+    # `refresh`. Empty (the default) reads anonymously. The OCIRepository is
+    # read by Flux, with its own `secretRef`.
+    secretName: ""
+    # -- A Secret in the release namespace whose key `ca.crt` is the CA bundle
+    # the certificate of `ociUrl`'s registry chains to
+    # (`--agent-chart-registry-ca-file`), trusted for that host only, beside the
+    # system's CAs. Reported and read like `secretName`.
+    caSecretName: ""
   # -- Semver range the OCIRepository tracks. Every 4.x release of the Generic
   # chart, the line that renders the Agent of kagent 2, with its release
   # candidates, and never a next major.
