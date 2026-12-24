@@ -10,8 +10,7 @@ import (
 )
 
 // An agent's connectors are RemoteMCPServers of its organization namespace
-// (set_organization_connector writes them) that its template binds beside the
-// muster binding: one `extraTools` entry of the agent chart each,
+// that its template binds beside the muster binding: one `extraTools` entry of the agent chart each,
 // `{mcp: {server: {kind: RemoteMCPServer, name}}}`. kagent's tool binding
 // references a server of the agent's own namespace only (it has no namespace
 // field), and kagent adds the server's origin to the agent's egress itself.
@@ -168,7 +167,7 @@ func refuseConnectorsUnderValuesFrom(hr *unstructured.Unstructured) error {
 // requireConnectors checks, as the caller and before any write, that each
 // name is a RemoteMCPServer of the agent's namespace, and that the namespace
 // is an organization namespace on the installation: connectors exist there
-// only (set_organization_connector, list_organization_connectors). The
+// only (list_organization_connectors). The
 // muster RemoteMCPServer of an agent (the agent's own, or another agent's,
 // whose toolset it carries; MusterBindings) is no connector.
 func (s *Service) requireConnectors(ctx context.Context, st *site, agent string, names []string) error {
@@ -187,7 +186,7 @@ func (s *Service) requireConnectors(ctx context.Context, st *site, agent string,
 		return err
 	}
 	if !org {
-		return invalidf("connectors: namespace %s is no organization namespace: a connector is a RemoteMCPServer of an organization's own namespace (set_organization_connector), and only an agent of that namespace takes it", ns)
+		return invalidf("connectors: namespace %s is no organization namespace: a connector is a RemoteMCPServer of an organization's own namespace, and only an agent of that namespace takes it", ns)
 	}
 	list, err := st.agent.Resource(s.mcpServerGVR()).Namespace(ns).List(ctx, metav1.ListOptions{})
 	if err != nil {

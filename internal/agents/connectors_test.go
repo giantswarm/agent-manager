@@ -24,8 +24,7 @@ func connectorFixture(t *testing.T) *fixture {
 	return f
 }
 
-// connector is a RemoteMCPServer of org-a as set_organization_connector
-// writes it: no agent release renders it.
+// connector is a RemoteMCPServer of org-a that no agent release renders.
 func connector(name string) *unstructured.Unstructured {
 	server := remoteMCPServer("org-a", name)
 	server.SetLabels(map[string]string{ManagedByLabel: ManagedByValue})

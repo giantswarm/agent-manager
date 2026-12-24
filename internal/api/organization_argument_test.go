@@ -87,7 +87,7 @@ func TestAnOrganizationIsResolvedFromItsOrganization(t *testing.T) {
 			withAgentTools(t, f)
 			f.dyn.ClearActions()
 
-			text, isErr := f.call(t, ToolSetOrganizationConnector, map[string]any{"organization": "payments", "name": "gh", "url": "https://mcp.example.com/mcp", "noCredential": true})
+			text, isErr := f.call(t, ToolSetOrganizationEgress, map[string]any{"organization": "payments", "name": "gh", "destinations": []any{map[string]any{"origin": "https://api.github.com"}}})
 			require.True(t, isErr, text)
 			assert.Equal(t, tc.want, text)
 

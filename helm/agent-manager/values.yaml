@@ -698,7 +698,7 @@ muster:
     # merges it into the default). On a governed platform muster asks agent
     # callers whatever these say; on a trusted one they apply, except muster's
     # floors, which ask agents in both modes (`set_agent_approval`,
-    # `set_organization_connector`, `add_organization_member`,
+    # `add_organization_member`,
     # `set_organization_model`, `set_organization_egress_policy`,
     # `replace_organization_credential`). Needs a muster CRD with
     # `spec.approval`. See https://github.com/giantswarm/agent-platform/blob/main/docs/tool-approval.md
@@ -738,7 +738,6 @@ muster:
         remove_organization_member: Allow
         set_organization_model: Allow
         list_organization_connectors: Allow
-        set_organization_connector: Allow
         set_organization_egress_policy: Allow
         replace_organization_credential: Allow
         delete_organization_object: Allow
@@ -862,17 +861,6 @@ tenants:
     contentPrefix: agent-platform/organizations
     # -- Trusted repository-relative directory for installation model commits.
     platformModelsPath: ""
-  connectors:
-    # -- Refuse `set_organization_connector` and `delete_organization_object`
-    # with `kind: connector`, answering `message`: on this installation
-    # another service writes connectors. The refused tool stays listed, its
-    # description starting with the refusal, and `delete_organization_object`
-    # no longer offers `kind: connector`. Reading connectors and every other
-    # organization object stays.
-    readOnly: false
-    # -- The answer a refused connector write gets: where connectors are
-    # written instead. Required with `readOnly`, refused without it.
-    message: ""
 
 credentials:
   # -- Base URL of credential-api's manager API, normally its in-cluster

@@ -586,31 +586,6 @@ func firstOf(values ...string) string {
 
 // ---- connectors -------------------------------------------------------------------
 
-// ConnectorRequest is set_organization_connector's arguments. On an existing
-// connector an empty field keeps its value.
-type ConnectorRequest struct {
-	// Owner is the organization or its public namespace.
-	organization.Owner
-	Name        string
-	URL         string
-	Description string
-	// CredentialHeader, CredentialSecret and CredentialKey name the request
-	// header the egress gateway adds and the Secret its whole value comes
-	// from; any of them sets the credential (defaults Authorization,
-	// the connector's, else a new credential, token).
-	CredentialHeader string
-	CredentialSecret string
-	CredentialKey    string
-	// NoCredential removes the Secret-backed headers.
-	NoCredential bool
-	// Create only creates: a connector of that name, live or in git, is
-	// refused with ErrAlreadyExists instead of changed.
-	Create bool
-	DryRun bool
-	// Mode is apply (default) or commit.
-	Mode string
-}
-
 // ConnectorCredential is a Secret-backed header of a connector.
 type ConnectorCredential struct {
 	Header string `json:"header"`
@@ -773,140 +748,6 @@ func (s *Service) ListConnectors(ctx context.Context, owner organization.Owner) 
 	slices.SortFunc(out, func(a, b Connector) int { return strings.Compare(a.Name, b.Name) })
 	s.credentialStates(ctx, c, ns, out)
 	return out, nil
-}
-
-// SetConnector creates or changes a RemoteMCPServer as the caller, dry run
-// first. Its credential is a Secret-backed header the egress gateway adds.
-func (s *Service) SetConnector(ctx context.Context, req ConnectorRequest) (*ResourceResult, error) {
-	if req.Name == "" {
-		return nil, invalidf("name is required")
-	}
-	withCredential := req.CredentialHeader != "" || req.CredentialSecret != "" || req.CredentialKey != ""
-	if withCredential && req.NoCredential {
-		return nil, invalidf("noCredential and a credential field: pick one")
-	}
-	org, err := s.Resolve(ctx, req.Owner)
-	if err != nil {
-		return nil, err
-	}
-	c, err := s.caller(ctx)
-	if err != nil {
-		return nil, err
-	}
-	ns := org.Name
-	gvr := s.kagentGVR("remotemcpservers")
-	items, err := s.existing(ctx, c, ns, gvr, "RemoteMCPServers")
-	if err != nil {
-		return nil, err
-	}
-	w, err := s.contentWriter(ctx, org, req.Mode)
-	if err != nil {
-		return nil, err
-	}
-	if req.Create {
-		if err := refuseTaken(ctx, w, items, "RemoteMCPServer", ns, req.Name); err != nil {
-			return nil, err
-		}
-	}
-	obj, err := w.source(ctx, find(items, req.Name), "RemoteMCPServer")
-	if err != nil {
-		return nil, err
-	}
-	res := &ResourceResult{Organization: org.Organization, Namespace: ns, Public: org.Public, Kind: KindConnector, Name: req.Name, DryRun: req.DryRun, RequestedBy: agents.RequestedBy(ctx)}
-	if obj == nil {
-		if req.URL == "" {
-			return nil, invalidf("url is required for a new connector")
-		}
-		obj = newObject(s.apiVersion(), "RemoteMCPServer", ns, req.Name)
-		res.Created = true
-	}
-	if err := setConnectorSpec(obj, req); err != nil {
-		return nil, err
-	}
-	op := opUpdate
-	if res.Created {
-		op = opCreate
-	}
-	wr := write{gvr: gvr, kind: "RemoteMCPServer", op: op, obj: obj.Object, ns: ns, name: req.Name, what: "RemoteMCPServer " + ns + "/" + req.Name, reason: wayOrganizationAdmin(ns)}
-	seenCredentials := map[string]bool{}
-	for _, cc := range connectorCredentials(obj) {
-		pair := cc.Secret + "/" + cc.Key
-		if seenCredentials[pair] {
-			continue
-		}
-		seenCredentials[pair] = true
-		cred, err := s.credential(ctx, c, org, cc.Secret, cc.Key)
-		if err != nil {
-			return nil, err
-		}
-		res.Credentials = append(res.Credentials, cred)
-	}
-	if err = s.landResource(ctx, w, []write{wr}, res, "connector-"+req.Name, "chore(organizations): set connector "+req.Name); err != nil {
-		return nil, createOnly(err, req.Create, "RemoteMCPServer", ns, req.Name)
-	}
-	if !req.DryRun && res.Commit == nil && !res.Pending {
-		s.log.Info("organization connector written", agents.UserAttr(ctx), fieldNamespace, ns, "name", req.Name, "created", res.Created)
-	}
-	return res, nil
-}
-
-// setConnectorSpec writes the URL, the description and the credential
-// header of req into the connector obj. withCredential and NoCredential are
-// checked by the caller not to be both set.
-func setConnectorSpec(obj *unstructured.Unstructured, req ConnectorRequest) error {
-	withCredential := req.CredentialHeader != "" || req.CredentialSecret != "" || req.CredentialKey != ""
-	if req.URL != "" {
-		if err := refuseCredentialInURL(req.URL); err != nil {
-			return err
-		}
-		_ = unstructured.SetNestedField(obj.Object, req.URL, "spec", "url")
-	}
-	if desc, _, _ := unstructured.NestedString(obj.Object, "spec", "description"); req.Description != "" || desc == "" {
-		_ = unstructured.SetNestedField(obj.Object, firstOf(req.Description, "MCP server "+req.Name), "spec", "description")
-	}
-	if withCredential || req.NoCredential {
-		raw, _, _ := unstructured.NestedSlice(obj.Object, "spec", "headersFrom")
-		secretBacked := connectorCredentials(obj)
-		// The header a credential field sets: the one named, else the only
-		// Secret-backed one there is, else Authorization. Every other header
-		// stays; noCredential removes the Secret-backed ones.
-		header := req.CredentialHeader
-		if header == "" && len(secretBacked) == 1 {
-			header = secretBacked[0].Header
-		}
-		header = firstOf(header, "Authorization")
-		var prev ConnectorCredential
-		kept := make([]any, 0, len(raw)+1)
-		for _, v := range raw {
-			h, _ := v.(map[string]any)
-			from, _ := h["valueFrom"].(map[string]any)
-			isSecret := from != nil && from["type"] == "Secret"
-			name, _ := h["name"].(string)
-			if isSecret && (req.NoCredential || strings.EqualFold(name, header)) {
-				prev.Secret, _ = from["name"].(string)
-				prev.Key, _ = from["key"].(string)
-				continue
-			}
-			kept = append(kept, v)
-		}
-		if withCredential {
-			cred := ConnectorCredential{
-				Header: header,
-				Secret: firstOf(req.CredentialSecret, prev.Secret, newCredentialStem(kubeKindRemoteMCPServer, req.Name)),
-				Key:    firstOf(req.CredentialKey, prev.Key, defaultTokenKey),
-			}
-			if err := credentialRef(cred.Secret, cred.Key); err != nil {
-				return err
-			}
-			kept = append(kept, map[string]any{"name": cred.Header, "valueFrom": map[string]any{"type": "Secret", "name": cred.Secret, "key": cred.Key}})
-		}
-		if len(kept) == 0 {
-			unstructured.RemoveNestedField(obj.Object, "spec", "headersFrom")
-		} else {
-			_ = unstructured.SetNestedSlice(obj.Object, kept, "spec", "headersFrom")
-		}
-	}
-	return nil
 }
 
 // ---- egress policies --------------------------------------------------------------
@@ -1122,8 +963,8 @@ func egressEditConflict(namespace, name string) error {
 
 // ---- delete -----------------------------------------------------------------------
 
-// DeleteResource deletes a model, connector or egress policy of an
-// organization namespace as the caller, dry run first. Its credential
+// DeleteResource deletes a model or egress policy of an organization
+// namespace as the caller, dry run first. Its credential
 // Secret stays: another object may name it.
 //
 // A nonempty etag that is not the object's (resourceETag) refuses the delete
@@ -1131,8 +972,8 @@ func egressEditConflict(namespace, name string) error {
 // resourceVersion of that read; without one, its uid alone.
 func (s *Service) DeleteResource(ctx context.Context, owner organization.Owner, kind, name, etag string, dryRun bool, mode string) (*ResourceResult, error) {
 	info, ok := kinds[kind]
-	if !ok {
-		return nil, invalidf("kind %q: %s, %s or %s", kind, KindModel, KindConnector, KindEgressPolicy)
+	if !ok || kind == KindConnector {
+		return nil, invalidf("kind %q: %s or %s", kind, KindModel, KindEgressPolicy)
 	}
 	if name == "" {
 		return nil, invalidf("name is required")

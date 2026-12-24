@@ -323,21 +323,12 @@ func TestADelegatedCallerCannotOpenACredentialOperation(t *testing.T) {
 	require.Nil(t, fixture.get(t, mcGVR, orgNS, "claude"))
 }
 
-// A connector's credential cannot be entered yet: a connector write that
-// needs one is refused before any operation opens, and so is
-// replacing a credential a connector reads.
+// A credential a connector reads is not replaced here: the refusal comes
+// before any operation opens.
 func TestAConnectorsCredentialIsRefused(t *testing.T) {
-	fixture := newOrgFixture(t)
-	text, failed := fixture.call(t, ToolSetOrganizationConnector, map[string]any{"organization": "payments", "name": "gh", "url": "https://mcp.github.example/mcp", "credentialHeader": "Authorization"})
-	require.True(t, failed, text)
-	require.True(t, strings.HasPrefix(text, "unsupported:"), text)
-	require.Contains(t, text, "a connector's credential cannot be entered yet")
-	require.Empty(t, fixture.credentials.opened)
-	require.Nil(t, fixture.get(t, connGVR, orgNS, "gh"))
-
-	fixture = newOrgFixture(t, connector("gh", ghSecret, "token"))
+	fixture := newOrgFixture(t, connector("gh", ghSecret, "token"))
 	seedSecret(t, fixture, ghSecret, "token")
-	text, failed = fixture.call(t, ToolReplaceOrganizationCredential, map[string]any{"organization": "payments", "secret": ghSecret, "key": "token"})
+	text, failed := fixture.call(t, ToolReplaceOrganizationCredential, map[string]any{"organization": "payments", "secret": ghSecret, "key": "token"})
 	require.True(t, failed, text)
 	require.True(t, strings.HasPrefix(text, "unsupported:"), text)
 	require.Empty(t, fixture.credentials.opened)

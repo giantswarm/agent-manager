@@ -450,7 +450,7 @@
                         },
                         "approval": {
                             "type": "object",
-                            "description": "The connector's tool approval (the MCPServer's `spec.approval`): `rule` for tools without their own entry (Allow | Ask | Block; Block hides), per-tool values in `tools`. The default allows every tool: this is a platform management server. `null` renders none (`{}` does not: Helm merges it into the default). On a governed platform muster asks agent callers whatever these say; on a trusted one they apply, except muster's floors, which ask agents in both modes (`set_agent_approval`, `set_organization_connector`, `add_organization_member`, `set_organization_model`, `set_organization_egress_policy`, `replace_organization_credential`). Needs a muster CRD with `spec.approval`. See https://github.com/giantswarm/agent-platform/blob/main/docs/tool-approval.md",
+                            "description": "The connector's tool approval (the MCPServer's `spec.approval`): `rule` for tools without their own entry (Allow | Ask | Block; Block hides), per-tool values in `tools`. The default allows every tool: this is a platform management server. `null` renders none (`{}` does not: Helm merges it into the default). On a governed platform muster asks agent callers whatever these say; on a trusted one they apply, except muster's floors, which ask agents in both modes (`set_agent_approval`, `add_organization_member`, `set_organization_model`, `set_organization_egress_policy`, `replace_organization_credential`). Needs a muster CRD with `spec.approval`. See https://github.com/giantswarm/agent-platform/blob/main/docs/tool-approval.md",
                             "additionalProperties": false,
                             "properties": {
                                 "rule": {
@@ -1537,20 +1537,6 @@
                         "repository": {
                             "type": "string",
                             "description": "The installation's repository (`owner/name`) the organization tools' `mode: commit` opens its pull requests in, as the person. Empty: `mode: commit` is not offered for organizations. Needs `github.enabled`. The repository's CODEOWNERS must name the platform team for `objectsPath` and `contentPrefix`, and its `.sops.yaml` must cover `contentPrefix` (docs/organizations-commit-mode.md)."
-                        }
-                    }
-                },
-                "connectors": {
-                    "type": "object",
-                    "additionalProperties": false,
-                    "properties": {
-                        "message": {
-                            "type": "string",
-                            "description": "The answer a refused connector write gets: where connectors are written instead. Required with `readOnly`, refused without it."
-                        },
-                        "readOnly": {
-                            "type": "boolean",
-                            "description": "Refuse `set_organization_connector` and `delete_organization_object` with `kind: connector`, answering `message`: on this installation another service writes connectors. The refused tool stays listed, its description starting with the refusal, and `delete_organization_object` no longer offers `kind: connector`. Reading connectors and every other organization object stays."
                         }
                     }
                 },
