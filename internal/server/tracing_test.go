@@ -99,3 +99,24 @@ func names(spans map[string]tracetest.SpanStub) []string {
 	}
 	return out
 }
+
+func TestSignInCallbackSpanHidesTheCodeAndState(t *testing.T) {
+	exporter := tracetest.NewInMemoryExporter()
+	provider := sdktrace.NewTracerProvider(sdktrace.WithSyncer(exporter))
+	previous := otel.GetTracerProvider()
+	otel.SetTracerProvider(provider)
+	t.Cleanup(func() { otel.SetTracerProvider(previous) })
+
+	dyn := kubetest.NewDynamicClient()
+	typed := kubefake.NewClientset()
+	svc := agents.New(kube.NewServiceAccountProvider(kube.FromInterfaces(dyn, typed, typed.Discovery())), embeddedChart{}, nil, nil, agents.Config{Version: "test"}, nil)
+	srv, err := New(Config{Addr: "127.0.0.1:0"}, svc, nil, quiet())
+	require.NoError(t, err)
+
+	req := httptest.NewRequest(http.MethodGet, "/oauth/callback?code=one-time-code&state=sealed-state&iss=dex", nil)
+	srv.Handler().ServeHTTP(httptest.NewRecorder(), req)
+
+	spans := exporter.GetSpans()
+	require.Len(t, spans, 1)
+	require.Contains(t, spans[0].Attributes, attribute.String("url.query", "code=REDACTED&state=REDACTED&iss=dex"))
+}
