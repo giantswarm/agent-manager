@@ -7,6 +7,16 @@ A section is headed with the version that ships it (`## 4.1.0 — <title>`).
 A pull request that adds notes heads them `## Next — <title>`; the release
 renames each `Next` to its version.
 
+## Next — the agent chart source follows its configured URL
+
+On start, agent-manager also moves the `spec.url` of the `OCIRepository` it
+created in a managed namespace to `agentChart.ociUrl`, within the chart's major.
+It keeps the source's `secretRef` and `certSecretRef` and adds none: before you
+move `agentChart.ociUrl` to a registry that needs them, set them on the source,
+or Flux cannot pull the chart. A source that another tool or person owns, or
+whose URL one of them set, stays; the log names it, both URLs and the reason
+(`chart source not moved to the configured chart`).
+
 ## Next — a 401 is only the caller's own token
 
 REST errors are RFC 9457 problems (`application/problem+json`): read the

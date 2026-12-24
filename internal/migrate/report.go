@@ -260,8 +260,12 @@ type SourceReport struct {
 	// before and after, beside the range.
 	FromSemverFilter string `json:"fromSemverFilter,omitempty"`
 	ToSemverFilter   string `json:"toSemverFilter,omitempty"`
-	Reason           string `json:"reason,omitempty"`
-	Diff             string `json:"diff,omitempty"`
+	// FromURL and ToURL are the source's spec.url and the configured one,
+	// where they differ; ConvergeSources alone reports them.
+	FromURL string `json:"fromUrl,omitempty"`
+	ToURL   string `json:"toUrl,omitempty"`
+	Reason  string `json:"reason,omitempty"`
+	Diff    string `json:"diff,omitempty"`
 }
 
 // AgentReport is one agent object of the old line.

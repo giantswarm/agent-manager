@@ -7,6 +7,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
 	k8stesting "k8s.io/client-go/testing"
@@ -128,4 +129,82 @@ func TestConvergeSourcesCountsFluxLabelsOnlyWhereTheInventoryListsThem(t *testin
 	assert.Equal(t, SourceNotMoved, reps["listed"].Action)
 	assert.Contains(t, reps["listed"].Reason, "applied by Flux Kustomization flux-giantswarm/flux")
 	assert.Equal(t, "2.0.0", c.semver(t, "listed", "agent"))
+}
+
+const mirrorURL = "oci://registry.example.com/charts/agent"
+
+// writtenBy records manager in managedFields as the writer of the source's
+// spec.url.
+func writtenBy(src *unstructured.Unstructured, managers ...string) *unstructured.Unstructured {
+	fields := []metav1.ManagedFieldsEntry{
+		{Manager: "source-controller", Operation: metav1.ManagedFieldsOperationUpdate, Subresource: "status", FieldsV1: metav1.NewFieldsV1(`{"f:status":{}}`)},
+		{Manager: "someone", Operation: metav1.ManagedFieldsOperationUpdate, FieldsV1: metav1.NewFieldsV1(`{"f:spec":{"f:secretRef":{}}}`)},
+	}
+	for _, m := range managers {
+		fields = append(fields, metav1.ManagedFieldsEntry{Manager: m, Operation: metav1.ManagedFieldsOperationUpdate, FieldsV1: metav1.NewFieldsV1(`{"f:spec":{"f:url":{},"f:interval":{}}}`)})
+	}
+	src.SetManagedFields(fields)
+	return src
+}
+
+func at(src *unstructured.Unstructured, url string) *unstructured.Unstructured {
+	_ = unstructured.SetNestedField(src.Object, url, "spec", "url")
+	return src
+}
+
+// A changed --agent-chart-oci-url moves a source whose URL agent-manager
+// wrote, the range with it, and leaves its other fields.
+func TestConvergeSourcesMovesItsOwnURL(t *testing.T) {
+	src := writtenBy(at(managedSource(kagentNS, "2.x", nil), mirrorURL), agents.FieldManager)
+	_ = unstructured.SetNestedField(src.Object, "pull", "spec", "secretRef", "name")
+	c := newCluster(src)
+
+	rep := converge(t, c, ">=2.0.0 <3.0.0", "", kagentNS)[kagentNS]
+
+	assert.Equal(t, SourceMoved, rep.Action, rep.Reason)
+	assert.Equal(t, mirrorURL, rep.FromURL)
+	assert.Equal(t, agents.DefaultChartOCIURL, rep.ToURL)
+	assert.Equal(t, ">=2.0.0 <3.0.0", c.semver(t, kagentNS, "agent"))
+	got := c.get(t, ociGVR, kagentNS, "agent")
+	url, _, _ := unstructured.NestedString(got.Object, "spec", "url")
+	assert.Equal(t, agents.DefaultChartOCIURL, url)
+	secret, _, _ := unstructured.NestedString(got.Object, "spec", "secretRef", "name")
+	assert.Equal(t, "pull", secret)
+
+	assert.Equal(t, ActionUnchanged, converge(t, c, ">=2.0.0 <3.0.0", "", kagentNS)[kagentNS].Action)
+}
+
+// A source on another URL that agent-manager does not own, or whose URL
+// somebody else set, stays, and the reason names both URLs and why.
+func TestConvergeSourcesLeavesAURLItDidNotWrite(t *testing.T) {
+	mine := func(ns, semver string, labels map[string]string) *unstructured.Unstructured {
+		return writtenBy(at(managedSource(ns, semver, labels), mirrorURL), agents.FieldManager)
+	}
+	gitops := gitOpsLabeled(mine("gitops", "2.x", nil))
+	c := newCluster(
+		writtenBy(at(ociRepository("external", "2.x"), mirrorURL), "kubectl-create"),
+		mine("platform", "2.x", map[string]string{agents.PlatformManagedByLabel: agents.PlatformManagedByValue}),
+		gitops, listedByFlux(gitops),
+		writtenBy(at(managedSource("patched", "2.x", nil), mirrorURL), "kubectl-patch"),
+		writtenBy(at(managedSource("shared", "2.x", nil), mirrorURL), agents.FieldManager, "helm"),
+		at(managedSource("restored", "2.x", nil), mirrorURL),
+		mine("pinned", "", nil),
+		mine("major", "1.x", nil),
+	)
+	want := map[string]string{
+		"external": "not created by agent-manager", "platform": "Agent Platform", "gitops": "GitOps repository",
+		"patched": "kubectl-patch", "shared": "agent-manager, helm", "restored": "nobody recorded",
+		"pinned": "tag or digest pin", "major": "once spec.url is set",
+	}
+
+	reps := converge(t, c, "2.x", "", "external", "platform", "gitops", "patched", "shared", "restored", "pinned", "major")
+
+	for ns, reason := range want {
+		assert.Equal(t, SourceNotMoved, reps[ns].Action, ns)
+		for _, part := range []string{reason, mirrorURL, agents.DefaultChartOCIURL} {
+			assert.Contains(t, reps[ns].Reason, part, ns)
+		}
+		url, _, _ := unstructured.NestedString(c.get(t, ociGVR, ns, "agent").Object, "spec", "url")
+		assert.Equal(t, mirrorURL, url, ns)
+	}
 }
