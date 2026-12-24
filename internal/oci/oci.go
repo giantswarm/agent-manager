@@ -633,10 +633,12 @@ func (c *Registry) cachedAuthorization(host, scope string) string {
 // the request with: the registry's credentials themselves on a Basic
 // challenge, else a token of the bearer challenge's endpoint.
 func (c *Registry) authorize(ctx context.Context, ref Reference, challenge, scope string) (string, error) {
-	if b, ok := c.creds[ref.Host]; ok {
-		if scheme, _, _ := strings.Cut(strings.TrimSpace(challenge), " "); strings.EqualFold(scheme, "Basic") {
-			return "Basic " + base64.StdEncoding.EncodeToString([]byte(b.Username+":"+b.Password)), nil
+	if scheme, _, _ := strings.Cut(strings.TrimSpace(challenge), " "); strings.EqualFold(scheme, "Basic") {
+		b, ok := c.creds[ref.Host]
+		if !ok {
+			return "", fmt.Errorf("registry answered 401: it wants a user and password, and there are no credentials for %s", ref.Host)
 		}
+		return "Basic " + base64.StdEncoding.EncodeToString([]byte(b.Username+":"+b.Password)), nil
 	}
 	tok, err := c.fetchToken(ctx, ref, challenge, scope)
 	if err != nil {

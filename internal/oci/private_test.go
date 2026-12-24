@@ -139,7 +139,7 @@ func TestPrivateRegistryNamesWhatIsWrongWithItsFiles(t *testing.T) {
 	reg, err := NewPrivateRegistry(ref, PrivateRegistryFiles{CA: files.CA})
 	require.NoError(t, err)
 	_, err = reg.ListTags(t.Context(), ref)
-	require.ErrorContains(t, err, "registry answered 401", "without credentials")
+	require.ErrorContains(t, err, "there are no credentials for "+ref.Host, "without credentials")
 
 	// A registry a user names stays on public addresses, this one's too.
 	_, err = NewPublicRegistry(nil).ListTags(t.Context(), Reference{Host: strings.Replace(ref.Host, "127.0.0.1", "localhost", 1), Repository: "a/b"})
