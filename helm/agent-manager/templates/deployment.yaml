@@ -435,6 +435,9 @@ spec:
             - name: OTEL_METRICS_EXPORTER
               value: none
             {{- end }}
+            {{- with include "helm-mcp-lib.mcp.env" . }}
+            {{- . | nindent 12 }}
+            {{- end }}
             {{- with .Values.extraEnv }}
             {{- toYaml . | nindent 12 }}
             {{- end }}

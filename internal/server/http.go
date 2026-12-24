@@ -15,6 +15,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/giantswarm/mcp-toolkit/httpx"
 	"github.com/giantswarm/mcp-toolkit/telemetry/tracing"
 	mcpserver "github.com/mark3labs/mcp-go/server"
 	"go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp"
@@ -44,6 +45,11 @@ type Config struct {
 	// never by the person's OAuth path, and the REST API refuses it. nil
 	// serves no principal.
 	Principals *principal.Verifier
+	// Origins names the Host values a proxy in front of the listener keeps
+	// and the browser origins trusted on the MCP endpoint
+	// (httpx.OriginPolicyFromEnv). Empty: same-origin browsers and clients
+	// without browser headers only.
+	Origins httpx.OriginPolicy
 }
 
 // Server is the assembled HTTP server.
@@ -99,8 +105,12 @@ func New(cfg Config, svc *agents.Service, mcpSrv *mcpserver.MCPServer, log *slog
 		// mcp-go reads a POST body whole before validating it
 		// (CVE-2026-108859); the bound keeps that read to what the REST API
 		// accepts.
-		mcpHandler := mcpserver.NewStreamableHTTPServer(mcpSrv, mcpserver.WithEndpointPath(cfg.MCPPath))
-		mux.Handle(cfg.MCPPath, http.MaxBytesHandler(s.guard(mcpHandler, mcpHandler), maxMCPBodyBytes))
+		mcpHandler := mcpserver.NewStreamableHTTPServer(mcpSrv, mcpserver.WithEndpointPath(cfg.MCPPath), mcpserver.WithAllowedHosts(cfg.Origins.AllowedHosts...))
+		protected, err := httpx.ProtectOriginWith(s.guard(mcpHandler, mcpHandler), cfg.Origins)
+		if err != nil {
+			return nil, fmt.Errorf("MCP origin policy: %w", err)
+		}
+		mux.Handle(cfg.MCPPath, http.MaxBytesHandler(protected, maxMCPBodyBytes))
 	}
 	s.http = &http.Server{
 		Addr:              cfg.Addr,
