@@ -1365,8 +1365,11 @@ recorded no inventory yet, or the Job may not read it) keep the release or
 source unwritten, and its reason names the cause. The reason of a listed one
 names the Kustomization and, where the Job may read its `GitRepository`, the
 repository, branch and path its file lives in. `serve`, which moves the agent
-chart source it created to the configured range on start, holds that source
-to the same rule.
+chart source it created to the configured URL and range on start, holds that
+source to the same rule. It replaces a URL only while `metadata.managedFields`
+name agent-manager as its one writer: a source that somebody else pointed at a
+mirror or at a chart under test stays, and the log says so (`chart source not
+moved to the configured chart`).
 
 ### 1.x → 2.x values
 
