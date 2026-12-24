@@ -12,7 +12,7 @@ require (
 	github.com/giantswarm/credential-api/client v0.8.0
 	github.com/giantswarm/gitops-commit v0.25.5
 	github.com/giantswarm/mcp-oauth v1.44.0
-	github.com/giantswarm/mcp-toolkit v0.31.0
+	github.com/giantswarm/mcp-toolkit v0.31.3
 	github.com/giantswarm/mcp-toolkit/k8s v0.9.0
 	github.com/giantswarm/mcp-toolkit/telemetry v0.3.0
 	// The commit of organization-operator's v2.3.0 tag: its module path has no /v2 (giantswarm/giantswarm#39492).
