@@ -90,10 +90,9 @@ Errors are RFC 9457 problems with a stable `code`: `not_found`, `invalid_request
 `backend_error` (see [Errors](docs/errors.md));
 `unsupported` (501) is something this installation is not configured for,
 `backend_error` (502) a failure of the API server, Git or a store behind it;
-`already_exists` (409) a create of an organization model, connector or egress
-policy whose name is taken (`set_organization_model`,
-`set_organization_connector` or `set_organization_egress_policy` with
-`create`), also when the call is repeated after the person entered its
+`already_exists` (409) a create of an organization model or egress policy
+whose name is taken (`set_organization_model` or
+`set_organization_egress_policy` with `create`), also when the call is repeated after the person entered its
 credential;
 `conflict` (409) covers an agent that "exists already", "suspended" and "bare
 Agent", the cases `force` overrides where documented;
@@ -961,8 +960,8 @@ The organization tools (every name holds `organization`):
   fix; its display name, token limit and prompt
   caching, on by default for a new Anthropic model, are in
   [docs/organization-models.md](docs/organization-models.md));
-  `list_organization_connectors` and
-  `set_organization_connector` (RemoteMCPServers; the list gives each
+  `list_organization_connectors` (RemoteMCPServers, read only:
+  connector-manager writes connectors; the list gives each
   credential's `state`, `present`, `missing` or, when the caller may not
   create the Secret, `unknown`, from a dry-run create of the Secret as the
   caller, never a read of it, so it says whether the Secret exists and not

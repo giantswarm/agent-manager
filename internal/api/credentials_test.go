@@ -59,10 +59,9 @@ func TestNoOrganizationToolAnswerCarriesASecretValue(t *testing.T) {
 		ToolRemoveOrganizationMember:  {"organization": "payments", "group": "payments-devs"},
 		ToolSetOrganizationModel:      {"organization": "payments", "name": "claude"},
 		ToolListOrganizationConnector: {"organization": "payments"},
-		ToolSetOrganizationConnector:  {"organization": "payments", "name": "gh", "url": "https://mcp.github.example/mcp", "credentialHeader": "Authorization", "credentialSecret": "tenant-credential-gh"}, // #nosec G101 -- a Secret's name
 		ToolSetOrganizationEgress: {"organization": "payments", "name": "github", "destinations": []any{map[string]any{
 			"origin": "https://api.github.com", "credentialHeader": "Authorization", "credentialSecret": "tenant-credential-gh"}}}, // #nosec G101 -- a Secret's name
-		ToolDeleteOrganizationObject:      {"organization": "payments", "kind": organizations.KindConnector, "name": "gh"},
+		ToolDeleteOrganizationObject:      {"organization": "payments", "kind": organizations.KindEgressPolicy, "name": "github"},
 		ToolReplaceOrganizationCredential: {"organization": "payments", "secret": "tenant-credential-claude", "key": "apiKey"}, // #nosec G101 -- a Secret's name
 	}
 	for _, tool := range OrganizationToolNames() {
@@ -508,7 +507,7 @@ func TestCredentialWriteToolsDeclareTheirOutputSchema(t *testing.T) {
 			declared[tool["name"].(string)] = hasCredentials
 		}
 	}
-	for _, name := range []string{ToolSetOrganizationModel, ToolSetOrganizationConnector, ToolSetOrganizationEgress, ToolReplaceOrganizationCredential} {
+	for _, name := range []string{ToolSetOrganizationModel, ToolSetOrganizationEgress, ToolReplaceOrganizationCredential} {
 		require.True(t, declared[name], name)
 	}
 }

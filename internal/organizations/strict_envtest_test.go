@@ -22,9 +22,8 @@ import (
 const envtestKagentAPI = agents.KagentAPIGroup + "/v1alpha3"
 
 var (
-	envtestModelGVR     = schema.GroupVersionResource{Group: agents.KagentAPIGroup, Version: "v1alpha3", Resource: "modelconfigs"}
-	envtestConnectorGVR = schema.GroupVersionResource{Group: agents.KagentAPIGroup, Version: "v1alpha3", Resource: "remotemcpservers"}
-	envtestEgressGVR    = schema.GroupVersionResource{Group: agents.KagentAPIGroup, Version: "v1alpha3", Resource: "egresspolicies"}
+	envtestModelGVR  = schema.GroupVersionResource{Group: agents.KagentAPIGroup, Version: "v1alpha3", Resource: "modelconfigs"}
+	envtestEgressGVR = schema.GroupVersionResource{Group: agents.KagentAPIGroup, Version: "v1alpha3", Resource: "egresspolicies"}
 )
 
 // TestEnvtestOrganizationWritesAreStrict sends the organization writes to a
@@ -120,10 +119,6 @@ func TestEnvtestOrganizationWritesAreStrict(t *testing.T) {
 	} {
 		writes["ModelConfig "+name] = modelWrite(t, name, req)
 	}
-	connector := newObject(envtestKagentAPI, "RemoteMCPServer", ns, "github")
-	connector.Object["spec"] = map[string]any{"headersFrom": []any{map[string]any{"name": "X-Team", "value": "payments"}}}
-	require.NoError(t, setConnectorSpec(connector, ConnectorRequest{Name: "github", URL: "https://mcp.example.com/mcp", CredentialHeader: "Authorization"}))
-	writes["RemoteMCPServer github"] = write{gvr: envtestConnectorGVR, kind: "RemoteMCPServer", obj: connector.Object, ns: ns, name: "github"}
 	egress := newObject(envtestKagentAPI, "EgressPolicy", ns, "apis")
 	require.NoError(t, setEgressDestinations(egress, EgressRequest{Name: "apis", Destinations: []EgressDestination{
 		{Origin: "https://api.example.com"},

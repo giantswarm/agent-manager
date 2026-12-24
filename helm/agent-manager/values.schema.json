@@ -397,7 +397,7 @@
                 },
                 "bindingsCA": {
                     "type": "object",
-                    "description": "CA trusted beside the system's for an https `bindingsUrl`: a ConfigMap of the release namespace (`configMapName`, key `key`), passed as `--muster-bindings-ca-file`. The default is plain http to muster's Service.",
+                    "description": "CA trusted beside the system's for an https `bindingsUrl`: a ConfigMap of the release namespace (`configMapName`, key `key`), passed as",
                     "additionalProperties": false,
                     "properties": {
                         "configMapName": {
@@ -422,7 +422,7 @@
                         },
                         "approval": {
                             "type": "object",
-                            "description": "The connector's tool approval (the MCPServer's `spec.approval`): `rule` for tools without their own entry (Allow | Ask | Block; Block hides), per-tool values in `tools`. The default allows every tool: this is a platform management server. `null` renders none (`{}` does not: Helm merges it into the default). On a governed platform muster asks agent callers whatever these say; on a trusted one they apply, except muster's floors, which ask agents in both modes (`set_agent_approval`, `set_organization_connector`, `add_organization_member`, `set_organization_model`, `set_organization_egress_policy`, `replace_organization_credential`). Needs a muster CRD with `spec.approval`. See https://github.com/giantswarm/agent-platform/blob/main/docs/tool-approval.md",
+                            "description": "The connector's tool approval (the MCPServer's `spec.approval`): `rule` for tools without their own entry (Allow | Ask | Block; Block hides), per-tool values in `tools`. The default allows every tool: this is a platform management server. `null` renders none (`{}` does not: Helm merges it into the default). On a governed platform muster asks agent callers whatever these say; on a trusted one they apply, except muster's floors, which ask agents in both modes (`set_agent_approval`, `add_organization_member`, `set_organization_model`, `set_organization_egress_policy`, `replace_organization_credential`). Needs a muster CRD with `spec.approval`. See https://github.com/giantswarm/agent-platform/blob/main/docs/tool-approval.md",
                             "additionalProperties": false,
                             "properties": {
                                 "rule": {
@@ -877,7 +877,7 @@
                     "properties": {
                         "enabled": {
                             "type": "boolean",
-                            "description": "Call the Kubernetes API as the caller: everything a request does (HelmReleases and OCIRepositories, the Agents, RemoteMCPServers, Harnesses, ModelConfigs and events it reads) presents the caller's IdP token, so the caller's RBAC governs — the apiserver must trust the IdP and the token's audience (a Dex install lists that audience in `muster.mcpServer.auth.requiredAudiences`; a Google install's client id is the apiserver's `--oidc-client-id`). The ServiceAccount then holds no permissions: the chart renders none of its Roles (`rbac.create` is moot) and the token stays mounted only for the in-cluster API address and CA plus API discovery at startup, which every authenticated principal may read. Requests have no other identity: a request without a token is refused with 401 instead of running as the ServiceAccount. Background work keeps its own RBAC (`skills.mintGitAuthSecret`), and `tenants.enabled` lets the ServiceAccount read namespaces to find the organization namespaces. Presenting the forwarded token is token passthrough, which MCP forbids: a deviation until per-backend tokens (ID-JAG, giantswarm/giantswarm#39102)."
+                            "description": "Call the Kubernetes API as the caller: everything a request does (HelmReleases and OCIRepositories, the Agents, RemoteMCPServers, Harnesses, ModelConfigs and events it reads) presents the caller's IdP token, so the caller's RBAC governs — the apiserver must trust the IdP and the token's audience (a Dex install lists that audience in `muster.mcpServer.auth.requiredAudiences`; a Google install's client id permissions: the chart renders none of its Roles (`rbac.create` is moot) and the token stays mounted only for the in-cluster API address and CA plus API discovery at startup, which every authenticated principal may read. Requests have no other identity: a request without a token is refused with 401 instead of running as the ServiceAccount. Background work keeps its own RBAC (`skills.mintGitAuthSecret`), and `tenants.enabled` lets the ServiceAccount read namespaces to find the organization namespaces. Presenting the forwarded token is token passthrough, which MCP forbids: a deviation until per-backend tokens (ID-JAG, giantswarm/giantswarm#39102)."
                         }
                     }
                 },
@@ -1512,20 +1512,6 @@
                         }
                     }
                 },
-                "connectors": {
-                    "type": "object",
-                    "additionalProperties": false,
-                    "properties": {
-                        "message": {
-                            "type": "string",
-                            "description": "The answer a refused connector write gets: where connectors are written instead. Required with `readOnly`, refused without it."
-                        },
-                        "readOnly": {
-                            "type": "boolean",
-                            "description": "Refuse `set_organization_connector` and `delete_organization_object` with `kind: connector`, answering `message`: on this installation another service writes connectors. The refused tool stays listed, its description starting with the refusal, and `delete_organization_object` no longer offers `kind: connector`. Reading connectors and every other organization object stays."
-                        }
-                    }
-                },
                 "enabled": {
                     "type": "boolean",
                     "description": "Manage the organization namespaces beside `kagent.namespace` and `kagent.additionalNamespaces`, and serve the organization tools (`create_organization`, `add_organization_member`, `set_organization_model`, `list_organizations` and the rest). An organization namespace is labelled `agent-platform.giantswarm.io/organization` (agent-platform-operator keeps it and what it holds); a Giant Swarm Organization's `org-<name>`, labelled `giantswarm.io/organization`, is not one. Everything a request does there runs as the caller. The ServiceAccount only finds the namespaces by label and lists the organizations: the chart grants it `get` and `list` on namespaces and Organizations (`security.giantswarm.io`), read-only. Needs `oauth.downstream.enabled` and `flux.helmReleaseServiceAccount`, and the ClusterRole `agent-platform-tenant-flux` the agents' HelmReleases run as there, which the Agent Platform chart renders. An agent in an organization namespace gets no installation skills credential (`skills.gitAuthSecretName`, `skills.mintGitAuthSecret`): it names its own. Read before you enable it: Helm keeps its release Secrets in the namespace and must `list` them, so `agent-platform-tenant-flux` can read every Secret of an organization namespace. A chart rendered through it can copy such a Secret with Helm `lookup` into an object it renders, overwrite or delete any Secret there, and get the token of any ServiceAccount there. Whoever may create or change a HelmRelease in the namespace can trigger that: the members bound to `agent-platform:editor` or `agent-platform:admin`."
@@ -1571,7 +1557,7 @@
                     "properties": {
                         "secretName": {
                             "type": "string",
-                            "description": "A `kubernetes.io/dockerconfigjson` Secret in the release namespace: agent-manager reads the toolchains of a registry host its `.dockerconfigjson` has credentials for with them, a private source's (`--toolchain-registry-config`). The kagent controller pulls the images with its own pull secret. Optional: until the Secret exists, and when empty (the default), every registry is read anonymously. Read when the pod starts. Rendered with `repository`."
+                            "description": "A `kubernetes.io/dockerconfigjson` Secret in the release namespace: agent-manager reads the toolchains of a registry host its `.dockerconfigjson` has credentials for with them, a private source's with its own pull secret. Optional: until the Secret exists, and when empty (the default), every registry is read anonymously. Read when the pod starts. Rendered with `repository`."
                         }
                     }
                 },
