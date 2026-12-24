@@ -83,6 +83,12 @@ spec:
             - --flux-helmrelease-api-version={{ .Values.flux.helmReleaseApiVersion }}
             - --flux-ocirepository-api-version={{ .Values.flux.ociRepositoryApiVersion }}
             - --agent-chart-oci-url={{ .Values.agentChart.ociUrl }}
+            {{- if .Values.agentChart.registryConfig.secretName }}
+            - --agent-chart-registry-config=/etc/agent-manager/agent-chart-registry/config.json
+            {{- end }}
+            {{- if .Values.agentChart.registryConfig.caSecretName }}
+            - --agent-chart-registry-ca-file=/etc/agent-manager/agent-chart-registry-ca/ca.crt
+            {{- end }}
             - --agent-chart-semver={{ .Values.agentChart.semver }}
             {{- with .Values.agentChart.semverFilter }}
             - {{ printf "--agent-chart-semver-filter=%s" . | quote }}
@@ -504,6 +510,16 @@ spec:
               mountPath: /etc/agent-manager/request-state
               readOnly: true
             {{- end }}
+            {{- if .Values.agentChart.registryConfig.secretName }}
+            - name: agent-chart-registry
+              mountPath: /etc/agent-manager/agent-chart-registry
+              readOnly: true
+            {{- end }}
+            {{- if .Values.agentChart.registryConfig.caSecretName }}
+            - name: agent-chart-registry-ca
+              mountPath: /etc/agent-manager/agent-chart-registry-ca
+              readOnly: true
+            {{- end }}
             {{- if $toolchainRegistry }}
             - name: toolchain-registry
               mountPath: /etc/agent-manager/toolchain-registry
@@ -604,6 +620,24 @@ spec:
             items:
               - key: private-key
                 path: private-key
+        {{- end }}
+        {{- with .Values.agentChart.registryConfig.secretName }}
+        - name: agent-chart-registry
+          secret:
+            secretName: {{ . }}
+            optional: true
+            items:
+              - key: .dockerconfigjson
+                path: config.json
+        {{- end }}
+        {{- with .Values.agentChart.registryConfig.caSecretName }}
+        - name: agent-chart-registry-ca
+          secret:
+            secretName: {{ . }}
+            optional: true
+            items:
+              - key: ca.crt
+                path: ca.crt
         {{- end }}
         {{- if $toolchainRegistry }}
         - name: toolchain-registry

@@ -16,6 +16,7 @@ import (
 	"github.com/giantswarm/agent-manager/internal/chart"
 	"github.com/giantswarm/agent-manager/internal/kube"
 	"github.com/giantswarm/agent-manager/internal/migrate"
+	"github.com/giantswarm/agent-manager/internal/oci"
 	"github.com/giantswarm/agent-manager/internal/skills"
 )
 
@@ -36,6 +37,7 @@ type migrateOptions struct {
 	ociRepositoryAPI  string
 
 	chartOCIURL       string
+	chartRegistry     oci.PrivateRegistryFiles
 	chartSemver       string
 	chartSemverFilter string
 	// chartSemverFilterSet is true when the flag or its variable is given,
@@ -181,6 +183,7 @@ variable named next to it; flags win.`,
 	f.StringVar(&o.helmReleaseAPI, "flux-helmrelease-api-version", envOr("FLUX_HELMRELEASE_API_VERSION", "auto"), "helm.toolkit.fluxcd.io API version composed into HelmReleases; auto discovers it (FLUX_HELMRELEASE_API_VERSION)")
 	f.StringVar(&o.ociRepositoryAPI, "flux-ocirepository-api-version", envOr("FLUX_OCIREPOSITORY_API_VERSION", "auto"), "source.toolkit.fluxcd.io API version composed into OCIRepositories; auto discovers it (FLUX_OCIREPOSITORY_API_VERSION)")
 	f.StringVar(&o.chartOCIURL, "agent-chart-oci-url", envOr("AGENT_CHART_OCI_URL", agents.DefaultChartOCIURL), "OCI URL of the agent chart every agent renders from (AGENT_CHART_OCI_URL)")
+	chartRegistryFlags(cmd, &o.chartRegistry)
 	f.StringVar(&o.chartSemver, "agent-chart-semver", envOr("AGENT_CHART_SEMVER", agents.DefaultChartSemver), "Semver range the agent-chart OCIRepositories move to; its major picks the path: 4.x migrates 2.x and 3.x releases to the Agent of kagent 2 (after the kagent 2 upgrade; toolset to tools, default to toolApproval, muster.requireApproval to toolApproval: Ask, the kagent and context blocks dropped), 3.x migrates 2.x releases (muster.requireApproval to default: Ask), 2.x migrates 1.x releases (kagent.dev AgentTemplate) to 2.x (api.kagent.dev Agent), 1.x migrates 0.x releases to 1.x. The default follows every 4.x release of the Generic chart, release candidates included (AGENT_CHART_SEMVER)")
 	f.StringVar(&o.chartSemverFilter, "agent-chart-semver-filter", envOr("AGENT_CHART_SEMVER_FILTER", ""), "Regular expression the agent chart's tags must match before the range is evaluated, as the OCIRepository's ref.semverFilter; unset, the default range takes releases and release candidates only and another range leaves each source its own; set empty removes it (AGENT_CHART_SEMVER_FILTER)")
 	f.StringVar(&o.skillsGitHubAPI, "skills-github-api", envOr("AGENT_MANAGER_SKILLS_GITHUB_API", "https://api.github.com"), "GitHub API base URL for skill discovery and for resolving a skill's branch or tag to its head commit (AGENT_MANAGER_SKILLS_GITHUB_API)")
@@ -225,7 +228,7 @@ func runMigrate(ctx context.Context, out io.Writer, o *migrateOptions) error {
 	helmReleaseAPI := discoverGroupVersion(o.helmReleaseAPI, clients, "helm.toolkit.fluxcd.io", "helmreleases", agents.DefaultHelmReleaseAPIVersion, log)
 	ociRepositoryAPI := discoverGroupVersion(o.ociRepositoryAPI, clients, "source.toolkit.fluxcd.io", "ocirepositories", agents.DefaultOCIRepositoryAPIVersion, log)
 
-	resolver, err := chart.NewResolver(o.chartOCIURL, o.chartSemver, 10*time.Minute, nil, log, chart.WithSemverFilter(o.chartSemverFilter))
+	resolver, err := chart.NewResolver(o.chartOCIURL, o.chartSemver, 10*time.Minute, nil, log, chart.WithSemverFilter(o.chartSemverFilter), chart.WithPrivateRegistry(o.chartRegistry))
 	if err != nil {
 		return err
 	}

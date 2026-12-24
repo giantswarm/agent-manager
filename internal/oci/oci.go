@@ -1,13 +1,14 @@
 // Package oci is the minimal OCI distribution client agent-manager needs:
 // pulls with the registry's bearer-token challenge (RFC 6750 style
 // Www-Authenticate), anonymous unless the registry's host has credentials
-// (WithCredentials), the tag list of a repository, one file out of a Helm
+// (WithCredentials; they answer a Basic challenge too), the tag list of a repository, one file out of a Helm
 // chart archive, and the digest a tag resolves to — the way Flux's
 // source-controller reads the agent chart, and the way a tagged skill image is
 // pinned to the digest kagent requires. A registry a user names (a skill or
 // plugin reference) is asked through NewPublicRegistry: never by IP address,
 // on public addresses only, for every redirect, token realm and pagination
-// link too.
+// link too. The one registry the operator configures with a CA or credentials
+// of its own is asked through NewPrivateRegistry.
 package oci
 
 import (
@@ -16,6 +17,7 @@ import (
 	"compress/gzip"
 	"context"
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -55,7 +57,12 @@ var (
 
 	// errNotPublic is PublicClient's refusal to dial an address.
 	errNotPublic = errors.New("not a public address")
+
+	errTooManyRedirects = errors.New("stopped after 10 redirects")
 )
+
+// bearerPrefix starts the Authorization header of a token.
+const bearerPrefix = "Bearer "
 
 // digestPattern is a sha256 digest as the registry reports it.
 var digestPattern = regexp.MustCompile(`^sha256:[0-9a-f]{64}$`)
@@ -136,6 +143,28 @@ func (r Reference) Name() string {
 	return parts[len(parts)-1]
 }
 
+// owns reports whether u is on the registry's own origin.
+func (r Reference) owns(u *url.URL) bool {
+	base, err := url.Parse(r.baseURL())
+	return err == nil && sameOrigin(u, base)
+}
+
+// sameOrigin compares scheme, host and port, a scheme's default port spelled
+// out or not.
+func sameOrigin(a, b *url.URL) bool {
+	return a.Scheme == b.Scheme && strings.EqualFold(a.Hostname(), b.Hostname()) && portOf(a) == portOf(b)
+}
+
+func portOf(u *url.URL) string {
+	if p := u.Port(); p != "" {
+		return p
+	}
+	if u.Scheme == "http" {
+		return "80"
+	}
+	return "443"
+}
+
 func (r Reference) baseURL() string {
 	scheme := "https"
 	if r.Insecure {
@@ -147,8 +176,8 @@ func (r Reference) baseURL() string {
 // Registry talks to OCI registries. It is safe for concurrent use.
 type Registry struct {
 	http *http.Client
-	// creds are the Basic credentials the token endpoint of a host is asked
-	// with; a host without any is asked anonymously.
+	// creds are the Basic credentials a host, or its token endpoint, is
+	// asked with; a host without any is asked anonymously.
 	creds map[string]Basic
 	mu    sync.Mutex
 	// tokens caches the bearer per host and scope until it expires.
@@ -168,12 +197,28 @@ type token struct {
 	expires time.Time
 }
 
-// NewRegistry builds a client with sensible timeouts.
+// NewRegistry builds a client with sensible timeouts. A redirect to another
+// origin carries no Authorization header, a subdomain or another port of the
+// same host included, where net/http would keep it.
 func NewRegistry(client *http.Client) *Registry {
 	if client == nil {
 		client = &http.Client{Timeout: 60 * time.Second}
 	}
-	return &Registry{http: client, tokens: map[string]token{}}
+	c := *client
+	checkRedirect := c.CheckRedirect
+	c.CheckRedirect = func(req *http.Request, via []*http.Request) error {
+		if !sameOrigin(req.URL, via[0].URL) {
+			req.Header.Del("Authorization")
+		}
+		if checkRedirect != nil {
+			return checkRedirect(req, via)
+		}
+		if len(via) >= 10 {
+			return errTooManyRedirects
+		}
+		return nil
+	}
+	return &Registry{http: &c, tokens: map[string]token{}}
 }
 
 // NewPublicRegistry builds a client of registries a user names, such as a
@@ -189,7 +234,7 @@ func NewPublicRegistry(client *http.Client) *Registry {
 	c := *client
 	c.CheckRedirect = func(req *http.Request, via []*http.Request) error {
 		if len(via) >= 10 {
-			return errors.New("stopped after 10 redirects")
+			return errTooManyRedirects
 		}
 		return r.allowed(req.URL.Host)
 	}
@@ -492,22 +537,21 @@ func extractFile(r io.Reader, chartName, file string) ([]byte, error) {
 	}
 }
 
-// do performs one request, answering a bearer challenge with an anonymous
-// token from the registry's token endpoint (cached per scope).
+// do performs one request, answering the registry's challenge (authorize).
 func (c *Registry) do(ctx context.Context, ref Reference, method, target, accept string) (*http.Response, error) {
 	scope := "repository:" + ref.Repository + ":pull"
-	resp, err := c.request(ctx, method, target, accept, c.cachedToken(ref.Host, scope))
+	resp, err := c.request(ctx, ref, method, target, accept, c.cachedAuthorization(ref.Host, scope))
 	if err != nil {
 		return nil, err
 	}
 	if resp.StatusCode == http.StatusUnauthorized {
 		challenge := resp.Header.Get("Www-Authenticate")
 		_ = resp.Body.Close()
-		tok, err := c.fetchToken(ctx, ref, challenge, scope)
+		authorization, err := c.authorize(ctx, ref, challenge, scope)
 		if err != nil {
 			return nil, err
 		}
-		resp, err = c.request(ctx, method, target, accept, tok)
+		resp, err = c.request(ctx, ref, method, target, accept, authorization)
 		if err != nil {
 			return nil, err
 		}
@@ -531,7 +575,9 @@ func (c *Registry) do(ctx context.Context, ref Reference, method, target, accept
 	return resp, nil
 }
 
-func (c *Registry) request(ctx context.Context, method, target, accept, bearer string) (*http.Response, error) {
+// request sends authorization to the registry's own origin only: a pagination
+// link may name another one.
+func (c *Registry) request(ctx context.Context, ref Reference, method, target, accept, authorization string) (*http.Response, error) {
 	req, err := http.NewRequestWithContext(ctx, method, target, nil)
 	if err != nil {
 		return nil, err
@@ -542,37 +588,63 @@ func (c *Registry) request(ctx context.Context, method, target, accept, bearer s
 	if accept != "" {
 		req.Header.Set("Accept", accept)
 	}
-	if bearer != "" {
-		req.Header.Set("Authorization", "Bearer "+bearer)
+	if authorization != "" && ref.owns(req.URL) {
+		req.Header.Set("Authorization", authorization)
 	}
 	resp, err := c.http.Do(req)
 	if err != nil {
-		if err := c.refusedDial(req.URL.Host, err); err != nil {
-			return nil, fmt.Errorf("%s %s: %w", method, req.URL.Host, err)
-		}
-		return nil, fmt.Errorf("%s %s: %w", method, target, err)
+		return nil, fmt.Errorf("%s %s: %w", method, req.URL.Host, c.transportError(req.URL.Host, err))
 	}
 	return resp, nil
 }
 
-// refusedDial is, in a public registry client, a host whose address
-// PublicClient refused to dial, named without that address: a user who names
-// an in-cluster name as a registry does not learn what it resolves to. nil
-// for any other error.
-func (c *Registry) refusedDial(host string, err error) error {
-	if !c.public || !errors.Is(err, errNotPublic) {
-		return nil
+// transportError is what the error of a request to host says to who reads it,
+// get_info's callers for the chart: never the URL a redirect led to, whose
+// query may be a signature, and for an address PublicClient refused to dial
+// not that address, so that a name does not tell what it resolves to. A
+// public registry client names the host the user named, any other one the host
+// that failed.
+func (c *Registry) transportError(host string, err error) error {
+	cause := err
+	var failed *url.Error
+	if errors.As(err, &failed) {
+		cause = failed.Err
+		if u, perr := url.Parse(failed.URL); perr == nil && u.Host != host && !c.public {
+			host = u.Host
+			cause = fmt.Errorf("redirected to %s: %w", host, cause)
+		}
 	}
-	return fmt.Errorf("%w: %s resolves to %w", ErrHostNotAllowed, host, errNotPublic)
+	if errors.Is(err, errNotPublic) {
+		return fmt.Errorf("%w: %s resolves to %w", ErrHostNotAllowed, host, errNotPublic)
+	}
+	return cause
 }
 
-func (c *Registry) cachedToken(host, scope string) string {
+func (c *Registry) cachedAuthorization(host, scope string) string {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if t, ok := c.tokens[host+" "+scope]; ok && time.Now().Before(t.expires) {
-		return t.value
+		return bearerPrefix + t.value
 	}
 	return ""
+}
+
+// authorize answers a 401's challenge with the Authorization header to repeat
+// the request with: the registry's credentials themselves on a Basic
+// challenge, else a token of the bearer challenge's endpoint.
+func (c *Registry) authorize(ctx context.Context, ref Reference, challenge, scope string) (string, error) {
+	if scheme, _, _ := strings.Cut(strings.TrimSpace(challenge), " "); strings.EqualFold(scheme, "Basic") {
+		b, ok := c.creds[ref.Host]
+		if !ok {
+			return "", fmt.Errorf("registry answered 401: it wants a user and password, and there are no credentials for %s", ref.Host)
+		}
+		return "Basic " + base64.StdEncoding.EncodeToString([]byte(b.Username+":"+b.Password)), nil
+	}
+	tok, err := c.fetchToken(ctx, ref, challenge, scope)
+	if err != nil {
+		return "", err
+	}
+	return bearerPrefix + tok, nil
 }
 
 // fetchToken follows a `Bearer realm="…",service="…",scope="…"` challenge
@@ -611,10 +683,7 @@ func (c *Registry) fetchToken(ctx context.Context, ref Reference, challenge, fal
 	}
 	resp, err := c.http.Do(req)
 	if err != nil {
-		if err := c.refusedDial(req.URL.Host, err); err != nil {
-			return "", fmt.Errorf("registry %s token realm: %w", host, err)
-		}
-		return "", fmt.Errorf("token endpoint %s: %w", realm, err)
+		return "", fmt.Errorf("registry %s token realm: %w", host, c.transportError(req.URL.Host, err))
 	}
 	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode != http.StatusOK {

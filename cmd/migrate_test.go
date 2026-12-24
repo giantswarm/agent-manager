@@ -32,7 +32,7 @@ func TestMigrateSharesServeFlags(t *testing.T) {
 	serve, migrate := newServeCmd().Flags(), newMigrateCmd().Flags()
 	shared := []string{
 		"kubeconfig", "kube-context", "in-cluster", "kagent-namespace", "managed-namespaces", "kagent-api-version", "harness-name",
-		"flux-helmrelease-api-version", "flux-ocirepository-api-version", "agent-chart-oci-url", "agent-chart-semver", "skills-github-api", "skills-github-token",
+		"flux-helmrelease-api-version", "flux-ocirepository-api-version", "agent-chart-oci-url", "agent-chart-registry-config", "agent-chart-registry-ca-file", "agent-chart-semver", "skills-github-api", "skills-github-token",
 	}
 	for _, name := range shared {
 		s, m := serve.Lookup(name), migrate.Lookup(name)

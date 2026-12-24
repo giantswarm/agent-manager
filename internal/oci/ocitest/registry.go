@@ -10,6 +10,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"encoding/pem"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -35,6 +36,9 @@ type Registry struct {
 	// Credentials, when set, are the only ones the token endpoint answers:
 	// a private registry.
 	Credentials *oci.Basic
+	// BasicChallenge has a registry with Credentials ask for them itself,
+	// without a token endpoint.
+	BasicChallenge bool
 
 	t      *testing.T
 	server *httptest.Server
@@ -49,12 +53,30 @@ func New(t *testing.T, repo string) *Registry {
 	return f
 }
 
-// Host is the registry's host:port.
-func (f *Registry) Host() string { return strings.TrimPrefix(f.server.URL, "http://") }
+// NewTLS is New over https with a certificate of a CA of its own (CA).
+func NewTLS(t *testing.T, repo string) *Registry {
+	t.Helper()
+	f := &Registry{t: t, Repo: repo, Files: map[string]map[string]string{}}
+	f.server = httptest.NewTLSServer(f.handler())
+	t.Cleanup(f.server.Close)
+	return f
+}
 
-// Reference is the repository as an insecure oci.Reference.
+// CA is the PEM certificate a NewTLS registry's chains to.
+func (f *Registry) CA() []byte {
+	return pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: f.server.Certificate().Raw})
+}
+
+// Host is the registry's host:port.
+func (f *Registry) Host() string {
+	_, host, _ := strings.Cut(f.server.URL, "://")
+	return host
+}
+
+// Reference is the repository as an oci.Reference, insecure unless the
+// registry is NewTLS's.
 func (f *Registry) Reference() oci.Reference {
-	return oci.Reference{Host: f.Host(), Repository: f.Repo, Insecure: true}
+	return oci.Reference{Host: f.Host(), Repository: f.Repo, Insecure: f.server.TLS == nil}
 }
 
 // Digest is the digest the fake reports for a tag's manifest.
@@ -64,8 +86,17 @@ func Digest(tag string) string {
 }
 
 func (f *Registry) auth(w http.ResponseWriter, r *http.Request) bool {
+	if f.BasicChallenge {
+		if user, pass, ok := r.BasicAuth(); !ok || user != f.Credentials.Username || pass != f.Credentials.Password {
+			w.Header().Set("Www-Authenticate", `Basic realm="fake"`)
+			w.WriteHeader(http.StatusUnauthorized)
+			return false
+		}
+		return true
+	}
 	if r.Header.Get("Authorization") != "Bearer anon" {
-		w.Header().Set("Www-Authenticate", `Bearer realm="http://`+r.Host+`/oauth2/token",service="fake",scope="repository:`+f.Repo+`:pull"`)
+		scheme, _, _ := strings.Cut(f.server.URL, "://")
+		w.Header().Set("Www-Authenticate", `Bearer realm="`+scheme+`://`+r.Host+`/oauth2/token",service="fake",scope="repository:`+f.Repo+`:pull"`)
 		w.WriteHeader(http.StatusUnauthorized)
 		return false
 	}

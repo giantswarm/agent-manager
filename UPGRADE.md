@@ -7,6 +7,16 @@ A section is headed with the version that ships it (`## 4.1.0 — <title>`).
 A pull request that adds notes heads them `## Next — <title>`; the release
 renames each `Next` to its version.
 
+## Next — the agent chart from a private registry
+
+Nothing to do unless `agentChart.ociUrl` names a registry with a private CA or
+credentials. There, set `agentChart.registryConfig.caSecretName` (a Secret with
+the key `ca.crt`) and `agentChart.registryConfig.secretName` (a
+`kubernetes.io/dockerconfigjson` Secret), both in agent-manager's namespace.
+`get_info` then reports `chart.schemaSource: registry`; until it does,
+`chart.error` says why, and agents are validated against the embedded chart,
+which may be older than the one Flux installs.
+
 ## Next — the agent chart source follows its configured URL
 
 On start, agent-manager also moves the `spec.url` of the `OCIRepository` it

@@ -603,7 +603,11 @@ registry (`agentChart.ociUrl`, the newest version in `agentChart.semver`,
 `>=4.0.0-0 <5.0.0-0`, the same resolution Flux's OCIRepository performs; of the pre-releases only release
 candidates count, `agentChart.semverFilter`) and is re-read every `agentChart.refresh`; when the
 registry cannot be reached the copy compiled into the binary (chart 4.0.0-rc.3) validates and renders, and `get_info` reports `chart.schemaSource: embedded` with
-the error. The schema refuses every 0.x key the contract removed
+the error. A registry with a private CA or credentials takes them from Secrets in the release namespace,
+`agentChart.registryConfig.caSecretName` (key `ca.crt`) and `agentChart.registryConfig.secretName`
+(`kubernetes.io/dockerconfigjson`). Both are for that registry's host alone: a redirect to another host is
+followed without them, and to public addresses only. Flux pulls the chart itself, so the `OCIRepository` needs its own
+`secretRef` and `certSecretRef`. The schema refuses every 0.x key the contract removed
 (`agent.runtime`, `replicas`, `resources`, `nodeSelector`, `tolerations`,
 `muster.serverRef`, `muster.allowedHeaders`, `muster.stsWellKnownUri`,
 `skills.gitAuthSecretRef`; `muster.toolNames` became `muster.tools`), and

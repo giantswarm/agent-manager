@@ -64,6 +64,16 @@ spec:
         - protocol: TCP
           port: 443
     {{- end }}
+    {{- $chartRegistryPort := regexFind ":[0-9]+$" (urlParse .Values.agentChart.ociUrl).host | trimPrefix ":" }}
+    {{- if and .Values.networkPolicy.allowInternet $chartRegistryPort (ne $chartRegistryPort "443") }}
+    # The agent chart's registry on a port of its own.
+    - to:
+        - ipBlock:
+            cidr: 0.0.0.0/0
+      ports:
+        - protocol: TCP
+          port: {{ $chartRegistryPort }}
+    {{- end }}
     {{- with include "agent-manager.otlpEgress" . | fromYaml }}
     # The OTLP collector.
     - to:

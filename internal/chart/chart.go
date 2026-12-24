@@ -94,12 +94,13 @@ type Schema struct {
 
 // Resolver reads the chart from the registry and caches the result.
 type Resolver struct {
-	ref      oci.Reference
-	ociURL   string
-	semver   string
-	filter   *regexp.Regexp
-	refresh  time.Duration
-	registry *oci.Registry
+	ref     oci.Reference
+	ociURL  string
+	semver  string
+	filter  *regexp.Regexp
+	refresh time.Duration
+	// registry is the client of one resolve.
+	registry func() (*oci.Registry, error)
 	log      *slog.Logger
 
 	mu       sync.Mutex
@@ -132,6 +133,20 @@ func WithSemverFilter(filter string) ResolverOption {
 	}
 }
 
+// WithPrivateRegistry reads the chart from a registry with a CA or
+// credentials of its own (oci.NewPrivateRegistry). The files are read at every
+// resolve, so a Secret created or rotated later needs no restart, and one that
+// is missing or malformed is the resolve's error. Without any file the
+// resolver keeps its registry.
+func WithPrivateRegistry(files oci.PrivateRegistryFiles) ResolverOption {
+	return func(r *Resolver) error {
+		if files != (oci.PrivateRegistryFiles{}) {
+			r.registry = func() (*oci.Registry, error) { return oci.NewPrivateRegistry(r.ref, files) }
+		}
+		return nil
+	}
+}
+
 // NewResolver builds a resolver for ociURL tracking semverRange, re-reading the
 // registry every refresh.
 func NewResolver(ociURL, semverRange string, refresh time.Duration, registry *oci.Registry, log *slog.Logger, opts ...ResolverOption) (*Resolver, error) {
@@ -152,8 +167,9 @@ func NewResolver(ociURL, semverRange string, refresh time.Duration, registry *oc
 		refresh = 10 * time.Minute
 	}
 	r := &Resolver{
-		ref: ref, ociURL: ociURL, semver: semverRange, refresh: refresh, registry: registry, log: log,
-		info: Info{OCIURL: ociURL, Semver: semverRange, SchemaVersion: EmbeddedSchemaVersion, SchemaSource: SourceEmbedded},
+		ref: ref, ociURL: ociURL, semver: semverRange, refresh: refresh, log: log,
+		registry: func() (*oci.Registry, error) { return registry, nil },
+		info:     Info{OCIURL: ociURL, Semver: semverRange, SchemaVersion: EmbeddedSchemaVersion, SchemaSource: SourceEmbedded},
 	}
 	for _, opt := range opts {
 		if err := opt(r); err != nil {
@@ -274,7 +290,11 @@ func (r *Resolver) resolve(ctx context.Context) error {
 
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
-	tags, err := r.registry.ListTags(ctx, r.ref)
+	registry, err := r.registry()
+	if err != nil {
+		return r.fail(err)
+	}
+	tags, err := registry.ListTags(ctx, r.ref)
 	if err != nil {
 		return r.fail(err)
 	}
@@ -298,7 +318,7 @@ func (r *Resolver) resolve(ctx context.Context) error {
 		return nil
 	}
 
-	archive, err := r.registry.ReadChart(ctx, r.ref, latest)
+	archive, err := registry.ReadChart(ctx, r.ref, latest)
 	if err != nil {
 		return r.fail(err)
 	}
