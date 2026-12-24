@@ -53,8 +53,11 @@ func elsewhere(t *testing.T) (string, *int) {
 // The operator's registry may be private; what it points to may not.
 func TestPrivateRegistryFollowsToPublicAddressesOnly(t *testing.T) {
 	other, hits := elsewhere(t)
+	other = strings.Replace(other, "127.0.0.1", "localhost", 1)
 	for name, handler := range map[string]http.HandlerFunc{
-		"redirect": func(w http.ResponseWriter, r *http.Request) { http.Redirect(w, r, other+"/x", http.StatusFound) },
+		"redirect": func(w http.ResponseWriter, r *http.Request) {
+			http.Redirect(w, r, other+"/x?sig=signature", http.StatusFound)
+		},
 		"pagination link": func(w http.ResponseWriter, _ *http.Request) {
 			w.Header().Set("Link", `<`+other+`/x>; rel="next"`)
 			_, _ = w.Write([]byte(`{"tags":["1"]}`))
@@ -65,7 +68,9 @@ func TestPrivateRegistryFollowsToPublicAddressesOnly(t *testing.T) {
 			reg, err := NewPrivateRegistry(ref, files)
 			require.NoError(t, err)
 			_, err = reg.ListTags(t.Context(), ref)
-			require.ErrorIs(t, err, errNotPublic)
+			require.ErrorIs(t, err, ErrHostNotAllowed)
+			assert.NotContains(t, err.Error(), "signature")
+			assert.NotContains(t, strings.ReplaceAll(err.Error(), ref.Host, ""), "127.0.0.1", "what the name resolves to is not told")
 			assert.Zero(t, *hits)
 		})
 	}
@@ -106,9 +111,11 @@ func TestPrivateRegistryKeepsCredentialsAndCAToItsHost(t *testing.T) {
 	// verify this one if it were trusted for it.
 	tlsElsewhere := httptest.NewTLSServer(http.NotFoundHandler())
 	t.Cleanup(tlsElsewhere.Close)
-	target = tlsElsewhere.URL
+	target = tlsElsewhere.URL + "/blob?sig=signature&path="
 	_, err = reg.ListTags(t.Context(), ref)
 	require.ErrorContains(t, err, "x509")
+	assert.ErrorContains(t, err, "redirected to "+strings.TrimPrefix(tlsElsewhere.URL, "https://"))
+	assert.NotContains(t, err.Error(), "signature", "a redirect's URL may be signed")
 }
 
 func TestPrivateRegistryNamesWhatIsWrongWithItsFiles(t *testing.T) {

@@ -593,23 +593,31 @@ func (c *Registry) request(ctx context.Context, ref Reference, method, target, a
 	}
 	resp, err := c.http.Do(req)
 	if err != nil {
-		if err := c.refusedDial(req.URL.Host, err); err != nil {
-			return nil, fmt.Errorf("%s %s: %w", method, req.URL.Host, err)
-		}
-		return nil, fmt.Errorf("%s %s: %w", method, target, err)
+		return nil, fmt.Errorf("%s %s: %w", method, req.URL.Host, c.transportError(req.URL.Host, err))
 	}
 	return resp, nil
 }
 
-// refusedDial is, in a public registry client, a host whose address
-// PublicClient refused to dial, named without that address: a user who names
-// an in-cluster name as a registry does not learn what it resolves to. nil
-// for any other error.
-func (c *Registry) refusedDial(host string, err error) error {
-	if !c.public || !errors.Is(err, errNotPublic) {
-		return nil
+// transportError is what the error of a request to host says to who reads it,
+// get_info's callers for the chart: never the URL a redirect led to, whose
+// query may be a signature, and for an address PublicClient refused to dial
+// not that address, so that a name does not tell what it resolves to. A
+// public registry client names the host the user named, any other one the host
+// that failed.
+func (c *Registry) transportError(host string, err error) error {
+	cause := err
+	var failed *url.Error
+	if errors.As(err, &failed) {
+		cause = failed.Err
+		if u, perr := url.Parse(failed.URL); perr == nil && u.Host != host && !c.public {
+			host = u.Host
+			cause = fmt.Errorf("redirected to %s: %w", host, cause)
+		}
 	}
-	return fmt.Errorf("%w: %s resolves to %w", ErrHostNotAllowed, host, errNotPublic)
+	if errors.Is(err, errNotPublic) {
+		return fmt.Errorf("%w: %s resolves to %w", ErrHostNotAllowed, host, errNotPublic)
+	}
+	return cause
 }
 
 func (c *Registry) cachedAuthorization(host, scope string) string {
@@ -673,10 +681,7 @@ func (c *Registry) fetchToken(ctx context.Context, ref Reference, challenge, fal
 	}
 	resp, err := c.http.Do(req)
 	if err != nil {
-		if err := c.refusedDial(req.URL.Host, err); err != nil {
-			return "", fmt.Errorf("registry %s token realm: %w", host, err)
-		}
-		return "", fmt.Errorf("token endpoint %s: %w", realm, err)
+		return "", fmt.Errorf("registry %s token realm: %w", host, c.transportError(req.URL.Host, err))
 	}
 	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode != http.StatusOK {
