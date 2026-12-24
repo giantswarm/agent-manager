@@ -15,6 +15,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/giantswarm/mcp-toolkit/telemetry/tracing"
 	mcpserver "github.com/mark3labs/mcp-go/server"
 	"go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp"
 
@@ -115,10 +116,7 @@ func New(cfg Config, svc *agents.Service, mcpSrv *mcpserver.MCPServer, log *slog
 // named after the matched route so the name stays low-cardinality. Probes
 // are not traced.
 func traced(mux *http.ServeMux) http.Handler {
-	return otelhttp.NewHandler(mux, "agent-manager",
-		otelhttp.WithFilter(func(r *http.Request) bool {
-			return r.URL.Path != "/healthz" && r.URL.Path != "/readyz"
-		}),
+	return tracing.HTTPHandler(mux, "agent-manager",
 		otelhttp.WithSpanNameFormatter(func(_ string, r *http.Request) string {
 			switch {
 			case r.Pattern == "":
