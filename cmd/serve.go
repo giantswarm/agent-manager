@@ -22,6 +22,7 @@ import (
 	apov1alpha1 "github.com/giantswarm/agent-platform-operator/api/v1alpha1"
 	credentialclient "github.com/giantswarm/credential-api/client"
 	"github.com/giantswarm/mcp-oauth/oauthconfig"
+	"github.com/giantswarm/mcp-toolkit/httpx"
 	"github.com/giantswarm/mcp-toolkit/telemetry/metrics"
 	"github.com/giantswarm/mcp-toolkit/telemetry/tracing"
 	urlelicitationmcpgo "github.com/giantswarm/mcp-toolkit/urlelicitation/mcpgo"
@@ -689,7 +690,7 @@ func runServe(ctx context.Context, o *serveOptions) error {
 		OrganizationsFluxNamespace: o.orgsFluxNamespace,
 	}, log)
 
-	srvCfg := server.Config{Addr: o.listen, MCPEnabled: o.mcpEnabled, MCPPath: o.mcpPath}
+	srvCfg := server.Config{Addr: o.listen, MCPEnabled: o.mcpEnabled, MCPPath: o.mcpPath, Origins: httpx.OriginPolicyFromEnv()}
 	if o.oauthEnabled {
 		srvCfg.OAuth = &server.OAuthConfig{Settings: oauthSettings, DownstreamOAuth: o.downstreamOAuth}
 	}
