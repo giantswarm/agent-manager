@@ -274,7 +274,7 @@ func TestTheImplicitDefaultNeverFailsAStart(t *testing.T) {
 	}{
 		"the registry down":        {regErr: errors.New("dial tcp: connection refused"), want: "connection refused"},
 		"github not offered":       {catalog: &fakeCatalog{offers: map[string][]string{}}, want: "toolchain github is not offered"},
-		"no grant of the App":      {catalog: &fakeCatalog{err: &toolchainmanager.GrantRequiredError{Message: "grant the App"}}, want: "grant the App"},
+		"no grant of the App":      {catalog: &fakeCatalog{err: &toolchainmanager.ToolError{Tool: "list_toolchains", Message: "Authorize the toolchain-manager's GitHub App", Dispatched: true}}, want: "Authorize the toolchain-manager's GitHub App"},
 		"a Harness github misfits": {misfit: true, want: "does not fit Harness claude"},
 	} {
 		t.Run(name, func(t *testing.T) {

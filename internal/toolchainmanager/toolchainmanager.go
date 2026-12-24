@@ -18,10 +18,6 @@ import (
 // toolListToolchains is the toolchain-manager's tool, by its own name.
 const toolListToolchains = "list_toolchains"
 
-// statusGrantRequired is list_toolchains' answer while the caller has not
-// granted the toolchain-manager's GitHub App in muster.
-const statusGrantRequired = "grant_required"
-
 // Client calls the toolchain-manager's tools through muster, named by the
 // configured prefix (x_toolchain-manager_) joined with the tool's own name.
 type Client struct {
@@ -47,16 +43,6 @@ type (
 	// ToolError is the toolchain-manager (or muster for it) refusing the call.
 	ToolError = mustermcp.ToolError
 )
-
-// GrantRequiredError is the toolchain-manager's answer while the caller has
-// not granted its GitHub App in muster: it reads the toolchains' sources as
-// the person.
-type GrantRequiredError struct {
-	Apps    []string
-	Message string
-}
-
-func (e *GrantRequiredError) Error() string { return e.Message }
 
 // Offer is what the installation offers of one toolchain.
 type Offer struct {
@@ -84,9 +70,8 @@ func (c *Client) Offered(ctx context.Context, bearer string, names ...string) (m
 		return nil, err
 	}
 	var out struct {
-		Status      string   `json:"status"`
-		Apps        []string `json:"apps"`
-		Message     string   `json:"message"`
+		Status      string `json:"status"`
+		Message     string `json:"message"`
 		Unreachable []struct {
 			Inaccessible bool `json:"inaccessible"`
 		} `json:"unreachable"`
@@ -102,9 +87,6 @@ func (c *Client) Offered(ctx context.Context, bearer string, names ...string) (m
 	raw := res.JSON()
 	if len(raw) == 0 || json.Unmarshal(raw, &out) != nil {
 		return nil, fmt.Errorf("%s: %w: no JSON result", tool, mustermcp.ErrMalformed)
-	}
-	if out.Status == statusGrantRequired {
-		return nil, &GrantRequiredError{Apps: out.Apps, Message: out.Message}
 	}
 	if out.Status != "" {
 		return nil, fmt.Errorf("%s: %w: status %q: %s", tool, mustermcp.ErrMalformed, out.Status, out.Message)
