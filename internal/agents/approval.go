@@ -630,6 +630,7 @@ func accessValues(values map[string]any) map[string]any {
 		"connectors":        connectorsFromValues(values),
 		"harness":           agentBlock["harness"],
 		"gitAuthSecretName": values[SkillsGitAuthValuesKey],
+		"gitAuthSecretRefs": values[SkillsGitAuthRefsValuesKey],
 		"defaultWorkspace":  defaultWorkspaceOf(values),
 		"defaultToolchains": defaultToolchainsOf(values),
 	}

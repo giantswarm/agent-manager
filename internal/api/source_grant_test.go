@@ -297,7 +297,7 @@ func TestDeclinedConnectionChecksAndWritesNothing(t *testing.T) {
 			res, err = callAs(t, alice, ToolCreateAgent, args, answer(t, res, action))
 			require.NoError(t, err)
 			require.True(t, res.IsError)
-			require.Contains(t, textOfResult(res), "Connecting GitHub to skill-manager was "+outcome+"; nothing was checked or written")
+			require.Contains(t, textOfResult(res), "Connecting your Git host account to skill-manager was "+outcome+"; nothing was checked or written")
 			require.Len(t, f.sm.calledBy(), checks, "skill-manager is not asked again")
 			require.Zero(t, f.writes())
 			require.False(t, f.hasRelease(t, "sre"))
@@ -502,7 +502,7 @@ func TestConnectWithoutURLElicitationIsTheGrantRequiredAnswer(t *testing.T) {
 			require.Equal(t, "grant_required", wire.StructuredContent["status"])
 			require.Equal(t, []any{skillManagerApp}, wire.StructuredContent["apps"])
 			if !tc.legacy {
-				require.Contains(t, wire.StructuredContent["message"], "connect GitHub to skill-manager when your client asks you to")
+				require.Contains(t, wire.StructuredContent["message"], "connect it to skill-manager when your client asks you to")
 			}
 			require.Zero(t, f.writes())
 			require.NotContains(t, f.logs.String(), connectHost)

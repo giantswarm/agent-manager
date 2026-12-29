@@ -217,6 +217,42 @@ func TestSkillManagerRefusalsAreMapped(t *testing.T) {
 	}
 }
 
+// A skill of a GitLab project in a nested group, on a port, is pinned through
+// skill-manager like any other, and its credential stays on its host.
+func TestCreatePinsAGitLabSkillThroughSkillManager(t *testing.T) {
+	const project = "https://git.example.com:8443/group/sub/skills"
+	sm := &fakeSkillManager{}
+	f := withSkillManager(t, sm)
+	f.svc.cfg.Compose.SkillsGitAuthSecretName = installationToken
+	ctx := idtoken.ContextWith(t.Context(), "id-token")
+	gitlab := Skill{Name: "runbooks", Path: "runbooks", Git: &GitSkill{URL: project}}
+	pinned := func(res *CreateResult) any {
+		return res.Manifests.Values[skillsValuesKey].([]any)[0].(map[string]any)["git"]
+	}
+	spec := Spec{Name: "sre", ModelConfig: "default-model-config", Toolset: []string{"preset:read-only"}, Skills: Skills{gitlab}}
+
+	spec.DryRun = true
+	res, err := f.svc.Create(ctx, spec)
+	require.NoError(t, err)
+	assert.Equal(t, map[string]any{"url": project, "commit": mainHead}, pinned(res))
+	assertGitAuth(t, res.Manifests.Values, "", nil)
+
+	spec.GitAuthSecretName = gitlabToken
+	res, err = f.svc.Create(ctx, spec)
+	require.NoError(t, err)
+	assertGitAuth(t, res.Manifests.Values, gitlabToken, nil)
+
+	spec.Skills = append(spec.Skills, Skill{Name: "kubectl", Path: "skills/kubectl", Git: &GitSkill{URL: platformSkillsRepo}})
+	_, err = f.svc.Create(ctx, spec)
+	require.ErrorIs(t, err, ErrInvalid)
+	assert.Contains(t, err.Error(), "gitAuthHost")
+
+	spec.GitAuthHost = gitlabHost
+	res, err = f.svc.Create(ctx, spec)
+	require.NoError(t, err)
+	assertGitAuth(t, res.Manifests.Values, "", perHost(gitlabHost, gitlabToken, "github.com", installationToken))
+}
+
 // skill-manager asking the person to connect GitHub to it keeps its connect
 // link, typed, through discovery, pinning on create and update, and a given
 // commit; no error text quotes the link.

@@ -378,12 +378,20 @@ Two credentials are involved, neither of them a person's token:
   the Secret named by the chart value `skillsGitAuthSecretRef.name` (key
   `token`, in the agent's namespace). `create_agent`, `update_agent` and
   `validate_agent` take `gitAuthSecretName`; omitted, every agent with a git
-  skill or plugin gets the
+  skill or plugin on github.com gets the
   installation's (`--skills-git-auth-secret-name`, chart
   `skills.gitAuthSecretName`, reported by `get_info` as
   `skillsGitAuthSecretName`). An update keeps the credential in step with the
   skills and plugins (an agent written before the credential existed gets it
   on its next update) and drops it when no git source is left.
+  A credential is sent only to the host its token is for: the installation's
+  is a GitHub token and never leaves github.com. An agent with git sources on
+  several hosts names the host of its own Secret in `gitAuthHost`
+  (`gitlab.example.com`, or `git.example.com:8443` with a port) and is refused
+  without it; its credentials are then composed per host
+  (`skillsGitAuthSecretRefs`), and a source on a host without one is fetched
+  anonymously. On GitLab the key `token` holds `base64("oauth2:<token>")` of a
+  project, group or personal access token with `read_repository`.
   With `--skills-git-auth-mint` (chart `skills.mintGitAuthSecret`) that
   Secret carries the skills GitHub App's installation token too: the chart
   renders `<fullname>-skills-token` without data in every

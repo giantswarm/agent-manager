@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"time"
 
@@ -15,7 +16,8 @@ import (
 	"github.com/giantswarm/agent-manager/internal/skills"
 )
 
-// renameSkillsGitAuth moves a release whose skillsGitAuthSecretRef names a
+// renameSkillsGitAuth moves a release whose skillsGitAuthSecretRef, or an
+// entry of its skillsGitAuthSecretRefs, names a
 // previous name of the installation's skills credential to its current name,
 // in place, on either hop: the Secret was renamed, and the agent is to read
 // its git skills from the current one. A release naming its own Secret, or
@@ -30,23 +32,42 @@ func (r *Runner) renameSkillsGitAuth(ctx context.Context, rel *release, values m
 	if current == "" {
 		return ""
 	}
-	ref, _ := values[agents.SkillsGitAuthValuesKey].(map[string]any)
-	name, _ := ref["name"].(string)
-	if name == "" || name == current || !slices.Contains(previous, name) {
-		return ""
+	refs := map[string]map[string]any{}
+	add := func(at string, value any) {
+		ref, _ := value.(map[string]any)
+		if name, _ := ref["name"].(string); name != "" && name != current && slices.Contains(previous, name) {
+			refs[at] = ref
+		}
 	}
+	add(agents.SkillsGitAuthValuesKey, values[agents.SkillsGitAuthValuesKey])
+	list, _ := values[agents.SkillsGitAuthRefsValuesKey].([]any)
+	for i, entry := range list {
+		add(fmt.Sprintf("%s[%d]", agents.SkillsGitAuthRefsValuesKey, i), entry)
+	}
+	for _, at := range slices.Sorted(maps.Keys(refs)) {
+		if warning := r.renameGitAuthRef(ctx, rel, at, refs[at], ch); warning != "" {
+			return warning
+		}
+	}
+	return ""
+}
+
+// renameGitAuthRef moves the reference ref, at the values path at.
+func (r *Runner) renameGitAuthRef(ctx context.Context, rel *release, at string, ref map[string]any, ch *ValueChanges) string {
+	current := r.opts.SkillsGitAuthSecretName
+	name, _ := ref["name"].(string)
 	ns := rel.renderNamespace()
 	err := r.awaitSecret(ctx, ns, current)
 	switch {
 	case apierrors.IsNotFound(err):
-		return fmt.Sprintf("skillsGitAuthSecretRef stays %s: namespace %s has no Secret %s yet; a later run moves it", name, ns, current)
+		return fmt.Sprintf("%s stays %s: namespace %s has no Secret %s yet; a later run moves it", at, name, ns, current)
 	case errors.Is(err, errCredentialEmpty):
-		return fmt.Sprintf("skillsGitAuthSecretRef stays %s: the Secret %s/%s has no key %s yet (agent-manager fills it); a later run moves it", name, ns, current, skills.BootSecretKey)
+		return fmt.Sprintf("%s stays %s: the Secret %s/%s has no key %s yet (agent-manager fills it); a later run moves it", at, name, ns, current, skills.BootSecretKey)
 	case err != nil:
-		return fmt.Sprintf("skillsGitAuthSecretRef stays %s: the Secret %s/%s cannot be checked (%v); a later run moves it", name, ns, current, err)
+		return fmt.Sprintf("%s stays %s: the Secret %s/%s cannot be checked (%v); a later run moves it", at, name, ns, current, err)
 	}
 	ref["name"] = current
-	ch.Set = append(ch.Set, agents.SkillsGitAuthValuesKey+".name="+current)
+	ch.Set = append(ch.Set, at+".name="+current)
 	return ""
 }
 

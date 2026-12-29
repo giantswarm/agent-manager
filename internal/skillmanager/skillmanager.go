@@ -55,7 +55,7 @@ type GrantRequiredError struct {
 
 func (e *GrantRequiredError) Error() string {
 	if e.ConnectURL != "" {
-		return fmt.Sprintf("skill-manager reads this private repository with your GitHub authorization, which you have not given: connect GitHub to skill-manager when your client asks you to (or grant the GitHub App %s in muster, core_auth_login app=%s), then call again", e.App, e.App)
+		return fmt.Sprintf("skill-manager reads this private repository as you, with your authorization of %s, which you have not given: connect it to skill-manager when your client asks you to (or, if it is a GitHub App muster holds, core_auth_login app=%s), then call again", e.App, e.App)
 	}
 	return fmt.Sprintf("skill-manager reads this private repository with your grant of the GitHub App %s, which you have not given: grant it in muster (core_auth_login app=%s), then call again", e.App, e.App)
 }

@@ -533,18 +533,18 @@ paths:
         skill-manager configured (`GET /info` `skillManager`) this proxies
         it as the caller and refuses `ref`.
 
-        Every `SKILL.md` of a GitHub repository is one skill (frontmatter
+        Every `SKILL.md` of a repository is one skill (frontmatter
         `name`/`description`), listed once under its repository; the
         repository carries the ref it was read from and the head commit that
         ref resolved to — the commit a `skills` entry pins. Cached
-        briefly; `refresh=true` re-reads GitHub. `501 unsupported` when no
+        briefly; `refresh=true` re-reads its host. `501 unsupported` when no
         repositories are configured.
       operationId: listSkills
       x-mcp-tool: list_skills
       parameters:
         - name: repository
           in: query
-          description: Only this repository (https://github.com/<owner>/<repo>)
+          description: Only this repository, by the `repoUrl` the list reports
           schema: { type: string }
         - name: ref
           in: query
@@ -899,7 +899,7 @@ components:
         apps:
           type: array
           items: { type: string }
-          description: "With grant_required: the provider Apps to grant, by muster's name for them. Sign in to the App through muster, or, with connectUrl, connect GitHub to skill-manager in the person's browser, then repeat the request as the same person."
+          description: "With grant_required: the provider Apps to grant, by muster's name for them. Sign in to the App through muster, or, with connectUrl, connect the App to skill-manager in the person's browser, then repeat the request as the same person."
         connectUrl: { type: string, description: "With grant_required: skill-manager's connect link, bound to the authenticated person; for their browser only, never for a model" }
         error:
           type: object
@@ -1003,7 +1003,7 @@ components:
         oci: { type: string, description: "<registry>/<repository>:<tag> (resolved to its digest at write time) or <registry>/<repository>@sha256:<digest> (the pin)" }
     Skills:
       type: array
-      description: The agent's skills; every entry is pinned before it is written. The 0.x object shape ({refs, gitRefs, gitAuthSecretName}) is refused with the reason. A skill from a private repository the caller's GitHub login cannot read is refused (403).
+      description: The agent's skills; every entry is pinned before it is written. The 0.x object shape ({refs, gitRefs, gitAuthSecretName}) is refused with the reason. A skill from a private repository the caller cannot read is refused (403).
       items: { $ref: "#/components/schemas/Skill" }
     Toolset:
       type: array
@@ -1118,7 +1118,8 @@ components:
         egress: { $ref: "#/components/schemas/Egress" }
         egressPolicyRefs: { $ref: "#/components/schemas/EgressPolicyRefs" }
         connectors: { $ref: "#/components/schemas/Connectors" }
-        gitAuthSecretName: { type: string, description: "Secret (key token) in the agent's namespace its git skills and plugins are fetched with (chart skillsGitAuthSecretRef.name); omitted, the installation's (GET /info skillsGitAuthSecretName)" }
+        gitAuthSecretName: { type: string, description: "Secret (key token) in the agent's namespace its git skills and plugins of one host are fetched with (chart skillsGitAuthSecretRef.name, or an entry of skillsGitAuthSecretRefs with sources on several hosts); omitted, those on github.com get the installation's (GET /info skillsGitAuthSecretName)" }
+        gitAuthHost: { type: string, description: "Host gitAuthSecretName's token is for, with its port unless that is 443 (gitlab.example.com, git.example.com:8443); required when the git sources are on several hosts. The token is sent to no other host" }
         tools: { $ref: "#/components/schemas/ToolList", description: "The agent's tool list (tools or the deprecated toolset is required, not both); an Allow that selects a tool whose connector asks is refused (granted only with set_agent_approval)" }
         toolApproval: { type: string, enum: [Ask, Block, ""], description: "Approval setting of every listed tool without its own (agent chart `toolApproval`); an empty string sets none. Use set_agent_approval for Allow." }
         default: { type: string, enum: [Ask, Block, ""], deprecated: true, description: "Deprecated: toolApproval; both together are refused" }
@@ -1147,6 +1148,7 @@ components:
         egressPolicyRefs: { $ref: "#/components/schemas/EgressPolicyRefs", description: "Replaces the agent's whole list of EgressPolicies; [] clears it" }
         connectors: { $ref: "#/components/schemas/Connectors", description: "Replaces the agent's connectors; [] removes them; the other extraTools entries stay" }
         gitAuthSecretName: { type: string, description: "Replaces the skills credential Secret; an empty string goes back to the installation's" }
+        gitAuthHost: { type: string, description: "Host gitAuthSecretName is for, as in a create; with it only that host's Secret is replaced or cleared" }
         refreshSkills: { type: boolean, description: "Re-resolve every git skill to the head of its repository's default branch (a skill in skills with a ref goes to that ref's head; with skill-manager, one with none to its skill source's ref); nothing else changes" }
         tools: { $ref: "#/components/schemas/ToolList", description: "Replaces the whole tool list; an entry carried over unchanged keeps its setting (its grant follows the save rules), a new or changed Allow over a connector's Ask is refused" }
         toolApproval: { type: string, enum: [Ask, Block, ""], description: "Approval setting of the entries without their own; \"\" removes it; Allow is refused here" }

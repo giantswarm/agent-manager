@@ -12,7 +12,7 @@ source's path pins that source's ref. `list_skills` and `GET /skills` proxy
 its `GET /v1/skills` (deprecated: use skill-manager's tools). Its refusals
 map to `403` (repository not readable), `400` (invalid item, unknown
 repository, ref, path or tag), `401` (bearer refused) and `502`
-(skill-manager, GitHub or a registry failing).
+(skill-manager, a Git host or a registry failing).
 
 Without it, discovery and pinning run in process (deprecated). In process,
 an OCI tag is resolved against the registry the reference names, on public
@@ -20,11 +20,22 @@ addresses only and never by IP address. That client dials directly and
 ignores `HTTP_PROXY` and `HTTPS_PROXY`: an installation that reaches
 registries only through a proxy needs skill-manager.
 
-## Connecting GitHub to skill-manager
+## Repositories on GitLab
 
-skill-manager reads a private repository with the person's own GitHub
-authorization. Without it, it answers `grant_required` naming its GitHub App,
-and, when skill-manager keeps the grant itself, a `connectUrl` bound to the
+skill-manager reads repositories on github.com and on the GitLab instances its
+`gitHosts` configures; agent-manager passes a skill's URL on as given, and
+skill-manager refuses one on any other host. A private GitLab repository also
+needs a credential the running agent clones it with: its own Secret,
+`gitAuthSecretName`. The installation's skills credential and the shared one
+([shared-private-skills.md](shared-private-skills.md)) are GitHub tokens: the
+first never reaches another host, and an organization agent on an installation
+with the second takes GitHub repositories only.
+
+## Connecting a Git host to skill-manager
+
+skill-manager reads a private repository with the person's own authorization
+at its host. Without it, it answers `grant_required` naming its GitHub App or
+the GitLab instance, and, when skill-manager keeps the grant itself, a `connectUrl` bound to the
 person. agent-manager passes that requirement on for `list_skills`,
 `create_agent`, `update_agent` and `update_agent_access`, also for entries with
 a `commit`:
