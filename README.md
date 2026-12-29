@@ -395,7 +395,7 @@ Two credentials are involved, neither of them a person's token:
   For a self-managed GitLab instance the operator can provide one Secret for
   all agents (`--skills-git-hosts`, chart `skills.gitHosts`): an agent gets it
   for its sources on that host once skill-manager confirmed that the caller
-  reads them, and `get_info` reports as `skillsGitHosts` when its token expires
+  reads them, always as an entry of `skillsGitAuthSecretRefs`, and `get_info` reports as `skillsGitHosts` when its token expires
   or GitLab rejects it. See
   [One clone Secret per GitLab instance](docs/skill-manager.md#one-clone-secret-per-gitlab-instance).
   With `--skills-git-auth-mint` (chart `skills.mintGitAuthSecret`) that

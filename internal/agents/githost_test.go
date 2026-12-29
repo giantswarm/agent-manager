@@ -58,7 +58,7 @@ func TestCreateClonesWithTheSecretOfTheHost(t *testing.T) {
 	f, gitlab, ctx := withGitLab(t, &fakeSkillManager{})
 	res, err := f.svc.Create(ctx, newAgent(skillOf("runbooks", gitlab.URL+"/"+teamSkills)))
 	require.NoError(t, err)
-	assertGitAuth(t, res.Manifests.Values, hostSecret, nil)
+	assertGitAuth(t, res.Manifests.Values, "", perHost(gitlab.Host, hostSecret))
 
 	own := newAgent(skillOf("runbooks", gitlab.URL+"/"+teamSkills))
 	own.Name, own.GitAuthSecretName = "own", gitlabToken
@@ -147,7 +147,7 @@ func TestUpdateGivesTheHostSecretToConfirmedSourcesOnly(t *testing.T) {
 	sm.unreadable = ""
 	after, err = updateValues(t, f, ctx, replaced)
 	require.NoError(t, err)
-	assertGitAuth(t, after, hostSecret, nil)
+	assertGitAuth(t, after, "", perHost(gitlab.Host, hostSecret))
 }
 
 // An agent that has the credential keeps it through an update by someone who
@@ -161,13 +161,13 @@ func TestUpdateKeepsTheHostSecret(t *testing.T) {
 	gitlab.Revoke(groupToken)
 	after, err := updateValues(t, f, ctx, Update{Description: new("on call")})
 	require.NoError(t, err)
-	assertGitAuth(t, after, hostSecret, nil)
+	assertGitAuth(t, after, "", perHost(gitlab.Host, hostSecret))
 }
 
 // Where the installation keeps no Secret, an agent names its own.
 func TestTheHostSecretStaysInTheInstallationsNamespaces(t *testing.T) {
 	cfg := ComposeConfig{SkillsGitAuthHostSecrets: map[string]string{gitlabHost: hostSecret}}
-	assertGitAuth(t, BuildValues(Spec{Skills: Skills{onGitLab}}, cfg), hostSecret, nil)
+	assertGitAuth(t, BuildValues(Spec{Skills: Skills{onGitLab}}, cfg), "", perHost(gitlabHost, hostSecret))
 	assertGitAuth(t, BuildValues(Spec{Skills: Skills{onGitLab, onGitHub, onGitLabCom}}, cfg), "", perHost(gitlabHost, hostSecret))
 	assertGitAuth(t, BuildValues(Spec{Skills: Skills{onGitLabCom}}, cfg), "", nil)
 	assertGitAuth(t, BuildValues(Spec{Skills: Skills{onGitLab}}, cfg.ForTarget()), "", nil)

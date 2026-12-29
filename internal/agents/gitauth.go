@@ -21,7 +21,8 @@ const SkillsGitAuthValuesKey = "skillsGitAuthSecretRef"
 
 // SkillsGitAuthRefsValuesKey is the chart value that names a read credential
 // per git host: [{host, name: <Secret>}]. Composed for an agent with git
-// sources on several hosts, so a host's credential never reaches another.
+// sources on several hosts, and for the installation's Secret of a host, so a
+// host's credential never reaches another.
 const SkillsGitAuthRefsValuesKey = "skillsGitAuthSecretRefs"
 
 // installationGitHost is the host the installation's and the shared skills
@@ -201,7 +202,10 @@ func setSkillsGitAuth(values map[string]any, own map[string]string, cfg ComposeC
 	if len(refs) == 0 {
 		return
 	}
-	if hosts := gitHosts(sk, pl); len(hosts) == 1 {
+	// The installation's Secret of a host is always written with the host: its
+	// token stays there whatever becomes of the sources, and the platform's
+	// admission lets a release name it in no other way.
+	if hosts := gitHosts(sk, pl); len(hosts) == 1 && refs[hosts[0]] != cfg.SkillsGitAuthHostSecrets[hosts[0]] {
 		values[SkillsGitAuthValuesKey] = map[string]any{"name": refs[hosts[0]]}
 		return
 	}
