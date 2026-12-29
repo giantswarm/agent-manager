@@ -398,6 +398,54 @@ to the current name; while minting, each is rendered and kept filled as well.
 {{- end }}
 
 {{/*
+skills.gitHosts as the server's --skills-git-hosts, a JSON list with the mounted
+CA in place of caSecretRef; empty without a host. The server refuses two
+entries of one host or of one Secret.
+*/}}
+{{- define "agent-manager.skillsGitHosts" -}}
+{{- if .Values.skills.gitHosts -}}
+{{- if not .Values.skillManager.url -}}
+{{- fail "skills.gitHosts needs skillManager.url: skill-manager confirms that a person reads a repository before an agent gets the credential of its host" -}}
+{{- end -}}
+{{- $own := append (include "agent-manager.skillsGitAuthPreviousSecretNames" . | fromJsonArray) (include "agent-manager.skillsGitAuthSecretName" .) -}}
+{{- $hosts := list -}}
+{{- range .Values.skills.gitHosts -}}
+{{- if or (has .cloneSecretName $own) (hasPrefix "tenant-credential-" .cloneSecretName) -}}
+{{- fail (printf "skills.gitHosts: cloneSecretName %s of %s is a Secret of the installation for that host alone: neither the skills credential for github.com nor one under the tenant-credential- prefix" .cloneSecretName .url) -}}
+{{- end -}}
+{{- $host := dict "url" .url "cloneSecretName" .cloneSecretName -}}
+{{- if .caSecretRef -}}
+{{- $_ := set $host "caFile" (printf "/etc/agent-manager/skills-git-hosts/%s/ca.crt" .cloneSecretName) -}}
+{{- end -}}
+{{- $hosts = append $hosts $host -}}
+{{- end -}}
+{{- toJson $hosts -}}
+{{- end -}}
+{{- end -}}
+
+{{/* The CAs of skills.gitHosts as the sources of one projected volume, a JSON list. */}}
+{{- define "agent-manager.skillsGitHosts.volumeSources" -}}
+{{- $sources := list -}}
+{{- range $host := .Values.skills.gitHosts -}}
+{{- with .caSecretRef -}}
+{{- $item := dict "key" (.key | default "ca.crt") "path" (printf "%s/ca.crt" $host.cloneSecretName) -}}
+{{- $sources = append $sources (dict "secret" (dict "name" .name "items" (list $item))) -}}
+{{- end -}}
+{{- end -}}
+{{- toJson $sources -}}
+{{- end -}}
+
+{{/* The ports of skills.gitHosts, a JSON list. */}}
+{{- define "agent-manager.skillsGitHosts.ports" -}}
+{{- $ports := list -}}
+{{- range .Values.skills.gitHosts -}}
+{{- $hostPort := splitList ":" (urlParse .url).host -}}
+{{- $ports = append $ports (gt (len $hostPort) 1 | ternary (last $hostPort) "443" | int) -}}
+{{- end -}}
+{{- uniq $ports | toJson -}}
+{{- end -}}
+
+{{/*
 Non-empty when github.tokenExchange is configured; fails on github.enabled
 without it (commit mode fetches the person's grant from muster's broker), on
 an incomplete configuration, one without github.enabled, without Dex OAuth and

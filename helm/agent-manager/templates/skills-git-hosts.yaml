@@ -1,0 +1,43 @@
+{{- /*
+What the ServiceAccount may read of the Git hosts' clone Secrets
+(skills.gitHosts): get each by name in the managed namespaces, to ask its host
+whether the token still clones. The Secrets are the operator's: agent-manager
+neither renders nor writes them.
+*/}}
+{{- if .Values.skills.gitHosts }}
+{{- $name := printf "%s-skills-git-hosts" (include "agent-manager.fullname" .) }}
+{{- range $ns := (include "agent-manager.managedNamespaces" . | fromJsonArray) }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ $name }}
+  namespace: {{ $ns }}
+  labels:
+    {{- include "agent-manager.labels" $ | nindent 4 }}
+rules:
+  - apiGroups: [""]
+    resources: ["secrets"]
+    resourceNames:
+      {{- range $.Values.skills.gitHosts }}
+      - {{ .cloneSecretName | quote }}
+      {{- end }}
+    verbs: ["get"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ $name }}
+  namespace: {{ $ns }}
+  labels:
+    {{- include "agent-manager.labels" $ | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: {{ $name }}
+subjects:
+  - kind: ServiceAccount
+    name: {{ include "agent-manager.serviceAccountName" $ }}
+    namespace: {{ $.Release.Namespace }}
+{{- end }}
+{{- end }}

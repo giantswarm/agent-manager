@@ -115,7 +115,7 @@ func TestMergeSkillsGitAuthKeepsACredentialOnItsHost(t *testing.T) {
 			before := BuildValues(tc.before, cfg)
 			after := BuildValues(tc.before, cfg)
 			after[skillsValuesKey] = skillsValues(tc.after)
-			err := mergeSkillsGitAuth(before, after, tc.secret, tc.host, cfg)
+			err := mergeSkillsGitAuth(before, after, tc.secret, tc.host, cfg, confirmation{})
 			if tc.refused != "" {
 				require.ErrorIs(t, err, ErrInvalid)
 				assert.Contains(t, err.Error(), tc.refused)
@@ -132,11 +132,11 @@ func TestMergeSkillsGitAuthKeepsACredentialOnItsHost(t *testing.T) {
 func TestMergeSkillsGitAuthAsksForTheHostOfAFannedOutSecret(t *testing.T) {
 	both := BuildValues(Spec{Skills: Skills{onGitHub, onGitLab}}, ComposeConfig{})
 	both[SkillsGitAuthValuesKey] = map[string]any{"name": gitlabToken}
-	err := mergeSkillsGitAuth(both, both, nil, "", ComposeConfig{})
+	err := mergeSkillsGitAuth(both, both, nil, "", ComposeConfig{}, confirmation{})
 	require.ErrorIs(t, err, ErrInvalid)
 	assert.Contains(t, err.Error(), "gitAuthHost")
 
-	require.NoError(t, mergeSkillsGitAuth(both, both, new(gitlabToken), gitlabHost, ComposeConfig{}))
+	require.NoError(t, mergeSkillsGitAuth(both, both, new(gitlabToken), gitlabHost, ComposeConfig{}, confirmation{}))
 	assertGitAuth(t, both, "", perHost(gitlabHost, gitlabToken))
 	assert.Equal(t, []string{gitlabToken}, gitAuthSecretNames(both))
 }

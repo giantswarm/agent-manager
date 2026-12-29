@@ -117,6 +117,7 @@ type serveOptions struct {
 	skillsGitAuth        string
 	skillsGitAuthPrev    string
 	skillsGitAuthMint    bool
+	skillsGitHosts       string
 	sharedSkillsSecret   string
 	sharedSkillsRepos    string
 	sharedSkillsRevision int64
@@ -232,6 +233,7 @@ environment variable named next to it; flags win over the environment.`,
 	f.StringVar(&o.sharedSkillsSecret, "skills-shared-secret-name", envOr("AGENT_MANAGER_SKILLS_SHARED_SECRET_NAME", ""), "The shared skills credential: a Secret (key token) agent-manager creates and keeps filled in every organization namespace with a token of the skills GitHub App that reads only --skills-shared-repositories, read-only; attached only to those git skill and plugin sources through extraAgentSpec; unlisted public sources fetch anonymously and unlisted private sources are refused before writes. Needs the skills GitHub App and --multi-tenant. Empty: off (AGENT_MANAGER_SKILLS_SHARED_SECRET_NAME)")
 	f.StringVar(&o.sharedSkillsRepos, "skills-shared-repositories", envOr("AGENT_MANAGER_SKILLS_SHARED_REPOSITORIES", ""), "Comma-separated https://github.com/<owner>/<repository> URLs of the installation's skill sources the shared skills credential reads, all of the skills GitHub App installation's account (AGENT_MANAGER_SKILLS_SHARED_REPOSITORIES)")
 	f.Int64Var(&o.sharedSkillsRevision, "skills-shared-revision", 0, "Helm release revision of the shared skills configuration; required while shared credentials are enabled, to refuse an older issuer after a rollout")
+	f.StringVar(&o.skillsGitHosts, "skills-git-hosts", envOr("AGENT_MANAGER_SKILLS_GIT_HOSTS", ""), `Self-managed GitLab instances whose private skills agents clone with a Secret of the installation, a JSON list: [{"url": "https://gitlab.example.com", "cloneSecretName": "gitlab-skills", "caFile": "/path/ca.crt"}]. The Secret (key token, base64("oauth2:<token>") of a read-only group access token) is the operator's, in every managed namespace; the ServiceAccount may get it. An agent gets it for its sources on that host only, once skill-manager confirmed its caller reads them. Needs --skill-manager-url (AGENT_MANAGER_SKILLS_GIT_HOSTS)`)
 	f.StringVar(&o.defaultModelAgent, "default-model-agent", envOr("AGENT_MANAGER_DEFAULT_MODEL_AGENT", ""), "Agent in --kagent-namespace whose empty modelConfig is filled with the namespace's default model, never changed once set; checked at start and every 30s as the ServiceAccount (get and patch on that Agent, list on ModelConfigs); empty: off (AGENT_MANAGER_DEFAULT_MODEL_AGENT)")
 	f.StringVar(&o.skillManagerURL, "skill-manager-url", envOr("AGENT_MANAGER_SKILL_MANAGER_URL", ""), "Base URL of skill-manager (http://skill-manager.agent-platform.svc:8080): skills and plugins are pinned through its POST /v1/resolve and list_skills proxies its GET /v1/skills, as the caller; --skills-repositories is then unused. Empty: skills are discovered and pinned in process, deprecated; an OCI tag is then resolved by dialling the registry directly, never through HTTP(S)_PROXY (AGENT_MANAGER_SKILL_MANAGER_URL)")
 	f.DurationVar(&o.skillsCacheTTL, "skills-cache-ttl", envDuration("AGENT_MANAGER_SKILLS_CACHE_TTL", 5*time.Minute), "How long a repository's discovered skills are reused (AGENT_MANAGER_SKILLS_CACHE_TTL)")
@@ -469,6 +471,11 @@ func runServe(ctx context.Context, o *serveOptions) error {
 		bootSecret = skills.NewBootSecret(app, clients.Typed(), o.skillsGitAuth, splitList(o.skillsGitAuthPrev), agents.ManagedNamespaces(o.kagentNamespace, splitList(o.managedNamespaces)), log)
 	}
 
+	gitHosts, err := o.gitHosts(clients.Typed(), log)
+	if err != nil {
+		return fmt.Errorf("--skills-git-hosts: %w", err)
+	}
+
 	harnessEgress, err := parseHarnessEgress(o.harnessEgress)
 	if err != nil {
 		return err
@@ -650,8 +657,10 @@ func runServe(ctx context.Context, o *serveOptions) error {
 			SkillsGitAuthPreviousSecretNames: splitList(o.skillsGitAuthPrev),
 			SharedSkillsSecretName:           o.sharedSkillsSecret,
 			SharedSkillsSources:              sharedSources,
+			SkillsGitAuthHostSecrets:         gitHosts.SecretNames(),
 		},
 		SkillsBootSecret:     bootSecret,
+		GitHosts:             gitHosts,
 		SharedSkillsSecret:   sharedSecret,
 		SharedSkillsPublic:   sharedSkillsPublic(o.skillsGitHubAPI, sharedTokens != nil, app),
 		SourceRuntime:        sourceRuntime,

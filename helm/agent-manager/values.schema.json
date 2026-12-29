@@ -1435,6 +1435,45 @@
                     "type": "string",
                     "description": "Secret (key `token`) in the agents' namespace every agent with a git skill on github.com fetches it with at boot, unless the agent names its own `gitAuthSecretName`: composed as the agent chart's `skillsGitAuthSecretRef.name`. It is sent to no other host. Empty: such agents fetch anonymously."
                 },
+                "gitHosts": {
+                    "type": "array",
+                    "description": "Self-managed GitLab instances whose private skills agents clone with one Secret per instance, `{url, cloneSecretName, caSecretRef: {name, key}}`. Needs `skillManager.url`, whose `gitHosts` configures the same instances. `cloneSecretName` is a Secret the operator creates in `kagent.namespace` and every `kagent.additionalNamespaces` entry; its key `token` holds `base64(\"oauth2:<token>\")` of a group access token with the scope `read_repository`. The token reads every project of its group, so the group holds skills only. An agent gets the Secret for its sources on that host, once skill-manager confirmed that the caller reads them; an agent that names its own `gitAuthSecretName` for the host keeps that. The ServiceAccount may get these Secrets by name: `get_info` reports as `skillsGitHosts` when each token expires and one GitLab rejects. `caSecretRef` is a Secret in the release namespace with the instance's private CA (key `ca.crt` by default).",
+                    "items": {
+                        "type": "object",
+                        "required": [
+                            "url",
+                            "cloneSecretName"
+                        ],
+                        "additionalProperties": false,
+                        "properties": {
+                            "caSecretRef": {
+                                "type": "object",
+                                "required": [
+                                    "name"
+                                ],
+                                "additionalProperties": false,
+                                "properties": {
+                                    "key": {
+                                        "type": "string",
+                                        "minLength": 1
+                                    },
+                                    "name": {
+                                        "type": "string",
+                                        "minLength": 1
+                                    }
+                                }
+                            },
+                            "cloneSecretName": {
+                                "type": "string",
+                                "pattern": "^[a-z0-9]([-a-z0-9.]*[a-z0-9])?$"
+                            },
+                            "url": {
+                                "type": "string",
+                                "pattern": "^https://[^/?#@]+(/[^/?#]+)*/?$"
+                            }
+                        }
+                    }
+                },
                 "github": {
                     "type": "object",
                     "additionalProperties": false,

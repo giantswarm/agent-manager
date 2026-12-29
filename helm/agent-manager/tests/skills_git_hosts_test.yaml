@@ -1,0 +1,146 @@
+# The GitLab instances whose skills agents clone with a Secret of the
+# installation (skills.gitHosts).
+#
+# Run with: make helm-test (helm unittest helm/agent-manager)
+suite: skills git hosts
+templates:
+  - templates/deployment.yaml
+  - templates/networkpolicy.yaml
+  - templates/skills-git-hosts.yaml
+set:
+  kagent:
+    namespace: kagent
+    additionalNamespaces: [team-a]
+  networkPolicy:
+    enabled: true
+  skillManager:
+    url: http://skill-manager.agent-platform.svc:8080
+  skills:
+    gitHosts:
+      - url: https://gitlab.example.com
+        cloneSecretName: gitlab-skills
+      - url: https://git.example.com:9443/gitlab
+        cloneSecretName: git-skills
+        caSecretRef:
+          name: git-ca
+tests:
+  - it: passes the hosts with the mounted CA
+    template: templates/deployment.yaml
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].args
+          content: '--skills-git-hosts=[{"cloneSecretName":"gitlab-skills","url":"https://gitlab.example.com"},{"caFile":"/etc/agent-manager/skills-git-hosts/git-skills/ca.crt","cloneSecretName":"git-skills","url":"https://git.example.com:9443/gitlab"}]'
+      - contains:
+          path: spec.template.spec.volumes
+          content:
+            name: skills-git-hosts
+            projected:
+              defaultMode: 0440
+              sources:
+                - secret:
+                    name: git-ca
+                    items:
+                      - key: ca.crt
+                        path: git-skills/ca.crt
+      - contains:
+          path: spec.template.spec.containers[0].volumeMounts
+          content:
+            name: skills-git-hosts
+            mountPath: /etc/agent-manager/skills-git-hosts
+            readOnly: true
+
+  - it: may get the Secrets by name in every managed namespace
+    template: templates/skills-git-hosts.yaml
+    asserts:
+      - hasDocuments:
+          count: 4
+      - isKind:
+          of: Role
+        documentIndex: 2
+      - equal:
+          path: metadata.namespace
+          value: team-a
+        documentIndex: 2
+      - equal:
+          path: rules
+          value:
+            - apiGroups: [""]
+              resources: ["secrets"]
+              resourceNames: ["gitlab-skills", "git-skills"]
+              verbs: ["get"]
+        documentIndex: 2
+
+  - it: reaches the hosts on their ports
+    template: templates/networkpolicy.yaml
+    asserts:
+      - contains:
+          path: spec.egress
+          content:
+            to:
+              - ipBlock:
+                  cidr: 0.0.0.0/0
+            ports:
+              - protocol: TCP
+                port: 443
+              - protocol: TCP
+                port: 9443
+
+  - it: renders none of it without a host
+    set:
+      skills:
+        gitHosts: []
+    asserts:
+      - hasDocuments:
+          count: 0
+        template: templates/skills-git-hosts.yaml
+      - notContains:
+          path: spec.template.spec.containers[0].args
+          content: --skills-git-hosts=
+          any: true
+        template: templates/deployment.yaml
+      - notContains:
+          path: spec.template.spec.volumes
+          content:
+            name: skills-git-hosts
+          any: true
+        template: templates/deployment.yaml
+
+  - it: refuses a host without skill-manager
+    template: templates/deployment.yaml
+    set:
+      skillManager:
+        url: ""
+    asserts:
+      - failedTemplate:
+          errorPattern: skills.gitHosts needs skillManager.url
+
+  - it: refuses the GitHub credential for another host
+    template: templates/deployment.yaml
+    set:
+      skills:
+        gitAuthSecretName: gitlab-skills
+    asserts:
+      - failedTemplate:
+          errorPattern: neither the skills credential for github.com
+
+  - it: refuses a tenant's credential
+    template: templates/deployment.yaml
+    set:
+      skills:
+        gitHosts:
+          - url: https://gitlab.example.com
+            cloneSecretName: tenant-credential-gitlab
+    asserts:
+      - failedTemplate:
+          errorPattern: tenant-credential- prefix
+
+  - it: refuses a URL that is not https
+    template: templates/deployment.yaml
+    set:
+      skills:
+        gitHosts:
+          - url: http://gitlab.example.com
+            cloneSecretName: gitlab-skills
+    asserts:
+      - failedTemplate:
+          errorPattern: gitHosts

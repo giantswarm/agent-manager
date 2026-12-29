@@ -41,6 +41,10 @@ var (
 	// muster cannot give it: not configured, unreachable, or approval
 	// reported as unavailable. 503.
 	ErrApprovalUnavailable = errors.New("approval_unavailable")
+	// ErrCloneCredential: the installation's credential for a Git host cannot
+	// clone the agent's skills (expired, revoked, missing or too narrow); an
+	// operator fixes it. 503.
+	ErrCloneCredential = errors.New("clone_credential_unusable")
 	// ErrInvalidToken: the caller's own token is missing or was refused, so
 	// a new one fixes it. No other missing or refused credential is one: a
 	// 401 makes the client renew its token. 401.

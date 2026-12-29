@@ -596,6 +596,7 @@ var errorTypes = []struct {
 	{agents.ErrInvalidToken, problem.InvalidToken},
 	{agents.ErrUnsupported, problem.Unsupported},
 	{agents.ErrApprovalUnavailable, problem.Type{URI: errorDocs + "approval_unavailable", Title: "Tool approval unavailable", Status: http.StatusServiceUnavailable, Code: "approval_unavailable"}},
+	{agents.ErrCloneCredential, problem.Type{URI: errorDocs + "clone_credential_unusable", Title: "Clone credential unusable", Status: http.StatusServiceUnavailable, Code: "clone_credential_unusable"}},
 }
 
 // classify is the problem err answers, the same for REST and MCP, and its
