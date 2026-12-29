@@ -110,6 +110,7 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request) {
 	case !ok:
 		w.WriteHeader(http.StatusUnauthorized)
 	case !slices.Contains(token.Projects, project):
-		w.WriteHeader(http.StatusNotFound)
+		// GitLab's answer to a group or project token, valid as it is.
+		w.WriteHeader(http.StatusUnauthorized)
 	}
 }

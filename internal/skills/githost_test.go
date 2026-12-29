@@ -108,8 +108,24 @@ func TestCheckClone(t *testing.T) {
 	assert.Equal(t, CloneNotCovered, elsewhere.State)
 	assert.Contains(t, elsewhere.Message, "does not reach "+gitlab.URL+"/other/skills.git")
 
+	// The end of a token shows at once, whatever was answered about it before.
 	gitlab.Revoke(cloneToken)
-	assert.Equal(t, CloneRejected, hosts.CheckClone(t.Context(), "kagent", project).State)
+	ended := hosts.CheckClone(t.Context(), "kagent", project)
+	assert.Equal(t, CloneRejected, ended.State)
+	assert.NotContains(t, ended.Message, "team/skills", "a token that ended names no project")
+
+	gitlab.Grant(cloneToken, githosttest.Token{Scopes: []string{"read_api"}})
+	assert.Equal(t, CloneInsufficient, hosts.CheckClone(t.Context(), "kagent", project).State)
+}
+
+// GitLab describes no deploy token, so a refused one may have ended or not
+// reach the project.
+func TestCheckCloneWithARefusedDeployToken(t *testing.T) {
+	gitlab := githosttest.New(t)
+	hosts, _ := newGitHosts(t, gitlab, cloneCredential("kagent", gitlabCredential("gitlab+deploy-token-1:x")))
+	got := hosts.CheckClone(t.Context(), "kagent", gitlab.URL+"/platform/skills")
+	assert.Equal(t, CloneRejected, got.State)
+	assert.Contains(t, got.Message, "expired, was revoked or does not reach the project")
 }
 
 // The token goes to its host alone: not along a redirect, and not for a URL on
