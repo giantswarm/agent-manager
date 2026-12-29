@@ -273,7 +273,7 @@ func NewMCPServer(svc *agents.Service, version string, opts ...Option) *mcpserve
 	gitAuthDesc := "Secret (key token) reading one host's private git skills and plugins; omit for the installation's (github.com, get_info)"
 	gitAuthProp := mcp.WithString(argGitAuthSecret, mcp.Description(gitAuthDesc))
 	gitAuthReplaceProp := mcp.WithString(argGitAuthSecret, mcp.Description(gitAuthDesc+"; \"\" resets"))
-	gitAuthHostProp := mcp.WithString(argGitAuthHost, mcp.Description("Host the gitAuthSecretName token is for, e.g. gitlab.example.com or git.example.com:8443; needed when the git sources are on several hosts"))
+	gitAuthHostProp := mcp.WithString(argGitAuthHost, mcp.Description("Host the gitAuthSecretName token is for, e.g. gitlab.example.com or git.example.com:9443; needed when the git sources are on several hosts"))
 	skillsProp := mcp.WithArray(argSkills, mcp.Description(skillDesc), mcp.Items(skillEntry))
 	skillsReplaceProp := mcp.WithArray(argSkills, mcp.Description("Replaces the whole skill list: "+skillShape+"."), mcp.Items(skillEntry))
 	refreshSkillsProp := mcp.WithBoolean(argRefreshSkills, mcp.Description("Re-pin every git skill and git plugin to its default-branch head (with skill-manager: its source's ref); nothing else changes (default false)."))

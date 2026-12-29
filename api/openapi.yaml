@@ -1119,7 +1119,7 @@ components:
         egressPolicyRefs: { $ref: "#/components/schemas/EgressPolicyRefs" }
         connectors: { $ref: "#/components/schemas/Connectors" }
         gitAuthSecretName: { type: string, description: "Secret (key token) in the agent's namespace its git skills and plugins of one host are fetched with (chart skillsGitAuthSecretRef.name, or an entry of skillsGitAuthSecretRefs with sources on several hosts); omitted, those on github.com get the installation's (GET /info skillsGitAuthSecretName)" }
-        gitAuthHost: { type: string, description: "Host gitAuthSecretName's token is for, with its port unless that is 443 (gitlab.example.com, git.example.com:8443); required when the git sources are on several hosts. The token is sent to no other host" }
+        gitAuthHost: { type: string, description: "Host gitAuthSecretName's token is for, with its port unless that is 443 (gitlab.example.com, git.example.com:9443); required when the git sources are on several hosts. The token is sent to no other host" }
         tools: { $ref: "#/components/schemas/ToolList", description: "The agent's tool list (tools or the deprecated toolset is required, not both); an Allow that selects a tool whose connector asks is refused (granted only with set_agent_approval)" }
         toolApproval: { type: string, enum: [Ask, Block, ""], description: "Approval setting of every listed tool without its own (agent chart `toolApproval`); an empty string sets none. Use set_agent_approval for Allow." }
         default: { type: string, enum: [Ask, Block, ""], deprecated: true, description: "Deprecated: toolApproval; both together are refused" }
