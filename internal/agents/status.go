@@ -97,7 +97,7 @@ func (s *Service) status(ctx context.Context, site *site, name string) (*Status,
 	if st.Verdict != VerdictReady {
 		// kagent waits for a snapshot that never comes and does not say why.
 		if reason := s.unusableHostCredential(ctx, site, obj); reason != "" {
-			st.Verdict, st.Summary = VerdictFailed, "the agent cannot clone its skills: "+reason
+			st.Verdict, st.Summary = VerdictFailed, "the agent cannot clone its skills: "+reason+". Once the credential works, any update of the agent starts it again"
 		}
 	}
 	if withheld != "" {

@@ -54,9 +54,9 @@ skills:
 
 1. Create a **group access token** with the role Reporter and the scope
    `read_repository`, and nothing else, on a group that holds only skills. The
-   token reads every project of its group and its subgroups, and every agent
-   that has the Secret clones with it. A project that is no skill does not
-   belong in that group. agent-manager checks what a caller reads before it
+   token reads every project of its group and its subgroups, and every
+   `internal` project of the instance; every agent that has the Secret clones
+   with it. A project that is no skill does not belong in that group. agent-manager checks what a caller reads before it
    attaches the Secret; somebody who may write an agent's HelmRelease past
    agent-manager is not checked.
 2. Write `base64("oauth2:<token>")` to the key `token` of a Secret named
@@ -92,13 +92,18 @@ itself and says it:
 | `rejected` | GitLab refuses the token: it expired or was revoked |
 | `insufficient_scope` | The token lacks `read_repository` |
 | `missing` | The namespace has no Secret of that name, or its key `token` does not hold `base64("<user>:<token>")` |
-| `unknown` | It could not be checked: the instance did not answer, or the credential is not a GitLab access token (a deploy token). Nothing is refused for it |
+| `unknown` | It could not be checked: the instance did not answer (a network policy that does not let agent-manager reach it looks the same), or the credential is not a GitLab access token (a deploy token). Nothing is refused for it |
 
 These name the host and the Secret, never a project. Only a caller whom
 skill-manager confirmed as a reader of a project is told that the token does
 not reach it. Everybody else gets skill-manager's refusal, the same one as for
 a project that does not exist.
 
-To renew, write the new token to the same Secret. The agents' egress gateway
-reads it on every clone, so no agent is updated or restarted. Renew before
-`expiresAt`.
+To renew, write the new token to the same Secret, before `expiresAt`. The
+agents' egress gateway reads it on every clone, so a running agent needs
+nothing.
+
+After the token has ended, an agent keeps answering with the last revision that
+started, also when an update was made in the meantime. A revision that failed to
+start is not tried again by the renewal alone: any update of the agent, for
+example of its description, starts it.
