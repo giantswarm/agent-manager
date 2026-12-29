@@ -103,6 +103,7 @@ type serveOptions struct {
 	skillsGitAuth      string
 	skillsGitAuthPrev  string
 	skillsGitAuthMint  bool
+	skillsGitHosts     string
 	defaultModelAgent  string
 	skillsCacheTTL     time.Duration
 	skillManagerURL    string
@@ -210,6 +211,7 @@ environment variable named next to it; flags win over the environment.`,
 	f.StringVar(&o.skillsGitAuth, "skills-git-auth-secret-name", envOr("AGENT_MANAGER_SKILLS_GIT_AUTH_SECRET_NAME", ""), "Secret (key token) in the agent's namespace every agent with a git skill on github.com fetches it with, unless the agent names its own gitAuthSecretName; sent to no other host. Empty: such agents fetch anonymously (AGENT_MANAGER_SKILLS_GIT_AUTH_SECRET_NAME)")
 	f.StringVar(&o.skillsGitAuthPrev, "skills-git-auth-previous-secret-names", envOr("AGENT_MANAGER_SKILLS_GIT_AUTH_PREVIOUS_SECRET_NAMES", ""), "Comma-separated earlier names of the --skills-git-auth-secret-name Secret: an agent that names one is composed with the current name on its next update (agent-manager migrate moves the rest), and with --skills-git-auth-mint their Secrets are kept filled too until no agent names them (AGENT_MANAGER_SKILLS_GIT_AUTH_PREVIOUS_SECRET_NAMES)")
 	f.BoolVar(&o.skillsGitAuthMint, "skills-git-auth-mint", envBool("AGENT_MANAGER_SKILLS_GIT_AUTH_MINT", false), "Keep the Secret --skills-git-auth-secret-name names filled with the skills GitHub App's installation token in every managed namespace, refreshed before it expires; the Secret must exist (the chart renders it) and the ServiceAccount may update it. Needs the skills GitHub App (AGENT_MANAGER_SKILLS_GIT_AUTH_MINT)")
+	f.StringVar(&o.skillsGitHosts, "skills-git-hosts", envOr("AGENT_MANAGER_SKILLS_GIT_HOSTS", ""), `Self-managed GitLab instances whose private skills agents clone with a Secret of the installation, a JSON list: [{"url": "https://gitlab.example.com", "cloneSecretName": "gitlab-skills", "caFile": "/path/ca.crt"}]. The Secret (key token, base64("oauth2:<token>") of a read-only group access token) is the operator's, in every managed namespace; the ServiceAccount may get it. An agent gets it for its sources on that host only, once skill-manager confirmed its caller reads them. Needs --skill-manager-url (AGENT_MANAGER_SKILLS_GIT_HOSTS)`)
 	f.StringVar(&o.defaultModelAgent, "default-model-agent", envOr("AGENT_MANAGER_DEFAULT_MODEL_AGENT", ""), "Agent in --kagent-namespace whose empty modelConfig is filled with the namespace's default model, never changed once set; checked at start and every 30s as the ServiceAccount (get and patch on that Agent, list on ModelConfigs); empty: off (AGENT_MANAGER_DEFAULT_MODEL_AGENT)")
 	f.StringVar(&o.skillManagerURL, "skill-manager-url", envOr("AGENT_MANAGER_SKILL_MANAGER_URL", ""), "Base URL of skill-manager (http://skill-manager.agent-platform.svc:8080): skills and plugins are pinned through its POST /v1/resolve and list_skills proxies its GET /v1/skills, as the caller; --skills-repositories is then unused. Empty: skills are discovered and pinned in process, deprecated; an OCI tag is then resolved by dialling the registry directly, never through HTTP(S)_PROXY (AGENT_MANAGER_SKILL_MANAGER_URL)")
 	f.DurationVar(&o.skillsCacheTTL, "skills-cache-ttl", envDuration("AGENT_MANAGER_SKILLS_CACHE_TTL", 5*time.Minute), "How long a repository's discovered skills are reused (AGENT_MANAGER_SKILLS_CACHE_TTL)")
@@ -418,6 +420,11 @@ func runServe(ctx context.Context, o *serveOptions) error {
 		bootSecret = skills.NewBootSecret(app, clients.Typed(), o.skillsGitAuth, splitList(o.skillsGitAuthPrev), agents.ManagedNamespaces(o.kagentNamespace, splitList(o.managedNamespaces)), log)
 	}
 
+	gitHosts, err := o.gitHosts(clients.Typed(), log)
+	if err != nil {
+		return fmt.Errorf("--skills-git-hosts: %w", err)
+	}
+
 	harnessEgress, err := parseHarnessEgress(o.harnessEgress)
 	if err != nil {
 		return err
@@ -586,8 +593,10 @@ func runServe(ctx context.Context, o *serveOptions) error {
 			HarnessName:                      o.harnessName,
 			SkillsGitAuthSecretName:          o.skillsGitAuth,
 			SkillsGitAuthPreviousSecretNames: splitList(o.skillsGitAuthPrev),
+			SkillsGitAuthHostSecrets:         gitHosts.SecretNames(),
 		},
 		SkillsBootSecret:  bootSecret,
+		GitHosts:          gitHosts,
 		KagentAPIVersion:  kagentVersion,
 		Version:           build.Version,
 		GitHub:            gitHubRemote(resolveGitHub != nil, o.githubAPIURL),

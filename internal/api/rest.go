@@ -543,6 +543,7 @@ var errorCodes = []struct {
 	{agents.ErrUnauthenticated, http.StatusUnauthorized, "unauthenticated"},
 	{agents.ErrUnsupported, http.StatusNotImplemented, "unsupported"},
 	{agents.ErrApprovalUnavailable, http.StatusServiceUnavailable, "approval_unavailable"},
+	{agents.ErrCloneCredential, http.StatusServiceUnavailable, "clone_credential_unusable"},
 }
 
 // statusFor maps domain errors to HTTP status and a stable code clients can

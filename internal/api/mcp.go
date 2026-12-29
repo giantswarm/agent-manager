@@ -256,7 +256,7 @@ func NewMCPServer(svc *agents.Service, version string, opts ...Option) *mcpserve
 			"oci": schemaProp("string", "OCI reference: <registry>/<repository>:<tag> (resolved to its digest) or <registry>/<repository>@sha256:<digest>"),
 		},
 	}
-	gitAuthDesc := "Secret (key token) reading one host's private git skills and plugins; omit for the installation's (github.com, get_info)"
+	gitAuthDesc := "Secret (key token) for one host's private git skills and plugins; omit for the installation's (github.com, get_info skillsGitHosts)"
 	gitAuthProp := mcp.WithString(argGitAuthSecret, mcp.Description(gitAuthDesc))
 	gitAuthReplaceProp := mcp.WithString(argGitAuthSecret, mcp.Description(gitAuthDesc+"; \"\" resets"))
 	gitAuthHostProp := mcp.WithString(argGitAuthHost, mcp.Description("Host the gitAuthSecretName token is for, e.g. gitlab.example.com or git.example.com:9443; needed when the git sources are on several hosts"))

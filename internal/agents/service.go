@@ -60,6 +60,10 @@ type Config struct {
 	// filled with the skills GitHub App's token; nil: the Secret is
 	// provisioned by someone else.
 	SkillsBootSecret *skills.BootSecret
+	// GitHosts are the hosts besides github.com whose skills agents clone
+	// with a Secret of the installation (Compose.SkillsGitAuthHostSecrets);
+	// nil without one.
+	GitHosts *skills.GitHosts
 	// Sessions is the kagent controller the session operations call through
 	// agentgateway as the caller. Nil: they are refused as unsupported.
 	Sessions SessionClient
@@ -348,6 +352,10 @@ type InfoResponse struct {
 	// it filled with the skills GitHub App's token: the last refresh, the
 	// token's expiry and a failed refresh's error.
 	SkillsGitAuthMint *skills.BootSecretStatus `json:"skillsGitAuthMint,omitempty"`
+	// SkillsGitHosts is the state of the installation's credential for each
+	// other Git host, per namespace: whether the host accepts the token, and
+	// when it expires.
+	SkillsGitHosts []skills.GitHostStatus `json:"skillsGitHosts,omitempty"`
 }
 
 // Info reports the installation's capabilities.
@@ -421,6 +429,7 @@ func (s *Service) Info(ctx context.Context) InfoResponse {
 		st := s.cfg.SkillsBootSecret.Status()
 		out.SkillsGitAuthMint = &st
 	}
+	out.SkillsGitHosts = s.cfg.GitHosts.Status(ctx, ManagedNamespaces(s.cfg.DefaultNamespace, s.cfg.ManagedNamespaces))
 	return out
 }
 
@@ -1309,6 +1318,9 @@ func (s *Service) ValidateCreateWithApproval(ctx context.Context, spec Spec, app
 		res.addError(err)
 	} else {
 		spec.Skills, spec.Plugins = sk, pl
+		if err := s.requireCloneable(ctx, st, BuildValues(spec, st.compose)); err != nil {
+			res.addError(err)
+		}
 	}
 	values := BuildValues(spec, st.compose)
 	takes, version := s.sourceTakesTools(ctx, st)
@@ -1645,7 +1657,7 @@ func (r *ValidateResult) addError(err error) {
 }
 
 func isDomainError(err error) bool {
-	for _, sentinel := range []error{ErrInvalid, ErrNotFound, ErrConflict, ErrGitOpsOwned, ErrUnsupported, ErrApprovalUnavailable} {
+	for _, sentinel := range []error{ErrInvalid, ErrNotFound, ErrConflict, ErrGitOpsOwned, ErrUnsupported, ErrApprovalUnavailable, ErrCloneCredential} {
 		if errorsIs(err, sentinel) {
 			return true
 		}
@@ -1725,6 +1737,9 @@ func (s *Service) Create(ctx context.Context, spec Spec) (*CreateResult, error) 
 		return nil, err
 	}
 	values := BuildValues(spec, st.compose)
+	if err := s.requireCloneable(ctx, st, values); err != nil {
+		return nil, err
+	}
 	takes, version := s.sourceTakesTools(ctx, st)
 	if err := setToolListValues(values, spec.Tools, spec.Default, takes, version, s.sendsApproval()); err != nil {
 		return nil, err
@@ -2009,10 +2024,16 @@ func (s *Service) mergedValues(ctx context.Context, st *site, upd Update, hr *un
 			}
 		}
 	}
+	var confirmed confirmation
 	if repinSkills || repinPlugins {
 		pinnedSkills, pinnedPlugins, err := pinSources(ctx, s.pinner, skillList, pluginList, upd.RefreshSkills)
 		if err != nil {
 			return after, before, err
+		}
+		confirmed.urls = gitURLs(pinnedSkills, pinnedPlugins)
+		confirmed.confirm = func(sk Skills, pl Plugins) error {
+			_, _, err := pinSources(ctx, s.pinner, sk, pl, false)
+			return err
 		}
 		if repinSkills {
 			if sk := skillsValues(pinnedSkills); sk != nil {
@@ -2029,8 +2050,13 @@ func (s *Service) mergedValues(ctx context.Context, st *site, upd Update, hr *un
 			}
 		}
 	}
-	if err := mergeSkillsGitAuth(before, after, upd.GitAuthSecretName, upd.GitAuthHost, st.compose); err != nil {
+	if err := mergeSkillsGitAuth(before, after, upd.GitAuthSecretName, upd.GitAuthHost, st.compose, confirmed); err != nil {
 		return after, before, err
+	}
+	if repinSkills || repinPlugins {
+		if err := s.requireCloneable(ctx, st, after); err != nil {
+			return after, before, err
+		}
 	}
 	if upd.Tools != nil || upd.Default != nil {
 		// Tools replaces the whole list; an empty list is refused (preset:none

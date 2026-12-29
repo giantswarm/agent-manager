@@ -182,7 +182,7 @@ name is the DNS-1123 name the person chose, never derived from displayName. mode
       "type": "string"
     },
     "gitAuthSecretName": {
-      "description": "Secret (key token) reading one host's private git skills and plugins; omit for the installation's (github.com, get_info)",
+      "description": "Secret (key token) for one host's private git skills and plugins; omit for the installation's (github.com, get_info skillsGitHosts)",
       "type": "string"
     },
     "harness": {
@@ -1988,7 +1988,7 @@ Only fields passed change; a list replaces the whole value. Presets: preset:read
       "type": "string"
     },
     "gitAuthSecretName": {
-      "description": "Secret (key token) reading one host's private git skills and plugins; omit for the installation's (github.com, get_info); \"\" resets",
+      "description": "Secret (key token) for one host's private git skills and plugins; omit for the installation's (github.com, get_info skillsGitHosts); \"\" resets",
       "type": "string"
     },
     "harness": {
@@ -2341,7 +2341,7 @@ Checks the name, modelConfig (omitted: the default), egressPolicyRefs, connector
       "type": "string"
     },
     "gitAuthSecretName": {
-      "description": "Secret (key token) reading one host's private git skills and plugins; omit for the installation's (github.com, get_info)",
+      "description": "Secret (key token) for one host's private git skills and plugins; omit for the installation's (github.com, get_info skillsGitHosts)",
       "type": "string"
     },
     "harness": {
