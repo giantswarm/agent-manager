@@ -348,7 +348,7 @@ Two credentials are involved, neither of them a person's token:
   A credential is sent only to the host its token is for: the installation's
   is a GitHub token and never leaves github.com. An agent with git sources on
   several hosts names the host of its own Secret in `gitAuthHost`
-  (`gitlab.example.com`, or `git.example.com:8443` with a port) and is refused
+  (`gitlab.example.com`, or `git.example.com:9443` with a port) and is refused
   without it; its credentials are then composed per host
   (`skillsGitAuthSecretRefs`), and a source on a host without one is fetched
   anonymously. On GitLab the key `token` holds `base64("oauth2:<token>")` of a

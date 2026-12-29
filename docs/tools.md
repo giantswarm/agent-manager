@@ -178,7 +178,7 @@ name is the DNS-1123 name the person chose, never derived from displayName. mode
       "type": "array"
     },
     "gitAuthHost": {
-      "description": "Host the gitAuthSecretName token is for, e.g. gitlab.example.com or git.example.com:8443; needed when the git sources are on several hosts",
+      "description": "Host the gitAuthSecretName token is for, e.g. gitlab.example.com or git.example.com:9443; needed when the git sources are on several hosts",
       "type": "string"
     },
     "gitAuthSecretName": {
@@ -1984,7 +1984,7 @@ Only fields passed change; a list replaces the whole value. Presets: preset:read
       "type": "boolean"
     },
     "gitAuthHost": {
-      "description": "Host the gitAuthSecretName token is for, e.g. gitlab.example.com or git.example.com:8443; needed when the git sources are on several hosts",
+      "description": "Host the gitAuthSecretName token is for, e.g. gitlab.example.com or git.example.com:9443; needed when the git sources are on several hosts",
       "type": "string"
     },
     "gitAuthSecretName": {
@@ -2337,7 +2337,7 @@ Checks the name, modelConfig (omitted: the default), egressPolicyRefs, connector
       "type": "boolean"
     },
     "gitAuthHost": {
-      "description": "Host the gitAuthSecretName token is for, e.g. gitlab.example.com or git.example.com:8443; needed when the git sources are on several hosts",
+      "description": "Host the gitAuthSecretName token is for, e.g. gitlab.example.com or git.example.com:9443; needed when the git sources are on several hosts",
       "type": "string"
     },
     "gitAuthSecretName": {
