@@ -224,16 +224,21 @@ func (g *GitHosts) Check(ctx context.Context, namespace, host string) GitHostSta
 	if !ok {
 		return st
 	}
+	return g.checkToken(ctx, h, st, credential, gitHostCacheTTL)
+}
+
+// checkToken answers from an earlier answer that is younger than maxAge.
+func (g *GitHosts) checkToken(ctx context.Context, h gitHost, st GitHostStatus, credential string, maxAge time.Duration) GitHostStatus {
 	user, token, _ := strings.Cut(credential, ":")
 	if user != oauth2User {
 		st.State, st.Message = CloneUnknown, fmt.Sprintf("the credential for %s is not a GitLab access token (user name %s), so its expiry cannot be read", h.host, oauth2User)
 		return st
 	}
-	key := fmt.Sprintf("%s %s %x", namespace, h.host, sha256.Sum256([]byte(credential)))
+	key := fmt.Sprintf("%s %s %x", st.Namespace, h.host, sha256.Sum256([]byte(credential)))
 	g.mu.Lock()
 	cached, found := g.cache[key]
 	g.mu.Unlock()
-	if found && time.Since(cached.at) < gitHostCacheTTL {
+	if found && time.Since(cached.at) < maxAge {
 		return cached.status
 	}
 	st = g.askAboutToken(ctx, h, st, token)
@@ -296,13 +301,21 @@ func (g *GitHosts) CheckClone(ctx context.Context, namespace, repoURL string) Gi
 	case err == nil && status == http.StatusOK:
 		st.State = CloneOK
 		return st
-	case err == nil && status == http.StatusUnauthorized:
-		return rejected(st)
-	case err == nil && (status == http.StatusForbidden || status == http.StatusNotFound):
+	case err != nil || (status != http.StatusUnauthorized && status != http.StatusForbidden && status != http.StatusNotFound):
+		return g.unknown(st, status, err)
+	}
+	// GitLab answers 401 both for a token that ended and for a valid group or
+	// project token that does not reach the project. Only the token itself tells
+	// them apart, asked anew: it may have ended since the last answer.
+	switch about := g.checkToken(ctx, h, st, credential, 0); {
+	case about.State.Unusable():
+		return about
+	case about.State == CloneOK || status != http.StatusUnauthorized:
 		st.State, st.Message = CloneNotCovered, fmt.Sprintf("the token for %s in Secret %s/%s does not reach %s, which you can read: an operator moves the project into the group the token is for, or the agent names a Secret of its own (gitAuthSecretName)", st.Host, st.Namespace, st.SecretName, repoURL)
 		return st
 	}
-	return g.unknown(st, status, err)
+	st.State, st.Message = CloneRejected, fmt.Sprintf("GitLab at %s refuses the credential in Secret %s/%s for %s, which you can read: it has expired, was revoked or does not reach the project. An operator renews it by writing a new one to the key %s of that Secret", st.Host, st.Namespace, st.SecretName, repoURL, BootSecretKey)
+	return st
 }
 
 // credential reads host and its "<user>:<token>" in namespace; with ok false
