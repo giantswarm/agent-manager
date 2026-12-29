@@ -57,11 +57,16 @@ func batchItem(at string, git *GitSkill, ociRef string, refresh bool) (skillmana
 }
 
 // batchPinned is the pin answered for git or ociRef: a digest reference
-// already given stays as written.
+// already given stays as written, and so does a repository URL, but for the
+// .git skill-manager adds where the host serves clones only there (GitLab).
 func batchPinned(git *GitSkill, ociRef string, got skillmanager.Item) (*GitSkill, string, error) {
 	switch {
 	case git != nil && got.Git != nil:
-		return &GitSkill{URL: git.URL, Commit: got.Git.Commit}, "", nil
+		pinned := &GitSkill{URL: git.URL, Commit: got.Git.Commit}
+		if clone := strings.TrimRight(git.URL, "/") + ".git"; got.Git.URL == clone {
+			pinned.URL = clone
+		}
+		return pinned, "", nil
 	case git == nil && got.OCI != nil:
 		if skills.DigestRefPattern.MatchString(ociRef) {
 			return nil, ociRef, nil
