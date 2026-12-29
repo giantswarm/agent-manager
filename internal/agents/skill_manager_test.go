@@ -86,6 +86,9 @@ func (f *fakeSkillManager) start(t *testing.T) *httptest.Server {
 						g.Commit = mainHead
 					}
 					g.Ref = ""
+					if strings.HasPrefix(g.URL, "https://"+gitlabHost+"/") {
+						g.URL = strings.TrimSuffix(g.URL, ".git") + ".git"
+					}
 					it.Git = &g
 					if list == "plugins" {
 						claude := it.Path == "claude-format"
@@ -234,7 +237,7 @@ func TestCreatePinsAGitLabSkillThroughSkillManager(t *testing.T) {
 	spec.DryRun = true
 	res, err := f.svc.Create(ctx, spec)
 	require.NoError(t, err)
-	assert.Equal(t, map[string]any{"url": project, "commit": mainHead}, pinned(res))
+	assert.Equal(t, map[string]any{"url": project + ".git", "commit": mainHead}, pinned(res), "the URL GitLab serves the clone at")
 	assertGitAuth(t, res.Manifests.Values, "", nil)
 
 	spec.GitAuthSecretName = gitlabToken

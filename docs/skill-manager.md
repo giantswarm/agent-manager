@@ -24,7 +24,8 @@ registries only through a proxy needs skill-manager.
 
 skill-manager reads repositories on github.com and on the GitLab instances its
 `gitHosts` configures; agent-manager passes a skill's URL on as given, and
-skill-manager refuses one on any other host. A private GitLab repository also
+skill-manager refuses one on any other host. The agent gets a GitLab URL with
+`.git`, as skill-manager answers it: GitLab serves clones only there. A private GitLab repository also
 needs a credential the running agent clones it with: its own Secret,
 `gitAuthSecretName`. The installation's skills credential and the shared one
 ([shared-private-skills.md](shared-private-skills.md)) are GitHub tokens: the
