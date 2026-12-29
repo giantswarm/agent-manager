@@ -423,12 +423,12 @@ func TestMergeSkillsGitAuthMovesAPreviousName(t *testing.T) {
 	git := []any{map[string]any{"name": "a", "path": "a", "git": map[string]any{"url": "https://github.com/o/private", "commit": strings.Repeat("a", 40)}}}
 	cfg := ComposeConfig{SkillsGitAuthSecretName: "agent-manager-skills-token", SkillsGitAuthPreviousSecretNames: []string{"tenant-credential-agent-manager-skills-token"}} // #nosec G101 -- test fixture, Secret names only
 	values := map[string]any{"skills": git, SkillsGitAuthValuesKey: map[string]any{"name": "tenant-credential-agent-manager-skills-token"}}
-	mergeSkillsGitAuth(values, nil, cfg)
+	require.NoError(t, mergeSkillsGitAuth(values, values, nil, "", cfg))
 	assert.Equal(t, map[string]any{"name": "agent-manager-skills-token"}, values[SkillsGitAuthValuesKey])
 
 	cfg.SkillsGitAuthSecretName = ""
 	values = map[string]any{"skills": git, SkillsGitAuthValuesKey: map[string]any{"name": "tenant-credential-agent-manager-skills-token"}}
-	mergeSkillsGitAuth(values, nil, cfg)
+	require.NoError(t, mergeSkillsGitAuth(values, values, nil, "", cfg))
 	assert.NotContains(t, values, SkillsGitAuthValuesKey)
 }
 

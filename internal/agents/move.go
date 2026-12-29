@@ -220,7 +220,7 @@ func (s *Service) Move(ctx context.Context, m Move) (*MoveResult, error) {
 		}
 	}
 	s.noteGrants(ctx, from, hr, mode, res)
-	if secret, _, _ := unstructured.NestedString(values, SkillsGitAuthValuesKey, "name"); secret != "" {
+	for _, secret := range gitAuthSecretNames(values) {
 		res.Notes = append(res.Notes, fmt.Sprintf("the agent fetches its git skills and plugins with the Secret %s of its namespace, which the move does not copy: %s needs a Secret of that name (key token), or its Sessions cannot fetch them", secret, to.ns()))
 	}
 	if mode == ModeCommit {

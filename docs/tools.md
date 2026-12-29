@@ -177,8 +177,12 @@ name is the DNS-1123 name the person chose, never derived from displayName. mode
       },
       "type": "array"
     },
+    "gitAuthHost": {
+      "description": "Host the gitAuthSecretName token is for, e.g. gitlab.example.com or git.example.com:8443; needed when the git sources are on several hosts",
+      "type": "string"
+    },
     "gitAuthSecretName": {
-      "description": "Secret in the agent's namespace whose token key reads private git skills and plugins; omit for the installation's (get_info)",
+      "description": "Secret (key token) reading one host's private git skills and plugins; omit for the installation's (github.com, get_info)",
       "type": "string"
     },
     "harness": {
@@ -1095,7 +1099,7 @@ Read through agentgateway as you. allCreators includes every person's sessions, 
 ```text
 Deprecated, use skill-manager's list_skills: the skills agents can mount, per repository with its head commit.
 
-Per repository: the ref read, the commit it resolved to (what a skills entry pins) and each SKILL.md's name, description, path and tags (metadata.tags). Cached briefly; refresh re-reads GitHub. With skill-manager (get_info skillManager) this is its list_skills, as you.
+Per repository: the ref read, the commit it resolved to (what a skills entry pins) and each SKILL.md's name, description, path and tags (metadata.tags). Cached briefly; refresh re-reads its host. With skill-manager (get_info skillManager) this is its list_skills, as you.
 ```
 
 ```json
@@ -1110,7 +1114,7 @@ Per repository: the ref read, the commit it resolved to (what a skills entry pin
       "type": "boolean"
     },
     "repository": {
-      "description": "Only this repository (https://github.com/<owner>/<repo>); default: every configured one",
+      "description": "Only this repository, by the URL list_skills reports; default: every configured one",
       "type": "string"
     },
     "tags": {
@@ -1979,8 +1983,12 @@ Only fields passed change; a list replaces the whole value. Presets: preset:read
       "description": "Write even when the HelmRelease is suspended (default false). A GitOps-owned release is never written live: use mode commit",
       "type": "boolean"
     },
+    "gitAuthHost": {
+      "description": "Host the gitAuthSecretName token is for, e.g. gitlab.example.com or git.example.com:8443; needed when the git sources are on several hosts",
+      "type": "string"
+    },
     "gitAuthSecretName": {
-      "description": "Secret in the agent's namespace whose token key reads private git skills and plugins; omit for the installation's (get_info); \"\" goes back to it",
+      "description": "Secret (key token) reading one host's private git skills and plugins; omit for the installation's (github.com, get_info); \"\" resets",
       "type": "string"
     },
     "harness": {
@@ -2328,8 +2336,12 @@ Checks the name, modelConfig (omitted: the default), egressPolicyRefs, connector
       "description": "With update: validate a change to a suspended HelmRelease anyway (default false). A GitOps-owned release is never written live: use mode commit",
       "type": "boolean"
     },
+    "gitAuthHost": {
+      "description": "Host the gitAuthSecretName token is for, e.g. gitlab.example.com or git.example.com:8443; needed when the git sources are on several hosts",
+      "type": "string"
+    },
     "gitAuthSecretName": {
-      "description": "Secret in the agent's namespace whose token key reads private git skills and plugins; omit for the installation's (get_info)",
+      "description": "Secret (key token) reading one host's private git skills and plugins; omit for the installation's (github.com, get_info)",
       "type": "string"
     },
     "harness": {
