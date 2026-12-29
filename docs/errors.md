@@ -7,3 +7,7 @@ The member `error` (`{code, message, grant}`) is deprecated: it repeats `code`, 
 ## approval_unavailable
 
 503. The write needs muster's word on what an entry of the agent's tool list selects, and muster cannot give it.
+
+## clone_credential_unusable
+
+503. The installation has a clone Secret for the GitLab instance the skills or plugins are on ([skill-manager.md](skill-manager.md#one-clone-secret-per-gitlab-instance)), and agents cannot clone with it: the Secret is missing, GitLab rejects its token because it expired or was revoked, or the token lacks `read_repository`. Nothing was written. An operator renews the token in the same Secret; `get_info` (`skillsGitHosts`) shows its state and expiry date.

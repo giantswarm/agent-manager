@@ -894,8 +894,8 @@ components:
         detail: { type: string, description: What failed }
         code:
           type: string
-          enum: [not_found, invalid_request, conflict, gitops_owned, forbidden, invalid_token, grant_required, auth_required, unsupported, already_exists, approval_unavailable, backend_error]
-          description: "A stable code to switch on. invalid_token (401): only the caller's own token, so get a new one. already_exists (409): a create whose object exists by then, live or as its file in git: set_organization_model, set_organization_connector or set_organization_egress_policy with create"
+          enum: [not_found, invalid_request, conflict, gitops_owned, forbidden, invalid_token, grant_required, auth_required, unsupported, already_exists, approval_unavailable, backend_error, clone_credential_unusable]
+          description: "A stable code to switch on. invalid_token (401): only the caller's own token, so get a new one. already_exists (409): a create whose object exists by then, live or as its file in git: set_organization_model, set_organization_connector or set_organization_egress_policy with create clone_credential_unusable (503): the installation's token for a GitLab instance is missing, rejected (it expired or was revoked) or lacks read_repository, so an operator renews it."
         apps:
           type: array
           items: { type: string }
@@ -986,6 +986,19 @@ components:
             refreshedAt: { type: string, format: date-time, description: When the last refresh succeeded }
             expiresAt: { type: string, format: date-time, description: When the written token expires }
             error: { type: string, description: "The last refresh's failure; absent after a success" }
+        skillsGitHosts:
+          type: array
+          description: "The installation's clone credential for each GitLab instance besides github.com, per managed namespace: an agent with git sources on the host gets it unless it names its own. Absent without one"
+          items:
+            type: object
+            required: [host, namespace, secretName, state]
+            properties:
+              host: { type: string, description: "Host with its port unless that is 443" }
+              namespace: { type: string }
+              secretName: { type: string }
+              state: { type: string, enum: [ok, missing, rejected, insufficient_scope, unknown], description: "rejected: GitLab refuses the token, which expired or was revoked. unknown: it could not be checked, and nothing is refused for it" }
+              expiresAt: { type: string, format: date, description: The token's expiry date }
+              message: { type: string, description: What is wrong and what the operator does; absent while the state is ok }
     GitSkill:
       type: object
       required: [url]
@@ -1118,7 +1131,7 @@ components:
         egress: { $ref: "#/components/schemas/Egress" }
         egressPolicyRefs: { $ref: "#/components/schemas/EgressPolicyRefs" }
         connectors: { $ref: "#/components/schemas/Connectors" }
-        gitAuthSecretName: { type: string, description: "Secret (key token) in the agent's namespace its git skills and plugins of one host are fetched with (chart skillsGitAuthSecretRef.name, or an entry of skillsGitAuthSecretRefs with sources on several hosts); omitted, those on github.com get the installation's (GET /info skillsGitAuthSecretName)" }
+        gitAuthSecretName: { type: string, description: "Secret (key token) in the agent's namespace its git skills and plugins of one host are fetched with (chart skillsGitAuthSecretRef.name, or an entry of skillsGitAuthSecretRefs with sources on several hosts); omitted, those on github.com get the installation's (GET /info skillsGitAuthSecretName), those on a host of GET /info skillsGitHosts that host's" }
         gitAuthHost: { type: string, description: "Host gitAuthSecretName's token is for, with its port unless that is 443 (gitlab.example.com, git.example.com:9443); required when the git sources are on several hosts. The token is sent to no other host" }
         tools: { $ref: "#/components/schemas/ToolList", description: "The agent's tool list (tools or the deprecated toolset is required, not both); an Allow that selects a tool whose connector asks is refused (granted only with set_agent_approval)" }
         toolApproval: { type: string, enum: [Ask, Block, ""], description: "Approval setting of every listed tool without its own (agent chart `toolApproval`); an empty string sets none. Use set_agent_approval for Allow." }
