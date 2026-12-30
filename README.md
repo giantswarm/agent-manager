@@ -351,7 +351,8 @@ Two credentials are involved, neither of them a person's token:
   (`gitlab.example.com`, or `git.example.com:9443` with a port) and is refused
   without it; its credentials are then composed per host
   (`skillsGitAuthSecretRefs`), and a source on a host without one is fetched
-  anonymously. On GitLab the key `token` holds `base64("oauth2:<token>")` of a
+  anonymously. The agent chart takes that list from 2.9.0 on the 2.x line; an
+  earlier release and the 3.x line refuse it, and nothing is written. On GitLab the key `token` holds `base64("oauth2:<token>")` of a
   project, group or personal access token with `read_repository`.
   With `--skills-git-auth-mint` (chart `skills.mintGitAuthSecret`) that
   Secret carries the skills GitHub App's installation token too: the chart

@@ -37,14 +37,15 @@ import (
 // $defs/plugin.schema.json); `agent.harness` is the Agent's spec.harnessRef;
 // `muster.url`, `muster.tools`,
 // `muster.discovery`; none of the 0.x runtime keys; `skillsGitAuthSecretRef`,
-// the one read credential of every private git skill and plugin;
+// the one read credential of every private git skill and plugin, or
+// `skillsGitAuthSecretRefs`, one per git host;
 // `agent.egress` takes HTTP(S) origins and tls://<host>:<port>;
 // `agent.egressPolicyRefs` names EgressPolicies of the agent's namespace;
 // `agent.platformPrompt.egressNote` appends the egress note to the prompt;
 // `agent.tags` takes tags checked against $defs/tag.schema.json;
 // `muster.actorJwt.audiences` names the audience of the Actor's JWT the
 // egress gateway adds on calls to muster (spec.actorJwt).
-const EmbeddedSchemaVersion = "2.7.0"
+const EmbeddedSchemaVersion = "2.9.0-rc.1"
 
 //go:embed embedded/agent.tgz
 var embeddedArchive []byte
