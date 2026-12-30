@@ -1067,7 +1067,7 @@ func (s *Service) chartTakesTags(ctx context.Context) bool {
 // ---- validate ------------------------------------------------------------------
 
 // checkSpec runs the request-level checks of a create that need no cluster.
-func checkSpec(spec Spec) []error {
+func checkSpec(spec Spec, cfg ComposeConfig) []error {
 	var errs []error
 	if err := ValidateName(spec.Name); err != nil {
 		errs = append(errs, err)
@@ -1082,6 +1082,9 @@ func checkSpec(spec Spec) []error {
 		errs = append(errs, err)
 	}
 	if err := ValidatePlugins(spec.Plugins); err != nil {
+		errs = append(errs, err)
+	}
+	if _, err := ownGitAuth(spec.GitAuthSecretName, spec.GitAuthHost, gitHosts(spec.Skills, spec.Plugins), cfg); err != nil {
 		errs = append(errs, err)
 	}
 	if err := ValidateSystemMessage(spec.SystemMessage); err != nil {
@@ -1241,7 +1244,7 @@ func (s *Service) ValidateCreateWithApproval(ctx context.Context, spec Spec, app
 	if refused != nil {
 		res.addError(refused)
 	}
-	for _, e := range checkSpec(spec) {
+	for _, e := range checkSpec(spec, s.cfg.Compose) {
 		res.addError(e)
 	}
 	if err := s.refuseAllowOverAsk(ctx, "create_agent", nil, spec.Tools, spec.Default, true); err != nil {
@@ -1674,7 +1677,7 @@ func (s *Service) Create(ctx context.Context, spec Spec) (*CreateResult, error) 
 	if err := spec.normalizeTools(); err != nil {
 		return nil, err
 	}
-	if errs := checkSpec(spec); len(errs) > 0 {
+	if errs := checkSpec(spec, s.cfg.Compose); len(errs) > 0 {
 		return nil, errs[0]
 	}
 	if err := s.refuseAllowOverAsk(ctx, "create_agent", nil, spec.Tools, spec.Default, true); err != nil {
@@ -1906,23 +1909,6 @@ func (s *Service) writableHelmRelease(ctx context.Context, st *site, name string
 	return hr, obj, nil
 }
 
-// mergeSkillsGitAuth keeps the skills credential in step with the merged
-// skills and plugins: the caller's Secret when it names one (empty: back to
-// the installation's), otherwise the release's own, otherwise the
-// installation's, so an update of an agent written before the credential
-// existed carries it from then on. Without a git source the value is dropped.
-func mergeSkillsGitAuth(values map[string]any, own *string, cfg ComposeConfig) {
-	current, _, _ := unstructured.NestedString(values, SkillsGitAuthValuesKey, "name")
-	if own != nil {
-		current = *own
-	}
-	if name := skillsGitAuth(current, skillsFromValues(values), pluginsFromValues(values), cfg); name != "" {
-		values[SkillsGitAuthValuesKey] = map[string]any{"name": name}
-	} else {
-		delete(values, SkillsGitAuthValuesKey)
-	}
-}
-
 // mergedValues applies an Update to current, the release's current values,
 // and returns (after, before): the live release's in mode apply and in
 // ValidateUpdate, its file's in git in a write in mode commit
@@ -2043,7 +2029,9 @@ func (s *Service) mergedValues(ctx context.Context, st *site, upd Update, hr *un
 			}
 		}
 	}
-	mergeSkillsGitAuth(after, upd.GitAuthSecretName, st.compose)
+	if err := mergeSkillsGitAuth(before, after, upd.GitAuthSecretName, upd.GitAuthHost, st.compose); err != nil {
+		return after, before, err
+	}
 	if upd.Tools != nil || upd.Default != nil {
 		// Tools replaces the whole list; an empty list is refused (preset:none
 		// is the way to say "no tools"), so a tool list can never be cleared

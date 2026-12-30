@@ -303,10 +303,15 @@ type Spec struct {
 	// cluster takes none.
 	Connectors []string `json:"connectors,omitempty"`
 	// GitAuthSecretName names the Secret in the agent's namespace whose key
-	// `token` reads the agent's private git skills and plugins (chart value
-	// skillsGitAuthSecretRef.name, fanned out to every git source). Empty
-	// selects the installation's (ComposeConfig.SkillsGitAuthSecretName).
+	// `token` reads the agent's private git skills and plugins on one host
+	// (chart value skillsGitAuthSecretRef.name, or an entry of
+	// skillsGitAuthSecretRefs with sources on several hosts). Empty selects,
+	// for github.com, the installation's
+	// (ComposeConfig.SkillsGitAuthSecretName).
 	GitAuthSecretName string `json:"gitAuthSecretName,omitempty"`
+	// GitAuthHost is the host GitAuthSecretName's token is for, with its port
+	// unless that is 443. Needed when the git sources are on several hosts.
+	GitAuthHost string `json:"gitAuthHost,omitempty"`
 	// Toolset is the list of selectors that bounds which of the gateway's
 	// tools the agent can use (chart value `toolset`). Deprecated: Tools
 	// with entries without settings; one of the two is required on create.
@@ -375,6 +380,9 @@ type Update struct {
 	// GitAuthSecretName replaces the skills credential Secret; empty clears it
 	// back to the installation's.
 	GitAuthSecretName *string `json:"gitAuthSecretName,omitempty"`
+	// GitAuthHost is the host GitAuthSecretName is for, as in Spec: with it
+	// only that host's Secret is replaced or cleared.
+	GitAuthHost string `json:"gitAuthHost,omitempty"`
 	// Toolset replaces the tool list with entries without settings
 	// (deprecated: Tools).
 	Toolset *[]string `json:"toolset,omitempty"`
@@ -423,7 +431,7 @@ type Update struct {
 func (u Update) hasValueFields() bool {
 	return u.DisplayName != nil || u.Description != nil || u.SystemMessage != nil || u.ModelConfig != nil ||
 		u.Tags != nil || u.Harness != nil || u.IconURL != nil || u.Skills != nil || u.Plugins != nil ||
-		u.Egress != nil || u.EgressPolicyRefs != nil || u.Connectors != nil || u.GitAuthSecretName != nil ||
+		u.Egress != nil || u.EgressPolicyRefs != nil || u.Connectors != nil || u.GitAuthSecretName != nil || u.GitAuthHost != "" ||
 		u.Toolset != nil || u.Tools != nil || u.Default != nil || u.DefaultWorkspace != nil ||
 		u.DefaultToolchains != nil || u.Labels != nil || u.Annotations != nil || u.RefreshSkills
 }

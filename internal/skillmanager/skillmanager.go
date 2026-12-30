@@ -47,7 +47,7 @@ type GrantRequiredError struct {
 }
 
 func (e *GrantRequiredError) Error() string {
-	return fmt.Sprintf("skill-manager reads this private repository with your grant of the GitHub App %s, which you have not given: grant it in muster (core_auth_login app=%s), then call again", e.App, e.App)
+	return fmt.Sprintf("skill-manager reads this private repository with your authorization of %s, which you have not given: pin the skill with x_skill-manager_resolve_skills, which asks you to connect, or, if it is a GitHub App muster holds, core_auth_login app=%s, then call again", e.App, e.App)
 }
 
 // resolvePath is skill-manager's pinning call.

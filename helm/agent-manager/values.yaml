@@ -206,9 +206,9 @@ skills:
       # -- Key of the token in that Secret.
       key: token
   # -- Secret (key `token`) in the agents' namespace every agent with a git
-  # skill fetches its skills with at boot, unless the agent names its own
+  # skill on github.com fetches it with at boot, unless the agent names its own
   # `gitAuthSecretName`: composed as the agent chart's
-  # `skillsGitAuthSecretRef.name`. Empty: such agents fetch anonymously.
+  # `skillsGitAuthSecretRef.name`. It is sent to no other host. Empty: such agents fetch anonymously.
   gitAuthSecretName: ""
   # -- Boot private git skills with the skills GitHub App instead of a
   # provisioned token (needs `github.app.secretName`; replaces
