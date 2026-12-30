@@ -1,4 +1,5 @@
 {{- $githubTokenExchange := include "agent-manager.githubTokenExchange" . }}
+{{- $skillsGitHostCAs := include "agent-manager.skillsGitHosts.volumeSources" . | fromJsonArray }}
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -153,6 +154,9 @@ spec:
             {{- end }}
             {{- if .Values.skills.mintGitAuthSecret }}
             - --skills-git-auth-mint=true
+            {{- end }}
+            {{- with include "agent-manager.skillsGitHosts" . }}
+            - {{ printf "--skills-git-hosts=%s" . | quote }}
             {{- end }}
             {{- with .Values.defaultAgentModel.agent }}
             - --default-model-agent={{ . }}
@@ -472,6 +476,11 @@ spec:
               readOnly: true
             {{- end }}
             {{- end }}
+            {{- if $skillsGitHostCAs }}
+            - name: skills-git-hosts
+              mountPath: /etc/agent-manager/skills-git-hosts
+              readOnly: true
+            {{- end }}
             {{- if .Values.skills.github.app.secretName }}
             - name: skills-github-app
               mountPath: /etc/agent-manager/skills-github-app
@@ -579,6 +588,13 @@ spec:
                 path: {{ . }}
               {{- end }}
         {{- end }}
+        {{- end }}
+        {{- with $skillsGitHostCAs }}
+        - name: skills-git-hosts
+          projected:
+            defaultMode: 0440
+            sources:
+              {{- toYaml . | nindent 14 }}
         {{- end }}
         {{- with .Values.skills.github.app.secretName }}
         - name: skills-github-app

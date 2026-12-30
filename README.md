@@ -354,6 +354,12 @@ Two credentials are involved, neither of them a person's token:
   anonymously. The agent chart takes that list from 2.9.0 on the 2.x line; an
   earlier release and the 3.x line refuse it, and nothing is written. On GitLab the key `token` holds `base64("oauth2:<token>")` of a
   project, group or personal access token with `read_repository`.
+  For a self-managed GitLab instance the operator can provide one Secret for
+  all agents (`--skills-git-hosts`, chart `skills.gitHosts`): an agent gets it
+  for its sources on that host once skill-manager confirmed that the caller
+  reads them, always as an entry of `skillsGitAuthSecretRefs`, and `get_info` reports as `skillsGitHosts` when its token expires
+  or GitLab rejects it. See
+  [One clone Secret per GitLab instance](docs/skill-manager.md#one-clone-secret-per-gitlab-instance).
   With `--skills-git-auth-mint` (chart `skills.mintGitAuthSecret`) that
   Secret carries the skills GitHub App's installation token too: the chart
   renders `<fullname>-skills-token` without data in every

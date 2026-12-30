@@ -36,6 +36,10 @@ type fakeSkillManager struct {
 	status int
 	body   string
 	url    string
+	// gitlab is the URL of an instance answered like gitlabHost, unreadable
+	// a repository the caller cannot read.
+	gitlab     string
+	unreadable string
 }
 
 func (f *fakeSkillManager) start(t *testing.T) *httptest.Server {
@@ -69,9 +73,9 @@ func (f *fakeSkillManager) start(t *testing.T) *httptest.Server {
 						out[list] = append(out[list], it)
 						continue
 					}
-					if it.Git.URL == privateSkillsRepo {
+					if it.Git.URL == privateSkillsRepo || (f.unreadable != "" && strings.TrimSuffix(it.Git.URL, ".git") == f.unreadable) {
 						w.WriteHeader(http.StatusForbidden)
-						_ = json.NewEncoder(w).Encode(map[string]any{"error": "the caller cannot read " + privateSkillsRepo, "item": i, "list": list})
+						_ = json.NewEncoder(w).Encode(map[string]any{"error": "the caller cannot read " + it.Git.URL, "item": i, "list": list})
 						return
 					}
 					g := *it.Git
@@ -85,7 +89,7 @@ func (f *fakeSkillManager) start(t *testing.T) *httptest.Server {
 						g.Commit = mainHead
 					}
 					g.Ref = ""
-					if strings.HasPrefix(g.URL, "https://"+gitlabHost+"/") {
+					if strings.HasPrefix(g.URL, "https://"+gitlabHost+"/") || (f.gitlab != "" && strings.HasPrefix(g.URL, f.gitlab+"/")) {
 						g.URL = strings.TrimSuffix(g.URL, ".git") + ".git"
 					}
 					it.Git = &g

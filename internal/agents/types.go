@@ -41,6 +41,10 @@ var (
 	// muster cannot give it: not configured, unreachable, or approval
 	// reported as unavailable. 503.
 	ErrApprovalUnavailable = errors.New("approval_unavailable")
+	// ErrCloneCredential: the installation's credential for a Git host cannot
+	// clone the agent's skills (expired, revoked, missing or too narrow); an
+	// operator fixes it. 503.
+	ErrCloneCredential = errors.New("clone_credential_unusable")
 	// ErrUnauthenticated: the request reached the service without the caller
 	// token it needs to act (the server runs as the caller only). 401.
 	ErrUnauthenticated = errors.New("unauthenticated")

@@ -94,6 +94,12 @@ func (s *Service) status(ctx context.Context, site *site, name string) (*Status,
 	}
 	st.sourceFailure = s.sourceFailure(ctx, site, hr)
 	st.Verdict, st.Summary = verdict(st)
+	if st.Verdict != VerdictReady {
+		// kagent waits for a snapshot that never comes and does not say why.
+		if reason := s.unusableHostCredential(ctx, site, obj); reason != "" {
+			st.Verdict, st.Summary = VerdictFailed, "the agent cannot clone its skills: "+reason+". Once the credential works, any update of the agent starts it again"
+		}
+	}
 	if withheld != "" {
 		st.Summary += "; HelmRelease state was not read (Flux access denied)"
 	}

@@ -62,6 +62,11 @@ type ComposeConfig struct {
 	// git skill or git plugin on github.com reads those with, unless the
 	// agent names its own. Empty: such agents fetch anonymously.
 	SkillsGitAuthSecretName string
+	// SkillsGitAuthHostSecrets are the installation's credentials for other
+	// hosts, Secret name by host (skills.GitHosts): an agent with a git skill
+	// or git plugin on one reads it with that Secret, once its caller was
+	// confirmed to read the repository, unless it names its own.
+	SkillsGitAuthHostSecrets map[string]string
 	// SkillsGitAuthPreviousSecretNames are the installation's earlier names
 	// of that Secret: an agent that names one is moved to
 	// SkillsGitAuthSecretName whenever its values are composed.
