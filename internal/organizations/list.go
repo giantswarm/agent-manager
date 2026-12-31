@@ -95,7 +95,7 @@ func (s *Service) List(ctx context.Context) (*Listing, error) {
 	}
 	objects, err := s.cfg.Namespaces.Organizations(ctx)
 	if err != nil {
-		return nil, fmt.Errorf("%w: %v", agents.ErrUnsupported, err)
+		return nil, err
 	}
 	c, err := s.caller(ctx)
 	if err != nil {

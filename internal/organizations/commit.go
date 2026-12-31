@@ -828,7 +828,7 @@ func (s *Service) writable(ctx context.Context, org Namespace) error {
 	}
 	o, ok, err := s.cfg.Namespaces.Organization(ctx, org.Organization)
 	if err != nil {
-		return fmt.Errorf("%w: %v", agents.ErrUnsupported, err)
+		return err
 	}
 	if !ok {
 		if org.prepared && org.OrganizationUID != "" {

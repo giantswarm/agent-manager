@@ -1233,7 +1233,7 @@ func TestListOrganizations(t *testing.T) {
 	})
 	text, isErr = f.call(t, ToolListOrganizations, nil)
 	require.True(t, isErr)
-	assert.True(t, strings.HasPrefix(text, "unsupported:"), text)
+	assert.True(t, strings.HasPrefix(text, "backend_error:"), text)
 }
 
 // An organization with no spec.workers.replicas runs the operator's default
