@@ -188,7 +188,7 @@ func TestPublicRegistryRefusesAnIPAddressHost(t *testing.T) {
 	f.Tags = []string{"1.4.0"}
 	_, err := oci.NewPublicRegistry(&http.Client{}).ManifestDigest(t.Context(), f.Reference(), "1.4.0")
 	require.ErrorIs(t, err, oci.ErrHostNotAllowed)
-	assert.Zero(t, f.TokenHits, "nothing was asked")
+	assert.Zero(t, f.Hits, "nothing was asked")
 }
 
 // A registry a user names cannot send the client to an internal address by

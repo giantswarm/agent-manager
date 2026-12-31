@@ -28,6 +28,8 @@ type Registry struct {
 	Tags []string
 	// Files maps tag -> chart files (path -> content) served as the archive.
 	Files map[string]map[string]string
+	// Hits counts all requests, the token endpoint's included.
+	Hits int
 	// TokenHits counts token-endpoint calls (bearer caching).
 	TokenHits int
 	// FailTags makes the tag list answer 500.
@@ -132,7 +134,10 @@ func (f *Registry) handler() http.Handler {
 		}
 		_, _ = w.Write(ChartArchive(f.t, f.Reference().Name(), files))
 	})
-	return mux
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		f.Hits++
+		mux.ServeHTTP(w, r)
+	})
 }
 
 func (f *Registry) hasTag(tag string) bool {
