@@ -143,6 +143,7 @@ func TestMovedConnectorsToolSelectorFailsItsRelease(t *testing.T) {
 			require.Equal(t, kagentNS, rel.Namespace)
 			require.Contains(t, rel.Reason, "(tools: tool:x_github_delete_repo, tools: tool:x_github_, tools: tool:x_pd_create_incident, tools: tool:x_github_enterprise_list)")
 			require.Contains(t, rel.Reason, "its server: selectors neither")
+			require.Contains(t, rel.Reason, "give the run --platform-namespaces=public-agents")
 			require.Empty(t, rel.Diff)
 			require.Equal(t, toolValues(name), c.values(t, kagentNS, name))
 		}
@@ -299,7 +300,8 @@ func TestMovedConnectorListedTwiceWithTwoSettingsIsRefused(t *testing.T) {
 }
 
 // A rename that takes a list over the chart's 8192 bytes of selectors is
-// refused: the chart would not render it.
+// refused, also in a run that keeps the tool selectors: the chart would not
+// render it.
 func TestMovedConnectorsRenameOverTheInlineLimitIsRefused(t *testing.T) {
 	toolset := []any{"server:github"}
 	size := len("server:github")
@@ -311,12 +313,15 @@ func TestMovedConnectorsRenameOverTheInlineLimitIsRefused(t *testing.T) {
 	values := map[string]any{"agent": map[string]any{"name": "big"}, "modelConfig": map[string]any{"name": "default-model-config"}, "toolset": toolset}
 	require.Equal(t, inlineSelectorBytes, selectorBytes(toolset), "at the limit before the rename")
 	c := newCluster(ociRepository(kagentNS, v3Target), helmRelease(kagentNS, "big", values, v3Latest))
-	res, err := c.runnerV3(t, Options{Namespaces: []string{kagentNS}, MovedConnectors: movedConnectors}, v3Latest).Run(t.Context())
-	require.NoError(t, err)
-	rel := byRelease(res.Reports[0])["kagent/big"]
-	require.Equal(t, ActionFailed, rel.Action)
-	require.Contains(t, rel.Reason, "toolset encodes to 8206 bytes")
-	require.Equal(t, values, c.values(t, kagentNS, "big"))
+	for _, platformNamespaces := range [][]string{nil, {MovedConnectorsNamespace}} {
+		options := Options{Namespaces: []string{kagentNS}, MovedConnectors: movedConnectors, PlatformNamespaces: platformNamespaces}
+		res, err := c.runnerV3(t, options, v3Latest).Run(t.Context())
+		require.NoError(t, err)
+		rel := byRelease(res.Reports[0])["kagent/big"]
+		require.Equal(t, ActionFailed, rel.Action, "platform namespaces %v", platformNamespaces)
+		require.Contains(t, rel.Reason, "toolset encodes to 8206 bytes")
+		require.Equal(t, values, c.values(t, kagentNS, "big"))
+	}
 }
 
 func TestParsePlatformNamespaces(t *testing.T) {
