@@ -71,8 +71,6 @@ func resolveError(name string, err error) error {
 		return fmt.Errorf("%w: %v; list_organizations lists yours", agents.ErrInvalid, err)
 	case errors.Is(err, organization.ErrConflict):
 		return fmt.Errorf("%w: %v", agents.ErrConflict, err)
-	case errors.Is(err, organization.ErrUnavailable):
-		return fmt.Errorf("%w: %v", agents.ErrUnsupported, err)
 	default:
 		return err
 	}
@@ -108,7 +106,7 @@ func (s *Service) OrganizationOfNamespace(ctx context.Context, ns string) (name 
 	}
 	found, ok, err := s.cfg.Namespaces.Get(ctx, ns)
 	if err != nil {
-		return "", false, false, fmt.Errorf("%w: %v", agents.ErrUnsupported, err)
+		return "", false, false, err
 	}
 	if !ok {
 		return "", false, false, nil
@@ -121,7 +119,7 @@ func (s *Service) OrganizationOfNamespace(ctx context.Context, ns string) (name 
 		// The caller's right in the organization is not known yet: the
 		// answer does not name it, the log does.
 		s.log.Warn("the caller's right in the organization of an organization namespace could not be decided", agents.UserAttr(ctx), fieldNamespace, ns, "error", err)
-		return "", false, false, fmt.Errorf("%w: the organization of namespace %s could not be read; try again shortly", agents.ErrUnsupported, ns)
+		return "", false, false, fmt.Errorf("the organization of namespace %s could not be read; try again shortly", ns)
 	}
 	if !member {
 		return "", false, true, nil

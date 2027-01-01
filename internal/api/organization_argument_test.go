@@ -2,6 +2,7 @@ package api
 
 import (
 	"errors"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -157,7 +158,33 @@ func TestTheAgentToolsTakeTheOrganizationNotItsNamespace(t *testing.T) {
 	})
 	text, isErr = f.call(t, ToolGetAgent, map[string]any{"namespace": orgNS, "name": "sre"})
 	require.True(t, isErr, text)
-	assert.Equal(t, "unsupported: the organization of namespace "+orgNS+" could not be read; try again shortly", text, "the organization's name is not in the answer")
+	assert.Equal(t, "backend_error: the organization of namespace "+orgNS+" could not be read; try again shortly", text, "the organization's name is not in the answer")
+}
+
+// A failed read of an organization or its namespace is a failure of the API
+// server, not a tool this installation does not have.
+func TestAFailedOrganizationReadIsABackendError(t *testing.T) {
+	setModel := map[string]any{"organization": "payments", "name": "claude", "default": true}
+	for _, tc := range []struct {
+		verb, resource string
+		tool           string
+		args           map[string]any
+	}{
+		{"list", "organizations", ToolListOrganizations, nil},
+		{"get", "organizations", ToolListOrganizationMembers, map[string]any{"organization": "payments"}},
+		{"get", "organizations", ToolSetOrganizationModel, setModel},
+	} {
+		t.Run(tc.tool, func(t *testing.T) {
+			f := newOrgFixture(t, organizationObject("payments", nil), model("claude", true))
+			f.dyn.PrependReactor(tc.verb, tc.resource, func(k8stesting.Action) (bool, runtime.Object, error) {
+				return true, nil, apierrors.NewInternalError(errors.New("etcd timeout"))
+			})
+			text, isErr := f.call(t, tc.tool, tc.args)
+			require.True(t, isErr, text)
+			assert.True(t, strings.HasPrefix(text, "backend_error: "), text)
+			assert.Contains(t, text, "etcd timeout")
+		})
+	}
 }
 
 // A call written for the namespace argument the organization tools no
