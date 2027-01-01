@@ -320,9 +320,11 @@ func TestResolverDialsOCIRegistriesOnPublicAddressesWhateverTheClient(t *testing
 	}
 	srv.Start()
 	t.Cleanup(srv.Close)
-	host := strings.Replace(srv.Listener.Addr().String(), "127.0.0.1", "localhost", 1)
+	_, port, err := net.SplitHostPort(srv.Listener.Addr().String())
+	require.NoError(t, err)
+	host := net.JoinHostPort("localhost", port)
 
-	_, err := NewResolver("", nil, &http.Client{}, nil).OCIDigest(t.Context(), host+"/skills/kubectl:1.4.0")
+	_, err = NewResolver("", nil, &http.Client{}, nil).OCIDigest(t.Context(), host+"/skills/kubectl:1.4.0")
 	require.ErrorIs(t, err, ErrUnresolvable)
 	assert.ErrorContains(t, err, "resolves to not a public address")
 	mu.Lock()
