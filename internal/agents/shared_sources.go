@@ -188,7 +188,7 @@ func (s *Service) prepareSharedSources(ctx context.Context, st *site, values map
 			raw, _ := git["url"].(string)
 			u := NormalizeSkillSourceURL(raw)
 			if u == "" {
-				return invalidf("%s source %q must be a canonical HTTPS GitHub repository URL while shared credentials are enabled", kind, redactUserinfo(raw))
+				return invalidf("%s source %q must be a canonical HTTPS GitHub repository URL: this installation reads the skills of organization agents with a shared GitHub credential, which takes no repository on another host", kind, redactUserinfo(raw))
 			}
 			at := fmt.Sprintf("%s[%d]", kind, i)
 			commit, _ := git["commit"].(string)
@@ -246,8 +246,9 @@ func (s *Service) prepareSharedSources(ctx context.Context, st *site, values map
 	if len(extra) > 0 {
 		values["extraAgentSpec"] = extra
 	}
-	// The chart's global reference would also reach unlisted public sources.
+	// The chart's references would also reach unlisted public sources.
 	delete(values, SkillsGitAuthValuesKey)
+	delete(values, SkillsGitAuthRefsValuesKey)
 	st.sources = pre
 	return nil
 }
@@ -296,7 +297,8 @@ func beyondSharedReferences(changed []string) []string {
 			p == "extraAgentSpec",
 			strings.HasPrefix(p, "extraAgentSpec."+skillsValuesKey),
 			strings.HasPrefix(p, "extraAgentSpec."+pluginsValuesKey),
-			p == SkillsGitAuthValuesKey || strings.HasPrefix(p, SkillsGitAuthValuesKey+"."):
+			p == SkillsGitAuthValuesKey || strings.HasPrefix(p, SkillsGitAuthValuesKey+"."),
+			strings.HasPrefix(p, SkillsGitAuthRefsValuesKey):
 		default:
 			out = append(out, p)
 		}
@@ -420,6 +422,9 @@ func refuseDroppedCredentials(st *site, name string, before, after map[string]an
 		}
 	}
 	legacy, _, _ := unstructured.NestedString(before, SkillsGitAuthValuesKey, "name")
+	if legacy == "" {
+		legacy = gitAuthRefs(before)[installationGitHost]
+	}
 	if legacy == "" || legacy == shared {
 		return nil
 	}

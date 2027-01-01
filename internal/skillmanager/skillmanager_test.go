@@ -335,7 +335,7 @@ func TestAMissingGrantCarriesSkillManagersConnectURL(t *testing.T) {
 				assert.Equal(t, "skill-manager-app", grant.App, call)
 				assert.Equal(t, connectURL, grant.ConnectURL, call)
 				assert.NotContains(t, err.Error(), "skill-manager.example", call)
-				assert.Contains(t, err.Error(), "connect GitHub to skill-manager when your client asks you to", call)
+				assert.Contains(t, err.Error(), "connect it to skill-manager when your client asks you to", call)
 			}
 			var refused *ResolveError
 			require.ErrorAs(t, resolveErr, &refused)

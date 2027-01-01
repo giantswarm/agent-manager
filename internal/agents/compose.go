@@ -60,8 +60,8 @@ type ComposeConfig struct {
 	HarnessName string
 	// SkillsGitAuthSecretName is the installation's skills credential: the
 	// Secret (key `token`) in the agent's namespace that every agent with a
-	// git skill or git plugin reads them with, unless the agent names its
-	// own. Empty: such agents fetch anonymously.
+	// git skill or git plugin on github.com reads those with, unless the
+	// agent names its own. Empty: such agents fetch anonymously.
 	SkillsGitAuthSecretName string
 	// SkillsGitAuthPreviousSecretNames are the installation's earlier names
 	// of that Secret: an agent that names one is moved to
@@ -161,10 +161,6 @@ var (
 // carries it, so no tenant names that one.
 const TenantCredentialPrefix = "tenant-credential-" // #nosec G101 -- a Secret name prefix, not a credential
 
-// SkillsGitAuthValuesKey is the chart value that fans one read credential
-// out to every git skill and git plugin: {name: <Secret>}.
-const SkillsGitAuthValuesKey = "skillsGitAuthSecretRef"
-
 const (
 	skillsValuesKey  = "skills"
 	pluginsValuesKey = "plugins"
@@ -174,37 +170,6 @@ const (
 // skills credential, under its current or a previous name.
 func (c ComposeConfig) IsInstallationSkillsGitAuth(name string) bool {
 	return name != "" && (name == c.SkillsGitAuthSecretName || slices.Contains(c.SkillsGitAuthPreviousSecretNames, name))
-}
-
-// skillsGitAuth is the credential Secret an agent with these skills and
-// plugins reads them with: its own, else the installation's (never with
-// SkillsGitAuthOwnOnly); none without a git source. An own Secret that is
-// the installation's, under any of its names, is the installation's current
-// one.
-func skillsGitAuth(own string, skills Skills, plugins Plugins, cfg ComposeConfig) string {
-	if cfg.IsInstallationSkillsGitAuth(own) || (own != "" && own == cfg.SharedSkillsSecretName) {
-		own = ""
-	}
-	hasGit := false
-	for _, sk := range skills {
-		hasGit = hasGit || sk.Git != nil
-	}
-	for _, pl := range plugins {
-		hasGit = hasGit || pl.Git != nil
-	}
-	if !hasGit {
-		return ""
-	}
-	if cfg.SkillsGitAuthOwnOnly {
-		// In an organization namespace the shared skills credential reads
-		// the installation's skill sources, for an agent whose git sources
-		// are all among them (admission admits it only there).
-		if own == "" && cfg.SharedSkillsHere && cfg.SharedSkillsSecretName != "" && allSharedSources(skills, plugins, cfg.SharedSkillsSources) {
-			return cfg.SharedSkillsSecretName
-		}
-		return own
-	}
-	return orDefault(own, cfg.SkillsGitAuthSecretName)
 }
 
 // MaxSystemMessageLength is the agent chart's cap on agent.systemMessage: the
@@ -279,9 +244,10 @@ func BuildValues(spec Spec, cfg ComposeConfig) map[string]any {
 	if plugins := pluginsValues(spec.Plugins); plugins != nil {
 		values["plugins"] = plugins
 	}
-	if name := skillsGitAuth(spec.GitAuthSecretName, spec.Skills, spec.Plugins, cfg); name != "" {
-		values[SkillsGitAuthValuesKey] = map[string]any{"name": name}
-	}
+	// checkSpec refused an own Secret whose host is not clear: here it is
+	// left out rather than sent to every host.
+	own, _ := ownGitAuth(spec.GitAuthSecretName, spec.GitAuthHost, gitHosts(spec.Skills, spec.Plugins), cfg)
+	setSkillsGitAuth(values, own, cfg)
 	if len(spec.Toolset) > 0 {
 		// Exactly the declared list, as the chart's top-level value. Never
 		// muster.tools: that key narrows the binding, not the toolset.

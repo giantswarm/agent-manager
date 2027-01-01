@@ -15,12 +15,12 @@ import (
 )
 
 // sourceConnectKey is the input request key of the URL elicitation asking the
-// person to connect GitHub to skill-manager.
+// person to connect their Git host account to skill-manager.
 const sourceConnectKey = "skill_manager_connect"
 
 // sourceConnectMessage is what the person is asked; the link goes only in
 // the elicitation's url.
-const sourceConnectMessage = "skill-manager reads this private skill or plugin repository with your GitHub authorization. Connect GitHub to skill-manager, then continue."
+const sourceConnectMessage = "skill-manager reads this private skill or plugin repository as you, with your account on its Git host. Connect that account to skill-manager, then continue."
 
 // sourceConnectOutcome words each answer that ends the call without running it.
 var sourceConnectOutcome = map[mcp.ElicitationResponseAction]string{
@@ -29,7 +29,7 @@ var sourceConnectOutcome = map[mcp.ElicitationResponseAction]string{
 }
 
 // connecting runs a tool that reads skill and plugin sources through
-// skill-manager as the caller. A 2026-07-28 retry that answers the GitHub
+// skill-manager as the caller. A 2026-07-28 retry that answers the
 // connection with decline or cancel ends the call before anything is read or
 // written. A retry that accepts runs the tool again from its arguments as the
 // person the requestState was sealed for: skill-manager checks the sources
@@ -45,14 +45,14 @@ func (t *tools) connecting(next mcpserver.ToolHandlerFunc) mcpserver.ToolHandler
 			return nil, err
 		}
 		if answer != nil && answer.Key == sourceConnectKey && answer.Action != mcp.ElicitationResponseActionAccept {
-			return mcp.NewToolResultError(fmt.Sprintf("Connecting GitHub to skill-manager was %s; nothing was checked or written. Do not retry unless the person asks to.", sourceConnectOutcome[answer.Action])), nil
+			return mcp.NewToolResultError(fmt.Sprintf("Connecting your Git host account to skill-manager was %s; nothing was checked or written. Do not retry unless the person asks to.", sourceConnectOutcome[answer.Action])), nil
 		}
 		return next(ctx, req)
 	}
 }
 
 // sourceFailure answers a failed call of a connecting tool. When
-// skill-manager asks the person to connect GitHub to it and the caller
+// skill-manager asks the person to connect an account to it and the caller
 // declared URL mode elicitation, the answer is that elicitation: the
 // connect link is bound to the person and goes only in the elicitation's
 // url, never in a tool result, which reaches the model. Any other caller, a

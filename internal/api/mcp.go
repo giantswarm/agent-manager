@@ -92,6 +92,7 @@ const (
 	argEgress         = "egress"
 	argEgressPolicies = "egressPolicyRefs"
 	argConnectors     = "connectors"
+	argGitAuthHost    = "gitAuthHost"
 	argGitAuthSecret  = "gitAuthSecretName" // #nosec G101 -- an argument name, not a credential
 	argRefreshSkills  = "refreshSkills"
 	argToolset        = "toolset"
@@ -269,9 +270,10 @@ func NewMCPServer(svc *agents.Service, version string, opts ...Option) *mcpserve
 			"oci": schemaProp("string", "OCI reference: <registry>/<repository>:<tag> (resolved to its digest) or <registry>/<repository>@sha256:<digest>"),
 		},
 	}
-	gitAuthDesc := "Secret in the agent's namespace whose token key reads private git skills and plugins; omit for the installation's (get_info)"
+	gitAuthDesc := "Secret (key token) reading one host's private git skills and plugins; omit for the installation's (github.com, get_info)"
 	gitAuthProp := mcp.WithString(argGitAuthSecret, mcp.Description(gitAuthDesc))
-	gitAuthReplaceProp := mcp.WithString(argGitAuthSecret, mcp.Description(gitAuthDesc+"; \"\" goes back to it"))
+	gitAuthReplaceProp := mcp.WithString(argGitAuthSecret, mcp.Description(gitAuthDesc+"; \"\" resets"))
+	gitAuthHostProp := mcp.WithString(argGitAuthHost, mcp.Description("Host the gitAuthSecretName token is for, e.g. gitlab.example.com or git.example.com:9443; needed when the git sources are on several hosts"))
 	skillsProp := mcp.WithArray(argSkills, mcp.Description(skillDesc), mcp.Items(skillEntry))
 	skillsReplaceProp := mcp.WithArray(argSkills, mcp.Description("Replaces the whole skill list: "+skillShape+"."), mcp.Items(skillEntry))
 	refreshSkillsProp := mcp.WithBoolean(argRefreshSkills, mcp.Description("Re-pin every git skill and git plugin to its default-branch head (with skill-manager: its source's ref); nothing else changes (default false)."))
@@ -419,6 +421,7 @@ func NewMCPServer(svc *agents.Service, version string, opts ...Option) *mcpserve
 		policiesProp,
 		connectorsProp,
 		gitAuthProp,
+		gitAuthHostProp,
 		defaultWSProp,
 		defaultTCProp,
 		labelsProp,
@@ -478,6 +481,7 @@ func NewMCPServer(svc *agents.Service, version string, opts ...Option) *mcpserve
 		policiesReplaceProp,
 		connectorsReplaceProp,
 		gitAuthReplaceProp,
+		gitAuthHostProp,
 		refreshSkillsProp,
 		defaultWSReplaceProp,
 		defaultTCReplaceProp,
@@ -596,6 +600,7 @@ func NewMCPServer(svc *agents.Service, version string, opts ...Option) *mcpserve
 		policiesProp,
 		connectorsProp,
 		gitAuthProp,
+		gitAuthHostProp,
 		refreshSkillsProp,
 		defaultWSProp,
 		defaultTCProp,
@@ -652,8 +657,8 @@ func NewMCPServer(svc *agents.Service, version string, opts ...Option) *mcpserve
 
 	s.AddTool(mcp.NewTool(ToolListSkills,
 		tooldescmcpgo.Describe("Deprecated, use skill-manager's list_skills: the skills agents can mount, per repository with its head commit.",
-			"Per repository: the ref read, the commit it resolved to (what a skills entry pins) and each SKILL.md's name, description, path and tags (metadata.tags). Cached briefly; refresh re-reads GitHub. With skill-manager (get_info skillManager) this is its list_skills, as you."),
-		mcp.WithString(argRepository, mcp.Description("Only this repository (https://github.com/<owner>/<repo>); default: every configured one")),
+			"Per repository: the ref read, the commit it resolved to (what a skills entry pins) and each SKILL.md's name, description, path and tags (metadata.tags). Cached briefly; refresh re-reads its host. With skill-manager (get_info skillManager) this is its list_skills, as you."),
+		mcp.WithString(argRepository, mcp.Description("Only this repository, by the URL list_skills reports; default: every configured one")),
 		mcp.WithString(argRef, mcp.Description("Git ref to read; default: the default branch (the ref refreshSkills follows). Refused with skill-manager")),
 		mcp.WithBoolean(argRefresh, mcp.Description("Bypass the cache (default false)")),
 		tagsFilterProp,
@@ -792,7 +797,7 @@ type tools struct {
 	// orgs resolves an organization's name to its namespace; nil without
 	// the organization tools.
 	orgs *organizations.Service
-	// elicitor asks the caller to connect GitHub to skill-manager; nil
+	// elicitor asks the caller to connect their Git host account to skill-manager; nil
 	// without a requestState key.
 	elicitor *URLElicitor
 	log      *slog.Logger
@@ -883,7 +888,7 @@ func (t *tools) createAgent(ctx context.Context, req mcp.CallToolRequest) (*mcp.
 // match the tools by name, so a field belongs to exactly one tool.
 var (
 	describingArgs = []string{argDisplayName, argTags, argDescription, argSystemMessage, argModelConfig, argIconURL, argLabels, argAnnotations}
-	accessArgs     = []string{argTools, argToolset, argHarness, argSkills, argPlugins, argEgress, argEgressPolicies, argConnectors, argGitAuthSecret, argRefreshSkills, argDefaultWS, argDefaultTC}
+	accessArgs     = []string{argTools, argToolset, argHarness, argSkills, argPlugins, argEgress, argEgressPolicies, argConnectors, argGitAuthSecret, argGitAuthHost, argRefreshSkills, argDefaultWS, argDefaultTC}
 	approvalArgs   = []string{argToolApproval, argDefault, argSettings}
 )
 
