@@ -12,7 +12,7 @@ require (
 	github.com/giantswarm/credential-api/client v0.8.0
 	github.com/giantswarm/gitops-commit v0.25.5
 	github.com/giantswarm/mcp-oauth v1.44.0
-	github.com/giantswarm/mcp-toolkit v0.31.3
+	github.com/giantswarm/mcp-toolkit v0.31.7
 	github.com/giantswarm/mcp-toolkit/k8s v0.9.0
 	github.com/giantswarm/mcp-toolkit/telemetry v0.3.1
 	// The commit of organization-operator's v2.3.0 tag: its module path has no /v2 (giantswarm/giantswarm#39492).
@@ -108,7 +108,7 @@ require (
 	github.com/cpuguy83/go-md2man/v2 v2.0.7 // indirect
 	github.com/davecgh/go-spew v1.1.2-0.20180830191138-d8f796af33cc // indirect
 	github.com/envoyproxy/go-control-plane/envoy v1.40.1-0.20261014170222-9c4befd3c419 // indirect
-	github.com/envoyproxy/protoc-gen-validate v1.3.3 // indirect
+	github.com/envoyproxy/protoc-gen-validate v1.3.4 // indirect
 	github.com/evanphx/json-patch/v5 v5.9.11 // indirect
 	github.com/fatih/color v1.19.0 // indirect
 	github.com/felixge/httpsnoop v1.1.0 // indirect
