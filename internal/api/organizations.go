@@ -33,7 +33,6 @@ const (
 	ToolRemoveOrganizationMember      = "remove_organization_member"
 	ToolSetOrganizationModel          = "set_organization_model"
 	ToolListOrganizationConnector     = "list_organization_connectors"
-	ToolSetOrganizationConnector      = "set_organization_connector"
 	ToolSetOrganizationEgress         = "set_organization_egress_policy"
 	ToolDeleteOrganizationObject      = "delete_organization_object"
 	ToolReplaceOrganizationCredential = "replace_organization_credential"
@@ -50,7 +49,7 @@ func OrganizationToolNames() []string {
 	return []string{
 		ToolListOrganizations, ToolGetOrganization, ToolCreateOrganization, ToolUpdateOrganization, ToolDeleteOrganization,
 		ToolListOrganizationMembers, ToolAddOrganizationMember, ToolRemoveOrganizationMember,
-		ToolSetOrganizationModel, ToolListOrganizationConnector, ToolSetOrganizationConnector, ToolSetOrganizationEgress,
+		ToolSetOrganizationModel, ToolListOrganizationConnector, ToolSetOrganizationEgress,
 		ToolDeleteOrganizationObject, ToolReplaceOrganizationCredential,
 	}
 }
@@ -71,7 +70,6 @@ const (
 	argCredentialSecret = "credentialSecret" // #nosec G101 -- an argument name, not a credential
 	argCredentialKey    = "credentialKey"    // #nosec G101 -- an argument name, not a credential
 	argCredentialHeader = "credentialHeader" // #nosec G101 -- an argument name, not a credential
-	argNoCredential     = "noCredential"     // #nosec G101 -- an argument name, not a credential
 	argURL              = "url"
 	argDestinations     = "destinations"
 	argKind             = "kind"
@@ -112,10 +110,7 @@ type serverOptions struct {
 	lifecycle      context.Context
 	urlElicitor    *URLElicitor
 	principalTools []string
-	// connectorsReadOnlyMessage, when set, refuses the connector writes
-	// with it (WithConnectorsReadOnly).
-	connectorsReadOnlyMessage string
-	log                       *slog.Logger
+	log            *slog.Logger
 }
 
 func WithLifecycle(ctx context.Context) Option {
@@ -465,48 +460,6 @@ func addOrganizationTools(s *mcpserver.MCPServer, orgs *organizations.Service, e
 		return out, err
 	}))
 
-	t.addTool(s, mcp.NewTool(ToolSetOrganizationConnector,
-		tooldescmcpgo.Describe("Create or change an organization's connector (a RemoteMCPServer) as you; its credential is a Secret named by reference.",
-			"A credential field sets the Secret-backed header it names (default: the only one, else Authorization; key token, the whole value); other headers stay; noCredential removes them. A URL with userinfo, a fragment, a credential-like or unparsable query is refused. Name an existing Secret: entering a connector's credential is not supported yet. Never pass a value. Needs agent-platform:admin."),
-		orgProp,
-		orgPublicProp,
-		mcp.WithString(argName, mcp.Required(), mcp.Description("RemoteMCPServer name")),
-		mcp.WithString(argURL, mcp.Description("MCP endpoint URL, without a credential in it; required to create")),
-		mcp.WithString(argDescription, mcp.Description("What the server offers")),
-		mcp.WithString(argCredentialHeader, mcp.Description("Header the credential goes in; default Authorization")),
-		mcp.WithString(argCredentialSecret, mcp.Description(credSecretDesc)),
-		mcp.WithString(argCredentialKey, mcp.Description("Key of that Secret; default token")),
-		mcp.WithBoolean(argNoCredential, mcp.Description("Remove the credential header (default false)")),
-		mcp.WithBoolean(argCreate, mcp.Description("Only create: a connector of that name, live or in git, is refused with already_exists, not changed (default false: create or change)")),
-		credentialRequestID, dryRun, modeProp,
-		mcp.WithOutputSchema[organizations.ResourceResult](),
-		mcp.WithReadOnlyHintAnnotation(false),
-		mcp.WithDestructiveHintAnnotation(true),
-		mcp.WithIdempotentHintAnnotation(true),
-		mcp.WithOpenWorldHintAnnotation(false),
-	), t.runWrite(func(ctx context.Context, req mcp.CallToolRequest) (*organizations.ResourceResult, error) {
-		var in struct {
-			organization.Owner
-			Name             string `json:"name"`
-			URL              string `json:"url"`
-			Description      string `json:"description"`
-			CredentialHeader string `json:"credentialHeader"`
-			CredentialSecret string `json:"credentialSecret"`
-			CredentialKey    string `json:"credentialKey"`
-			NoCredential     bool   `json:"noCredential"`
-			Create           bool   `json:"create"`
-			DryRun           bool   `json:"dryRun"`
-			Mode             string `json:"mode"`
-		}
-		if err := bindArgs(req, &in); err != nil {
-			return nil, err
-		}
-		if err := requireOrganizationForPublic(in.Public, in.Organization); err != nil {
-			return nil, err
-		}
-		return t.svc.SetConnector(ctx, organizations.ConnectorRequest(in))
-	}))
-
 	egressDestinations := map[string]any{
 		schemaType: schemaObject,
 		schemaProperties: map[string]any{
@@ -587,7 +540,7 @@ func addOrganizationTools(s *mcpserver.MCPServer, orgs *organizations.Service, e
 			"Dry run first. Its credential Secret stays. Deleting the default model leaves its namespace without one until another is marked. Copies the platform curates are refused. Needs agent-platform:admin in an organization; installation models need delete on ModelConfigs in their namespace."),
 		modelOrgProp,
 		optionalOrgPublicProp,
-		mcp.WithString(argKind, mcp.Required(), mcp.Enum(organizations.KindModel, organizations.KindConnector, organizations.KindEgressPolicy)),
+		mcp.WithString(argKind, mcp.Required(), mcp.Enum(organizations.KindModel, organizations.KindEgressPolicy)),
 		mcp.WithString(argName, mcp.Required(), mcp.Description("Object name")),
 		etagArg("its list", "delete"),
 		dryRun, modeProp,

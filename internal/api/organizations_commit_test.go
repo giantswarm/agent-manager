@@ -1106,7 +1106,6 @@ func TestEveryContentToolCommits(t *testing.T) {
 		file   string
 		action string
 	}{
-		{ToolSetOrganizationConnector, map[string]any{"name": "gh", "url": "https://mcp.example.com/mcp", "credentialHeader": "Authorization", "credentialSecret": "tenant-credential-gh"}, "remotemcpserver-gh.yaml", "add"}, // #nosec G101 -- a Secret's name
 		{ToolSetOrganizationEgress, map[string]any{"name": "github", "destinations": []any{map[string]any{"origin": "https://api.github.com"}}}, "egresspolicy-github.yaml", "add"},
 		{ToolDeleteOrganizationObject, map[string]any{"kind": "model", "name": "claude"}, "modelconfig-claude.yaml", "remove"},
 		{ToolRemoveOrganizationMember, map[string]any{"group": "payments-team"}, "rolebinding-organization-editors.yaml", "remove"},
@@ -1476,7 +1475,7 @@ func TestAnOrganizationWriteRefusesAKustomizationFileOfAnotherName(t *testing.T)
 				}
 				f, fake := publicCommitFixture(t, base)
 				clearActions(f)
-				text, isErr := f.call(t, ToolSetOrganizationConnector, map[string]any{"organization": "payments", "public": public, "name": "gh", "url": "https://mcp.example.com/mcp", "noCredential": true, "mode": "commit"})
+				text, isErr := f.call(t, ToolSetOrganizationEgress, map[string]any{"organization": "payments", "public": public, "name": "gh", "destinations": []any{map[string]any{"origin": "https://api.github.com"}}, "mode": "commit"})
 				require.True(t, isErr, text)
 				assert.Equal(t, tc.want, text)
 				assert.Empty(t, fake.PullRequests())

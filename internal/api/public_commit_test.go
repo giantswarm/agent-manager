@@ -150,15 +150,15 @@ func requireOnlyThePublicPath(t *testing.T, base, head map[string][]byte) {
 // a create or of an update, opens none.
 func TestEveryPublicWriteInCommitModeLandsInThePublicPath(t *testing.T) {
 	base := publicAgentInGit()
-	base[publicKustomization] = []byte("resources:\n  - agent-manager\n  - modelconfig-assist.yaml\n  - remotemcpserver-wiki.yaml\n")
-	// wiki, a connector without a credential, and assist, a model with its
+	base[publicKustomization] = []byte("resources:\n  - agent-manager\n  - modelconfig-assist.yaml\n  - egresspolicy-wiki.yaml\n")
+	// wiki, an egress policy without a credential, and assist, a model with its
 	// credential Secret, are in the public path and applied from it.
 	assist := model("assist", false)
 	require.NoError(t, unstructured.SetNestedField(assist.Object, "OpenAI", "spec", "provider"))
 	require.NoError(t, unstructured.SetNestedField(assist.Object, "token", "spec", "apiKeySecretKey"))
 	var live []runtime.Object
 	for _, object := range []*unstructured.Unstructured{
-		{Object: map[string]any{"apiVersion": "api.kagent.dev/v1alpha3", "kind": "RemoteMCPServer", "metadata": map[string]any{"name": "wiki"}, "spec": map[string]any{"url": "https://wiki.example.com/mcp"}}},
+		{Object: map[string]any{"apiVersion": "api.kagent.dev/v1alpha3", "kind": "EgressPolicy", "metadata": map[string]any{"name": "wiki"}, "spec": map[string]any{"destinations": []any{map[string]any{"origin": "https://wiki.example.com"}}}}},
 		assist,
 	} {
 		object.SetNamespace("")
@@ -195,9 +195,8 @@ func TestEveryPublicWriteInCommitModeLandsInThePublicPath(t *testing.T) {
 		{tool: ToolSetAgentApproval, args: map[string]any{"name": "sre", "default": "Ask"}, file: "agent-manager/sre.yaml"},
 		{tool: ToolDeleteAgent, args: map[string]any{"name": "sre"}, file: "agent-manager/sre.yaml", removed: true},
 		{tool: ToolSetOrganizationModel, args: map[string]any{"name": "claude", "provider": "Anthropic", "model": "claude-sonnet-4-6"}, save: true, file: "modelconfig-claude.yaml"},
-		{tool: ToolSetOrganizationConnector, args: map[string]any{"name": "gh", "url": "https://mcp.example.com/mcp", "noCredential": true}, file: "remotemcpserver-gh.yaml"},
 		{tool: ToolSetOrganizationEgress, args: map[string]any{"name": "apis", "destinations": []any{map[string]any{"origin": "https://api.example.com"}}}, file: "egresspolicy-apis.yaml"},
-		{tool: ToolDeleteOrganizationObject, args: map[string]any{"kind": "connector", "name": "wiki"}, file: "remotemcpserver-wiki.yaml", removed: true},
+		{tool: ToolDeleteOrganizationObject, args: map[string]any{"kind": "egressPolicy", "name": "wiki"}, file: "egresspolicy-wiki.yaml", removed: true},
 		{tool: ToolReplaceOrganizationCredential, args: map[string]any{"secret": "tenant-credential-assist", "key": "token"}, save: true, file: "tenant-credential-assist-secret.enc.yaml"}, // #nosec G101 -- a Secret's name and key, no value
 	} {
 		t.Run(tc.tool+tc.variant, func(t *testing.T) {
@@ -254,8 +253,8 @@ func TestAPublicWriteNeedsAKustomizationInTheContentPath(t *testing.T) {
 	const refused = "conflict: the content path " + paymentsPath + " in giantswarm/gazelle-config has no kustomization file (kustomization.yaml, kustomization.yml, Kustomization): Flux then generates its kustomization from every file and subdirectory, so the organization's own Kustomization would apply the public path " + publicPath + " into the organization namespace too. Add a kustomization.yaml to " + paymentsPath + " that lists its files and directories and not public/, then call again; nothing was written"
 	for _, kustomization := range []string{"", "kustomization.yml", "Kustomization"} {
 		for tool, args := range map[string]map[string]any{
-			ToolCreateAgent:              {"name": "fresh", "modelConfig": "own", "toolset": []string{"preset:read-only"}},
-			ToolSetOrganizationConnector: {"name": "gh", "url": "https://mcp.example.com/mcp", "noCredential": true},
+			ToolCreateAgent:           {"name": "fresh", "modelConfig": "own", "toolset": []string{"preset:read-only"}},
+			ToolSetOrganizationEgress: {"name": "gh", "destinations": []any{map[string]any{"origin": "https://api.github.com"}}},
 		} {
 			t.Run(tool+" "+kustomization, func(t *testing.T) {
 				base := map[string][]byte{contentKustomization: nil}
@@ -289,8 +288,8 @@ func TestTheFirstPublicWriteCreatesThePublicPath(t *testing.T) {
 		args map[string]any
 		file string
 	}{
-		ToolCreateAgent:              {map[string]any{"name": "fresh", "modelConfig": "own", "toolset": []string{"preset:read-only"}}, "agent-manager/fresh.yaml"},
-		ToolSetOrganizationConnector: {map[string]any{"name": "gh", "url": "https://mcp.example.com/mcp", "noCredential": true}, "remotemcpserver-gh.yaml"},
+		ToolCreateAgent:           {map[string]any{"name": "fresh", "modelConfig": "own", "toolset": []string{"preset:read-only"}}, "agent-manager/fresh.yaml"},
+		ToolSetOrganizationEgress: {map[string]any{"name": "gh", "destinations": []any{map[string]any{"origin": "https://api.github.com"}}}, "egresspolicy-gh.yaml"},
 	} {
 		t.Run(tool, func(t *testing.T) {
 			f, fake := publicCommitFixture(t, map[string][]byte{publicKustomization: nil})
@@ -337,12 +336,12 @@ func TestDeletingTheLastPublicAgentKeepsThePublicPath(t *testing.T) {
 func TestAPublicAndAPrivateObjectOfOneNameOpenTwoPullRequests(t *testing.T) {
 	f, fake := publicCommitFixture(t, nil)
 	for _, public := range []bool{false, true} {
-		text, isErr := f.call(t, ToolSetOrganizationConnector, map[string]any{"organization": "payments", "public": public, "mode": "commit", "name": "gh", "url": "https://mcp.example.com/mcp", "noCredential": true})
+		text, isErr := f.call(t, ToolSetOrganizationEgress, map[string]any{"organization": "payments", "public": public, "mode": "commit", "name": "gh", "destinations": []any{map[string]any{"origin": "https://api.github.com"}}})
 		require.False(t, isErr, "public %v: %s", public, text)
 	}
 	require.Len(t, fake.PullRequests(), 2)
-	assert.Contains(t, fake.Files(mcRepo, fake.PullRequests()[0].Head), paymentsPath+"/remotemcpserver-gh.yaml")
-	assert.Contains(t, fake.Files(mcRepo, fake.PullRequests()[1].Head), publicPath+"/remotemcpserver-gh.yaml")
+	assert.Contains(t, fake.Files(mcRepo, fake.PullRequests()[0].Head), paymentsPath+"/egresspolicy-gh.yaml")
+	assert.Contains(t, fake.Files(mcRepo, fake.PullRequests()[1].Head), publicPath+"/egresspolicy-gh.yaml")
 }
 
 // The public path holds the public namespace's objects, which never read the

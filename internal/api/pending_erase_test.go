@@ -56,7 +56,6 @@ var oneWriteOfEachKind = map[string]struct {
 }{
 	"members":         {ToolAddOrganizationMember, map[string]any{"role": "editor", "group": "payments-team"}},
 	"models":          {ToolSetOrganizationModel, map[string]any{"name": "haiku", "provider": "Anthropic", "model": "claude-haiku"}},
-	"connectors":      {ToolSetOrganizationConnector, map[string]any{"name": "gh", "url": "https://mcp.example.com/mcp", "noCredential": true}},
 	"egress policies": {ToolSetOrganizationEgress, map[string]any{"name": "github", "destinations": []any{map[string]any{"origin": "https://api.github.com"}}}},
 	"credentials":     {ToolReplaceOrganizationCredential, map[string]any{"secret": sharedSecret, "key": "token"}},
 }

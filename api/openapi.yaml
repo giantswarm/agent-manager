@@ -895,7 +895,7 @@ components:
         code:
           type: string
           enum: [not_found, invalid_request, conflict, gitops_owned, forbidden, invalid_token, grant_required, auth_required, unsupported, already_exists, approval_unavailable, backend_error]
-          description: "A stable code to switch on. invalid_token (401): only the caller's own token, so get a new one. already_exists (409): a create whose object exists by then, live or as its file in git: set_organization_model, set_organization_connector or set_organization_egress_policy with create"
+          description: "A stable code to switch on. invalid_token (401): only the caller's own token, so get a new one. already_exists (409): a create whose object exists by then, live or as its file in git: set_organization_model or set_organization_egress_policy with create"
         apps:
           type: array
           items: { type: string }

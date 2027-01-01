@@ -753,19 +753,13 @@ func TestCredentialsAreReferencesOnly(t *testing.T) {
 	assert.Equal(t, f.credentials.pending(t).status.URL, pending.URL)
 
 	seedSecret(t, f, "tenant-credential-gh", "token")
-	text, isErr := f.call(t, ToolSetOrganizationConnector, map[string]any{"organization": "payments", "name": "gh", "url": "https://mcp.github.example/mcp", "credentialHeader": "Authorization", "credentialSecret": "tenant-credential-gh"}) // #nosec G101 -- a Secret's name, not a credential
+	text, isErr := f.call(t, ToolSetOrganizationEgress, map[string]any{"organization": "payments", "name": "github",
+		"destinations": []any{map[string]any{"origin": "https://api.github.com", "credentialHeader": "Authorization", "credentialPrefix": "Bearer ", "credentialSecret": "tenant-credential-gh"}}}) // #nosec G101 -- a Secret's name, not a credential
 	require.False(t, isErr, text)
 	assert.NotContains(t, text, liveValue)
 	cred := decode(t, text)["credentials"].([]any)[0].(map[string]any)
 	assert.Equal(t, organizations.CredentialPresent, cred["state"])
 	assert.NotContains(t, cred, "next")
-	headers, _, _ := unstructured.NestedSlice(f.get(t, connGVR, orgNS, "gh").Object, "spec", "headersFrom")
-	assert.Equal(t, []any{map[string]any{"name": "Authorization", "valueFrom": map[string]any{"type": "Secret", "name": "tenant-credential-gh", "key": "token"}}}, headers)
-
-	text, isErr = f.call(t, ToolSetOrganizationEgress, map[string]any{"organization": "payments", "name": "github",
-		"destinations": []any{map[string]any{"origin": "https://api.github.com", "credentialHeader": "Authorization", "credentialPrefix": "Bearer ", "credentialSecret": "tenant-credential-gh"}}}) // #nosec G101 -- a Secret's name, not a credential
-	require.False(t, isErr, text)
-	assert.NotContains(t, text, liveValue)
 }
 
 // list_organizations lists what the caller manages or belongs to, each
@@ -1149,9 +1143,9 @@ func TestMovingTheDefaultMarkNeverLeavesNone(t *testing.T) {
 	assert.True(t, marked(f.get(t, mcGVR, orgNS, "claude")) || marked(f.get(t, mcGVR, orgNS, "gpt")), "a model keeps the mark")
 }
 
-// A connector's URL never carries a credential into or out of a tool call,
-// and setting one credential header keeps the others.
-func TestConnectorURLsAndHeaders(t *testing.T) {
+// A URL never carries a credential into or out of a tool call: a model
+// endpoint with one is refused, a connector's shows it redacted.
+func TestURLsCarryNoCredential(t *testing.T) {
 	conn := &unstructured.Unstructured{Object: map[string]any{
 		"apiVersion": "api.kagent.dev/v1alpha3", "kind": "RemoteMCPServer",
 		"metadata": map[string]any{"name": "jira", "namespace": orgNS},
@@ -1171,8 +1165,6 @@ func TestConnectorURLsAndHeaders(t *testing.T) {
 		"spec":     map[string]any{"description": "m", "url": "https://mcp.example/mcp?access_token=q-live;extra#token=f-live"},
 	}}
 	f := newOrgFixture(t, conn, malformed)
-	seedSecret(t, f, "tenant-credential-jira", "token")
-	seedSecret(t, f, "tenant-credential-jira-v2", "token")
 
 	for _, url := range []string{
 		"https://bot:hunter2@mcp.example/mcp",
@@ -1183,12 +1175,12 @@ func TestConnectorURLsAndHeaders(t *testing.T) {
 		// Does not parse: the error must not carry the userinfo back.
 		"https://bot:hunter2@mcp.example/%zz",
 	} {
-		text, isErr := f.call(t, ToolSetOrganizationConnector, map[string]any{"organization": "payments", "name": "x", "url": url})
+		text, isErr := f.call(t, ToolSetOrganizationModel, map[string]any{"organization": "payments", "name": "x", "provider": "OpenAI", "model": "gpt-5", "endpoint": url, "noCredential": true})
 		require.True(t, isErr, url)
 		assert.True(t, strings.HasPrefix(text, "invalid_request:"), text)
 		assert.NotContains(t, text, "hunter2", url)
 		assert.NotContains(t, text, "t-live", url)
-		assert.Nil(t, f.get(t, connGVR, orgNS, "x"))
+		assert.Nil(t, f.get(t, mcGVR, orgNS, "x"))
 	}
 
 	text, isErr := f.call(t, ToolListOrganizationConnector, map[string]any{"organization": "payments"})
@@ -1197,14 +1189,6 @@ func TestConnectorURLsAndHeaders(t *testing.T) {
 		assert.NotContains(t, text, secret)
 	}
 	assert.Contains(t, text, "site=acme")
-
-	text, isErr = f.call(t, ToolSetOrganizationConnector, map[string]any{"organization": "payments", "name": "jira", "credentialHeader": "Authorization", "credentialSecret": "tenant-credential-jira-v2"}) // #nosec G101 -- a Secret's name, not a credential
-	require.False(t, isErr, text)
-	headers, _, _ := unstructured.NestedSlice(f.get(t, connGVR, orgNS, "jira").Object, "spec", "headersFrom")
-	assert.ElementsMatch(t, []any{
-		map[string]any{"name": "Authorization", "valueFrom": map[string]any{"type": "Secret", "name": "tenant-credential-jira-v2", "key": "token"}},
-		map[string]any{"name": "X-Atlassian-Token", "valueFrom": map[string]any{"type": "Secret", "name": "tenant-credential-jira", "key": "xsrf"}},
-	}, headers)
 }
 
 // list_organizations lists the Organizations with the Agent Platform
@@ -1425,23 +1409,29 @@ func TestGitOwnedObjectsAreNotWrittenLive(t *testing.T) {
 }
 
 // delete_organization_object deletes as the caller and says when the
-// organization is left without a default model; a curated copy stays.
+// organization is left without a default model; a curated copy stays, and a
+// connector is no kind of it.
 func TestDeleteOrganizationObject(t *testing.T) {
 	curated := &unstructured.Unstructured{Object: map[string]any{
-		"apiVersion": "api.kagent.dev/v1alpha3", "kind": "RemoteMCPServer",
-		"metadata": map[string]any{"name": "muster", "namespace": orgNS, "labels": map[string]any{agents.OperatorObjectLabel: "curated"}},
-		"spec":     map[string]any{"description": "muster", "url": "https://muster.example/mcp"},
+		"apiVersion": "api.kagent.dev/v1alpha3", "kind": "EgressPolicy",
+		"metadata": map[string]any{"name": "shared", "namespace": orgNS, "labels": map[string]any{agents.OperatorObjectLabel: "curated"}},
+		"spec":     map[string]any{"destinations": []any{map[string]any{"origin": "https://api.example.com"}}},
 	}}
-	f := newOrgFixture(t, model("claude", true), curated)
+	f := newOrgFixture(t, model("claude", true), curated, connector("gh", "tenant-credential-gh", "token"))
 	text, isErr := f.call(t, ToolDeleteOrganizationObject, map[string]any{"organization": "payments", "kind": "model", "name": "claude"})
 	require.False(t, isErr, text)
 	assert.Contains(t, decode(t, text)["note"], "has none now")
 	assert.Nil(t, f.get(t, mcGVR, orgNS, "claude"))
 
-	text, isErr = f.call(t, ToolDeleteOrganizationObject, map[string]any{"organization": "payments", "kind": "connector", "name": "muster"})
+	text, isErr = f.call(t, ToolDeleteOrganizationObject, map[string]any{"organization": "payments", "kind": "egressPolicy", "name": "shared"})
 	require.True(t, isErr)
 	assert.True(t, strings.HasPrefix(text, "conflict:"), text)
-	assert.NotNil(t, f.get(t, connGVR, orgNS, "muster"))
+	assert.NotNil(t, f.get(t, egressGVR, orgNS, "shared"))
+
+	text, isErr = f.call(t, ToolDeleteOrganizationObject, map[string]any{"organization": "payments", "kind": "connector", "name": "gh"})
+	require.True(t, isErr)
+	assert.True(t, strings.HasPrefix(text, "invalid_request:"), text)
+	assert.NotNil(t, f.get(t, connGVR, orgNS, "gh"))
 }
 
 // list_organization_connectors marks an agent's muster binding with the
@@ -1567,56 +1557,4 @@ func TestListConnectorsReportsCredentialAndAcceptedState(t *testing.T) {
 	got = list()
 	assert.Equal(t, []struct{ Secret, State string }{{"tenant-credential-jira", "present"}}, got["jira"].Credentials)
 	assert.Equal(t, []struct{ Secret, State string }{{"tenant-credential-wiki", "unknown"}}, got["wiki"].Credentials)
-}
-
-func TestConnectorsReadOnly(t *testing.T) {
-	const guidance = "Use connector-manager to write connectors."
-	for _, readOnly := range []bool{false, true} {
-		t.Run(fmt.Sprintf("readOnly=%t", readOnly), func(t *testing.T) {
-			fixture := newOrgFixture(t, model("claude", false))
-			if readOnly {
-				service, _ := newService(t)
-				fixture.srv = NewMCPServer(service, "test", WithOrganizations(fixture.orgs), WithConnectorsReadOnly(guidance), WithLifecycle(t.Context()))
-			}
-			listing := rawCall(t, fixture.ctx, fixture.srv, map[string]any{"jsonrpc": "2.0", "id": 1, "method": "tools/list"})
-			result, ok := listing["result"].(map[string]any)
-			require.True(t, ok, listing)
-			listed := map[string]map[string]any{}
-			for _, entry := range result["tools"].([]any) {
-				tool := entry.(map[string]any)
-				listed[tool["name"].(string)] = tool
-			}
-			require.Contains(t, listed, ToolListOrganizationConnector)
-			require.Contains(t, listed, ToolSetOrganizationConnector)
-			description := listed[ToolSetOrganizationConnector]["description"].(string)
-			kinds := listed[ToolDeleteOrganizationObject]["inputSchema"].(map[string]any)["properties"].(map[string]any)["kind"].(map[string]any)["enum"]
-			if readOnly {
-				require.True(t, strings.HasPrefix(description, "Turned off on this installation: "+guidance), description)
-				require.ElementsMatch(t, []any{"model", "egressPolicy"}, kinds)
-			} else {
-				require.NotContains(t, description, guidance)
-				require.Contains(t, kinds, "connector")
-			}
-
-			for _, mode := range []string{"apply", "commit"} {
-				for _, dryRun := range []bool{false, true} {
-					for _, tool := range []string{ToolSetOrganizationConnector, ToolDeleteOrganizationObject} {
-						arguments := map[string]any{"organization": "payments", "name": "example", "mode": mode, "dryRun": dryRun}
-						if tool == ToolDeleteOrganizationObject {
-							arguments["kind"] = "connector"
-						}
-						response, failed := fixture.call(t, tool, arguments)
-						if readOnly {
-							require.True(t, failed, response)
-							require.Contains(t, response, guidance)
-						} else {
-							require.NotContains(t, response, guidance)
-						}
-					}
-				}
-			}
-			response, failed := fixture.call(t, ToolDeleteOrganizationObject, map[string]any{"organization": "payments", "name": "claude", "kind": "model"})
-			require.False(t, failed, response)
-		})
-	}
 }

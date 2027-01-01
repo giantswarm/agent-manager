@@ -416,7 +416,6 @@ var wantHints = map[string]hints{
 	ToolAddOrganizationMember:         annotations(writes, additive, idempotent, closedWorld),
 	ToolRemoveOrganizationMember:      annotations(writes, destructive, idempotent, closedWorld),
 	ToolSetOrganizationModel:          annotations(writes, destructive, idempotent, closedWorld),
-	ToolSetOrganizationConnector:      annotations(writes, destructive, idempotent, closedWorld),
 	ToolSetOrganizationEgress:         annotations(writes, destructive, idempotent, closedWorld),
 	ToolDeleteOrganizationObject:      annotations(writes, destructive, notIdempotent, closedWorld),
 	ToolReplaceOrganizationCredential: annotations(writes, destructive, idempotent, closedWorld),

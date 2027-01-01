@@ -192,7 +192,7 @@ func TestReplaceCredentialRefusals(t *testing.T) {
 			consumer.SetLabels(fromGitLabels("payments"))
 			return []*unstructured.Unstructured{consumer}
 		}},
-		{"read by a connector", "unsupported:", "a connector's credential cannot be entered yet", true, func() []*unstructured.Unstructured {
+		{"read by a connector", "unsupported:", "a connector's credential is not replaced here", true, func() []*unstructured.Unstructured {
 			return []*unstructured.Unstructured{sharedModel("token"), connector("gh", sharedSecret, "token")}
 		}},
 		{"a Secret that does not exist", "not_found:", "does not exist", false, func() []*unstructured.Unstructured {

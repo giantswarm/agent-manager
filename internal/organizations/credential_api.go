@@ -29,10 +29,9 @@ import (
 // credential on an installation without credential-api.
 var errNoCredentialAPI = fmt.Errorf("%w: no credential-api is configured, so no credential can be entered here; nothing was written", agents.ErrUnsupported)
 
-// errConnectorCredential refuses entering a connector's credential: a
-// connector names an existing Secret until giantswarm/giantswarm#39284 moves
-// connectors to MCPServer.
-var errConnectorCredential = fmt.Errorf("%w: a connector's credential cannot be entered yet; nothing was written", agents.ErrUnsupported)
+// errConnectorCredential refuses replacing a credential a connector reads:
+// connector-manager writes connectors and their credentials.
+var errConnectorCredential = fmt.Errorf("%w: a connector's credential is not replaced here: connector-manager writes connectors; nothing was written", agents.ErrUnsupported)
 
 // newCredentialStem is the name a new credential of an object of kind starts
 // with; credential-api appends a dash and five random characters.

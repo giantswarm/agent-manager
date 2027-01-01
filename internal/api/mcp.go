@@ -232,11 +232,9 @@ func NewMCPServer(svc *agents.Service, version string, opts ...Option) *mcpserve
 	// middleware works on it; the telemetry around it counts refusals too.
 	middleware := []mcpserver.ServerOption{
 		mcpserver.WithToolFilter(validationOutputSchemaForProtocol),
-		mcpserver.WithToolFilter(describeConnectorsReadOnly(o.connectorsReadOnlyMessage)),
 		mcpserver.WithToolHandlerMiddleware(genAIToolName),
 		mcpserver.WithToolHandlerMiddleware(toolDuration(otel.Meter(tracerName))),
 		mcpserver.WithToolHandlerMiddleware(principalGate(o.principalTools, log)),
-		mcpserver.WithToolHandlerMiddleware(refuseConnectorWrites(o.connectorsReadOnlyMessage)),
 		mcpserver.WithToolHandlerMiddleware(reportProgress),
 	}
 	middleware = append(middleware, mcpserver.WithToolHandlerMiddleware(relayURLElicitations(o.urlElicitor)))

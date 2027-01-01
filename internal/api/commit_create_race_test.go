@@ -63,7 +63,7 @@ func commitRaceSubjects() []commitRaceSubject {
 		sent:      []string{"provider:OpenAI"},
 		other:     model("claude", true),
 	}}
-	branches := map[string]string{ToolSetOrganizationConnector: "agent-manager/connector-gh-payments", ToolSetOrganizationEgress: "agent-manager/egress-github-payments"}
+	branches := map[string]string{ToolSetOrganizationEgress: "agent-manager/egress-github-payments"}
 	for _, s := range createOnlySubjects() {
 		subjects = append(subjects, commitRaceSubject{tool: s.tool, secret: s.secret, key: "token", file: s.file, branch: branches[s.tool], sent: s.sent, arguments: s.arguments, other: s.existing()})
 	}

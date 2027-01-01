@@ -141,10 +141,9 @@ var publicCallArgs = map[string]map[string]any{
 	ToolListSessions:                  {"name": "sre"},
 	ToolStartSession:                  {"name": "sre"},
 	ToolSetOrganizationModel:          {"name": "claude", "displayName": "Claude"},
-	ToolSetOrganizationConnector:      {"name": "gh", "url": "https://mcp.example.com/mcp", "noCredential": true},
 	ToolSetOrganizationEgress:         {"name": "apis", "destinations": []any{map[string]any{"origin": "https://api.example.com"}}},
 	ToolReplaceOrganizationCredential: {"secret": "tenant-credential-claude", "key": "apiKey"}, // #nosec G101 -- a Secret's name and key, no value
-	ToolDeleteOrganizationObject:      {"kind": "connector", "name": "gh"},
+	ToolDeleteOrganizationObject:      {"kind": "egressPolicy", "name": "github"},
 	ToolAddOrganizationMember:         {"role": "user", "group": "g"},
 	ToolRemoveOrganizationMember:      {"group": "g"},
 }
@@ -210,9 +209,10 @@ func TestPublicReachesThePublicNamespaceOnEveryTool(t *testing.T) {
 		names = append(names, name)
 	}
 	slices.Sort(names)
-	require.Len(t, names, 23, "the tools that take organization: %v", names)
+	require.Len(t, names, 22, "the tools that take organization: %v", names)
 
 	gh := connector("gh", "tenant-credential-gh", "token")
+	github := egressPolicy("github", map[string]any{"origin": "https://api.github.com"})
 	claudeSecret := &unstructured.Unstructured{Object: map[string]any{
 		"apiVersion": "v1", "kind": "Secret", "type": "Opaque",
 		"metadata": map[string]any{"name": "tenant-credential-claude", "namespace": pubNS},
@@ -220,7 +220,7 @@ func TestPublicReachesThePublicNamespaceOnEveryTool(t *testing.T) {
 	}}
 	for _, tool := range names {
 		t.Run(tool, func(t *testing.T) {
-			f := newPublicFixture(t, model("claude", false), in(model("claude", false), pubNS), gh, in(gh, pubNS), claudeSecret.DeepCopy())
+			f := newPublicFixture(t, model("claude", false), in(model("claude", false), pubNS), gh, in(gh, pubNS), github, in(github, pubNS), claudeSecret.DeepCopy())
 			ctrl := withSessionTools(t, f)
 			createSRE(t, f)
 			if tool == ToolStartSession {
@@ -284,8 +284,8 @@ func TestPublicReachesThePublicNamespaceOnEveryTool(t *testing.T) {
 				assert.Equal(t, "Ask", def(pubNS), "the public agent's approval default is written")
 				assert.Nil(t, def(orgNS), "the organization namespace's agent of the same name is not changed")
 			case ToolDeleteOrganizationObject:
-				assert.Nil(t, f.get(t, connGVR, pubNS, "gh"), "the public connector is deleted")
-				assert.NotNil(t, f.get(t, connGVR, orgNS, "gh"), "the organization namespace's connector of the same name stays")
+				assert.Nil(t, f.get(t, egressGVR, pubNS, "github"), "the public egress policy is deleted")
+				assert.NotNil(t, f.get(t, egressGVR, orgNS, "github"), "the organization namespace's egress policy of the same name stays")
 			}
 		})
 	}
@@ -406,8 +406,8 @@ func TestThePublicNamespaceIsNotReadyUntilItsLabelsMatch(t *testing.T) {
 			withAgentTools(t, f)
 			f.dyn.ClearActions()
 			for tool, args := range map[string]map[string]any{
-				ToolCreateAgent:              {"name": "sre", "modelConfig": "own", "toolset": []string{"preset:read-only"}},
-				ToolSetOrganizationConnector: {"name": "gh", "url": "https://mcp.example.com/mcp", "noCredential": true},
+				ToolCreateAgent:           {"name": "sre", "modelConfig": "own", "toolset": []string{"preset:read-only"}},
+				ToolSetOrganizationEgress: {"name": "gh", "destinations": []any{map[string]any{"origin": "https://api.github.com"}}},
 			} {
 				args["organization"], args["public"] = "payments", true
 				text, isErr := f.call(t, tool, args)
@@ -549,16 +549,16 @@ func TestAnOrganizationsErasureIsToldOnlyToWhoReachesItsNamespace(t *testing.T) 
 	conditions = append(conditions, map[string]any{"type": orgv1alpha1.AgentPlatformOrphaned, "status": "True", "reason": orgv1alpha1.AgentPlatformOrphanedDeleteMerged, "message": "delete merged", "lastTransitionTime": "2026-11-04T00:00:00Z"})
 	require.NoError(t, unstructured.SetNestedSlice(org.Object, conditions, "status", "conditions"))
 	require.NoError(t, f.dyn.Tracker().Update(orgGVR, org, ""))
-	args := map[string]any{"organization": "payments", "public": true, "name": "gh", "url": "https://mcp.example.com/mcp", "noCredential": true}
+	args := map[string]any{"organization": "payments", "public": true, "name": "gh", "destinations": []any{map[string]any{"origin": "https://api.github.com"}}}
 
-	text, isErr := f.call(t, ToolSetOrganizationConnector, args)
+	text, isErr := f.call(t, ToolSetOrganizationEgress, args)
 	require.True(t, isErr, text)
 	assert.Contains(t, text, "is in Pending erase", "a member learns the state and its way out")
 
 	f.deny = func(ns, verb, resource, _ string) bool {
 		return ns == orgNS || resource == "organizations" || ns == pubNS && verb != "list" && verb != "get"
 	}
-	text, isErr = f.call(t, ToolSetOrganizationConnector, args)
+	text, isErr = f.call(t, ToolSetOrganizationEgress, args)
 	require.True(t, isErr, text)
 	assert.Equal(t, "conflict: organization payments takes no writes now: nothing was written into namespace "+pubNS, text)
 	assert.Nil(t, f.get(t, connGVR, pubNS, "gh"))

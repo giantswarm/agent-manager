@@ -32,7 +32,6 @@ Generated from the registered tools (`make tools-doc`); through muster every too
 | `replace_organization_credential` | write, destructive |
 | `send_session_message` | write |
 | `set_agent_approval` | write, destructive |
-| `set_organization_connector` | write, destructive |
 | `set_organization_egress_policy` | write, destructive |
 | `set_organization_model` | write, destructive |
 | `start_session` | write |
@@ -590,7 +589,6 @@ Dry run first. Its credential Secret stays. Deleting the default model leaves it
     "kind": {
       "enum": [
         "model",
-        "connector",
         "egressPolicy"
       ],
       "type": "string"
@@ -1472,82 +1470,6 @@ settings names entries of the agent's tools ({"tool:x": "Allow"}; "" removes a s
     }
   },
   "required": [
-    "name"
-  ],
-  "type": "object"
-}
-```
-
-## `set_organization_connector`
-
-```text
-Create or change an organization's connector (a RemoteMCPServer) as you; its credential is a Secret named by reference.
-
-A credential field sets the Secret-backed header it names (default: the only one, else Authorization; key token, the whole value); other headers stay; noCredential removes them. A URL with userinfo, a fragment, a credential-like or unparsable query is refused. Name an existing Secret: entering a connector's credential is not supported yet. Never pass a value. Needs agent-platform:admin.
-```
-
-```json
-{
-  "properties": {
-    "create": {
-      "description": "Only create: a connector of that name, live or in git, is refused with already_exists, not changed (default false: create or change)",
-      "type": "boolean"
-    },
-    "credentialHeader": {
-      "description": "Header the credential goes in; default Authorization",
-      "type": "string"
-    },
-    "credentialKey": {
-      "description": "Key of that Secret; default token",
-      "type": "string"
-    },
-    "credentialSecret": {
-      "description": "Secret in the target namespace, by name; organizations need tenant-credential-...; never a value",
-      "type": "string"
-    },
-    "description": {
-      "description": "What the server offers",
-      "type": "string"
-    },
-    "dryRun": {
-      "description": "Check every write with the API server as you and write nothing (default false)",
-      "type": "boolean"
-    },
-    "mode": {
-      "description": "apply (default): write live as you; refused with gitops_owned for what git applies. commit: dry-run as you, then open a pull request as you",
-      "enum": [
-        "apply",
-        "commit"
-      ],
-      "type": "string"
-    },
-    "name": {
-      "description": "RemoteMCPServer name",
-      "type": "string"
-    },
-    "noCredential": {
-      "description": "Remove the credential header (default false)",
-      "type": "boolean"
-    },
-    "organization": {
-      "description": "The organization's name (list_organizations); agent-manager finds its namespace",
-      "type": "string"
-    },
-    "public": {
-      "description": "Its public namespace, where it shares agents with every person, in place of its own (default false).",
-      "type": "boolean"
-    },
-    "requestId": {
-      "description": "Idempotency key (max 128 chars): the same key and arguments find the same credential operation; use a new key after a cancelled or uncertain one.",
-      "type": "string"
-    },
-    "url": {
-      "description": "MCP endpoint URL, without a credential in it; required to create",
-      "type": "string"
-    }
-  },
-  "required": [
-    "organization",
     "name"
   ],
   "type": "object"

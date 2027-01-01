@@ -25,10 +25,10 @@ Secret. Commits, over MCP and REST, use the configured RFC 8693 manager App gran
 | What | Path | Applied by |
 |---|---|---|
 | The `Organization` (`security.giantswarm.io`, with `spec.capabilities.agentPlatform` and the admins in `spec.admins`) | `<objectsPath>/<name>.yaml` | the installation's Kustomization (`deletionPolicy: Orphan`) |
-| A model, connector, egress policy or member binding (`editor`, `user`) | `<contentPrefix>/<name>/<kind>-<object>.yaml` (`modelconfig-claude.yaml`, `rolebinding-organization-editors.yaml`) | the organization's own Kustomization, which agent-platform-operator creates |
+| A model, egress policy or member binding (`editor`, `user`) | `<contentPrefix>/<name>/<kind>-<object>.yaml` (`modelconfig-claude.yaml`, `rolebinding-organization-editors.yaml`) | the organization's own Kustomization, which agent-platform-operator creates |
 | A credential Secret | `<contentPrefix>/<name>/<secret>-secret.enc.yaml` | the organization's own Kustomization, decrypted with the installation's SOPS key |
 | An agent's HelmRelease (`create_agent` with `organization` and `mode: commit`) | `<contentPrefix>/<name>/agent-manager/<agent>.yaml`, listed by the content path's `kustomization.yaml` | the organization's own Kustomization |
-| The public path: the public namespace's models, connectors, egress policies, credential Secrets and agents (`public: true`) | `<contentPrefix>/<name>/public/`, with each object's file as in the content path (`public/modelconfig-claude.yaml`, `public/<secret>-secret.enc.yaml`, `public/agent-manager/<agent>.yaml`) | the Kustomization `public-agents-<name>`, which agent-platform-operator creates, into the public namespace `public-agents-<name>` |
+| The public path: the public namespace's models, egress policies, credential Secrets and agents (`public: true`) | `<contentPrefix>/<name>/public/`, with each object's file as in the content path (`public/modelconfig-claude.yaml`, `public/<secret>-secret.enc.yaml`, `public/agent-manager/<agent>.yaml`) | the Kustomization `public-agents-<name>`, which agent-platform-operator creates, into the public namespace `public-agents-<name>` |
 
 - `objectsPath` (`--organizations-objects-path`) is a directory that the installation's
   Kustomization builds. Its `kustomization.yaml` lists one file per organization. It
@@ -245,7 +245,7 @@ in its `status.inventory` and has no `spec.kubeConfig`, read as the caller. A
 Kustomization with a `spec.kubeConfig` (a `secretRef` or a `configMapRef`) applies to
 another cluster, so it applies no object of this cluster, whatever its inventory
 lists. Whoever may write an object may set its labels, so labels alone do not count.
-This holds for a model, a connector, an egress policy, a member binding and a
+This holds for a model, an egress policy, a member binding and a
 credential's consumer, in the organization namespace and in the public namespace, and for the `Organization` in `update_organization`.
 Where the object's file lives stays the layout above: the objects path, the content
 path or the public path.
@@ -306,7 +306,7 @@ counterpart has in the content path, and a pull request of a public object has a
 branch name of its own (`agent-manager/public-<verb>-<name>`), so a public object
 and an organization namespace's object of the same name do not wait for each other.
 
-- The organization tools (`set_organization_model`, `set_organization_connector`,
+- The organization tools (`set_organization_model`,
   `set_organization_egress_policy`, `delete_organization_object`,
   and `replace_organization_credential`) write the
   public path as they write the content path: its `kustomization.yaml` lists their

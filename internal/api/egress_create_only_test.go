@@ -29,16 +29,6 @@ type createOnlySubject struct {
 func createOnlySubjects() []createOnlySubject {
 	return []createOnlySubject{
 		{ // #nosec G101 -- Secret names, no credentials
-			tool: ToolSetOrganizationConnector, name: "gh", secret: "tenant-credential-gh", file: paymentsPath + "/remotemcpserver-gh.yaml", gvr: serverGVR,
-			existing:  func() *unstructured.Unstructured { return connector("gh", "tenant-credential-gh", "token") },
-			arguments: map[string]any{"organization": "payments", "name": "gh", "url": "https://new.example.com/mcp", "credentialHeader": "Authorization", "credentialSecret": ghSecret},
-			spec: func(t *testing.T, fixture *orgFixture) any {
-				value, _, err := unstructured.NestedString(fixture.get(t, serverGVR, orgNS, "gh").Object, "spec", "url")
-				require.NoError(t, err)
-				return value
-			},
-		},
-		{ // #nosec G101 -- Secret names, no credentials
 			tool: ToolSetOrganizationEgress, name: "github", secret: "tenant-credential-github", file: paymentsPath + "/egresspolicy-github.yaml", gvr: egressGVR, sent: []string{"https://new.example.com"},
 			existing: func() *unstructured.Unstructured {
 				return egressPolicy("github", map[string]any{"origin": "https://api.github.com"})
@@ -71,9 +61,9 @@ func requireAlreadyExists(t *testing.T, text string, failed bool) {
 	require.True(t, strings.HasPrefix(text, "already_exists:"), text)
 }
 
-// With create, a connector or egress policy that exists live is refused with
+// With create, an egress policy that exists live is refused with
 // already_exists and left as it is; without it, the same call changes it.
-func TestSetConnectorAndEgressCreateRefusesAnExistingObject(t *testing.T) {
+func TestSetEgressCreateRefusesAnExistingObject(t *testing.T) {
 	for _, subject := range createOnlySubjects() {
 		t.Run(subject.tool, func(t *testing.T) {
 			fixture := newOrgFixture(t, subject.existing())
@@ -92,8 +82,8 @@ func TestSetConnectorAndEgressCreateRefusesAnExistingObject(t *testing.T) {
 	}
 }
 
-// With create, a new connector or egress policy is created.
-func TestSetConnectorAndEgressCreateCreatesANewObject(t *testing.T) {
+// With create, a new egress policy is created.
+func TestSetEgressCreateCreatesANewObject(t *testing.T) {
 	for _, subject := range createOnlySubjects() {
 		t.Run(subject.tool, func(t *testing.T) {
 			fixture := newOrgFixture(t)
@@ -107,7 +97,7 @@ func TestSetConnectorAndEgressCreateCreatesANewObject(t *testing.T) {
 
 // An object made by someone else between the read and the write is refused
 // by the create itself, with the same code.
-func TestSetConnectorAndEgressCreateRefusesAnObjectMadeAfterTheRead(t *testing.T) {
+func TestSetEgressCreateRefusesAnObjectMadeAfterTheRead(t *testing.T) {
 	for _, subject := range createOnlySubjects() {
 		t.Run(subject.tool, func(t *testing.T) {
 			fixture := newOrgFixture(t)
@@ -127,7 +117,7 @@ func TestSetConnectorAndEgressCreateRefusesAnObjectMadeAfterTheRead(t *testing.T
 // In commit mode, with create, an object that git applies, or whose file is
 // in git and not applied yet, is refused with already_exists and no pull
 // request; with a credential to enter or without, and in a dry run.
-func TestSetConnectorAndEgressCreateInCommitModeRefusesAnExistingObject(t *testing.T) {
+func TestSetEgressCreateInCommitModeRefusesAnExistingObject(t *testing.T) {
 	for _, subject := range createOnlySubjects() {
 		for _, scenario := range []struct {
 			name                 string
@@ -162,7 +152,7 @@ func TestSetConnectorAndEgressCreateInCommitModeRefusesAnExistingObject(t *testi
 // when the call is repeated after the save and an object of that name exists
 // by then; the object is left as it is.
 func TestSetEgressCreateRefusesAnObjectMadeWhileTheCredentialWasEntered(t *testing.T) {
-	subject := createOnlySubjects()[1]
+	subject := createOnlySubjects()[0]
 	fixture := newOrgFixture(t)
 	text, failed := subject.call(t, fixture, nil)
 	require.False(t, failed, text)

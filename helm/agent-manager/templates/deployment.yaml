@@ -123,14 +123,6 @@ spec:
             {{- with .Values.tenants.commit.platformModelsPath }}
             - {{ printf "--platform-models-path=%s" . | quote }}
             {{- end }}
-            {{- with .Values.tenants.connectors }}
-            {{- if .readOnly }}
-            - --connectors-read-only=true
-            - {{ printf "--connectors-read-only-message=%s" (required "tenants.connectors.message is required with tenants.connectors.readOnly: the answer a refused connector write gets" (.message | trim | default "")) | quote }}
-            {{- else if trim .message }}
-            {{- fail "tenants.connectors.message is set without tenants.connectors.readOnly" }}
-            {{- end }}
-            {{- end }}
             {{- if $githubTokenExchange }}
             {{- with .Values.github.tokenExchange }}
             - --github-token-exchange-endpoint={{ .tokenEndpoint }}

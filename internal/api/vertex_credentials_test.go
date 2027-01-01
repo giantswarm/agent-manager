@@ -246,7 +246,7 @@ func TestInstallationModelToolsKeepOrganizationManagementDisabled(t *testing.T) 
 	answer, failed := fixture.call(t, ToolListOrganizations, nil)
 	require.False(t, failed, answer)
 	require.JSONEq(t, `{"organizations":[]}`, answer)
-	for _, tool := range []string{ToolCreateOrganization, ToolSetOrganizationConnector, ToolSetOrganizationEgress} {
+	for _, tool := range []string{ToolCreateOrganization, ToolSetOrganizationEgress} {
 		answer, failed := fixture.call(t, tool, map[string]any{"organization": "payments", "name": "blocked"})
 		require.True(t, failed, answer)
 	}

@@ -64,9 +64,8 @@ credential-api takes operations only in namespaces where agent-manager's
 ServiceAccount is bound to `credential-api:manager`; elsewhere a write that
 needs a person is refused, writing nothing.
 
-A connector's credential cannot be entered yet
-(giantswarm/giantswarm#39284). A connector may name an existing Secret.
-Without `--credential-api-url` every write that needs a person is refused with
+A connector's credential is not entered here: connector-manager writes
+connectors. Without `--credential-api-url` every write that needs a person is refused with
 `unsupported`.
 
 A consumer, in credential-api's terms, is an object that references a
@@ -137,8 +136,7 @@ two changes sends one provider's key to the other for a time. Give a new
 
 ## Create only
 
-`set_organization_model`, `set_organization_connector` and
-`set_organization_egress_policy` with `create: true` only create: an object of
+`set_organization_model` and `set_organization_egress_policy` with `create: true` only create: an object of
 that name that is live, or whose file is in git, is refused with
 `already_exists` (`409`), at the call and when the create meets an object made
 since. An object made while the person entered the credential is refused the
